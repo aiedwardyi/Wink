@@ -69,32 +69,15 @@
 .show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
-/* Each worker sits in a raised slot in the well, its engine in a socket ringed in its state's color. Waiting and Failed tint the slot's edge; Ended sinks back. */
-.show-workers-slot { --st: var(--color-ink-secondary); --ring: color-mix(in oklab, var(--st) 40%, transparent); gap: 12px; min-height: 64px; padding: 0 12px; border: 1px solid var(--tray-slot-edge); border-radius: 12px; background: var(--tray-slot); box-shadow: var(--tray-slot-shadow), 0 10px 18px -12px var(--tray-shade-deep); font-size: 12.5px; line-height: 1.3; }
-.show-workers-slot:has([data-worker-state="working"]) { --st: var(--color-accent); }
-.show-workers-slot:has([data-worker-state="waiting"]) { --st: var(--color-warning); }
-.show-workers-slot:has([data-worker-state="failed"]) { --st: var(--color-danger); }
-.show-workers-slot:has([data-worker-state="done"]) { --st: var(--color-success); --ring: color-mix(in oklab, var(--st) 24%, transparent); }
-.show-workers-slot:has(:is([data-worker-state="waiting"], [data-worker-state="failed"])) { border-color: color-mix(in oklab, var(--st) 32%, var(--tray-slot-edge)); background: linear-gradient(90deg, color-mix(in oklab, var(--st) 8%, transparent), transparent 46%), var(--tray-slot); }
-.show-workers-slot:has([data-worker-state="ended"]) { --ring: var(--tray-edge-soft); border-color: var(--tray-edge-soft); background: color-mix(in oklab, var(--color-card) 50%, var(--tray-well)); box-shadow: inset 0 1px 0 var(--tray-hi-soft); }
-.show-workers-slot:has([data-worker-state="ended"]) > :nth-child(2) > :first-child { color: color-mix(in oklab, var(--color-ink) 80%, var(--color-ink-secondary)); }
-@media (hover: hover) { button.show-workers-slot:hover { border-color: color-mix(in oklab, var(--color-hairline), var(--color-ink) 22%); } }
-.show-workers-slot > :first-child { width: 40px; height: 40px; border: 0; border-radius: 10px; background: var(--color-inset); box-shadow: inset 0 1px 3px var(--tray-socket), inset 0 0 0 1px var(--ring), 0 1px 0 var(--tray-hi-soft); }
-.show-workers-slot > :first-child svg { width: 20px; height: 20px; }
-
-/* The label background keeps contrast independent of the raised fill and state wash. */
-.show-workers-slot :is(.show-workers-model, [data-tag-fit]) { --tray-label-surface: light-dark(color-mix(in oklab, var(--color-card) 90%, white), color-mix(in oklab, var(--tray-well) 85%, black)); background: var(--tray-label-surface); }
-.show-workers-model { align-self: flex-start; max-width: 100%; border-radius: 3px; box-shadow: 0 0 0 2px var(--tray-label-surface); }
+/* Each row is its li's only child, so its own last:border-b-0 would hide every hairline. */
+.show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
-.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 26px; padding: 0 9px; border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
-.show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 18px; overflow: hidden; white-space: pre; visibility: hidden; }
-.show-workers [data-tag-fit][data-worker-state="ended"] { box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
-.show-workers [data-tag-fit] > [data-worker-mark] { grid-column: 2; margin-right: 6px; }
-.show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] { position: relative; isolation: isolate; }
-.show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 50%; background: currentColor; opacity: .24; animation: worker-breathe 2.4s ease-in-out infinite; }
-@keyframes worker-breathe { 50% { opacity: .09; scale: 1.21; } }
-@media (prefers-reduced-motion: reduce) { .show-workers [data-worker-mark]::before { animation: none; } }
+.show-workers [data-tag-fit] { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0; }
+.show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 16px; overflow: hidden; white-space: pre; visibility: hidden; }
+.show-workers [data-tag-fit] > [data-worker-mark] { margin-right: 4px; }
+@media (prefers-reduced-motion: no-preference) { .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] > * { animation: worker-breathe 2.4s ease-in-out infinite; } }
+@keyframes worker-breathe { 50% { opacity: .4; } }
 
 .show-workers-empty { display: grid; gap: 8px; padding: 12px; }
 .show-workers-empty > * { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 9px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 45%, var(--tray-well)); box-shadow: inset 0 1px 3px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); color: var(--color-ink-secondary); font-size: 13px; }

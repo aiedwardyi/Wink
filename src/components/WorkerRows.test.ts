@@ -347,19 +347,58 @@ describe("WorkerPage", () => {
     expect(boxed).toEqual([]);
   });
 
-  it("sets each worker in a slot with its model under the name, so the name gets the slot's width", async () => {
+  it("keeps one short line per worker: a smaller mark, and the name cuts before the model", async () => {
     const { host, unmount } = await page([shown("ARGON-TEST-LANE1", "working", "s-1", 1)]);
     const row = host.querySelector("li > *")!;
-    const text = row.children[1]!;
-    const model = [...row.querySelectorAll("span")].find((span) => span.textContent === "Opus 5.5")!;
-    expect(row.className.split(" ")).toEqual(expect.arrayContaining(["show-workers-slot", "items-center"]));
-    expect(text.className.split(" ")).toContain("flex-col");
-    expect(text.firstElementChild!.textContent).toBe("ARGON-TEST-LANE1");
-    expect(text.firstElementChild!.className.split(" ")).toContain("truncate");
-    expect(model.parentElement!.parentElement).toBe(text);
-    expect(model.parentElement!.textContent).toBe("Opus 5.5 · High");
-    expect(model.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "max-w-max", "flex-1"]));
+    const [nick, model] = row.querySelectorAll("span.min-w-0 > span");
+    expect(row.className.split(" ")).toEqual(expect.arrayContaining(["py-2", "items-center"]));
+    expect(row.className).not.toMatch(/(^|\s)py-2\.5(\s|$)/);
+    expect(row.firstElementChild!.className.split(" ")).toContain("size-5");
+    expect(nick!.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "flex-1"]));
+    expect(nick!.className.split(" ")).not.toContain("max-w-max");
+    expect(model!.className.split(" ")).toContain("whitespace-nowrap");
+    expect(model!.className).not.toMatch(/(^|\s)flex-1(\s|$)/);
     await unmount();
+  });
+
+  it.each(["chat", "group"] as const)("lists a %s's workers as flat rows with a hairline between them, not in slots", async (kind) => {
+    const runs = [shown("MOCHI", "waiting", "s-1", 1), shown("NOVA", "working", "s-2", 2)];
+    const input: GroupJobsInput = { lines: [], bots: [{ id: "b1", name: "Vega" }, { id: "b2", name: "Lyra" }], people: [], host: "Me", me: { id: "me", host: true }, working: [{ id: "b1", since: 1 }], queued: ["b2"] };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs, livePanes: new Set(["s-1", "s-2"]), jobs: kind === "group" ? { read: () => input, onJump() {} } : undefined }, maximized: false, onClose() {} })));
+    const rows = [...host.querySelectorAll(".show-workers > ul > li > *")];
+    expect(rows).toHaveLength(kind === "group" ? 4 : 2);
+    for (const row of rows) {
+      expect(row.className.split(" ")).toEqual(expect.arrayContaining(["border-b", "border-hairline/40"]));
+      expect(row.className).not.toMatch(/slot/);
+    }
+    await act(async () => root.unmount());
+    const css = readFileSync("src/components/PaneTray.css", "utf8");
+    // Each row is its li's only child, so its own last:border-b-0 would hide every hairline.
+    expect(css).toContain(".show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }");
+    expect(css).not.toContain("show-workers-slot");
+  });
+
+  it("sets the model and effort at the right end of the name's line, just before the status", async () => {
+    const { host, unmount } = await page([shown("ARGON-TEST-LANE1", "working", "s-1", 1)]);
+    const [, line, status] = host.querySelector("li > *")!.children;
+    const [nick, model, effort] = line!.children;
+    expect(line!.className.split(" ")).not.toContain("flex-col");
+    expect([nick, model, effort].map((span) => span!.textContent)).toEqual(["ARGON-TEST-LANE1", "Opus 5.5", " · High"]);
+    expect(line!.lastElementChild).toBe(effort);
+    expect(line!.nextElementSibling).toBe(status);
+    expect(status!.getAttribute("data-worker-state")).toBe("working");
+    await unmount();
+  });
+
+  it("draws no box behind the model or the status and no ring around the Working dot, which only breathes when motion is welcome", () => {
+    const css = readFileSync("src/components/PaneTray.css", "utf8");
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => /data-tag-fit|data-worker-mark|show-workers-model/.test(selector!));
+    expect(rules.length).toBeGreaterThan(0);
+    for (const [, selector, body] of rules) expect(body, selector!.trim()).not.toMatch(/background|box-shadow/);
+    expect(css.match(/@keyframes worker-breathe \{ 50% \{ ([^}]*) \} \}/)?.[1]).toMatch(/^opacity: [\d.]+;$/);
+    for (const line of css.split("\n").filter((each) => each.includes("worker-breathe "))) expect(line).toMatch(/^(@keyframes worker-breathe |@media \(prefers-reduced-motion: no-preference\) )/);
   });
 
   it("ends every model at the same edge in a list where only some workers have an effort", async () => {
