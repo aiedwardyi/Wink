@@ -45,7 +45,14 @@ function createOutputHistory() {
       return truncated;
     },
     read() {
-      return cached ??= chunks.slice(first).join("").slice(-OUTPUT_LIMIT);
+      if (cached === undefined) {
+        // The joined replay becomes the only chunk so a read never keeps a second copy.
+        cached = chunks.slice(first).join("").slice(-OUTPUT_LIMIT);
+        chunks = cached ? [cached] : [];
+        first = 0;
+        length = cached.length;
+      }
+      return cached;
     },
   };
 }

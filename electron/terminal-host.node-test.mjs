@@ -371,6 +371,34 @@ test("streaming bounded history avoids copying the retained output on every chun
   assert.equal(trims, 0);
 });
 
+test("replay read keeps one copy of the history", async (t) => {
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  const { id } = await f.host.open(f.event, f.input);
+  const read = () => {
+    const { snapshot, stop } = f.host.watchBot(f.input.botId, id, {});
+    stop();
+    return snapshot.output;
+  };
+  for (let i = 0; i < 64; i += 1) f.children[0].data("x".repeat(4096));
+  read();
+  f.children[0].data("y");
+  const join = Array.prototype.join;
+  let parts = 0;
+  Array.prototype.join = function (...args) {
+    if (this[this.length - 1] === "y") parts = this.length;
+    return join.apply(this, args);
+  };
+  let output;
+  try {
+    output = read();
+  } finally {
+    Array.prototype.join = join;
+  }
+  assert.equal(output, "x".repeat(256 * 1024 - 1) + "y");
+  assert.equal(parts, 2);
+});
+
 test("reads the parsed screen with a stable generation and no side effects", async () => {
   const f = fixture();
   const session = await f.host.open(f.event, f.input);
