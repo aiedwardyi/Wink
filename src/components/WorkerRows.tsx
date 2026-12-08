@@ -93,11 +93,11 @@ function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & 
     <>
       <WorkerMark provider={run.provider} small={pane} />
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className={cn("truncate font-medium text-ink", pane && "min-w-6 flex-1")}>{run.nick}</span>
+        <span className={cn("truncate font-medium text-ink", pane && "min-w-6 grow")}>{run.nick}</span>
         {run.model && (nickFirst ? (
-          // Basis zero shrinks the model first, or the nick in the pane, and the cap, margin and pre keep the spaced dot beside it.
+          // Reserve three characters in the pane so a long name cannot hide a short model.
           <>
-            <span className={cn("min-w-0 truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2", !pane && "max-w-max flex-1")}>{run.model}</span>
+            <span className={cn("min-w-0 max-w-max truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2", pane ? "basis-[3ch] shrink-0 grow-[999]" : "flex-1")}>{run.model}</span>
             {effort && <span className="shrink-0 whitespace-pre text-ink-secondary">{" · "}{short}</span>}
           </>
         ) : (

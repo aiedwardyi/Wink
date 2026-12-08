@@ -35,7 +35,7 @@ import { isOpenRequest } from "../../shared/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
-import { groupResponseHint, taggedResponder } from "@/lib/group-routing";
+import { groupPresenceResponder, groupResponseHint } from "@/lib/group-routing";
 import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
@@ -145,18 +145,28 @@ export function RoomToolChip({
   const comm = message.comm;
   if (comm) {
     const peer = commPeer(state.bots, comm);
+    const face = (
+      <>
+        <RoomBotAvatar bot={peer ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />
+        <span className="min-w-0 max-w-[480px] truncate">{commLabel(message, t)}</span>
+      </>
+    );
     const chip = (
       <div className="flex justify-start">
-        <button
-          type="button"
-          onClick={() => dispatch({ type: "select", id: comm.groupId })}
-          title={t("chat.openConversation", { name: comm.withName })}
-          className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:bg-control focus-visible:text-ink"
-        >
-          <RoomBotAvatar bot={peer ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />
-          <span className="min-w-0 max-w-[480px] truncate">{commLabel(message, t)}</span>
-          <ChevronRight size={13} className="shrink-0" />
-        </button>
+        {comm.groupId ? (
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "select", id: comm.groupId })}
+            title={t("chat.openConversation", { name: comm.withName })}
+            className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:bg-control focus-visible:text-ink"
+          >
+            {face}
+            <ChevronRight size={13} className="shrink-0" />
+          </button>
+        ) : (
+          // a queued handoff has no pair room until it sends
+          <div className="flex min-w-0 max-w-full items-center gap-2 border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary">{face}</div>
+        )}
       </div>
     );
     if (!message.text) return chip;
@@ -1062,14 +1072,17 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const speakerEngine = state.instances.find((instance) => instance.instanceId === speaker?.modelSelection?.instanceId);
   const turn = useThreadTurn(group.threadId, lastGroupMessage?.id);
   const { label: activityLabel, noReply, responding } = useRoomTurnStage(group.threadId, group.messages, turn, showActivities, speakerEngine?.driverKind, speaker?.activity === "no-signal");
-  const waiting = !turn.ended && turnPresenceWaiting({
+  const accepted = state.acceptedSends[group.threadId];
+  const pending = accepted?.find((send) => send.kind === "thinking");
+  const starting = !group.dm && !speaker && Boolean(pending);
+  const waiting = starting || (!turn.ended && turnPresenceWaiting({
     busy: Boolean(speaker),
     turnActive: turn.signal !== undefined,
     activity: speaker?.activity,
     lastMessage: group.messages.at(-1),
     speakerBotId: speaker?.id,
-    accepted: state.acceptedSends[group.threadId],
-  });
+    accepted,
+  }));
   const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying ? {
     id: `stream:${group.threadId}:${lastGroupMessage?.id ?? ""}`,
     parentId: lastGroupMessage?.id,
@@ -1086,12 +1099,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // its thread) changes. Working dots below stay on the FULL list's tail.
   const transcriptKey = `${group.id}:${group.threadId}`;
   // an old jump shows its own window; the live pages below keep taking arrivals
-  const accepted = state.acceptedSends[group.threadId];
   // a sent line shows at once, as in a 1:1 chat, while the server still holds it
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
   const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
-  const presenceSpeaker = speaker ?? taggedResponder(messages.at(-1), group, members);
+  const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
@@ -1181,7 +1193,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     if (messageVisible(windowedMessages[i], showToolCalls, showActivities)) tail = windowedMessages[i];
   }
   const tailSlot = tail?.role === "bot" && tail.kind === "text" && !isVoiceLine(tail) ? replySlot(group.threadId, tail, shown) : null;
-  const docked = useReplyDock(listedStreaming && waiting ? tailSlot : null, tailSlot, waiting);
+  const docked = useReplyDock(listedStreaming && waiting && !starting ? tailSlot : null, tailSlot, waiting);
   const dockSlot = docked?.slot;
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
@@ -1214,6 +1226,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     if (!samePeopleRoster(rosterRef.current, fresh)) rosterRef.current = fresh;
   } else if (rosterRef.current) rosterRef.current = null;
   const roster = rosterRef.current;
+  const dockAuthor = tail?.from;
+  const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1223,7 +1237,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     wrap: Boolean(noReply),
     avatar: (
       <RoomBotAvatar
-        bot={presenceSpeaker ?? { name: group.name, color: DEFAULT_MAUS_COLOR }}
+        bot={dockSpeaker ?? { name: group.name, color: DEFAULT_MAUS_COLOR }}
         state={toolInFlight ? "working" : "thinking"}
         size={16}
         forward={false}
@@ -1231,7 +1245,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         trackPointer={false}
       />
     ),
-  } : null, [dockSlot, dockLive, activityLabel, since, noReply, presenceSpeaker, group.name, toolInFlight]);
+  } : null, [dockSlot, dockLive, activityLabel, since, noReply, dockSpeaker, group.name, toolInFlight]);
 
   // the window holding a focus target commits before useFocusMessage scrolls
   const appliedFocus = useRef<number | null>(null);

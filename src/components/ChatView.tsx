@@ -334,17 +334,27 @@ function CommChip({ message, comm, threadId, onMessageMenu }: { message: Message
   const { dispatch, state } = useStore();
   const { t } = useI18n();
   const peer = commPeer(state.bots, comm);
+  const face = (
+    <>
+      <BotAvatar bot={peer ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} />
+      <span className="min-w-0 max-w-[480px] truncate">{commLabel(message, t)}</span>
+    </>
+  );
   const chip = (
     <div className="flex justify-start">
-      <button
-        onClick={() => dispatch({ type: "select", id: comm.groupId })}
-        title={t("chat.openConversation", { name: comm.withName })}
-        className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:bg-control focus-visible:text-ink"
-      >
-        <BotAvatar bot={peer ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} />
-        <span className="min-w-0 max-w-[480px] truncate">{commLabel(message, t)}</span>
-        <ChevronRight size={13} className="shrink-0" />
-      </button>
+      {comm.groupId ? (
+        <button
+          onClick={() => dispatch({ type: "select", id: comm.groupId })}
+          title={t("chat.openConversation", { name: comm.withName })}
+          className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:bg-control focus-visible:text-ink"
+        >
+          {face}
+          <ChevronRight size={13} className="shrink-0" />
+        </button>
+      ) : (
+        // a queued handoff has no pair room until it sends
+        <div className="flex min-w-0 max-w-full items-center gap-2 border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary">{face}</div>
+      )}
     </div>
   );
   if (!message.text) return chip;

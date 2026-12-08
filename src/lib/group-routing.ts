@@ -1,7 +1,9 @@
 import type { Bot, Group, GroupDefaultResponder, Message, TeamBot } from "@/state/store-types";
-import { groupLineResponders, roomResponders } from "../../shared/room-routing";
+import { groupLineResponders, HOST_LABELS, roomResponders } from "../../shared/room-routing";
 
 import { t, type Translate } from "./i18n";
+import { openQuestion } from "./open-question";
+import type { AcceptedSend } from "./send-accept";
 import { roomHost, roomPeople, roomTeamBots } from "./team-rooms";
 
 /** Be defensive around rooms loaded while an older server is still running,
@@ -64,10 +66,37 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people).filter((member): member is T => members.includes(member as T));
 }
 
-/** Who a room's working indicator shows before the room names the responder: the first bot the line tags, on routing's roster and picks. */
-export function taggedResponder<T extends { id: string; name: string; hidden?: boolean }>(line: Pick<Message, "role" | "text" | "mentionIds"> | undefined, group: Group, members: T[]) {
-  if (line?.role !== "user" || !line.text) return undefined;
-  const host = roomHost(group);
-  const people = [...(host ? [host] : []), ...roomPeople(group).map((person) => person.name)];
-  return groupLineResponders(line.text, members, roomTeamBots(group), people, { kind: "mentions" }, null, line.mentionIds)[0];
+type GroupPresenceMember = { id: string; name: string; hidden?: boolean; busy?: boolean; workingThreadId?: string | null };
+type GroupPresenceSend = Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds" | "waitForRoomSpeaker">;
+
+export function groupPresenceResponder<T extends GroupPresenceMember>(send: GroupPresenceSend | undefined, group: Group, members: T[]) {
+  return groupPresencePrediction(send, group, members).responder;
+}
+
+export function groupPresencePrediction<T extends GroupPresenceMember>(
+  send: GroupPresenceSend | undefined,
+  group: Group,
+  members: T[],
+): { responder?: T | TeamBot; waitForRoomSpeaker?: true } {
+  if (!send?.text) return {};
+  if (send.waitForRoomSpeaker) return { waitForRoomSpeaker: true };
+  const hosts = group.hosted ? [roomHost(group) ?? "The host", ...HOST_LABELS].map((name) => ({ id: "host", name })) : [];
+  const people = [...hosts, ...roomPeople(group)];
+  const teamBots = roomTeamBots(group);
+  if (group.dm) return { responder: groupLineResponders(send.text, members, teamBots, people, { kind: "mentions" }, null, send.mentionIds)[0] };
+
+  // An echoed send can close the question it is still waiting to dispatch to.
+  const landed = group.messages.findIndex((row) => row.sendId === send.sendId);
+  const beforeSend = landed < 0 ? group.messages : group.messages.slice(0, landed);
+  const replyTo = send.replyToId ? beforeSend.find((row) => row.id === send.replyToId) : undefined;
+  const question = send.answersCard ? beforeSend.find((row) => row.id === send.answersCard && row.card?.askUser) : openQuestion(beforeSend);
+  const asker = members.find((member) => !member.hidden && member.id === question?.from?.botId);
+  // a reply outside the loaded page routes to its author on the server: only a tag can name the responder here
+  const unresolved = Boolean(send.replyToId) && !replyTo;
+  const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
+  const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds);
+  const first = responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
+  // the server queues a member busy elsewhere and starts the next one, unless its engine takes a room lane the client can't see
+  const queued = send.waitForRoomSpeaker ?? (responders.length > 1 && members.some((member) => member === first && member.busy && member.workingThreadId !== group.threadId));
+  return queued ? { waitForRoomSpeaker: true } : { responder: first };
 }

@@ -44,6 +44,7 @@ import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
 import { botFace } from "@/components/Avatar";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
+import { groupPresencePrediction } from "@/lib/group-routing";
 import { joinedRoomIdOf, roomFileRefusal } from "@/lib/team-rooms";
 import { noteJoinedFrame } from "@/lib/joined-rooms";
 import { BOARD_CHANGED_EVENT, isForumSelection } from "@/lib/board";
@@ -77,6 +78,7 @@ import {
   sendClock,
   settleAcceptedSend,
   shouldDropQueueChip,
+  type AcceptedSend,
 } from "@/lib/send-accept";
 import {
   applyStreamDelta,
@@ -910,21 +912,26 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!group) return state;
       const sendId = action.sendId ?? crypto.randomUUID();
       const paint = acceptedSendPaint({ alreadyBusy: Boolean(group.busyBotId) });
+      const send: AcceptedSend = {
+        sendId,
+        kind: paint.kind,
+        text: action.text,
+        at: action.actedAt ?? sendClock(group.messages),
+        sendSeq: action.sendSeq,
+        sentAfterId: action.sentAfterId,
+        waited: action.waited,
+        replyToId: action.replyToId,
+        answersCard: action.cardId,
+        mentionIds: action.mentionIds,
+        posting: true,
+      };
+      if (!group.dm && send.kind === "thinking") {
+        const members = group.memberIds.map((id) => state.bots.find((bot) => bot.id === id)).filter((bot): bot is Bot => Boolean(bot));
+        send.waitForRoomSpeaker = groupPresencePrediction(send, group, members).waitForRoomSpeaker === true;
+      }
       return {
         ...state,
-        acceptedSends: rememberAcceptedSend(state.acceptedSends, action.threadId ?? group.threadId, {
-          sendId,
-          kind: paint.kind,
-          text: action.text,
-          at: action.actedAt ?? sendClock(group.messages),
-          sendSeq: action.sendSeq,
-          sentAfterId: action.sentAfterId,
-          waited: action.waited,
-          replyToId: action.replyToId,
-          answersCard: action.cardId,
-          mentionIds: action.mentionIds,
-          posting: true,
-        }),
+        acceptedSends: rememberAcceptedSend(state.acceptedSends, action.threadId ?? group.threadId, send),
       };
     }
     case "sendSettled": {

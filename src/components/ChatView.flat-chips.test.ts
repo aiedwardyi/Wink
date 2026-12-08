@@ -22,6 +22,7 @@ const messages: Message[] = [
   { id: "b1", at: 3, role: "bot", kind: "text", text: "Reading." },
   { id: "step", at: 4, role: "bot", kind: "activity", tool: { name: "Read", summary: "src/a.ts", ok: true, durationMs: 300 } },
   { id: "b2", at: 5, role: "bot", kind: "text", text: "Done." },
+  { id: "queued", at: 6, role: "bot", kind: "activity", tool: { name: "Queued for @Evals, sends when this reply ends: nightly" }, comm: { groupId: "", withBotId: "b3", withName: "Evals", withColor: "pink" }, text: "Run the nightly memory row." },
 ];
 
 const bot = {
@@ -46,20 +47,25 @@ afterEach(() => {
 
 const tokens = (el: Element) => new Set(el.className.split(/\s+/));
 
+async function mount() {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(Seed), createElement(ChatView, { bot }))));
+  return { host, root };
+}
+
 describe("ChatView tool chips", () => {
   it("draws the conversation, step and provisioning chips flat, with a fill only on the button's hover and focus", async () => {
-    vi.stubGlobal("EventSource", FakeEventSource);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
-    vi.stubGlobal("ResizeObserver", class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    await act(async () => root.render(createElement(StoreProvider, null, createElement(Seed), createElement(ChatView, { bot }))));
+    const { host, root } = await mount();
     try {
       const comm = host.querySelector<HTMLButtonElement>('button[title="Open the conversation with Atlas"]')!;
       const step = [...host.querySelectorAll("div")].find((el) => el.firstElementChild?.nextElementSibling?.textContent === "Read src/a.ts")!;
@@ -71,6 +77,20 @@ describe("ChatView tool chips", () => {
       }
       const button = tokens(comm);
       for (const c of ["rounded-lg", "hover:bg-control", "focus-visible:bg-control", "hover:text-ink", "focus-visible:text-ink"]) expect(button.has(c)).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("shows a queued handoff with no room yet as a plain row with its message", async () => {
+    const { host, root } = await mount();
+    try {
+      expect(host.querySelector('button[title="Open the conversation with Evals"]')).toBeNull();
+      const label = [...host.querySelectorAll("span")].find((el) => el.textContent?.startsWith("Queued for @Evals"))!;
+      expect(label.closest("button")).toBeNull();
+      expect(label.parentElement?.querySelector("svg.lucide-chevron-right")).toBeNull();
+      expect([...host.querySelectorAll("[data-peer-body]")].map((el) => el.textContent)).toContain("Run the nightly memory row.");
     } finally {
       await act(async () => root.unmount());
       host.remove();
