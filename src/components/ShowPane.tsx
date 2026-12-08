@@ -131,6 +131,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const [said, setSaid] = useState("");
   const [paneWidth, setPaneWidth] = usePaneWidth();
   const order = views.map((view) => view.key).join("\n");
+  const labels = views.map((view) => view.name).join("\n");
   const ref = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const placed = useRef(false);
@@ -150,12 +151,19 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     const row = strip.current;
     if (!row) return;
     const place = () => {
+      if (phone) {
+        const left = row.scrollLeft;
+        row.removeAttribute("data-tab-icons");
+        row.toggleAttribute("data-tab-icons", row.scrollWidth > row.clientWidth);
+        if (row.scrollLeft !== left) row.scrollLeft = left;
+      }
       const on = row.querySelector<HTMLElement>('[aria-selected="true"]');
       if (on && row.scrollWidth > row.clientWidth) {
         const box = row.getBoundingClientRect();
-        const pick = on.getBoundingClientRect();
-        if (pick.left < box.left + TAB_FADE || pick.right > box.right - TAB_FADE) {
-          const glide = placed.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        const pick = (phone ? on.parentElement ?? on : on).getBoundingClientRect();
+        const inset = phone ? 0 : TAB_FADE;
+        if (pick.left < box.left + inset || pick.right > box.right - inset) {
+          const glide = !phone && placed.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
           row.scrollBy({ left: (pick.left + pick.right - box.left - box.right) / 2, behavior: glide ? "smooth" : "instant" });
         }
       }
@@ -167,13 +175,23 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     row.addEventListener("scrollend", settle);
     const observer = window.ResizeObserver ? new ResizeObserver(place) : undefined;
     observer?.observe(row);
+    if (phone && ref.current) {
+      const head = ref.current.querySelector(".show-pane-head");
+      if (head) observer?.observe(head);
+      document.fonts?.addEventListener("loadingdone", place);
+    }
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
-    return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
-  }, [tab, order]);
+    return () => {
+      observer?.disconnect();
+      row.removeEventListener("scrollend", settle);
+      row.removeAttribute("data-tab-icons");
+      if (phone) document.fonts?.removeEventListener("loadingdone", place);
+    };
+  }, [tab, order, labels, phone]);
 
   // An edge that has more tabs past it fades; a resting pointer keeps its hint only while the row still points that way under it.
   const faded = (row: HTMLDivElement) => {
-    setFade(edgeFade(row, TAB_FADE));
+    setFade(phone ? undefined : edgeFade(row, TAB_FADE));
     const [start, end] = beyond(row);
     setEnds((was) => was[0] === start && was[1] === end ? was : [start, end]);
     const at = pointer.current;

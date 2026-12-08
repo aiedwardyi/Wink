@@ -195,6 +195,7 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
     const from = { boxShadow: rest.boxShadow, backgroundColor: rest.backgroundColor, color: rest.color };
     const ghost = el.cloneNode(true) as HTMLElement;
     ghost.removeAttribute("data-pane-tab");
+    if (row.current?.hasAttribute("data-tab-icons") && !el.hasAttribute("data-selected")) ghost.setAttribute("data-tab-icons", "");
     ghost.setAttribute("aria-hidden", "true");
     ghost.setAttribute("inert", "");
     ghost.dataset.ghost = "";
@@ -284,7 +285,7 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
         const on = tab.key === active;
         return (
           <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className="show-pane-tab" onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+            <button type="button" role="tab" aria-selected={on} aria-label={tab.name} title={typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={13} aria-hidden className="shrink-0" />
               <span>{tab.name}</span>
             </button>

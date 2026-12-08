@@ -516,7 +516,7 @@ it("keeps Check behind the other tabs like any kept tab, never display: none, wh
   await act(async () => tab("a.png").click());
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, source, botId: "b1", hidden: false });
   expect(open()).toEqual(["a.png"]);
-  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
+  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane\s*>[^{}]*\{[^}]*display:\s*none/);
 });
 
 it("a kept site check stops drawing until its tab is open again", async () => {
@@ -551,6 +551,36 @@ it("phone tabs keep even room around the open tab's icon, word and x", () => {
   expect(phone).toMatch(new RegExp(`::after \\{[^}]*inset: -6px -${18 + margin}px -6px 0`));
   expect(tray).toMatch(new RegExp(`--tab-shift: calc\\(\\(var\\(--tray-tab-left\\) \\+ ${margin + 2}px - var\\(--tab-label-inset\\)\\) / 2\\)`));
   expect(tray).toMatch(new RegExp(`--label-center: calc\\(\\(${17 + margin}px \\+ var\\(--tray-tab-left\\) - var\\(--tab-label-inset\\)\\) / 2\\)`));
+});
+
+it("phone labels are either full or hidden, with their accessible names kept", async () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*text-overflow: clip/);
+  expect(phone).toMatch(/\[data-tab-icons\][^{}]*> span \{ display: none; \}/);
+
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  let width = 240;
+  let resize = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly callback: () => void) {}
+    observe(element: Element) { if (element.matches(".show-pane-head")) resize = this.callback; }
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".show-pane-tabs") ? width : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".show-pane-tabs") ? (this.hasAttribute("data-tab-icons") ? 220 : 252) : 0;
+  });
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const row = document.querySelector(".show-pane-tabs")!;
+  expect(row.hasAttribute("data-tab-icons")).toBe(true);
+  expect(Array.from(row.querySelectorAll('[role="tab"]'), (tab) => tab.getAttribute("aria-label"))).toEqual(["a.png", "Media", "Code", "Timeline"]);
+  width = 270;
+  await act(async () => resize());
+  expect(row.hasAttribute("data-tab-icons")).toBe(false);
+  width = 240;
+  await act(async () => resize());
+  expect(row.hasAttribute("data-tab-icons")).toBe(true);
 });
 
 it("the open tab's x takes clicks across its whole box: the label moved toward it takes none", () => {
@@ -1618,14 +1648,14 @@ it("the end keeps its hint while the last tab's x is cut off", async () => {
   expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
 });
 
-it("a phone gets no edge hint: its row only swipes", async () => {
+it("a phone strip swipes without fading labels or showing an edge hint", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
   Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
   await act(async () => { row.dispatchEvent(new Event("scroll")); });
-  expect(row.style.maskImage).not.toBe("");
+  expect(row.style.maskImage).toBe("");
   expect(document.querySelector("[data-tab-edge]")).toBeNull();
 });
 
