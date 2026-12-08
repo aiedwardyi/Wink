@@ -90,6 +90,7 @@ export const KEPT_LIMITS: Limits = {
   "server/rooms/door-streams.ts": { MAX_BACKLOG_BYTES: OUTSIDER },
   "server/rooms/door.ts": { MAX_STREAMS: OUTSIDER },
   "server/rooms/invites.ts": { MAX_CREDENTIAL_LENGTH: OUTSIDER, MAX_PEOPLE: `${JOINER} 100 people loaded, 101 went blank (measured).` },
+  "server/rooms/member-runs.ts": { MAX_PARALLEL_REPLIES: "Crash: each tagged bot answering at once is another engine turn; past four, the rest wait for a free slot, never refused." },
   "server/routines.ts": { MAX_RUNS: STATE },
   "server/self-wake.ts": { MAX_AHEAD_MS: AUTO },
   "server/side-chat.ts": {

@@ -372,7 +372,7 @@ describe("bot self-reactions", () => {
   });
 
   it("binds a room's react to the line the turn was dispatched for", () => {
-    expect(indexSource).toContain("answeredLine: (threadId) => roomTurnInstruction.get(threadId)");
+    expect(indexSource).toContain("answeredLine: (threadId, botId) => roomTurnInstruction.get(memberRuns.runThread(threadId, botId) ?? threadId)");
   });
 
   it("reacts to the calling bot's own latest user message, never an arbitrary thread", () => {
