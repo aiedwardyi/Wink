@@ -5,6 +5,7 @@ import { api, visibleMessages } from "@/state/store";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteTerminalFetching, noteTerminalShown } from "@/lib/cold-open-timing";
 import { paintRun, runPaint, type RunPaint } from "@/lib/ansi-palette";
+import { isLightBackground } from "@/lib/terminal-appearance";
 import { composerEnterIntent } from "@/lib/composer-enter";
 import { restoreComposerDraft, storedDraft, useDraft } from "@/lib/drafts";
 import { createTerminalLineTracker } from "@/lib/terminal-input";
@@ -309,13 +310,17 @@ export function RemoteTerminalView({
   useLayoutEffect(() => {
     const el = mainRef.current;
     if (!el) return;
+    const root = document.documentElement;
     const read = () => {
-      const css = getComputedStyle(el);
-      setPaint(runPaint((name) => css.getPropertyValue(`--color-${name}`).trim()));
+      // The portal's layout effect can run before the overlay attaches it.
+      const attached = el.isConnected;
+      const css = getComputedStyle(attached ? el : root);
+      const next = runPaint((name) => css.getPropertyValue(`--color-${name}`).trim());
+      setPaint(attached || css.colorScheme === "light" || isLightBackground(next.background) ? next : runPaint(() => ""));
     };
     read();
     const observer = new MutationObserver(read);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-skin"] });
+    observer.observe(root, { attributes: true, attributeFilter: ["data-skin"] });
     return () => observer.disconnect();
   }, []);
 
