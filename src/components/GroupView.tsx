@@ -23,7 +23,7 @@ import {
 } from "@/state/store";
 import type { RoomJoin, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
-import { buildPeopleRoster } from "./WorkerRows";
+import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
@@ -1224,7 +1224,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
-  const readRoster = useCallback(() => buildPeopleRoster({ name: groupName, face, leadId: peopleLead, room: readMembers(), directory: state.bots, instances: state.instances, t }), [groupName, face, peopleLead, readMembers, state.bots, state.instances, t]);
+  const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, directory: state.bots, instances: state.instances, t,
+  }), [groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, state.bots, state.instances, t]);
+  const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
@@ -1446,7 +1449,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, readRoster: group.dm ? undefined : readRoster }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
         </div>
       </div>
 

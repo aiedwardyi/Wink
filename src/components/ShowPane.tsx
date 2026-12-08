@@ -216,9 +216,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const title = onPeople ? { name: t("teamRoom.people"), icon: Users } : views.find((view) => view.key === active);
   const roster = useMemo(
     () => onPeople ? crew?.readRoster?.() : undefined,
-    // Take a new snapshot only when opening People or changing chats.
+    // Worker updates can replace the source without changing the roster.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onPeople, threadId],
+    [onPeople, threadId, crew?.rosterVersion],
   );
   const pane = (
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>

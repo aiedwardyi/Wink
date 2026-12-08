@@ -1,20 +1,32 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as groupJobs from "@/lib/group-jobs";
+import * as paneTabs from "./components/PaneTabs";
+import * as workerRows from "./components/WorkerRows";
 import type { useStore } from "@/state/store";
 import type { Group, Message } from "@/state/store-types";
 
-const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "" }));
+const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "", groups: [] as Group[] }));
+const renderPeople = vi.hoisted(() => vi.fn());
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   return { ...actual, useStore: () => {
     const value = actual.useStore();
     store.dispatch = value.dispatch;
     store.selectedId = value.state.selectedId;
+    store.groups = value.state.groups;
     return value;
   } };
+});
+vi.mock("./components/WorkerRows", async (importOriginal) => {
+  const actual = await importOriginal<typeof workerRows>();
+  const { createElement, memo } = await import("react");
+  return { ...actual, PeoplePage: memo(function PeoplePage(props: ComponentProps<typeof actual.PeoplePage>) {
+    renderPeople();
+    return createElement(actual.PeoplePage, props);
+  }) };
 });
 
 import App from "./App";
@@ -142,6 +154,7 @@ async function openPlus() {
 }
 
 const joinedSource = () => FakeEventSource.all.at(-1);
+const sendFrame = (frame: unknown) => act(async () => joinedSource()!.onmessage?.({ data: JSON.stringify(frame), lastEventId: "" }));
 
 async function joinedFrame(roomId: string) {
   await act(async () => joinedSource()!.onmessage?.({ data: JSON.stringify({ kind: "joined", hosted: true, roomId }), lastEventId: `${Date.now()}` }));
@@ -160,16 +173,21 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   localStorage.clear();
   store.dispatch = null;
+  store.groups = [];
 });
 
 describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
   it.each(["Workers", "People"])("reads history on the Workers schedule with %s visible", async (tab) => {
     const history = vi.spyOn(groupJobs, side === "group" ? "hostJobLines" : "joinedJobLines");
+    const roster = vi.spyOn(workerRows, "buildPeopleRoster");
+    const source = vi.spyOn(workerRows, "useSharedWorkers");
+    const workers = vi.spyOn(workerRows, "WorkerPage");
+    const tabs = vi.spyOn(paneTabs, "PaneTabs");
     const author = { kind: "host", id: "host", name: "Ada" } as const;
     const messages = Array.from({ length: 160 }, (_, i) => line(`msg-${i}`, author, `Message ${i}`));
     let entries = messages.map((message, i) => ({ seq: i + 1, id: message.id, at: message.at, author, text: message.text, files: [] }));
     const view = { ...joinedView("joined", "live"), working: [], myBots: [], online: [] };
-    const groups = side === "group" ? [{ ...teamRoom([], messages), hosted: undefined, room: undefined, memberIds: ["nova"] }] : [];
+    const groups = [{ ...teamRoom([], messages), hosted: undefined, room: undefined, memberIds: ["nova"] }];
     await boot({
       groups,
       route: (call) => {
@@ -179,8 +197,7 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
         return undefined;
       },
     });
-    const send = (frame: unknown) => act(async () => joinedSource()!.onmessage?.({ data: JSON.stringify(frame), lastEventId: "" }));
-    await send({ kind: "hello", resumed: false, cursor: "c0" });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
     await act(async () => store.dispatch!({ type: "select", id: side === "group" ? "g1" : "joined:r9" }));
     await found(() => $("[data-mid=msg-159]"));
     const key = () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true }));
@@ -192,16 +209,26 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
     }
 
     const counts = () => [history.mock.calls.length, history.mock.calls.reduce((sum, [rows]) => sum + rows.length, 0)];
+    const initialSource = source.mock.results.at(-1)?.value;
+    expect(initialSource).toBeDefined();
     history.mockClear();
+    roster.mockClear();
+    renderPeople.mockClear();
+    source.mockClear();
+    workers.mockClear();
+    tabs.mockClear();
     for (let i = 0; i < 8; i++) {
-      await send({ kind: "task.packet", threadId: "g1-thread", packet: { goal: `Task ${i}` } });
+      await sendFrame({ kind: "task.packet", threadId: "g1-thread", packet: { goal: `Task ${i}` } });
+      expect(store.groups.find(group => group.id === "g1")?.taskState?.goal).toBe(`Task ${i}`);
     }
     const packets = counts();
+    const renders = { workers: workers.mock.calls.length, tabs: tabs.mock.calls.length };
+    const publications = new Set(source.mock.results.map(({ value }) => value).filter(value => value && value !== initialSource)).size;
     history.mockClear();
     for (let i = 0; i < 8; i++) {
       const note = line(`note-${i}`, author, `Worker note ${i}`);
       if (side === "group") {
-        await send({ kind: "message", threadId: "g1-thread", message: { ...note, role: "bot", kind: "note" } });
+        await sendFrame({ kind: "message", threadId: "g1-thread", message: { ...note, role: "bot", kind: "note" } });
       } else {
         entries = [...entries, { seq: entries.length + 1, id: note.id, at: note.at, author, text: note.text, files: [] }];
         await joinedFrame("r9");
@@ -211,7 +238,61 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
     expect({ packets, notes: counts() }).toEqual(side === "group"
       ? { packets: [8, 1280], notes: [8, 1316] }
       : { packets: [0, 0], notes: [8, 1316] });
+    if (side === "joined") expect({ publications, ...renders }).toEqual({ publications: 0, workers: 8, tabs: 8 });
+    expect(roster).not.toHaveBeenCalled();
+    expect(renderPeople).not.toHaveBeenCalled();
   });
+});
+
+const peopleBots = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => [row.querySelector(".font-medium")?.textContent, Boolean(row.textContent?.includes("Lead"))]);
+
+it("updates local People in place as members and the Lead change", async () => {
+  const scout = { ...nova, id: "scout", threadId: "scout-thread", name: "Scout" };
+  const extra = { ...nova, id: "extra", threadId: "extra-thread", name: "Extra" };
+  const archive = { ...nova, id: "archive", threadId: "archive-thread", name: "Archive", hidden: true };
+  const group: Group = { ...teamRoom(), hosted: undefined, room: undefined, memberIds: ["scout", "nova", "archive"], defaultResponder: { kind: "member", botId: "nova" } };
+  await boot({ groups: [group], route: call => call.path === "/api/bots?messages=200" ? reply({ bots: [nova, scout, extra, archive], groups: [group] }) : undefined });
+  await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+  await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+  await click(await found(() => $("main [data-show-pane-button]")));
+  await click(await found(() => $("[data-pane-people] > [role=tab]")));
+  expect(peopleBots()).toEqual([["Nova", true], ["Scout", false], ["Archive", false]]);
+
+  const expanded = { ...group, memberIds: [...group.memberIds, "extra"] };
+  await sendFrame({ kind: "group", group: expanded });
+  expect(peopleBots()).toEqual([["Nova", true], ["Scout", false], ["Archive", false], ["Extra", false]]);
+
+  await sendFrame({ kind: "group", group: { ...expanded, defaultResponder: { kind: "member", botId: "scout" } } });
+  expect(peopleBots()).toEqual([["Scout", true], ["Nova", false], ["Archive", false], ["Extra", false]]);
+
+  await sendFrame({ kind: "bot", bot: { ...scout, hidden: true } });
+  expect(peopleBots()).toContainEqual(["Scout", true]);
+  await sendFrame({ kind: "group", group: { ...group, memberIds: ["scout", "archive", "extra"], defaultResponder: { kind: "member", botId: "extra" } } });
+  expect(peopleBots()).toEqual([["Extra", true], ["Scout", false], ["Archive", false]]);
+});
+
+it("updates joined People in place when the host replaces the Lead", async () => {
+  const first = { id: "first", name: "First", color: "blue" };
+  const captain = { id: "captain", name: "Captain", color: "pink" };
+  const extra = { id: "extra", name: "Extra", color: "green" };
+  const summary = joinedView("joined", "live");
+  let state = { ...summary.state, bots: [first, captain], teamBots: [], answers: { kind: "member", botId: "captain" } };
+  let entries: typeof joinedEntries = [];
+  await boot({ route: call => {
+    if (call.path === "/api/joined/rooms") return reply({ rooms: [{ ...summary, state }] });
+    if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...summary, state, entries } });
+    return undefined;
+  } });
+  await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+  await click(await found(() => $("main [data-show-pane-button]")));
+  await click(await found(() => $("[data-pane-people] > [role=tab]")));
+  expect(peopleBots()).toEqual([["Captain", true], ["First", false]]);
+
+  state = { ...state, bots: [first, extra], answers: { kind: "member", botId: "extra" } };
+  entries = joinedEntries;
+  await joinedFrame("r9");
+  await found(() => $("[data-mid=j2]"));
+  expect(peopleBots()).toEqual([["Extra", true], ["First", false]]);
 });
 
 describe.each(["host", "joined"] as const)("Team room message menu on %s", (side) => {

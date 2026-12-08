@@ -25,7 +25,7 @@ import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { buildPeopleRoster } from "./WorkerRows";
+import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence } from "./TurnPresence";
@@ -120,12 +120,16 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     needs: new Set(room?.waiting),
     heard: entries?.at(-1)?.at,
   }), [readMembers, entries, myBots, room?.waiting]);
+  const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
-  const readRoster = useCallback(() => buildPeopleRoster({ name, face, leadId, room: readMembers(), directory: state.bots, instances: state.instances, t }), [name, face, leadId, readMembers, state.bots, state.instances, t]);
+  const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    name, face, leadId, members: bots, people, host, meId, meHost, directory: state.bots, instances: state.instances, t,
+  }), [name, face, leadId, bots, people, host, meId, meHost, state.bots, state.instances, t]);
+  const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const hasRoom = Boolean(room);
-  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face, readRoster: hasRoom ? readRoster : undefined }), [name, readJobs, face, hasRoom, readRoster]);
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs, face, readRoster: hasRoom ? readRoster : undefined, rosterIdentity: hasRoom ? rosterIdentity : undefined }), [name, jobs, face, hasRoom, readRoster, rosterIdentity]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
