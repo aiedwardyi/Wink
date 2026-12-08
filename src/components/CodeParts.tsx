@@ -76,7 +76,7 @@ const CodeRow = memo(function CodeRow({ line, source }: { line: MapDiffLine; sou
   return <div className="map-code-row" data-kind={line.kind}><u>{line.line}</u><b>{line.kind === "add" ? "+" : line.kind === "remove" ? "-" : ""}</b><code>{tokens?.length ? tokens.map((token, i) => token.color ? <span key={i} style={{ color: token.color }}>{token.content}</span> : token.content) : line.text || " "}</code></div>;
 });
 
-function Diff({ file, url: first, cacheKey: firstKey }: { file: MapFile; url: string; cacheKey: string }) {
+function Diff({ file, url: first, cacheKey: firstKey, active }: { file: MapFile; url: string; cacheKey: string; active: boolean }) {
   const { t } = useI18n();
   const [more, setMore] = useState(0);
   const url = more ? `${first}&lines=${more}` : first;
@@ -86,15 +86,16 @@ function Diff({ file, url: first, cacheKey: firstKey }: { file: MapFile; url: st
   const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey) ?? got.diff };
   const source = useMapTokens(file.path, now.diff);
   useEffect(() => {
-    if (file.binary || diffs.has(cacheKey)) return;
+    if (!active || file.binary || diffs.has(cacheKey)) return;
     const controller = new AbortController();
     readDiff(url, controller.signal).then(diff => {
+      if (controller.signal.aborted) return;
       if (diffs.size >= DIFFS_MAX) diffs.delete(diffs.keys().next().value!);
       diffs.set(cacheKey, diff);
-      if (!controller.signal.aborted) setGot({ key: cacheKey, diff });
+      setGot({ key: cacheKey, diff });
     }, () => { if (!controller.signal.aborted) setGot({ key: cacheKey, failed: true }); });
     return () => controller.abort();
-  }, [url, cacheKey, file.binary, tries]);
+  }, [url, cacheKey, file.binary, active, tries]);
   const diff = now.diff;
   return (
     <div className="map-code code-diff">
@@ -114,7 +115,7 @@ function Diff({ file, url: first, cacheKey: firstKey }: { file: MapFile; url: st
 
 export interface StreamFile { file: MapFile; url: string; cacheKey: string; also?: string }
 
-export function Stream({ files, onOpen }: { files: readonly StreamFile[]; onOpen: (path: string) => void }) {
+export function Stream({ files, active, onOpen }: { files: readonly StreamFile[]; active: boolean; onOpen: (path: string) => void }) {
   const { t } = useI18n();
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const fold = (path: string) => setShut(current => {
@@ -144,7 +145,7 @@ export function Stream({ files, onOpen }: { files: readonly StreamFile[]; onOpen
                 </button>
               )}
             </header>
-            {open && <Diff file={file} url={url} cacheKey={cacheKey} />}
+            {open && <Diff file={file} url={url} cacheKey={cacheKey} active={active} />}
           </section>
         );
       })}
