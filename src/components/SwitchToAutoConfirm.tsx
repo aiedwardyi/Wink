@@ -2,33 +2,39 @@
 import { Info } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { useI18n } from "@/lib/i18n";
+import { localeTag, useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import { useStore } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
 
-/** `flipped` when a switch moves, `offer` once its On is saved; a switch turned back off meanwhile asks nothing. `state.bots` holds only this PC's bots, so a teammate's bot never switches. */
-export function useSwitchToAutoConfirm() {
-  const { t } = useI18n();
+/** `flipped` when a switch moves returns that request's offer, called once its On is saved; only the latest request per switch can open it. `state.bots` holds only this PC's bots, so a teammate's bot never switches. */
+export function useSwitchToAutoConfirm(ids: readonly string[]) {
+  const { t, locale } = useI18n();
   const { state, dispatch } = useStore();
   const phone = useIsPhone();
   const [info, setInfo] = useState(false);
-  const [asking, setAsking] = useState<readonly string[] | null>(null);
+  const [asking, setAsking] = useState(false);
   const confirm = usePresence(asking);
-  const latest = useRef(new Map<string, boolean>());
-  const flipped = (key: string, on: boolean) => void latest.current.set(key, on);
-  const onAsk = (ids: readonly string[]) => state.bots.filter((bot) => ids.includes(bot.id) && !bot.autoApprove);
-  const offer = (key: string, ids: readonly string[]) => {
-    if (latest.current.get(key) && onAsk(ids).length > 0) {
+  // saves resolve after the render that started them, so roster and modes are read when they land
+  const now = useRef({ bots: state.bots, ids });
+  now.current = { bots: state.bots, ids };
+  const onAsk = () => now.current.bots.filter((bot) => now.current.ids.includes(bot.id) && !bot.autoApprove);
+  const latest = useRef(new Map<string, number>());
+  const flipped = (key: string) => {
+    const request = (latest.current.get(key) ?? 0) + 1;
+    latest.current.set(key, request);
+    return () => {
+      if (latest.current.get(key) !== request || onAsk().length === 0) return;
       setInfo(false);
-      setAsking(ids);
-    }
+      setAsking(true);
+    };
   };
+  const names = (list: string[]) => new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(list);
   const title = t("teamRoom.askBotsTitle");
   const cut = title.lastIndexOf(" ") + 1;
-  const dialog = confirm.mounted && confirm.value && (
+  const dialog = confirm.mounted && (
     <ConfirmDialog
       closing={confirm.closing}
       title={
@@ -52,15 +58,22 @@ export function useSwitchToAutoConfirm() {
       confirmLabel={t("teamRoom.switchToAuto")}
       cancelLabel={t("teamRoom.notNow")}
       danger={false}
-      onCancel={() => setAsking(null)}
+      onCancel={() => setAsking(false)}
       onConfirm={() => {
         // the tap is the local-Auto warning's yes too, as in the bot's own Auto/Ask setting
-        for (const bot of onAsk(confirm.value!)) dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, ...(bot.computer === "local" && { acknowledgeLocalAuto: true }) } });
-        setAsking(null);
+        const failed: string[] = [];
+        for (const bot of onAsk()) {
+          const onError = () => {
+            failed.push(bot.name);
+            dispatch({ type: "error", message: t("teamRoom.autoFailedNamed", { name: names(failed) }) });
+          };
+          dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, ...(bot.computer === "local" && { acknowledgeLocalAuto: true }) }, onError });
+        }
+        setAsking(false);
       }}
     >
       {phone && info && <p data-ask-bots-info className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("teamRoom.askBotsInfo")}</p>}
     </ConfirmDialog>
   );
-  return { flipped, offer, dialog };
+  return { flipped, dialog };
 }

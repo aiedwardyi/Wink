@@ -3,9 +3,11 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { ConnectionError } from "@/lib/error-text";
 import { I18nProvider } from "@/lib/i18n";
 import { setCanWork, setJoinedCanWork, type JoinedView } from "@/lib/team-rooms";
-import type { Bot, Group } from "@/state/store";
+import { createBotPatchQueue } from "@/state/bot-patch-queue";
+import type { Bot, BotAnnouncement, Group } from "@/state/store";
 
 const mock = vi.hoisted(() => ({ bots: [] as unknown[], dispatch: vi.fn(), phone: false }));
 vi.mock("@/lib/use-phone-swipe", async (original) => ({ ...await original<typeof import("@/lib/use-phone-swipe")>(), useIsPhone: () => mock.phone }));
@@ -55,7 +57,8 @@ const tap = async (label: string) => {
   const button = [...dialog()!.querySelectorAll("button")].find((each) => each.textContent === label)!;
   await act(async () => button.click());
 };
-const modes = () => mock.dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "updateBot");
+const updates = () => mock.dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "updateBot");
+const modes = () => updates().map(({ onError: _, ...action }) => action);
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -139,7 +142,7 @@ it("joined: Not now leaves the switch on", async () => {
 });
 
 it("phone: the info icon toggles one short line; desktop shows it as the hover tip", async () => {
-  const line = "Bots with Approval set to Ask skip steps that need your OK while you're away. Auto lets them finish.";
+  const line = "Bots with Approval set to Ask skip steps that need your OK while you're away. Auto lets them finish. It changes the bot everywhere.";
   const info = () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label="What Auto changes"]')!;
   await render(panels.joined(["ask"]));
   await flipMina();
@@ -158,4 +161,77 @@ it("phone: the info icon toggles one short line; desktop shows it as the hover t
   expect(dialog()?.textContent).toContain(line);
   await act(async () => info().click());
   expect(dialog()?.textContent).not.toContain(line);
+});
+
+for (const [where, panel] of Object.entries(panels)) {
+  it(`${where}: a bot that left the group while the popup was open is not switched`, async () => {
+    await render(panel(["ask", "ask-local"]));
+    await flipMina();
+    await render(panel(["ask-local"], true));
+    await tap("Set to Auto");
+    expect(modes().map((action) => action.botId)).toEqual(["ask-local"]);
+  });
+
+  it(`${where}: no popup when my bots went Auto while On was saving`, async () => {
+    let saved!: () => void;
+    vi.mocked(where === "hosted" ? setCanWork : setJoinedCanWork).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({ ok: true }))));
+    await render(panel(["ask"]));
+    await flipMina();
+    mock.bots = [{ ...ask, autoApprove: true }];
+    await render(panel(["ask"], true));
+    await act(async () => saved());
+    expect(dialog()).toBeNull();
+    expect(modes()).toEqual([]);
+  });
+
+  it(`${where}: Set to Auto with no Ask bots left closes and changes nothing`, async () => {
+    await render(panel(["ask"]));
+    await flipMina();
+    mock.bots = [{ ...ask, autoApprove: true }];
+    await render(panel(["ask"], true));
+    await tap("Set to Auto");
+    expect(dialog()).toBeNull();
+    expect(modes()).toEqual([]);
+  });
+}
+
+it("joined: a stale On response never opens the popup once the switch is back off", async () => {
+  let saved!: () => void;
+  vi.mocked(setJoinedCanWork).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({}))));
+  await render(panels.joined(["ask"]));
+  await flipMina();
+  await flipMina();
+  vi.mocked(setJoinedCanWork).mockRejectedValueOnce(new Error("save failed"));
+  const toggle = await flipMina();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => saved());
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(dialog()).toBeNull();
+});
+
+it("the info line says Auto changes the bot everywhere", async () => {
+  await render(panels.joined(["ask"]));
+  await flipMina();
+  expect(dialog()!.querySelector('button[aria-label="What Auto changes"]')!.getAttribute("title")).toContain("It changes the bot everywhere.");
+});
+
+it("a failed Auto save names the bot still on Ask in the error banner", async () => {
+  const queue = createBotPatchQueue({
+    delayMs: 0,
+    send: async (id, patch) => {
+      if (id === "ask-local") throw new ConnectionError();
+      return { ...ask, ...patch } as BotAnnouncement;
+    },
+    reconcile: async (id) => (id === "ask" ? ask : askLocal) as BotAnnouncement,
+    onAuthoritative: () => {},
+    onError: () => {},
+  });
+  await render(panels.joined(["ask", "ask-local"]));
+  await flipMina();
+  await tap("Set to Auto");
+  const sent = updates();
+  for (const action of sent) queue.enqueue(action.botId, action.patch, (mock.bots as Bot[]).find((each) => each.id === action.botId)! as BotAnnouncement, action.onError);
+  await act(async () => void (await Promise.all(sent.map((action) => queue.flush(action.botId)))));
+  expect(mock.dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "error")).toEqual([{ type: "error", message: "Couldn't set ask-local to Auto." }]);
+  queue.dispose();
 });

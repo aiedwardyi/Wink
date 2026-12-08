@@ -51,7 +51,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
   const yourFaces = nested ? [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...yours] : [];
   const yourName = state.config?.profile?.name || t("teamRoom.host");
   const botRemove = useRemoveBotConfirm();
-  const autoAsk = useSwitchToAutoConfirm();
+  const autoAsk = useSwitchToAutoConfirm(group.memberIds);
   const removeBot = (bot: TeamBot) => botRemove.ask(bot.name, () => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request"))));
 
   const fetchCode = async (): Promise<Coded> => {
@@ -126,14 +126,14 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
     if (!group.hosted) return;
     const on = !person.works;
     patchPeople(person.id, on);
-    autoAsk.flipped(person.id, on);
+    const offer = autoAsk.flipped(person.id);
     try {
       await setCanWork(group.hosted.roomId, person.id, on);
     } catch {
       patchPeople(person.id, !on);
       return setProblem("errors.request");
     }
-    if (on) autoAsk.offer(person.id, group.memberIds);
+    if (on) offer();
   };
 
   const letBack = async (personId: string) => {
@@ -255,7 +255,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   const people = room.state?.people ?? [];
   const [works, setWorks] = useState(() => new Set(room.works));
   const [problem, setProblem] = useState(false);
-  const autoAsk = useSwitchToAutoConfirm();
+  const autoAsk = useSwitchToAutoConfirm(room.myBots?.map((bot) => bot.botId) ?? []);
   useEffect(() => setWorks(new Set(room.works)), [room.works]);
   // only this PC's bots are switched, so the switch shows once one of them is in the room
   const mine = room.status === "joined" && Boolean(room.myBots?.length);
@@ -268,7 +268,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
       return next;
     });
     flip(on);
-    autoAsk.flipped(id, on);
+    const offer = autoAsk.flipped(id);
     setProblem(false);
     try {
       await setJoinedCanWork(room.roomId, id, on);
@@ -276,7 +276,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
       flip(!on);
       return setProblem(true);
     }
-    if (on) autoAsk.offer(id, room.myBots?.map((bot) => bot.botId) ?? []);
+    if (on) offer();
   };
   const roster = nested ? joinedRoster(room) : null;
   const { rows, hold } = useHeldOrder(roster?.rows ?? []);

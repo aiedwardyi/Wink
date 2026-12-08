@@ -799,6 +799,7 @@ export type Action =
       type: "updateBot";
       botId: string;
       patch: BotUpdatePatch;
+      onError?: () => void;
     };
 
 interface NotificationThreadOwner {
