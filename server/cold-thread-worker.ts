@@ -9,8 +9,8 @@ import type { Message } from "./store.ts";
 /** In-chat find: searchMessages' arguments for one chat, `skip` as a list. */
 export type FindRead = { query: string; limit: number; before?: string; place?: FindPlace; chips?: boolean; skip: string[] };
 
-/** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor, with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `replyTo` the id of the bot's answer to the ask at that rowid, or with `openCredentials` every unanswered key card. */
-export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { replyTo: number }));
+/** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `replyTo` the id of the bot's answer to the ask at that rowid, or with `openCredentials` every unanswered key card. */
+export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { replyTo: number }));
 export type TailRequest = TailRead & { id: number; file: string };
 export type TailReply<R extends TailRead> = R extends { notesSince: number } ? PaneLine[]
   : R extends { after: number } ? Array<{ cursor: number; json: string }>
@@ -20,10 +20,11 @@ export type TailReply<R extends TailRead> = R extends { notesSince: number } ? P
   : R extends { asks: true } ? Array<{ id: string; at: number }>
   : R extends { find: FindRead } ? SearchHit[]
   : R extends { recall: RecallRead } ? { hits: RecallHit[]; through?: number }
-  : R extends { replyTo: number } ? { replyId?: string } : ThreadRows & { options: Message[] };
+  : R extends { replyTo: number } ? { replyId?: string }
+  : R extends { release: true } ? true : ThreadRows & { options: Message[] };
 
-// one read-only handle per burst of requests: an idle close leaves the file free to be replaced or removed
-let open: { file: string; db: DatabaseSync } | undefined;
+// one read-only handle per burst of requests, kept while a chat load reads its pages: an idle close leaves the file free to be replaced or removed
+let open: { file: string; db: DatabaseSync; loads: Set<string> } | undefined;
 let idle: NodeJS.Immediate | undefined;
 
 function close(): void {
@@ -37,6 +38,11 @@ parentPort!.on("message", (request: TailRequest) => {
   const { id, file } = request;
   clearImmediate(idle);
   try {
+    if ("release" in request) {
+      held(request.threadId, []);
+      parentPort!.postMessage({ id, value: true });
+      return;
+    }
     // no messages.db yet: no rows here, so the store answers and imports any legacy file
     if (!existsSync(file)) {
       close();
@@ -45,12 +51,12 @@ parentPort!.on("message", (request: TailRequest) => {
     }
     if (open?.file !== file) {
       close();
-      open = { file, db: new DatabaseSync(file, { readOnly: true }) };
+      open = { file, db: new DatabaseSync(file, { readOnly: true }), loads: new Set() };
     }
     const value = "openCredentials" in request ? openCredentialCardsOn(open.db)
       : "notesSince" in request ? newestPaneLines(paneLines(notesSinceOn(open.db, request.threadId, request.notesSince), request.notesSince))
       : "writes" in request ? { messages: writeRowsOn(open.db, request.threadId), options: [], activeLeafId: null }
-      : "after" in request ? threadRowsOn(open.db, request.threadId, request.after, 1024)
+      : "after" in request ? held(request.threadId, threadRowsOn(open.db, request.threadId, request.after, 1024))
       : "sendIds" in request ? sendIdsOn(open.db, request.threadId)
       : "newest" in request ? newestStampOn(open.db, request.threadId)
       : "asks" in request ? quickAsksOn(open.db, request.threadId)
@@ -63,5 +69,15 @@ parentPort!.on("message", (request: TailRequest) => {
     close();
     parentPort!.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
   }
-  idle = setImmediate(close);
+  if (!open?.loads.size) idle = setImmediate(close);
 });
+
+/** A chat load keeps the handle while its pages come back, and closes it before its empty last page or its release is answered. */
+function held<T>(threadId: string, page: T[]): T[] {
+  if (page.length) open?.loads.add(threadId);
+  else {
+    open?.loads.delete(threadId);
+    if (!open?.loads.size) close();
+  }
+  return page;
+}
