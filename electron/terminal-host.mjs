@@ -22,9 +22,9 @@ import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 const require = createRequire(import.meta.url);
 const OUTPUT_LIMIT = 256 * 1024;
 // Short writes are grouped into blocks; one string per progress line costs more than the text itself.
-const OUTPUT_BLOCK = 4 * 1024;
+const OUTPUT_BLOCK = 2 * 1024;
 const OUTPUT_TAIL_PIECES = 32;
-function createOutputHistory() {
+export function createOutputHistory() {
   let blocks = [];
   let first = 0;
   let length = 0;
@@ -42,17 +42,15 @@ function createOutputHistory() {
       const truncated = length + data.length > OUTPUT_LIMIT;
       const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
       length += chunk.length;
-      if (chunk.length > 2 * OUTPUT_BLOCK) {
+      if (chunk.length > OUTPUT_BLOCK) {
         seal();
         // Own copies: a slice would keep the whole write alive until its last piece ages out.
         for (let at = 0; at < chunk.length; at += OUTPUT_BLOCK) blocks.push(Buffer.from(chunk.slice(at, at + OUTPUT_BLOCK), "utf16le").toString("utf16le"));
-      } else if (chunk.length >= OUTPUT_BLOCK) {
-        seal();
-        blocks.push(chunk);
       } else {
+        if (tailLength + chunk.length > OUTPUT_BLOCK) seal();
         tail.push(chunk);
         tailLength += chunk.length;
-        if (tailLength >= OUTPUT_BLOCK) seal();
+        if (tailLength === OUTPUT_BLOCK) seal();
         else if (tail.length >= OUTPUT_TAIL_PIECES) tail = [tail.join("")];
       }
       while (first < blocks.length && length - blocks[first].length >= OUTPUT_LIMIT) {
@@ -71,6 +69,7 @@ function createOutputHistory() {
       if (length > OUTPUT_LIMIT) parts[0] = parts[0].slice(length - OUTPUT_LIMIT);
       return parts.join("");
     },
+    stored: () => length,
   };
 }
 

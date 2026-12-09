@@ -10,7 +10,7 @@ import path from "node:path";
 import net from "node:net";
 import v8 from "node:v8";
 import vm from "node:vm";
-import { createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
+import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
@@ -420,6 +420,28 @@ for (const [name, big, spinner] of [["short progress writes", 0, 0], ["a large w
     assert.ok(kept < panes * limit * 1.25, `history kept ${kept} bytes across ${panes} panes`);
   });
 }
+
+test("terminal history keeps under one block of text beyond its replay", () => {
+  const limit = 256 * 1024;
+  const wide = "한" + "x".repeat(4093);
+  const writes = [
+    ["4 KiB writes with wide text, then a pause", [...Array(66).fill(wide), "\r"]],
+    ["tiny spinner writes", Array.from({ length: limit + 2047 }, (_, i) => "|/-\\"[i % 4])],
+    ["alternating 1 and 4,095 units", Array.from({ length: 4097 }, (_, i) => (i % 2 ? "y".repeat(4095) : "z"))],
+    ["a write just over 8 KiB", [..."a".repeat(64).split("").map(() => "b".repeat(4096)), "c".repeat(8193)]],
+    ["one write over the limit", ["d".repeat(limit + 1)]],
+  ];
+  for (const [name, chunks] of writes) {
+    const history = createOutputHistory();
+    let expected = "";
+    for (const chunk of chunks) {
+      history.append(chunk);
+      expected = (expected + chunk).slice(-limit);
+    }
+    assert.equal(history.read(), expected, name);
+    assert.ok(history.stored() - expected.length < 2048, `${name}: stored ${history.stored()} for ${expected.length}`);
+  }
+});
 
 test("reads the parsed screen with a stable generation and no side effects", async () => {
   const f = fixture();
