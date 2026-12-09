@@ -2,6 +2,24 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.326] - 2026-12-10
+
+### Changed
+- When asks pile up while a bot works, it replies at once and hands them to one worker; its busy reply now reads "Got it, this is next on my list."
+
+### Fixed
+- A message sent while a bot is busy gets a 👍 (sometimes 🫡 or 🔥) and one reply, instead of a quick reply and then a repeat.
+- Precision Arcade and Arcade Light keep their dot backdrop behind chats, groups and rooms that have messages, not only empty ones; it pulses once when you open a chat.
+- A bot no longer posts a reply of only symbols on a turn you didn't type into.
+- Scrolling back no longer adds old question cards to the pin above the message box; they still show and can be answered where they are.
+- Clicking a file or page tab in the side pane no longer flashes it.
+- The open side pane tab's curves meet the pane edge at every screen scale, and the tab stays put when you press it.
+- A group's Workers tab lists only the workers running now, like a 1:1 chat.
+- Linked WebM clips in full-range VP9 play in the desktop app instead of staying at 0:00.
+- Working dots and Verify pulses hold still while Wink is in the background.
+- Fewer parts of the window redraw on every change, so Wink stays quicker.
+- Background folder cleanup uses far less CPU while workers write lots of files.
+
 ## [1.0.325] - 2026-12-10
 
 ### Changed
