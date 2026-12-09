@@ -1468,3 +1468,129 @@ describe("predicates skip quick rows", () => {
     expect(sync).toMatch(/const turns = rows\.filter\(\(row\) => [^\n]*&& !row\.quick\)/);
   });
 });
+
+// One voice per mid-turn send: a line the bot takes gets its mark, and only a question the chat settles gets a fast reply.
+describe("one voice per mid-turn send", () => {
+  const MARKS = ["👍", "🫡", "🔥"];
+  const SEEN = /^\[Wink note, automated, not from the person\. The person saw your reaction on the message below/;
+  const OWED_LINE = /No fast reply reached the person/;
+  const marks = (h: ReturnType<typeof harness>, text: string) => h.rows().find((row) => row.role === "user" && row.text === text)?.reactions ?? [];
+  const marked = (h: ReturnType<typeof harness>, text: string) => {
+    const [mark, ...rest] = marks(h, text);
+    expect(rest).toEqual([]);
+    expect(mark?.by).toBe(h.bot.id);
+    expect(MARKS).toContain(mark?.emoji);
+  };
+  const settle = async (h: ReturnType<typeof harness>) => {
+    h.release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const prompts = (h: ReturnType<typeof harness>) => h.steer.mock.calls.map((call) => call[1]);
+
+  it.each([
+    "the header should be blue",
+    "switched to the new branch",
+    "i know ur working, but its odd, im testing the sidekick thing but it doesnt seem like our feature works",
+  ])("marks a statement the bot took right away, with no fast reply: %s", async (text) => {
+    const h = harness({ consumed: true, result: { route: "answer", text: "So the header goes blue.", ms: 4 } });
+    expect((await h.send({ text })).data.steered).toBe(true);
+    const first = marks(h, text);
+    await settle(h);
+    expect(botLines(h)).toEqual([]);
+    marked(h, text);
+    expect(first).toHaveLength(1);
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(prompts(h)[0]).toMatch(SEEN);
+    expect(prompts(h)[0]).toContain(text);
+  });
+
+  it.each(["merge both", "fix the header color", "둘 다 머지해줘", "Can you squash the two commits?"])("marks an order the bot took, with no holding line: %s", async (text) => {
+    const h = harness({ consumed: true });
+    expect((await h.send({ text })).data.steered).toBe(true);
+    const first = marks(h, text);
+    await settle(h);
+    expect(botLines(h)).toEqual([]);
+    marked(h, text);
+    expect(first).toHaveLength(1);
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(prompts(h)).toHaveLength(1);
+    expect(prompts(h)[0]).toMatch(SEEN);
+  });
+
+  it("gives two statements sent back to back two marks and no fast reply", async () => {
+    const h = harness({ consumed: true, result: { route: "answer", text: "Blue header, bigger logo.", ms: 4 } });
+    await h.send({ text: "the header should be blue" });
+    await h.send({ text: "the logo should be bigger" });
+    await settle(h);
+    expect(botLines(h)).toEqual([]);
+    marked(h, "the header should be blue");
+    marked(h, "the logo should be bigger");
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(prompts(h).join("\n")).not.toMatch(OWED_LINE);
+  });
+
+  it("answers a question after a marked statement without covering the statement", async () => {
+    const h = harness({ consumed: true });
+    await h.send({ text: "the header should be blue" });
+    await h.send({ text: QUESTION });
+    await settle(h);
+    expect(botLines(h)).toEqual(["Port 8787."]);
+    expect(h.ask).toHaveBeenCalledOnce();
+    expect((h.ask.mock.calls[0] as unknown[])[2]).not.toHaveProperty("earlier");
+    expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
+    expect(marks(h, QUESTION)).toEqual([]);
+  });
+
+  it("answers a question the chat settles for real, steered or held", async () => {
+    const held = harness({ consumed: true });
+    await held.send({ text: QUESTION });
+    await settle(held);
+    expect(botLines(held)).toEqual(["Port 8787."]);
+    const steered = harness({ consumed: true, result: { route: "answer", text: "Yes, it supports Windows.", ms: 4 } });
+    await steered.send({ text: "Does it support Windows, please?" });
+    await settle(steered);
+    expect(botLines(steered)).toEqual(["Yes, it supports Windows."]);
+    expect((steered.ask.mock.calls[0] as unknown[])[2]).not.toHaveProperty("ack", true);
+  });
+
+  it.each([QUESTION, "Does it support Windows, please?"])("marks a question the helper hands off, with no holding line or owed ack: %s", async (text) => {
+    const h = harness({ consumed: true, result: { route: "handoff", ms: 3 } });
+    await h.send({ text });
+    await settle(h);
+    expect(botLines(h)).toEqual([]);
+    marked(h, text);
+    expect(prompts(h).some((prompt) => prompt.includes(text) && SEEN.test(prompt))).toBe(true);
+    expect(prompts(h).join("\n")).not.toMatch(OWED_LINE);
+  });
+
+  it("queues no owed ack for a marked send after its turn ended", async () => {
+    const h = harness({ consumed: true, result: { route: "handoff", ms: 3 } });
+    await h.send({ text: "Does it support Windows, please?" });
+    h.store.setActivity(h.bot.id, "idle");
+    await settle(h);
+    expect(_queuedCount(h.bot.threadId)).toBe(0);
+  });
+
+  it("marks an order queued while the bot works in another chat, with no holding line", async () => {
+    const h = harness({ result: { route: "answer", text: "I take that to mean the first two.", ms: 4 } });
+    h.store.setActivity(h.bot.id, "working", "room-thread");
+    await h.send({ text: "merge both" });
+    await settle(h);
+    expect(botLines(h)).toEqual([]);
+    marked(h, "merge both");
+    h.store.setActivity(h.bot.id, "idle");
+    const run = vi.fn();
+    drainSteeredMessages(h.store, run);
+    expect(run).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "merge both", expect.objectContaining({ text: "merge both" }), [expect.any(String)]);
+  });
+
+  it("picks the mark in code: thumbs up by default, then the salute and the fire", async () => {
+    const { ON_IT_REACTIONS, onItReaction } = await import("./quick-ask.ts");
+    expect(ON_IT_REACTIONS.map(([emoji]) => emoji)).toEqual(MARKS);
+    expect(onItReaction(0)).toBe("👍");
+    expect(onItReaction(0.59)).toBe("👍");
+    expect(onItReaction(0.6)).toBe("🫡");
+    expect(onItReaction(0.99)).toBe("🔥");
+  });
+});
