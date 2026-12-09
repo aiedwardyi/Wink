@@ -1,5 +1,5 @@
 // Room details' Bots: the bots in the room, and Add bot for the rest, applied at once.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-wizard";
 import { useI18n } from "@/lib/i18n";
@@ -29,8 +29,8 @@ export function useBotsDraft() {
 }
 export type BotsDraft = ReturnType<typeof useBotsDraft>;
 
-/** `nested`: the rows under your name in the one roster, with your synced PCs' bots; they fold into the box `id`. */
-export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft: BotsDraft; nested?: { bots: readonly TeamBot[]; id: string; open: boolean } }) {
+/** `nested`: the rows under your name in the one roster, with your synced PCs' bots; they fold into the box `id` under `toggle`. */
+export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft: BotsDraft; nested?: { bots: readonly TeamBot[]; id: string; open: boolean; toggle?: ReactNode } }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
   const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = draft;
@@ -119,7 +119,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
   return (
     <>
       {nested ? (
-        <OwnBots id={nested.id} open={nested.open} add={add}>{listed}</OwnBots>
+        <OwnBots id={nested.id} open={nested.open} toggle={nested.toggle} add={add}>{listed}</OwnBots>
       ) : (
         <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
           {listed}

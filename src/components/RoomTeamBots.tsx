@@ -1,5 +1,5 @@
 // Teammates' own bots in Room details' Bots: everyone's for the host, the room's and this PC's own on a joined room.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
@@ -45,8 +45,8 @@ export function TeammateBotRows({ roomId, bots, people, sub, onProblem }: { room
   );
 }
 
-/** Only for a host that takes teammates' bots. `nested`: the rows under your name in the one roster; they fold into the box `id`. */
-export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: BotsDraft; nested?: { bots: ReadonlyArray<RoomBotLook & { id: string }>; id: string; open: boolean } }) {
+/** Only for a host that takes teammates' bots. `nested`: the rows under your name in the one roster; they fold into the box `id` under `toggle`. */
+export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: BotsDraft; nested?: { bots: ReadonlyArray<RoomBotLook & { id: string }>; id: string; open: boolean; toggle?: ReactNode } }) {
   const { t } = useI18n();
   const { state } = useStore();
   const { adding: picking, setAdding: setPicking } = draft;
@@ -70,7 +70,7 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
   return (
     <>
       {nested ? (
-        <OwnBots id={nested.id} open={nested.open} add={addButton}>
+        <OwnBots id={nested.id} open={nested.open} toggle={nested.toggle} add={addButton}>
           {nested.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removable(bot)} />)}
         </OwnBots>
       ) : (
