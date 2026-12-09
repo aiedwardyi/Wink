@@ -287,6 +287,17 @@ describe("picksBlock", () => {
     expect(picksBlock(text).split("\n")[0]).toContain("History: memory/decisions.md (Auto Notes writes it; never edit).");
   });
 
+  it.each([
+    ["Let them finish", ["Wait for a reply", "Pause 3 (my pick)"], " (over your pick: Pause 3)"],
+    ["Let them finish", ["(Recommended) Pause 3"], " (over your pick: Pause 3)"],
+    ["Pause 3 (my pick)", ["Let them finish"], ""],
+    ["Talk first", ["Pause 3 (my pick)"], ""],
+    ["Talk more", ["Pause 3 (my pick)"], ""],
+  ])("shows the rejected recommendation after %s when it was overridden", (picked, over, suffix) => {
+    const text = applyPicks("", [pick("What should we do with the helpers?", picked, picked, at(17, 10), { over, tapped: true })])!.text;
+    expect(picksBlock(text).split("\n").at(-1)).toBe(`- What should we do with the helpers? (11-17): ${picked}${suffix}`);
+  });
+
   it("shows the note-taker what the newest picks beat", () => {
     const text = applyPicks("", [
       ...Array.from({ length: 10 }, (_, i) => pick(`question ${i + 1}`, `answer ${i + 1}`, `answer ${i + 1}`, at(10, 9, i), { over: [`other ${i + 1}`] })),

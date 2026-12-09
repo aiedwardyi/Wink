@@ -39,6 +39,8 @@ const FIELD = /^- (Picked|Kind|Done|Picture|Over|Over pictures|Said|Files|Source
 const SEPARATOR = "; ";
 /** An option's letter or number before its words, like "C - Reddit cards". */
 export const LABELED = /^(?:option\s+)?([a-z]|\d{1,2})\s*[-.):]\s+/i;
+export const PICK_RECOMMENDATION = /\s*\((?:my pick|recommended)\)\s*/i;
+export const TALK_CHOICE = /^talk\s+(?:first|more)$/i;
 const CAPTIONED = /^(.+?\.(?:png|jpe?g|gif|webp|svg)) \((.*)\)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 
@@ -558,8 +560,11 @@ function pickLine(entry: PickEntry): string {
   const earlier = entry.tweaks.length - shown.length;
   const tweaks = shown.length ? ` + tweaks: ${shown.join(", ")}${earlier ? ` (+${earlier} earlier in memory/${PICKS_FILE})` : ""}` : "";
   const head = `- ${pickHead(entry)}${entry.picture ? ` (${entry.picture.path})` : ""}`;
+  const picked = entry.picked.replace(PICK_RECOMMENDATION, " ").trim();
+  const recommended = entry.over.find((option) => PICK_RECOMMENDATION.test(option))?.replace(PICK_RECOMMENDATION, " ").trim();
+  const override = recommended && recommended !== picked && !TALK_CHOICE.test(picked) ? ` (over your pick: ${recommended})` : "";
   // never cut: a later condition in a tweak shows however long the pick is
-  return `${head}${tweaks}`;
+  return `${head}${tweaks}${override}`;
 }
 
 const pickHead = (entry: PickEntry) => (pickKey(entry.key) === pickKey(entry.picked) ? `${entry.picked} (${monthDay(entry.id)})` : `${entry.key} (${monthDay(entry.id)}): ${entry.picked}`);
