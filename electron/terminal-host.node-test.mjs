@@ -8,7 +8,9 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
-import { createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
+import v8 from "node:v8";
+import vm from "node:vm";
+import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
@@ -330,6 +332,115 @@ test("concurrent opens share one shell and reopening replays bounded sequenced o
   assert.equal(replay.seq, 2);
   assert.equal(f.events[1][1].seq, 2);
   assert.equal(f.children[0].killed, false);
+});
+
+test("streaming bounded history avoids copying the retained output on every chunk", async (t) => {
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  const { id } = await f.host.open(f.event, f.input);
+  const limit = 256 * 1024;
+  const alternate = "\x1b[?1049h";
+  const read = () => {
+    const { snapshot, stop } = f.host.watchBot(f.input.botId, id, {});
+    stop();
+    return snapshot.output;
+  };
+  const slice = String.prototype.slice;
+  let base = "";
+  const feed = (chunk) => {
+    base = slice.call(base + chunk, -limit);
+    f.children[0].data(chunk);
+  };
+  feed(alternate);
+  feed("\x1bP" + "x".repeat(limit - alternate.length - 4) + "\x1b\\");
+  assert.equal(read(), base);
+  let trims = 0;
+  const spy = t.mock.method(String.prototype, "slice", function (start, end) {
+    if (start === -limit && this.length > limit) trims += 1;
+    return slice.call(this, start, end);
+  });
+  try {
+    for (const chunk of ["", "한🙂", "é", "界".repeat(1024), "끝"]) feed(chunk);
+  } finally {
+    spy.mock.restore();
+  }
+  assert.equal(read(), alternate + base);
+  assert.equal((await f.host.open(f.event, f.input)).output, alternate + base);
+  const exitAlternate = "\x1b[?1049l";
+  feed("\x1bP" + "🙂" + "界".repeat(limit - exitAlternate.length - 3) + "\x1b\\" + exitAlternate);
+  assert.equal(base.charCodeAt(0), 0xde42);
+  assert.equal(read(), base);
+  assert.equal(trims, 0);
+});
+
+test("replay reads leave no extra history behind", async (t) => {
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const heap = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+  const panes = 8;
+  const ids = [];
+  for (let i = 0; i < panes; i += 1) ids.push((await f.host.open(f.event, { ...f.input, botId: `bot-${i}` })).id);
+  const write = (pane, step) => f.children[pane].data(String.fromCharCode(65 + (step % 26)).repeat(4096));
+  const readAll = () => ids.forEach((id, i) => {
+    const { snapshot, stop } = f.host.watchBot(`bot-${i}`, id, {});
+    stop();
+    assert.equal(snapshot.output.length, 256 * 1024);
+  });
+  for (let i = 0; i < panes; i += 1) for (let step = 0; step < 66; step += 1) write(i, step);
+  readAll();
+  for (let i = 0; i < panes; i += 1) for (let step = 66; step < 129; step += 1) write(i, step);
+  const before = heap();
+  readAll();
+  readAll();
+  const kept = heap() - before;
+  assert.ok(kept < 512 * 1024, `reads kept ${kept} bytes across ${panes} panes`);
+});
+
+for (const [name, big, spinner] of [["short progress writes", 0, 0], ["a large write followed by short ones", 250 * 1024, 0], ["a spinner paused mid-block", 0, 2047]]) {
+  test(`${name} keep history near its byte limit`, async (t) => {
+    const f = fixture();
+    t.after(() => f.host.dispose());
+    v8.setFlagsFromString("--expose-gc");
+    const gc = vm.runInNewContext("gc");
+    const heap = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+    const panes = 8;
+    const limit = 256 * 1024;
+    for (let i = 0; i < panes; i += 1) await f.host.open(f.event, { ...f.input, botId: `bot-${i}` });
+    f.owner.send = () => {};
+    const before = heap();
+    for (let i = 0; i < panes; i += 1) {
+      for (let step = 0; step < limit / 64; step += 1) f.children[i].data(`\rProcessed ${step}`.padEnd(64));
+      if (big) f.children[i].data(`big ${i}`.padEnd(big, "z"));
+      for (let step = 0; step < limit / 128; step += 1) f.children[i].data(`\rTick ${step}`.padEnd(64));
+      for (let step = 0; step < spinner; step += 1) f.children[i].data(`\r${"|/-\\"[step % 4]}`);
+    }
+    const kept = heap() - before;
+    assert.ok(kept < panes * limit * 1.25, `history kept ${kept} bytes across ${panes} panes`);
+  });
+}
+
+test("terminal history keeps under one block of text beyond its replay", () => {
+  const limit = 256 * 1024;
+  const wide = "한" + "x".repeat(4093);
+  const writes = [
+    ["4 KiB writes with wide text, then a pause", [...Array(66).fill(wide), "\r"]],
+    ["tiny spinner writes", Array.from({ length: limit + 2047 }, (_, i) => "|/-\\"[i % 4])],
+    ["alternating 1 and 4,095 units", Array.from({ length: 4097 }, (_, i) => (i % 2 ? "y".repeat(4095) : "z"))],
+    ["a write just over 8 KiB", [..."a".repeat(64).split("").map(() => "b".repeat(4096)), "c".repeat(8193)]],
+    ["one write over the limit", ["d".repeat(limit + 1)]],
+  ];
+  for (const [name, chunks] of writes) {
+    const history = createOutputHistory();
+    let expected = "";
+    for (const chunk of chunks) {
+      history.append(chunk);
+      expected = (expected + chunk).slice(-limit);
+    }
+    assert.equal(history.read(), expected, name);
+    assert.ok(history.stored() - expected.length < 2048, `${name}: stored ${history.stored()} for ${expected.length}`);
+  }
 });
 
 test("reads the parsed screen with a stable generation and no side effects", async () => {
