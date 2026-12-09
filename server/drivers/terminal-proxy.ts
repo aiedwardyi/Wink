@@ -420,15 +420,20 @@ async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, s
 // Best effort too: no answer means no usage line and no hold.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>): Promise<{ hold?: string; line?: string }> {
-  const harness = config.harness ?? HARNESS;
-  const token = config.commsToken ?? COMMS_TOKEN;
   const { label, command, cwd } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
-  if (!harness || !token || typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
+  if (typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
+  return launchCheck(fetchImpl, config, { label, command, cwd });
+}
+
+async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }): Promise<{ hold?: string; line?: string }> {
+  const harness = config.harness ?? HARNESS;
+  const token = config.commsToken ?? COMMS_TOKEN;
+  if (!harness || !token) return {};
   const response = await fetchImpl(`${harness}/api/internal/spawn-usage`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, label, command, cwd }),
+    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, ...launch }),
     signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
   }).catch(() => undefined);
   const payload: unknown = response?.ok ? await response.json().catch(() => undefined) : undefined;
@@ -457,6 +462,8 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
 }
 
 const TOOL_NAMES = new Set<string>(TOOLS.map((tool) => tool.name));
+// An engine in command position, so a launch typed into a bare pane meets terminal_spawn's hold; shell text naming an engine does not.
+const LAUNCH_LINE = /(?:^|[;&|])\s*(?:&\s*)?["']?(?:[^\s"';&|]*[\\/])?(?:claude|codex|grok|muse|agy)(?:\.(?:exe|cmd|ps1))?["']?(?=$|\s)/im;
 
 export async function callTool(
   name: string,
@@ -484,6 +491,11 @@ export async function callTool(
       return { content: [{ type: "text", text }] };
     }
     if (name === "terminal_send") {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
+      if (typeof args.text === "string" && LAUNCH_LINE.test(args.text)) {
+        const { hold } = await launchCheck(fetchImpl, config, { command: args.text });
+        if (hold) return { content: [{ type: "text", text: hold }] };
+      }
       const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {
         if (lineSubmitted(args) && before.sessionId && !sentToMain(before)) void postLaunchNote(fetchImpl, config, before.sessionId, true, submittedAgo);
       });

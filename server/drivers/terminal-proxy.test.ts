@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { createPlaybookGate } from "../harness-playbook.ts";
+import { PLAYBOOK_HOLD, createPlaybookGate } from "../harness-playbook.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { STATIC_GROK_MODELS } from "./acp/grok.ts";
 import { STATIC_CLAUDE_MODELS } from "./claude.ts";
@@ -303,6 +303,46 @@ describe("terminal proxy", () => {
     expect(TOOLS[2].description).not.toContain(workerModelsText());
     expect(TOOLS.map((tool) => tool.description).join("\n")).not.toContain("muse-ember-1.0");
     expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
+  });
+
+  it("holds a launch line sent into a bare pane until the playbook is read, and leaves shell text alone", async () => {
+    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
+      if (path.endsWith("/spawn-usage")) {
+        const { fromBotId, command } = JSON.parse(String(init?.body));
+        return Response.json({ hold: await gate.hold(fromBotId, command) });
+      }
+      return Response.json({ sessionId: "p1", generation: 1, screenText: "PS> " });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const typed = async (text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, config, { text, sessionId: "p1", generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const sentLines = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/terminal/send")).map(([, init]) => JSON.parse(String(init?.body)).text).filter((text) => text !== "\r");
+    const checked = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/spawn-usage")).length;
+
+    expect(await callTool("terminal_spawn", fetchImpl, config, { label: "EVAL-V4 | OPUS | MAX" })).toMatchObject({ content: [{ text: expect.stringContaining("Opened pane") }] });
+    for (const launch of ["claude --model claude-opus-5-5 --effort max 'Read D:/cards/EVAL-V4.md and do it.'\n", "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy -i 'go'\n", "& 'C:\\tools\\codex.exe' 'go'"]) {
+      expect(await typed(launch)).toBe(PLAYBOOK_HOLD);
+    }
+    expect(sentLines()).toEqual([]);
+
+    for (const shell of ["git log --grep claude\n", "echo ok\n", "y\n"]) await typed(shell);
+    expect(checked()).toBe(3);
+    expect(sentLines()).toEqual(["git log --grep claude", "echo ok", "y"]);
+
+    await callTool("terminal_playbook", fetchImpl, config);
+    expect(await typed("claude --model claude-opus-5-5 'Read D:/cards/EVAL-V4.md and do it.'\n")).toContain("Terminal session");
+    expect(sentLines()).toHaveLength(4);
   });
 
   it("publishes the same card rules the launch gate enforces", async () => {
