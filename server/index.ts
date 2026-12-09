@@ -214,7 +214,7 @@ import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedA
 import { replyActivity } from "./reply-activity.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { createHeldSpawns } from "./held-spawns.ts";
-import { createQuietTurns } from "./quiet-turn.ts";
+import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../shared/reactions.ts";
 import { CommsCallers } from "./comms-caller.ts";
 import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
@@ -4063,6 +4063,7 @@ void (async () => {
 // Threads whose driver is waiting out a busy provider; a queued send cancels the wait.
 const busyResumeThreads = new Set<string>();
 const quietTurnText = createQuietTurns((threadId) => store.messagesFor(threadId));
+const wordlessReply = createWordlessReplies((threadId) => store.messagesFor(threadId));
 const quietEnd = createQuietEnd((threadId) => store.messagesFor(threadId), (event) => event.providerInstanceId ? registry.get(event.providerInstanceId)?.adapter : undefined);
 
 const statsTurns = new Map<string, TurnFacts & { after?: string }>();
@@ -4156,6 +4157,9 @@ bus.subscribe((event: RuntimeEvent) => {
     return;
   }
   if (quietTurnText(event)) return;
+  const worded = wordlessReply(event);
+  if (!worded) return;
+  event = worded;
   event = stripStrayUserTags(event);
   // saved before the completion frame goes out, so the window swaps its stream for the row without a gap
   stoppedReply.observe(event, () => stoppedTurnEnd(event));

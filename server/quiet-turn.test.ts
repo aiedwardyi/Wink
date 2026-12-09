@@ -3,7 +3,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
-import { createQuietTurns } from "./quiet-turn.ts";
+import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
 import { Store } from "./store.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -11,12 +11,13 @@ const start = source.indexOf("  // a stopped, disowned or settled turn's late ou
 const gate = source.slice(start, source.indexOf("\n  event = stripStrayUserTags(event);", start));
 const shownByIndex = new Function(ts.transpileModule(`return function run(scope) { with (scope) { ${gate}\n return true; } }`, {
   compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-}).outputText)() as (scope: object) => boolean | undefined;
+}).outputText)() as (scope: { event: RuntimeEvent }) => boolean | undefined;
 
 describe("quiet turns", () => {
   let store: Store;
   let threadId: string;
   let quietTurnText: ReturnType<typeof createQuietTurns>;
+  let wordlessReply: ReturnType<typeof createWordlessReplies>;
   let chat: string[];
 
   beforeEach(() => {
@@ -24,6 +25,7 @@ describe("quiet turns", () => {
     store = new Store(() => ({ instanceId: "fake", model: "fake" }));
     threadId = store.createBot().threadId;
     quietTurnText = createQuietTurns((id) => store.messagesFor(id));
+    wordlessReply = createWordlessReplies((id) => store.messagesFor(id));
     chat = [];
   });
   afterEach(() => {
@@ -32,8 +34,9 @@ describe("quiet turns", () => {
 
   const publish = (patch: Record<string, unknown>, turnId = "t1") => {
     vi.advanceTimersByTime(1);
-    const event = { provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId, turnId, ...patch } as RuntimeEvent;
-    if (!shownByIndex({ event, staleTurnEvent: () => false, quietTurnText })) return;
+    const scope = { event: { provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId, turnId, ...patch } as RuntimeEvent, staleTurnEvent: () => false, quietTurnText, wordlessReply };
+    if (!shownByIndex(scope)) return;
+    const { event } = scope;
     if (event.type === "content.delta") chat.push(`delta:${event.delta}`);
     if (event.type === "item.completed" && event.itemType === "assistant_text") chat.push(event.text);
   };
@@ -98,5 +101,41 @@ describe("quiet turns", () => {
     tool("agents/no_reply_needed");
     text("Slip.");
     expect(chat).toEqual(["delta:Found it.", "Found it."]);
+  });
+
+  it("posts no wordless reply on a woken turn", () => {
+    for (const slip of ["∅", ".", "⏳", "…", "k"]) {
+      wake();
+      text(slip);
+      publish({ type: "turn.completed", ok: true });
+    }
+    expect(chat).toEqual([]);
+  });
+
+  it("keeps short worded reports on a woken turn", () => {
+    wake();
+    text("CI red.");
+    text("3/3");
+    text("OK");
+    expect(chat).toEqual(["delta:CI red.", "CI red.", "delta:3/3", "3/3", "delta:OK", "OK"]);
+  });
+
+  it("streams held symbols with the first word", () => {
+    wake();
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "**" });
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "Build" });
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: " failed**" });
+    publish({ type: "item.completed", itemType: "assistant_text", text: "**Build failed**" });
+    expect(chat).toEqual(["delta:**Build", "delta: failed**", "**Build failed**"]);
+  });
+
+  it("keeps a wordless reply on a typed turn", () => {
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "thumbs up if green" });
+    publish({ type: "turn.started" });
+    text("👍");
+    wake();
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "still there?", steered: true });
+    text(".");
+    expect(chat).toEqual(["delta:👍", "👍", "delta:.", "."]);
   });
 });

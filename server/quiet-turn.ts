@@ -45,3 +45,35 @@ export function createQuietTurns(messages: (threadId: string) => readonly Messag
     return text && turn !== undefined && turn.turnId === turnId && !userInTurn(messages(threadId), turn.startedAt);
   };
 }
+
+// "∅", "." or a lone emoji closing a woken turn reads as a stray symbol, not a report.
+const wordless = (text: string) => !/[\p{L}\p{N}]/u.test(text) || [...text.trim()].length <= 1;
+
+/** A turn nobody typed into posts no reply without word content: its text is held while wordless and dropped if it ends so. */
+export function createWordlessReplies(messages: (threadId: string) => readonly Message[]) {
+  const started = new Map<string, { turnId?: string; at: number }>();
+  const held = new Map<string, { turnId?: string; text: string }>();
+  return (event: RuntimeEvent): RuntimeEvent | undefined => {
+    const { threadId, turnId } = event;
+    if (event.type === "turn.started") started.set(threadId, { turnId, at: Date.now() });
+    else if (event.type === "turn.completed" && started.get(threadId)?.turnId === turnId) started.delete(threadId);
+    const start = started.get(threadId);
+    const woken = () => start !== undefined && start.turnId === turnId && !userInTurn(messages(threadId), start.at);
+    if (event.type === "item.completed" && event.itemType === "assistant_text") {
+      held.delete(threadId);
+      return woken() && wordless(event.text) ? undefined : event;
+    }
+    if (event.type !== "content.delta" || event.streamKind !== "assistant_text") {
+      if (event.type === "item.started" || event.type.startsWith("turn.")) held.delete(threadId);
+      return event;
+    }
+    const prior = held.get(threadId);
+    held.delete(threadId);
+    const text = (prior && prior.turnId === turnId ? prior.text : "") + event.delta;
+    if (woken() && wordless(text)) {
+      held.set(threadId, { turnId, text });
+      return undefined;
+    }
+    return text === event.delta ? event : { ...event, delta: text };
+  };
+}
