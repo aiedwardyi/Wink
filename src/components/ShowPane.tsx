@@ -113,7 +113,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       crew?.onOpenTerminal?.();
       closePane();
     } else if (typeof entry === "string") openPaneTool(entry, threadId, card, phone);
-    else showItem(entry);
+    else showItem(entry, false);
   };
   const close = (view: TabView, index: number) => {
     if (!threadId) return;
