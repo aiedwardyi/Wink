@@ -404,7 +404,7 @@ export const Transcript = memo(function Transcript({
         const streaming = m === streamingMessage;
         // rooms ship every branch, so two replies can share a parent
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
-        const key = (slot && replyKey(slot, slots)) || m.id;
+        const key = (slot && replyKey(slot, slots, m)) || m.id;
         slots.add(key);
         const docked = dock && dock.slot === slot && m.id === dockTargetId ? dock : null;
         const said = shownAnswer(m);

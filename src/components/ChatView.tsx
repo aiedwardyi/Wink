@@ -937,7 +937,7 @@ const MessagesList = memo(function MessagesList({
         if (!row && !callHere && !(callId && newDay)) return null;
         const slot = m.role === "bot" && m.kind === "text" && !isVoiceLine(m) ? replySlot(bot.threadId, m, transcript) : null;
         const fallbackKey = slot ? m.id : m.sendId ?? m.id;
-        const key = (slot && replyKey(slot, slots)) || fallbackKey;
+        const key = (slot && replyKey(slot, slots, m)) || fallbackKey;
         slots.add(key);
         return (
           <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>

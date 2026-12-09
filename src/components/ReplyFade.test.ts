@@ -159,6 +159,48 @@ describe("paragraph reply reveal", () => {
     expect(typingNode()).toBe(typing);
   });
 
+  it.each([false, true])("keeps a settled moved reply's node and focus when the next reply starts in the same render, room=%s", async (room) => {
+    localStorage.setItem(REPLY_STYLE_KEY, "live");
+    const host = await mount(room);
+    const text = "See [docs](https://example.com) first and more";
+    await emit(started);
+    await delta("See [docs](https://example.com) first");
+    await advance(320);
+    await emit({ kind: "message", threadId: "t1", message: { id: "u2", parentId: "u1", at: user.at + 1, role: "user", kind: "text", text: "Also this", steered: true } });
+    await delta(" and more");
+    await advance(320);
+    const node = host.querySelector(".chat-md");
+    const link = node?.querySelector<HTMLAnchorElement>('a[href="https://example.com"]');
+    link!.focus();
+    expect(document.activeElement).toBe(link);
+    await act(async () => {
+      FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "message", threadId: "t1", message: { ...reply(text), parentId: "u2" } }), lastEventId: "" });
+      FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "runtime", event: { type: "content.delta", threadId: "t1", turnId: "turn1", streamKind: "assistant_text", delta: "Second [reply](https://example.org) starts" } }), lastEventId: "" });
+      vi.advanceTimersByTime(16);
+    });
+    await advance(320);
+    const nodes = [...host.querySelectorAll(".chat-md")];
+    expect(nodes.map((n) => n.textContent)).toEqual(["See docs first and more", "Second reply starts"]);
+    expect(nodes[0]).toBe(node);
+    expect(nodes[1]).not.toBe(node);
+    expect(document.activeElement).toBe(link);
+    const second = nodes[1];
+    const secondLink = second.querySelector<HTMLAnchorElement>('a[href="https://example.org"]');
+    secondLink!.focus();
+    for (const [id, parentId, at] of [["u3", "a1", user.at + 2], ["u4", "u3", user.at + 3]] as const) {
+      await emit({ kind: "message", threadId: "t1", message: { id, parentId, at, role: "user", kind: "text", text: `Steer ${id}`, steered: true } });
+      await delta(` ${id}`);
+      await advance(320);
+      expect(host.textContent).toContain(`Steer ${id}`);
+      const after = [...host.querySelectorAll(".chat-md")];
+      expect(after).toHaveLength(2);
+      expect(after[0]).toBe(node);
+      expect(after[1]).toBe(second);
+      expect(document.activeElement).toBe(secondLink);
+    }
+    expect(second.textContent).toBe("Second reply starts u3 u4");
+  });
+
   it("lands history and synced replies without a fade", async () => {
     const host = await mount(false, [user, reply("Saved.\n\nHistory.")]);
     expect(host.querySelector(".chat-md")?.textContent).toContain("Saved.");
