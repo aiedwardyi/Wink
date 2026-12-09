@@ -2,6 +2,21 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.325] - 2026-12-10
+
+### Changed
+- The Code tile shown while an engine installs plays a new clip with the side pane's tab strip.
+
+### Fixed
+- Sending a message while a reply is still typing in no longer makes the reply's bubble rebuild and stutter, in 1:1 chats and groups.
+- A finished scheduled run no longer makes its chat glow as if it needs you; it shows as unread.
+- Devices on another PC signed in with this PC's Google account shows the same QR code, link and pairing code; turning phone access on and setup still happen on this PC.
+- Codex workers get Wink's pane settings by name, so their values no longer appear in the worker's launch command.
+- The terminal stays quick with a lot of output: it no longer rebuilds its history on every chunk.
+- Switching side pane tabs is quicker.
+- The Timeline tab draws faster: it reuses what it drew until its size, theme or font changes.
+- Opening the Code tab no longer slows Wink down: it reads your project's changes a few at a time.
+
 ## [1.0.324] - 2026-12-09
 
 ### Added
