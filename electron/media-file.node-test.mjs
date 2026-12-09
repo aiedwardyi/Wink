@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, realpath, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -67,4 +68,11 @@ test("image IPC bypasses renderer CORS, keeps names and guards callers and crede
   assert.equal(await save(sender, "https://images.example.test/opaque-id", "photo.png"), true);
   assert.equal(dialogs[0].defaultPath, path.join(downloads, "photo.png"));
   assert.deepEqual(writes[0][1], new Uint8Array([1, 2, 3]));
+});
+
+test("decodes VP9 in software from before the app is ready", () => {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const switchAt = main.indexOf('app.commandLine.appendSwitch("disable_accelerated_vp9_decode")');
+  assert.ok(switchAt > -1, "a full-range VP9 clip fails the hardware decoder and never plays");
+  assert.ok(switchAt < main.indexOf("app.whenReady()"));
 });
