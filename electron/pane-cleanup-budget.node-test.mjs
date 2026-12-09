@@ -351,3 +351,25 @@ test("a resting link index is dropped once watching it costs more than building 
   assert.equal(await pass(5, 1_000_000), 1);
   assert.deepEqual(f.warnings, []);
 });
+
+test("a resting link index stops hearing a busy folder and still sees a link made there before the next pass", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  let heard = 0;
+  const f = await tree(t, { bystanders: 2, worktrees: 0, scratch: 3, cpu: () => { heard++; return 0; } });
+  await f.cleanup.sweep();
+  const later = await f.close(4, 7);
+  const busy = path.join(f.worktreeRoot, "by-0");
+  const before = heard;
+  fs.mkdirSync(path.join(busy, "out"));
+  for (let index = 0; index < 400; index++) {
+    fs.writeFileSync(path.join(busy, "out", `file-${index}`), "");
+    if (index % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  await until(() => heard > before, "first change");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.ok(heard - before < 50, `${heard - before} changes heard by a resting index`);
+  fs.symlinkSync(later[0], path.join(busy, "into"), kind);
+  await f.cleanup.sweep();
+  assert.deepEqual(later.filter((row) => fs.existsSync(row)), [later[0]]);
+  assert.equal(f.events().some((line) => line.kind === "kept" && line.reason === "linked"), true);
+  assert.deepEqual(f.warnings, []);
+});
