@@ -1099,6 +1099,17 @@ describe("Group Workers tab", () => {
       await vi.waitFor(() => expect($("[data-mid=r9]")).not.toBeNull());
       expect(shown(rows())).toEqual(before);
     });
+
+    it("tells an idle group no bot is working now, not that none ever worked", async () => {
+      await boot({ groups: [{ ...crew(asks(10, 12)), busyBotId: undefined }] });
+      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
+      await click(await found(() => $("main [data-show-pane-button]")));
+      await vi.waitFor(() => expect($("[data-side-panel]")?.textContent).toContain("No bots working in Design team right now."), { timeout: 5_000 });
+      expect($("[data-group-jobs] [data-group-job]")).toBeNull();
+    });
   });
 
   it("opens on a joined PC from the header: a live row names bot, PC and status; a finished ask is not a row", async () => {
