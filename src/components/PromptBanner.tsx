@@ -52,6 +52,7 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop =
       svg.style.height = `${ROWS * pitch}px`;
     };
     fit();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(fit);
     observer.observe(transcript);
     if (intro) observer.observe(intro);
