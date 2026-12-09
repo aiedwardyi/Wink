@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { anyChatNeedsYou, askUserStatus, chatMovedOn, chatNeedsYou, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
-import type { Message } from "@/state/store";
+import { initialState, reducer, type AppState, type Message } from "@/state/store";
+import { offscreenLimit } from "../../server/chat-tail";
 
 let at = 0;
 const ask = (id: string, card: Partial<NonNullable<Message["card"]>> = {}): Message => ({
@@ -238,5 +239,19 @@ describe("questionJumpId", () => {
     expect(questionJumpId(messages, newest, pinnedQuestion({ messages }))).toBeNull();
     // edited away: the older card sits on a branch the chat no longer shows
     expect(questionJumpId([typed("u2"), botText("b2"), newest], old, newest)).toBeNull();
+  });
+});
+
+describe("a chat switched to after it opened offscreen", () => {
+  const thread = Array.from({ length: 400 }, (_, i) => (i === 340 || i === 390 ? { ...ask(`m${i}`, { staysOpen: true }), at: i } : { ...botText(`m${i}`), at: i }));
+  const page = thread.slice(-200);
+
+  it.each(["bots", "groups"] as const)("pins every waiting card its full page would in %s", (list) => {
+    const tail = page.slice(-offscreenLimit(page as never, 200, {}));
+    const chat = { id: "a", threadId: "t", messages: tail, hasMore: true };
+    let state = { ...initialState, [list]: [chat] } as AppState;
+    expect(openQuestion(state[list][0]!)).toBe(thread[390]);
+    state = reducer(state, { type: "olderMessages", threadId: "t", before: tail[0]!.id, messages: thread.slice(200, 400 - tail.length), hasMore: true });
+    expect(needsYou(state[list][0]!).questions).toEqual([thread[340], thread[390]]);
   });
 });
