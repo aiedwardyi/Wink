@@ -219,8 +219,8 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
     ghost.setAttribute("inert", "");
     ghost.dataset.ghost = "";
     Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, translate: by(d.at) });
-    // The label keeps the press dip of the tab it copies, so neither the lift nor the drop resizes it.
-    ghost.querySelector<HTMLElement>('[role="tab"]')!.style.scale = getComputedStyle(el.querySelector('[role="tab"]')!).scale;
+    // The label and its icon keep the press dip of the tab they copy, so neither the lift nor the drop resizes them.
+    for (const part of ['[role="tab"]', '[role="tab"] > svg']) ghost.querySelector<HTMLElement>(part)!.style.scale = getComputedStyle(el.querySelector(part)!).scale;
     document.body.append(ghost);
     const up = getComputedStyle(ghost);
     ghost.animate({ scale: ["1", String(LIFT_SCALE)], boxShadow: [from.boxShadow, LIFT_SHADOW], backgroundColor: [from.backgroundColor, up.backgroundColor], color: [from.color, up.color] }, { duration: reducedMotion() ? 0 : MOTION_MODERATE_MS, easing: EASE_STANDARD });

@@ -65,8 +65,10 @@
 .pane-rail-title { display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
 .pane-rail-title > svg { flex-shrink: 0; color: var(--color-accent-text); }
 .pane-rail-item { position: relative; display: grid; flex-shrink: 0; width: 35px; height: 34px; color: var(--color-ink-secondary); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.pane-rail-item > [role="tab"] { display: grid; place-items: center; border-radius: 0 9px 9px 0; outline-offset: -2px; cursor: default; }
-.pane-rail-item > [role="tab"] > svg { opacity: .85; }
+/* The open item's cut lines ride on its tab, so the tab holds still while pressed and its icon takes the press dip. */
+.pane-rail-item > [role="tab"] { display: grid; place-items: center; border-radius: 0 9px 9px 0; outline-offset: -2px; cursor: default; scale: none; }
+.pane-rail-item > [role="tab"] > svg { opacity: .85; transition: scale var(--motion-fast) var(--ease-standard); }
+.pane-rail-item > [role="tab"]:active > svg { scale: 0.97; }
 .pane-rail-item > .show-pane-tab-close { position: absolute; top: -3px; right: -4px; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--tray-edge); }
 .pane-rail-item > .show-pane-tab-close { pointer-events: none; }
 .pane-rail-item:focus-within { --tab-close-visible: 1; }
