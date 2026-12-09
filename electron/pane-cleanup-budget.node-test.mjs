@@ -355,17 +355,22 @@ test("a resting link index is dropped once watching it costs more than building 
 test("a resting link index stops hearing a busy folder and still sees a link made there before the next pass", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
   let heard = 0;
   const f = await tree(t, { bystanders: 2, worktrees: 0, scratch: 3, cpu: () => { heard++; return 0; } });
+  const closed = new Set();
+  const watch = fs.watch;
+  t.mock.method(fs, "watch", (dir, ...args) => { const watcher = watch(dir, ...args); watcher.on("close", () => closed.add(dir)); return watcher; });
   await f.cleanup.sweep();
   const later = await f.close(4, 7);
   const busy = path.join(f.worktreeRoot, "by-0");
   const before = heard;
   fs.mkdirSync(path.join(busy, "out"));
-  for (let index = 0; index < 400; index++) {
+  for (let index = 0; index < 400 && !closed.has(busy); index++) {
+    const seen = heard;
     fs.writeFileSync(path.join(busy, "out", `file-${index}`), "");
-    if (index % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+    // One change at a time, so the watcher's own buffer never overflows and every change is heard.
+    await until(() => heard > seen || closed.has(busy), "change");
   }
-  await until(() => heard > before, "first change");
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  // A closed watcher hears nothing more, so the count is final.
+  assert.ok(closed.has(busy), `${heard - before} changes heard and the busy folder is still watched`);
   assert.ok(heard - before < 50, `${heard - before} changes heard by a resting index`);
   fs.symlinkSync(later[0], path.join(busy, "into"), kind);
   await f.cleanup.sweep();
