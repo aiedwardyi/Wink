@@ -144,41 +144,47 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   else dock.current ??= ref.current?.getBoundingClientRect().width;
 
   // Keep the open tab in view on phones, with its starting edge shown if it is too wide.
+  const placePhoneTab = useCallback(() => {
+    const row = strip.current;
+    const on = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row || !on || row.scrollWidth <= row.clientWidth) return;
+    const box = row.getBoundingClientRect();
+    const pick = (on.parentElement ?? on).getBoundingClientRect();
+    if (pick.left < box.left || pick.right > box.right) row.scrollBy({ left: pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2, behavior: "instant" });
+  }, []);
+  useLayoutEffect(() => {
+    if (phone) placePhoneTab();
+  }, [phone, active, order, placePhoneTab]);
   useLayoutEffect(() => {
     const row = strip.current;
-    if (!row) return;
-    const place = () => {
-      const on = row.querySelector<HTMLElement>('[aria-selected="true"]');
-      if (!on || row.scrollWidth <= row.clientWidth) return;
-      const box = row.getBoundingClientRect();
-      const pick = (on.parentElement ?? on).getBoundingClientRect();
-      if (pick.left < box.left || pick.right > box.right) row.scrollBy({ left: pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2, behavior: "instant" });
-    };
-    place();
+    if (!phone || !row) return;
     const settle = () => { aim.current = null; };
     row.addEventListener("scrollend", settle);
-    const observer = window.ResizeObserver ? new ResizeObserver(place) : undefined;
+    const observer = window.ResizeObserver ? new ResizeObserver(placePhoneTab) : undefined;
     observer?.observe(row);
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
-  }, [tab, order, phone]);
+  }, [phone, order, placePhoneTab]);
 
   // A crowded rail scrolls, so the open tab (or People) stays in view like on the phone strip.
+  const placeRailTab = useCallback(() => {
+    const railList = column.current;
+    const on = railList?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!railList || !on || railList.scrollHeight <= railList.clientHeight) return;
+    const box = railList.getBoundingClientRect();
+    const pick = (on.closest("[data-pane-tab], [data-pane-people]") ?? on).getBoundingClientRect();
+    if (pick.top < box.top || pick.bottom > box.bottom) railList.scrollBy({ top: pick.height > box.height ? pick.top - box.top : (pick.top + pick.bottom - box.top - box.bottom) / 2, behavior: "instant" });
+  }, []);
+  useLayoutEffect(() => {
+    if (rail) placeRailTab();
+  }, [rail, order, active, onPeople, placeRailTab]);
   useLayoutEffect(() => {
     const railList = column.current;
     if (!rail || !railList) return;
-    const place = () => {
-      const on = railList.querySelector<HTMLElement>('[aria-selected="true"]');
-      if (!on || railList.scrollHeight <= railList.clientHeight) return;
-      const box = railList.getBoundingClientRect();
-      const pick = (on.closest("[data-pane-tab], [data-pane-people]") ?? on).getBoundingClientRect();
-      if (pick.top < box.top || pick.bottom > box.bottom) railList.scrollBy({ top: pick.height > box.height ? pick.top - box.top : (pick.top + pick.bottom - box.top - box.bottom) / 2, behavior: "instant" });
-    };
-    place();
-    const observer = window.ResizeObserver ? new ResizeObserver(place) : undefined;
+    const observer = window.ResizeObserver ? new ResizeObserver(placeRailTab) : undefined;
     observer?.observe(railList);
     return () => observer?.disconnect();
-  }, [rail, tab, order, active, onPeople]);
+  }, [rail, placeRailTab]);
 
   const slide = (row: HTMLDivElement, by: number) => {
     const from = aim.current ?? row.scrollLeft;
