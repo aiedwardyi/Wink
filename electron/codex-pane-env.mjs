@@ -8,5 +8,5 @@ export function codexConfigArg(arg, next) {
 }
 
 export function legacyCodexPaneVar(value) {
-  return /^shell_environment_policy\.set\.(ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH|WEB_AUTH))=/.exec(value)?.[1];
+  return /^\s*shell_environment_policy\.set\.(ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH|WEB_AUTH))\s*=/.exec(value)?.[1];
 }

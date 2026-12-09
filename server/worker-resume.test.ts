@@ -82,6 +82,13 @@ describe("resume argv", () => {
     expect(args.join(" ")).not.toContain("shell_environment_policy.set");
   });
 
+  it("moves a spaced legacy pane grant off argv too", () => {
+    const args = resumeArgs({ engine: "codex", nativeId: ID, accountId: "codex", accountGeneration: 0,
+      template: { executable: "codex", args: ["resume", "old-id", "-c", " shell_environment_policy.set.ORBIT_MSG_AUTH = 'fixture'", "old nudge"] } });
+    expect(args.join(" ")).not.toContain("fixture");
+    expect(args).toContain("--no-daemon");
+  });
+
   it("tells a worker resumed while BLOCKED to wait instead of continuing the card", async () => {
     const resume: WorkerResume = { engine: "claude", nativeId: ID, accountId: "claude", accountGeneration: 0, template: { executable: "claude", args: ["task"] } };
     const line = RESUME_NUDGE.replace("Then continue the card.", "You were BLOCKED on: FIX-B which key? Wait for an answer; do not continue the card.");
