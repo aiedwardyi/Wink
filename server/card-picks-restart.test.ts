@@ -528,6 +528,18 @@ describe("every way to answer a card files it under that card", () => {
     expect(picks).toEqual([]);
   });
 
+  it.each(["tap", "typed"])("keeps a long card question whole after a restart (%s)", async (how) => {
+    const { ask, send, settle, restarted } = setup();
+    const question = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+    const card = ask(question, ["Build it (my pick)", "Keep it still", "Different name"]);
+    send(how === "tap" ? "Build it (my pick)" : `${answerPrefix(card)}Build it (my pick)`, how === "tap" ? { answersCard: card.id } : {});
+    await settle();
+    const { prompt, picks } = await restarted();
+    expect(picks.map(({ key, picked }) => [key, picked])).toEqual([["New default theme: name it..., light version made to match?", "Build it (my pick)"]]);
+    expect(prompt).toContain(`- ${question} (`);
+    expect(prompt).toContain("when a chat opens then hold still");
+  });
+
   it.each([
     { options: ["Last", "First"], tap: "Last" },
     { options: ["Last", "First"], tap: "First" },

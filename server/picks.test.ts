@@ -759,3 +759,27 @@ The user's picks in their own words, oldest first. Auto Notes writes this file f
     expect(picksBlock(older)).toBe("Open goals the user set, in their words: build toward each until they finish or drop it, then call pin_goal with done.\n- Glasses v1 (11-24): CEO meeting tool: person brief + top 3 competitors\n\nCurrent picks, newest first: the user's own, each beating older notes unless they changed it since. Build from a pick's picture plus its tweaks, never a new option. History: memory/decisions.md (Auto Notes writes it; never edit).\n- Where should missing values appear? (11-25): Last\n- release channel (11-25): Beta\n- Which database? (11-24): Postgres\n- Signing service (11-23): Local signing\n- forum look (11-22): B - tiles + tweaks: \"make the tiles a bit smaller\" (11-22)\n- Which theme? (11-21): Light");
   });
 });
+
+describe("a card pick's whole question", () => {
+  const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+  const cut = "New default theme: name it..., light version made to match?";
+  const filed = (key: string, when: number) => applyPicks("", [pick(key, "Build it (my pick)", "Build it (my pick)", when, { asked })])!.text;
+  const line = (text: string, now: number) => picksBlock(text, Infinity, now).split("\n").at(-1);
+
+  it("stores the question at any age and reads it back", () => {
+    const text = filed(cut, at(8, 15, 37));
+    expect(text).toContain(`- Asked: ${asked}\n`);
+    expect(currentPicks(text)[0]).toMatchObject({ key: cut, asked });
+    expect(renderTimeline(parseTimeline(text))).toBe(text);
+  });
+
+  it("shows the whole question for a cut key up to 3 days, then the cut key", () => {
+    const text = filed(cut, at(8, 15, 37));
+    expect(line(text, at(11, 15, 36))).toBe(`- ${asked} (11-08): Build it (my pick)`);
+    expect(line(text, at(11, 15, 38))).toBe(`- ${cut} (11-08): Build it (my pick)`);
+  });
+
+  it("keeps a key that was not cut", () => {
+    expect(line(filed("New default theme", at(8, 15, 37)), at(8, 16))).toBe("- New default theme (11-08): Build it (my pick)");
+  });
+});
