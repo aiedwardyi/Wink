@@ -579,6 +579,32 @@ describe("phone Google sign-in through the relay", () => {
     expect(w.reached).toEqual([]);
   });
 
+  it("lets a Google phone manage devices only while this PC is signed in to the account that admitted it", async () => {
+    const w = await world({ google: {} });
+    const session = String((await googleSignIn(w)).res.headers["set-cookie"]?.[0]).split(";")[0]!;
+    const devices = async () => (await viaRelay(w.r, "/api/phone/devices", { headers: { cookie: session } })).status;
+    expect(await devices()).toBe(200);
+    w.google.pc.sub = "sub-next";
+    expect(await devices()).toBe(404);
+    w.google.pc.sub = null;
+    expect(await devices()).toBe(404);
+    w.google.pc.sub = OWNER;
+    expect(await devices()).toBe(200);
+    expect(w.reached).toEqual([]);
+  });
+
+  it("answers a Google phone removing itself, then ends its session", async () => {
+    const w = await world({ google: {} });
+    const { res } = await googleSignIn(w);
+    const session = res.headers["set-cookie"]![0]!.split(";")[0]!;
+    const id = JSON.parse(res.body).phone.id;
+    const removed = await viaRelay(w.r, `/api/phone/devices/${id}`, { method: "DELETE", headers: { cookie: session, origin: w.origin } });
+    expect(removed.status).toBe(200);
+    expect(JSON.parse(removed.body)).toEqual({ ok: true });
+    expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: session } })).status).toBe(401);
+    expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toEqual([]);
+  });
+
   it("repeats a lost Google admission for the same cookie and credential", async () => {
     const w = await world({ google: {} });
     const first = await googleSignIn(w);

@@ -474,7 +474,7 @@ export class PhoneAccess {
         return HANDLED;
       case "owner": {
         const phone = this.session(req, res);
-        if (phone && this.phones.owner(phone.id)) return { handled: false, phone };
+        if (phone && this.owner(phone.id)) return { handled: false, phone };
         send(res, 404, { error: "not found" });
         return HANDLED;
       }
@@ -539,13 +539,18 @@ export class PhoneAccess {
     send(res, 200, { ok: true }, { "set-cookie": PHONE_CLEAR_COOKIE, "clear-site-data": '"cache", "storage"', connection: "close" });
   }
 
-  private revoke(id: string): boolean {
+  private revoke(id: string, answering: Duplex): boolean {
     try {
       return this.phones.revoke(id);
     } finally {
       // A revoke whose write failed still refuses the phone, so cut it either way.
-      this.cut(id);
+      this.cut(id, answering);
     }
+  }
+
+  /** Checked against this PC's account now, so a later sign-out or account change ends it. */
+  private owner(id: string): boolean {
+    return this.phones.owner(id, this.options.google?.sub());
   }
 
   /** Ends a phone everywhere it is open. `answering` is the socket still owed a reply. */
@@ -658,7 +663,7 @@ export class PhoneAccess {
       if (challenge) this.google.remember(challenge, body.credential, { app });
       return send(res, 200, { ok: true, app }, { "set-cookie": GPAIR_CLEAR_COOKIE });
     }
-    const result = this.phones.admit(body.name, "google");
+    const result = this.phones.admit(body.name, "google", this.options.google?.sub() ?? undefined);
     if (!result.ok) return send(res, PAIR_STATUS[result.error], { error: result.error });
     if (challenge) this.google.remember(challenge, body.credential, { phone: { id: result.phone.id, name: result.phone.name }, token: result.token });
     send(res, 200, { ok: true, phone: { id: result.phone.id, name: result.phone.name } }, { "set-cookie": [phoneSetCookie(result.token), GPAIR_CLEAR_COOKIE] });
@@ -684,7 +689,7 @@ export class PhoneAccess {
     if (!held) return send(res, 404, { error: "no-sign-in" });
     // The app asks again when a reply is lost: it gets the same phone, never a second.
     if (held.admitted) return send(res, 200, { ok: true, phone: held.admitted.phone, token: held.admitted.token });
-    const result = this.phones.admit(body.name, "google");
+    const result = this.phones.admit(body.name, "google", this.options.google?.sub() ?? undefined);
     if (!result.ok) return send(res, PAIR_STATUS[result.error], { error: result.error });
     const admitted = { phone: { id: result.phone.id, name: result.phone.name }, token: result.token };
     this.google.settle(body.code, admitted);
@@ -731,7 +736,7 @@ export class PhoneAccess {
       return true;
     };
     if (isRelayRequest(req)) {
-      if (!phone || !ownerRoute(method, path) || !this.phones.owner(phone.id)) return reply(404, { error: "not found" });
+      if (!phone || !ownerRoute(method, path) || !this.owner(phone.id)) return reply(404, { error: "not found" });
     } else if (!bearerOk) return reply(403, { error: "manage phone access on this PC" });
 
     if (method === "GET" && path === "/api/phone-relay/status") return reply(200, this.describe());
@@ -818,7 +823,7 @@ export class PhoneAccess {
       const enabled = this.describe().enabled;
       return reply(200, { phones: enabled ? this.phones.list() : [], paired: enabled ? this.phones.pairingReceipt() : null });
     }
-    if (method === "DELETE" && device) return this.revoke(device[1]!) ? reply(200, { ok: true }) : reply(404, { error: "no such phone" });
+    if (method === "DELETE" && device) return this.revoke(device[1]!, req.socket) ? reply(200, { ok: true }) : reply(404, { error: "no such phone" });
     return reply(405, { error: "method not allowed" });
   }
 }
