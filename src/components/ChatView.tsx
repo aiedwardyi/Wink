@@ -39,7 +39,7 @@ import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
-import { TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
+import { TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
@@ -666,6 +666,7 @@ const MessagesList = memo(function MessagesList({
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, bot.threadId);
+  const replyKey = useReplyKeys(streamingMessage && replySlot(bot.threadId, streamingMessage, transcript));
   const { workerAt, open, toggle } = useWorkerRows(workers, messages);
   // Fold finished tool chips into runs, so a stretch of them cannot bury
   // what the bot actually said. Hidden unless Settings → Tool calls is on.
@@ -936,7 +937,7 @@ const MessagesList = memo(function MessagesList({
         if (!row && !callHere && !(callId && newDay)) return null;
         const slot = m.role === "bot" && m.kind === "text" && !isVoiceLine(m) ? replySlot(bot.threadId, m, transcript) : null;
         const fallbackKey = slot ? m.id : m.sendId ?? m.id;
-        const key = slot && !slots.has(slot) ? slot : fallbackKey;
+        const key = (slot && replyKey(slot, slots)) || fallbackKey;
         slots.add(key);
         return (
           <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>

@@ -25,7 +25,7 @@ import type { RoomJoin, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
-import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
+import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
@@ -284,6 +284,7 @@ export const Transcript = memo(function Transcript({
   const shownRows = useChatPeekRows();
   const messages = useMemo(() => peekRows(listed, shownRows), [listed, shownRows]);
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, group.threadId);
+  const replyKey = useReplyKeys(streamingMessage && replySlot(group.threadId, streamingMessage, transcript));
   useEffect(() => onLiveText?.(), [streamingMessage?.text, onLiveText]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
   const teamBotOf = (id?: string) => roomTeamBots(group).find((b) => b.id === id);
@@ -403,7 +404,7 @@ export const Transcript = memo(function Transcript({
         const streaming = m === streamingMessage;
         // rooms ship every branch, so two replies can share a parent
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
-        const key = slot && !slots.has(slot) ? slot : m.id;
+        const key = (slot && replyKey(slot, slots)) || m.id;
         slots.add(key);
         const docked = dock && dock.slot === slot && m.id === dockTargetId ? dock : null;
         const said = shownAnswer(m);

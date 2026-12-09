@@ -58,6 +58,23 @@ export function replySlot(threadId: string, message: Message, transcript: Messag
   return `reply:${threadId}:${parents.get(message) ?? ""}`;
 }
 
+// A live reply moved under a row landing mid-turn (your send, a launch) keeps the key it mounted with, through its settle.
+export function useReplyKeys(liveSlot: string | null) {
+  const [keys, setKeys] = useState<{ live: string | null; key: string; moved: Map<string, string> }>({ live: null, key: "", moved: new Map() });
+  if (liveSlot !== keys.live) {
+    const carried = liveSlot && keys.live;
+    const key = carried ? keys.key : liveSlot ?? "";
+    const moved = carried ? new Map(keys.moved) : keys.moved;
+    if (carried) {
+      // the slot it leaves goes to the row landing there (a quick answer), which must not take the carried key
+      if (moved.get(keys.live!) === key) moved.delete(keys.live!);
+      moved.set(liveSlot, key);
+    }
+    setKeys({ live: liveSlot, key, moved });
+  }
+  return (slot: string, taken: Set<string>) => [keys.moved.get(slot), slot].find((key) => key !== undefined && !taken.has(key));
+}
+
 /** Docks in the streaming reply, and only keeps a finished one to fade out.
  * A live dock after the buffer clears hides that reply's actions and sits on its time. */
 export function useReplyDock(liveSlot: string | null, tailSlot: string | null, waiting: boolean) {
