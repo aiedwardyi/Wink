@@ -346,7 +346,7 @@ describe("WorkerPage", () => {
     const root = createRoot(host);
     await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read: () => input, onJump() {} } }, maximized: false, onClose() {} })));
     const tags = [...host.querySelectorAll<HTMLElement>("[data-group-jobs] [data-worker-state]")];
-    expect(tags).toHaveLength(3);
+    expect(tags).toHaveLength(2);
     for (const tag of tags) expect(tag.hasAttribute("data-tag-fit")).toBe(false);
     await act(async () => root.unmount());
     const boxed = readFileSync("src/components/PaneTray.css", "utf8").split("\n").filter((rule) => /^\.show-workers \[data-(worker-state|worker-mark)/.test(rule));

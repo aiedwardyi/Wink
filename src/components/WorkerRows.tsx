@@ -15,7 +15,7 @@ import { shownModelSelection, type Bot as DirectoryBot, type Message } from "@/s
 import type { PaneNote } from "../../shared/pane-note";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
-import { groupJobs, roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
+import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot, workerJobs } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
@@ -403,7 +403,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   }, [onClose, phone]);
   const listed = source ? listedFor(source) : [];
   const read = source?.jobs?.read;
-  const jobs = useMemo(() => read ? groupJobs(read()) : [], [read]);
+  const jobs = useMemo(() => read ? workerJobs(read()) : [], [read]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
