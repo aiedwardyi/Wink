@@ -345,6 +345,44 @@ describe("terminal proxy", () => {
     expect(sentLines()).toHaveLength(4);
   });
 
+  it("holds a launch only in a bare pane, and sends shell lines and worker follow-ups that name an engine", async () => {
+    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+    const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "p1", generation: 1, label: "bare" }];
+    const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
+    const usage: unknown[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/spawn-usage")) {
+        const body = JSON.parse(String(init?.body));
+        usage.push(body);
+        return Response.json({ hold: await gate.hold(body.fromBotId, body.command, body.cwd) });
+      }
+      const sessionId = init?.method === "POST" ? JSON.parse(String(init.body)).sessionId : new URL(path).searchParams.get("sessionId");
+      return Response.json({ sessionId, generation: 1, panes, ...screens.get(sessionId) });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const typed = async (sessionId: string, text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, config, { text, sessionId, generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    for (const line of ["claude --version\n", 'rg "claude|codex" server/\n', 'git commit -m "fix claude; codex"\n', "claude --model x 'go'\n"]) {
+      expect(await typed("main", line)).toContain("Terminal session: main");
+    }
+    expect(await typed("w1", "claude failed on test 3; fix it\n")).toContain("Terminal session: w1");
+    expect(await typed("p1", "claude --version\n")).toContain("Terminal session: p1");
+    expect(usage).toEqual([]);
+
+    expect(await typed("p1", "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n")).toBe(PLAYBOOK_HOLD);
+    expect(usage).toEqual([expect.objectContaining({ command: "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n", cwd: "D:/wt/p1" })]);
+  });
+
   it("publishes the same card rules the launch gate enforces", async () => {
     let card = "";
     const gate = createPlaybookGate("## Cards", () => card, undefined, () => false);

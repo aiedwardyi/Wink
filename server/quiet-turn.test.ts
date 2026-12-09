@@ -47,6 +47,7 @@ describe("quiet turns", () => {
   };
   const wake = () => {
     store.appendMessage(threadId, { role: "bot", kind: "note", text: "Live Verify checked SIDE-PANEL.md: 1 problem." });
+    wordlessReply.dispatched(threadId, false);
     publish({ type: "turn.started" });
   };
 
@@ -104,7 +105,7 @@ describe("quiet turns", () => {
   });
 
   it("posts no wordless reply on a woken turn", () => {
-    for (const slip of ["∅", ".", "⏳", "…", "k"]) {
+    for (const slip of ["∅", ".", "⏳", "…", "k", "ø"]) {
       wake();
       text(slip);
       publish({ type: "turn.completed", ok: true });
@@ -118,6 +119,40 @@ describe("quiet turns", () => {
     text("3/3");
     text("OK");
     expect(chat).toEqual(["delta:CI red.", "CI red.", "delta:3/3", "3/3", "delta:OK", "OK"]);
+  });
+
+  it("keeps one-character words and digits on a woken turn", () => {
+    const words = ["네", "예", "응", "끝", "好", "是", "完", "は", "ア", "0", "5"];
+    for (const word of words) {
+      wake();
+      text(word);
+      publish({ type: "turn.completed", ok: true });
+    }
+    expect(chat).toEqual(words.flatMap((word) => [`delta:${word}`, word]));
+  });
+
+  it("keeps each room responder's wordless reply to a typed message", () => {
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "@BotA @BotB thumbs up if ready" });
+    wordlessReply.dispatched(threadId, true);
+    publish({ type: "turn.started" }, "a");
+    text("Ready.", "a");
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: "Ready.", from: { botId: "bot-a", name: "BotA", color: "blue" } });
+    publish({ type: "turn.completed", ok: true }, "a");
+    wordlessReply.dispatched(threadId, true);
+    publish({ type: "turn.started" }, "b");
+    text("👍", "b");
+    publish({ type: "turn.completed", ok: true }, "b");
+    wake();
+    text("∅");
+    expect(chat).toEqual(["delta:Ready.", "Ready.", "delta:👍", "👍"]);
+  });
+
+  it("keeps a held prefix when an earlier turn's late end arrives", () => {
+    wake();
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "**" });
+    publish({ type: "turn.completed", ok: true }, "t0");
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "Build" });
+    expect(chat).toEqual(["delta:**Build"]);
   });
 
   it("streams held symbols with the first word", () => {

@@ -46,25 +46,34 @@ export function createQuietTurns(messages: (threadId: string) => readonly Messag
   };
 }
 
-// "∅", "." or a lone emoji closing a woken turn reads as a stray symbol, not a report.
-const wordless = (text: string) => !/[\p{L}\p{N}]/u.test(text) || [...text.trim()].length <= 1;
+// "∅", "." or a lone emoji closing a woken turn reads as a stray symbol, not a report; "네", "好" and "5" are words.
+const wordless = (text: string) => !/[\p{L}\p{N}]/u.test(text) || ([...text.trim()].length <= 1 && !/[\p{N}\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text));
+
+const steered = (messages: readonly Message[], startedAt: number) => {
+  for (let i = messages.length - 1; i >= 0 && messages[i]!.at >= startedAt; i--) if (typed(messages[i]!)) return true;
+  return false;
+};
 
 /** A turn nobody typed into posts no reply without word content: its text is held while wordless and dropped if it ends so. */
 export function createWordlessReplies(messages: (threadId: string) => readonly Message[]) {
-  const started = new Map<string, { turnId?: string; at: number }>();
+  const dispatched = new Map<string, boolean>();
+  const started = new Map<string, { turnId?: string; at: number; typed: boolean }>();
   const held = new Map<string, { turnId?: string; text: string }>();
-  return (event: RuntimeEvent): RuntimeEvent | undefined => {
+  const reply = (event: RuntimeEvent): RuntimeEvent | undefined => {
     const { threadId, turnId } = event;
-    if (event.type === "turn.started") started.set(threadId, { turnId, at: Date.now() });
-    else if (event.type === "turn.completed" && started.get(threadId)?.turnId === turnId) started.delete(threadId);
+    if (event.type === "turn.started") {
+      // a turn no dispatch site named counts as typed, so it is never cut
+      started.set(threadId, { turnId, at: Date.now(), typed: dispatched.get(threadId) ?? true });
+      dispatched.delete(threadId);
+    } else if (event.type === "turn.completed" && started.get(threadId)?.turnId === turnId) started.delete(threadId);
     const start = started.get(threadId);
-    const woken = () => start !== undefined && start.turnId === turnId && !userInTurn(messages(threadId), start.at);
+    const woken = () => start !== undefined && start.turnId === turnId && !start.typed && !steered(messages(threadId), start.at);
     if (event.type === "item.completed" && event.itemType === "assistant_text") {
       held.delete(threadId);
       return woken() && wordless(event.text) ? undefined : event;
     }
     if (event.type !== "content.delta" || event.streamKind !== "assistant_text") {
-      if (event.type === "item.started" || event.type.startsWith("turn.")) held.delete(threadId);
+      if ((event.type === "item.started" || event.type.startsWith("turn.")) && held.get(threadId)?.turnId === turnId) held.delete(threadId);
       return event;
     }
     const prior = held.get(threadId);
@@ -76,4 +85,6 @@ export function createWordlessReplies(messages: (threadId: string) => readonly M
     }
     return text === event.delta ? event : { ...event, delta: text };
   };
+  /** Who started the thread's next turn: a person typing, or a wake, routine, peer or chained hop. */
+  return Object.assign(reply, { dispatched: (threadId: string, typed: boolean) => void dispatched.set(threadId, typed) });
 }

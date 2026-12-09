@@ -6783,6 +6783,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         trace?.assembled(system, input.text);
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
+        wordlessReply.dispatched(threadId, turnStartedByUser(opts));
         return live.adapter.sendTurn(input);
       });
       bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);
@@ -7900,6 +7901,7 @@ async function runClaimedGroupMemberTurn(
       pendingInterruptThreads.started(threadId, turnKey, epoch);
       if (cwd) turnCwdByThread.set(threadId, cwd);
       else turnCwdByThread.delete(threadId);
+      wordlessReply.dispatched(threadId, typed);
       return live.adapter.sendTurn(guestTurnInput({
         threadId,
         text: [accountNote.text, topics, text, detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE].filter(Boolean).join("\n\n"),
