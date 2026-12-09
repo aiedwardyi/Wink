@@ -357,6 +357,7 @@ describe("terminal proxy", () => {
     const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
     const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "g1", generation: 1, label: "gemini" }, { sessionId: "g2", generation: 1, label: "gemini" }, { sessionId: "p1", generation: 1, label: "bare" }];
     const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["g1", { screenText: AGY_SCREEN, cwd: "D:/wt/g1" }], ["g2", { screenText: AGY_WORKING, cwd: "D:/wt/g2" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
+    screens.set("py", { screenText: "Python 3.13.0\n>>> ", cwd: "D:/wt/py" });
     const usage: unknown[] = [];
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const path = String(url);
@@ -387,6 +388,7 @@ describe("terminal proxy", () => {
     expect(AGY_SCREEN.trimEnd().split("\n").at(-1)).toBe("▰▰▰▰▰ 100%");
     expect(await typed("g1", "claude failed on test 3; fix it\n")).toContain("Terminal session: g1");
     expect(await typed("g2", "claude failed on test 3; fix it\n")).toContain("Terminal session: g2");
+    expect(await typed("py", "claude = 1\n")).toContain("Terminal session: py");
     expect(await typed("p1", "claude --version\n")).toContain("Terminal session: p1");
     expect(usage).toEqual([]);
 

@@ -3879,6 +3879,7 @@ bus.subscribe((event: RuntimeEvent) => {
 // without touching the bot, which is busy on another thread.
 const disownedTurnIds = new Set<string>();
 const runningTurnIdByThread = new Map<string, string>();
+const wordlessReply = createWordlessReplies((threadId) => store.messagesFor(threadId));
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed" && runningTurnIdByThread.get(event.threadId) === event.turnId) runningTurnIdByThread.delete(event.threadId);
   if (event.type !== "turn.started") return;
@@ -3898,6 +3899,7 @@ bus.subscribe((event: RuntimeEvent) => {
       watchdog.watch(threadId, botId);
       // a continuation is not the note turn
       paneNoteTurnThreads.delete(threadId);
+      wordlessReply.dispatched(threadId, false);
     },
     disown: (turnId) => disownedTurnIds.add(turnId),
   });
@@ -4063,7 +4065,6 @@ void (async () => {
 // Threads whose driver is waiting out a busy provider; a queued send cancels the wait.
 const busyResumeThreads = new Set<string>();
 const quietTurnText = createQuietTurns((threadId) => store.messagesFor(threadId));
-const wordlessReply = createWordlessReplies((threadId) => store.messagesFor(threadId));
 const quietEnd = createQuietEnd((threadId) => store.messagesFor(threadId), (event) => event.providerInstanceId ? registry.get(event.providerInstanceId)?.adapter : undefined);
 
 const statsTurns = new Map<string, TurnFacts & { after?: string }>();

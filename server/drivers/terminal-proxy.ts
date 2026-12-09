@@ -479,7 +479,7 @@ function launchLine(text: string): boolean {
 function barePane(pane: Snapshot): boolean {
   if (pane.state === "no-terminal" || sentToMain(pane) || pane.exited || claudeState(pane.screenText) || MUSE_SCREEN_RE.test(pane.screenText ?? "")) return false;
   const last = (pane.screenText ?? "").trimEnd().split("\n").pop()?.trim() ?? "";
-  return !last || (!engineStatusLine(last) && SHELL_PROMPT.test(last));
+  return !last || (last !== ">>>" && !engineStatusLine(last) && SHELL_PROMPT.test(last));
 }
 
 export async function callTool(

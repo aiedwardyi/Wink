@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
+import { stoppedReplies } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -41,6 +42,7 @@ describe("quiet turns", () => {
     const { event } = scope;
     if (event.type === "content.delta") chat.push(`delta:${event.delta}`);
     if (event.type === "item.completed" && event.itemType === "assistant_text") chat.push(event.text);
+    return event;
   };
   const tool = (title: string, turnId?: string) => publish({ type: "item.started", itemType: "tool", itemId: crypto.randomUUID(), title }, turnId);
   const text = (value: string, turnId?: string) => {
@@ -176,6 +178,33 @@ describe("quiet turns", () => {
     publish({ type: "content.delta", streamKind: "assistant_text", delta: " failed**" });
     publish({ type: "item.completed", itemType: "assistant_text", text: "**Build failed**" });
     expect(chat).toEqual(["delta:**Build", "delta: failed**", "**Build failed**"]);
+  });
+
+  it.each([
+    ["Result: **OK", "**", "failed"],
+    ["Choice: ", "A", "cancelled"],
+  ] as const)("saves %s%s intact when the turn ends early (%s)", (prefix, suffix, cut) => {
+    const saved: string[] = [];
+    const stoppedReply = stoppedReplies((_threadId, row) => saved.push(row.text ?? ""));
+    wake();
+    for (const delta of [prefix, suffix]) {
+      const event = publish({ type: "content.delta", streamKind: "assistant_text", delta });
+      if (event) stoppedReply.observe(event, () => cut);
+    }
+    const end = publish({ type: "turn.completed", ok: false });
+    if (end) stoppedReply.observe(end, () => cut);
+    expect(saved).toEqual([prefix + suffix]);
+    expect(chat).toEqual([`delta:${prefix}`, `delta:${suffix}`]);
+  });
+
+  it("keeps the end of a streamed reply across a tool start and filters a later wordless item", () => {
+    wake();
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "Choice: " });
+    tool("Bash");
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "A" });
+    publish({ type: "item.completed", itemType: "assistant_text", text: "Choice: A" });
+    text(".");
+    expect(chat).toEqual(["delta:Choice: ", "delta:A", "Choice: A"]);
   });
 
   it("keeps a wordless reply on a typed turn", () => {

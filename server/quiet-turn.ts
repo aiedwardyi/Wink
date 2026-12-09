@@ -57,7 +57,7 @@ const steered = (messages: readonly Message[], startedAt: number) => {
 /** A turn nobody typed into posts no reply without word content: its text is held while wordless and dropped if it ends so. */
 export function createWordlessReplies(messages: (threadId: string) => readonly Message[]) {
   const dispatched = new Map<string, boolean>();
-  const started = new Map<string, { turnId?: string; at: number; typed: boolean }>();
+  const started = new Map<string, { turnId?: string; at: number; typed: boolean; released?: boolean }>();
   const held = new Map<string, { turnId?: string; text: string }>();
   const reply = (event: RuntimeEvent): RuntimeEvent | undefined => {
     const { threadId, turnId } = event;
@@ -66,16 +66,19 @@ export function createWordlessReplies(messages: (threadId: string) => readonly M
       started.set(threadId, { turnId, at: Date.now(), typed: dispatched.get(threadId) ?? true });
       dispatched.delete(threadId);
     } else if (event.type === "turn.completed" && started.get(threadId)?.turnId === turnId) started.delete(threadId);
-    const start = started.get(threadId);
-    const woken = () => start !== undefined && start.turnId === turnId && !start.typed && !steered(messages(threadId), start.at);
+    const current = started.get(threadId);
+    const start = current?.turnId === turnId ? current : undefined;
+    const woken = () => start !== undefined && !start.typed && !steered(messages(threadId), start.at);
     if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      held.delete(threadId);
+      if (held.get(threadId)?.turnId === turnId) held.delete(threadId);
+      if (start) start.released = false;
       return woken() && wordless(event.text) ? undefined : event;
     }
     if (event.type !== "content.delta" || event.streamKind !== "assistant_text") {
       if ((event.type === "item.started" || event.type.startsWith("turn.")) && held.get(threadId)?.turnId === turnId) held.delete(threadId);
       return event;
     }
+    if (start?.released) return event;
     const prior = held.get(threadId);
     held.delete(threadId);
     const text = (prior && prior.turnId === turnId ? prior.text : "") + event.delta;
@@ -83,6 +86,7 @@ export function createWordlessReplies(messages: (threadId: string) => readonly M
       held.set(threadId, { turnId, text });
       return undefined;
     }
+    if (start) start.released = true;
     return text === event.delta ? event : { ...event, delta: text };
   };
   /** Who started the thread's next turn: a person typing, or a wake, routine, peer or chained hop. */
