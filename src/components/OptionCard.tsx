@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import { useStore, type Message } from "@/state/store";
+import { useStoreDispatch, type Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { QuestionChoiceCard } from "./QuestionChoiceCard";
 
@@ -22,7 +22,7 @@ export function OptionCard({
   botId: string;
   message: Message;
 }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const { t } = useI18n();
   const [custom, setCustom] = useState("");
   const [pending, setPending] = useState(false);

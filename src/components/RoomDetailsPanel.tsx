@@ -15,7 +15,7 @@ import { isTeamRoom, joinedRoomBase, joinedSelection, roomPeople, roomPictureUrl
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
-import { useStore, type Group } from "@/state/store";
+import { useStoreDispatch, type Group } from "@/state/store";
 
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea, SwitchRow } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -33,7 +33,7 @@ const hostedRoom = (group: Group): group is TeamRoom => Boolean(group.hosted);
 
 export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?: Group; joinedId?: string; closing?: boolean }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const phone = useIsPhone();
   const panelRef = useRef<HTMLElement>(null);
   const restoreFocusOnClose = useRef(false);
@@ -118,7 +118,7 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
 
 function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [name, setName] = useState<string | null>(null);
   const shownBulletin = () => heldBulletin(group.id, group.bulletin) ?? group.bulletin;
   const [bulletin, setBulletin] = useState(shownBulletin);

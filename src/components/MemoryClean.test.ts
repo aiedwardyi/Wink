@@ -11,7 +11,7 @@ import { MemoryCleanIcon } from "./MemoryCleanMotion";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 
 const store = vi.hoisted(() => ({ dispatch: vi.fn() }));
-vi.mock("@/state/store", () => ({ useStore: () => store }));
+vi.mock("@/state/store", () => ({ useStoreDispatch: () => store.dispatch, useStore: () => store }));
 const run = { runId: "r", at: new Date(2026, 10, 4).getTime(), files: ["MEMORY.md" as const], beforeBytes: 23757, afterBytes: 16388, merged: 5, replaced: 4, moved: 20, undoneAt: null, undoable: true };
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;

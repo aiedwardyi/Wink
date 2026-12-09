@@ -58,6 +58,7 @@ vi.mock("@/state/store", async (importOriginal) => {
       apiCalls.push({ path, init });
       return apiImpl(path, init);
     },
+    useStoreDispatch: () => (action: Action) => { dispatched.push(action); },
     useStore: () => ({
       state: { bots, instances },
       dispatch: (action: Action) => {

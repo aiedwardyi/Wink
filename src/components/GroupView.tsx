@@ -15,6 +15,7 @@ import { isVoiceLine } from "../../shared/live-call";
 import {
   api,
   useStore,
+  useStoreDispatch,
   openNotificationTarget,
   type Bot,
   type Group,
@@ -221,7 +222,7 @@ function ClusterLabel({ bot, teamBot, name, color }: { bot?: Bot; teamBot?: Team
 }
 
 function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group: Group; replyToId: string; transcript: Message[]; fallbackName?: string }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const target = useThreadMessage(
     group.threadId,
     group.hasMore ? replyToId : undefined,
@@ -673,7 +674,7 @@ function roomNeedsSetup(group: Group): boolean {
 
 function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [folder, setFolder] = useState(group.cwd ?? "");
   const [behavior, setBehavior] = useState<RoomResponderMode>(setupResponderMode(group.defaultResponder));
   const [leadId, setLeadId] = useState(

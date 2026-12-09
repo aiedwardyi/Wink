@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Volume2 } from "lucide-react";
 
-import { useStore, visibleMessages, type Bot } from "@/state/store";
+import { useStore, useStoreDispatch, visibleMessages, type Bot } from "@/state/store";
 import { useJoinedRoom } from "@/lib/joined-rooms";
 import { hostLines, isTeamRoom, joinedLines, roomTeamBots, type RoomLine } from "@/lib/team-rooms";
 import { fetchResponse, responseBody } from "@/lib/api-request";
@@ -392,7 +392,7 @@ export function LiveCallBar({ bot }: { bot: Bot }) {
 }
 
 function Bar({ bot, live }: { bot: Bot; live: Live }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const room = useActiveCall()?.room;
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;

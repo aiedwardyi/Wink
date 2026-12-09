@@ -1,6 +1,6 @@
 import { Brain } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { useStore, type Bot, type Message } from "@/state/store";
+import { useStoreDispatch, type Bot, type Message } from "@/state/store";
 import { useMemoryClean, type MemoryCleanRun } from "@/lib/memory-clean";
 import { trackFeature } from "@/lib/usage-stats";
 import { MemoryCleanUndo } from "./MemoryCleanRow";
@@ -8,7 +8,7 @@ import { MemorySaveChip } from "./MemorySaveChip";
 
 export function MemoryTidyLine({ bot, tidy, run, onUndo }: { bot: string; tidy: { runId: string; count?: number; undoneAt?: number }; run: MemoryCleanRun | null; onUndo: () => void }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const undone = tidy.undoneAt !== undefined || (run?.runId === tidy.runId && run.undoneAt !== null);
   return (
     <div className="flex justify-start">

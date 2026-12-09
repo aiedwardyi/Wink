@@ -12,7 +12,7 @@ import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { credentialErrorMessage } from "@/lib/credentials";
 import { useI18n } from "@/lib/i18n";
-import { api, useStore, type ConfigStatus, type Message } from "@/state/store";
+import { api, useStoreDispatch, type ConfigStatus, type Message } from "@/state/store";
 
 /** A key card's entry: the get-key button first, Gemini's steps, then the field. The Connections Gemini row uses it too. */
 export function KeyForm({ target, label, placeholder, helpUrl, value, onChange, saving, locked = false, submitLabel, onSubmit, className }: {
@@ -86,7 +86,7 @@ export function SecretRequestCard({
   message: Message;
 }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const secret = message.secret!;
   const service = secret.service;
   const [value, setValue] = useState("");

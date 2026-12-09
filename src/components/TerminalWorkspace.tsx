@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { Bot } from "@/state/store";
-import { api, useStore, visibleMessages } from "@/state/store";
+import { api, useStoreDispatch, visibleMessages } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { readTerminalMatch, terminalTheme, TERMINAL_APPEARANCE_EVENT } from "@/lib/terminal-appearance";
 import { createTerminalLineTracker } from "@/lib/terminal-input";
@@ -77,7 +77,7 @@ export function TerminalWorkspace({
   webBridge?: TerminalBridge;
 }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const sidebarOnRight = useSidebarSide() === "right";
   const phone = useIsPhone();
   const hostRef = useRef<HTMLDivElement>(null);

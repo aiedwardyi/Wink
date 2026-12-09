@@ -9,7 +9,7 @@ import * as usageStats from "@/lib/usage-stats";
 import { MemoryTidyLine } from "./MemoryTidyLine";
 
 const store = vi.hoisted(() => ({ dispatch: vi.fn(), state: { bots: [] as unknown[] } }));
-vi.mock("@/state/store", () => ({ useStore: () => store }));
+vi.mock("@/state/store", () => ({ useStoreDispatch: () => store.dispatch, useStore: () => store }));
 
 afterEach(() => {
   vi.restoreAllMocks();

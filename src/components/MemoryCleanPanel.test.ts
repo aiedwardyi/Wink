@@ -8,7 +8,7 @@ import { initialState, reducer, type Bot } from "@/state/store";
 import { SettingsPanel } from "./SettingsPanel";
 
 const mock = vi.hoisted(() => ({ state: {} as typeof initialState, dispatch: vi.fn() }));
-vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), useStore: () => mock }));
+vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), useStoreDispatch: () => mock.dispatch, useStore: () => mock }));
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities: { host: { platform: "other" }, localComputer: { available: false } }, ready: true }) }));
 vi.mock("./BotProfileAvatarCard", () => ({ BotProfileAvatarCard: () => null }));
 vi.mock("./VoiceSettings", () => ({ VoiceSettings: () => null }));

@@ -27,6 +27,7 @@ vi.mock("@/lib/room-translate", async (importOriginal) => ({
 }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
+  useStoreDispatch: () => (action: unknown) => joined.dispatched.push(action),
   useStore: () => ({ state: { connected: true, bots: [], acceptedSends: {}, instances: [], pendingQueued: {} }, dispatch: (action: unknown) => joined.dispatched.push(action) }),
   formatTime: () => "",
 }));

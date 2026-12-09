@@ -23,6 +23,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return {
     ...actual,
     api: (path: string, init?: RequestInit) => (mockApi.override ? mockApi.override(path, init) : actual.api(path, init)),
+    useStoreDispatch: () => mockDispatch,
     useStore: () => ({
       state: mockState.value,
       dispatch: mockDispatch,

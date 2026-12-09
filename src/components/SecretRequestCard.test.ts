@@ -14,6 +14,7 @@ vi.hoisted(() => {
 
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
+  useStoreDispatch: () => () => undefined,
   useStore: () => ({ state: {}, dispatch: () => undefined }),
 }));
 

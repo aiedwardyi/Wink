@@ -8,7 +8,7 @@ import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { filesProblem, hostRoomBase, isRoomPicture, roomPictureUrl, type TeamRoom } from "@/lib/team-rooms";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { usePresence } from "@/lib/use-presence";
-import { useStore } from "@/state/store";
+import { useStoreDispatch } from "@/state/store";
 
 import { MENU_CLASS } from "./MessageMenu";
 
@@ -27,7 +27,7 @@ export function RoomPicture({ src, size = 32, retry }: { src?: string; size?: nu
 
 export function TeamRoomPicture({ group, size }: { group: TeamRoom; size?: number }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(false);
   const menu = usePresence(open);
   const [saving, setSaving] = useState(false);

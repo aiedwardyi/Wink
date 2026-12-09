@@ -8,7 +8,7 @@
 // (it scrolls instead), and the buttons ordered least-destructive-last so
 // the primary action sits under your thumb.
 import { memo } from "react";
-import { useStore, type Bot, type Message } from "@/state/store";
+import { useStoreDispatch, type Bot, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { t } from "@/lib/i18n";
@@ -133,7 +133,7 @@ export function PendingApprovalActions({
   bot?: Bot;
   onCancelTurn: () => void;
 }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const terminal = isTerminalSkin(useSkin());
   const isRoutineRequest = isRoutineApproval(pending);
   const decide = (behavior: "allow" | "deny", always = false) =>

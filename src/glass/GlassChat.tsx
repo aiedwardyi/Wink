@@ -13,7 +13,7 @@ import { isShownMessage } from "@/lib/shown-message";
 import { leftOf } from "@/lib/usage-pace";
 import { useUsageBoard } from "@/lib/use-usage-board";
 import { useVisibleClock } from "@/lib/use-visible-clock";
-import { shownModelSelection, useStore, useStreamSelect, visibleMessages, type Bot } from "@/state/store";
+import { shownModelSelection, useStore, useStoreDispatch, useStreamSelect, visibleMessages, type Bot } from "@/state/store";
 import { choiceScroll, linesAbove, OLDER_STEP, olderWindow, replyMove, type ReplyMove } from "./glass-keys";
 
 const LINE = 32;
@@ -134,7 +134,7 @@ export function Dots({ count, at }: { count: number; at: number }) {
 
 export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; ids: string[]; pressed: boolean; reading: boolean; handle: Ref<GlassChatHandle> }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const model = useModel(bot);
   const usage = useUsageLeft(model.shown?.instanceId);
   const stream = useStreamSelect((s) => s.streaming[bot.threadId] ?? "");

@@ -4,7 +4,7 @@
 // logo → favicon → monogram.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Loader2, RefreshCw, Search, TriangleAlert, X } from "lucide-react";
-import { api, useStore } from "@/state/store";
+import { api, useStoreDispatch } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t as translate, useI18n, type Translate } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -194,7 +194,7 @@ function ServiceIcon({ card }: { card: ToolkitCard }) {
 }
 
 export function PluginsPanel({ closing = false }: { closing?: boolean }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [cards, setCards] = useState<ToolkitCard[] | null>(null);

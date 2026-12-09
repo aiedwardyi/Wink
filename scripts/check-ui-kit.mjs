@@ -6,7 +6,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row", "link", "keys"];
+const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row", "link", "keys", "dispatch"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 
 const fix = {
@@ -20,6 +20,7 @@ const fix = {
   link: 'add target="_blank" rel="noreferrer": a link without it replaces the Wink page, in the app window and in a browser tab',
   keys: "take the keys from shortcutKeys() or shortcutLabel() in src/lib/shortcuts.ts, which name them Option and Cmd on a Mac",
   press: "buttons get the shared press and hover fade from src/motion.css; drop the button's own transition-* (bare transition if it also moves) and active: classes, and make a clickable element a <button> (docs/ui-kit.md#hover-and-press)",
+  dispatch: "use useStoreDispatch() from src/state/store.tsx; useStore() re-renders the component on every store change",
 };
 
 const time = /(?<![\w.-])(\d*\.?\d+)(m?s)\b/g;
@@ -127,6 +128,11 @@ function rawTiming(object) {
   return raw;
 }
 
+const useStoreCall = (node) => node && ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "useStore";
+const dispatchOnly = (node) =>
+  (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.name.elements.length === 1 && nameOf(node.name.elements[0].propertyName ?? node.name.elements[0].name) === "dispatch" && useStoreCall(node.initializer))
+  || (ts.isPropertyAccessExpression(node) && node.name.text === "dispatch" && useStoreCall(node.expression));
+
 function tsHits(file, text) {
   const source = parseSource(file, text);
   const icons = new Map();
@@ -157,6 +163,7 @@ function tsHits(file, text) {
   const claim = (node) => walk(node, (child) => done.add(child));
   walk(source, (node) => {
     if (done.has(node)) return;
+    if (dispatchOnly(node)) hit("dispatch", node, "useStore() read only for dispatch");
     if (motion && ts.isObjectLiteralExpression(node) && (node.properties.some((prop) => nameOf(prop.name) === "easing") || (ts.isCallExpression(node.parent) && node.parent.arguments[1] === node && nameOf(node.parent.expression.name) === "animate"))) {
       if (rawTiming(node)) {
         hit("motion", node, "raw animation timing");

@@ -3,7 +3,7 @@ import { AlertTriangle, Check, FolderOpen } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
 import { MOTION_FAST_MS } from "@/lib/motion";
-import { api, useStore, type Bot, type Group } from "@/state/store";
+import { api, useStoreDispatch, type Bot, type Group } from "@/state/store";
 import { WorkingFolderField } from "./WorkingFolderField";
 import "./FolderFix.css";
 
@@ -14,7 +14,7 @@ export function FolderFix({ folder, botId, group, onRetry }: {
   onRetry?: () => void;
 }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(folder);
   const [busy, setBusy] = useState(false);

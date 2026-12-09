@@ -8,7 +8,7 @@ import { effectiveDefaultResponder, groupResponseHint } from "@/lib/group-routin
 import { useI18n } from "@/lib/i18n";
 import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
-import { api, useStore, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
+import { api, useStoreDispatch, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
 
 import { DETAILS_INPUT, DETAILS_ROW, DetailsLabel } from "./BotDetailsRows";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -99,7 +99,7 @@ const responderValue = (responder: GroupDefaultResponder) => (responder.kind ===
 
 export function WhoAnswersRow({ group, bots }: { group: Group; bots: Bot[] }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const pick = (value: string): GroupDefaultResponder =>
     value === "everyone" || value === "mentions" ? { kind: value } : { kind: "member", botId: value.slice("member:".length) };
   return (
@@ -124,7 +124,7 @@ export function WhoAnswersRow({ group, bots }: { group: Group; bots: Bot[] }) {
 
 export function SearchChatRow() {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   return (
     <button
       type="button"
