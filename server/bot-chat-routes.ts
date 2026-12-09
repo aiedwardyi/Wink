@@ -15,15 +15,13 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { noteSendLocale } from "./memory-import-offer.ts";
 import { callLinesSinceLastUserTurn, parseCallTag } from "./live-call.ts";
-import { steerUntilTaken } from "./note-steer.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
 import type { QueuePressure } from "./queue-pressure.ts";
-import { ackQuick, answerQuick, askStopped, cancelQuickAsks, coveredBy, holdForReply, isMarkedTaken, markTaken, pending, queueAsk, quickAskRecovery, repliedUnder, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
-import { asksQuestion } from "./quick-route.ts";
-import { composeUserTurnPrompt, promptWithReply, replyExcerpt, userTurnReactionKeys } from "./replies.ts";
+import { answerQuick, askStopped, cancelQuickAsks, markTaken, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
+import { composeUserTurnPrompt, promptWithReply, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
 import { acceptedSendMatch, KeyedTurns, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
@@ -42,10 +40,6 @@ const STOP_RELEASE_MS = 6_000;
 // The bot's mark on a send mid-turn is its ack, so its reply is the only line under it.
 const ACK_SEEN =
   "[Wink note, automated, not from the person. The person saw your reaction on the message below, so write no acknowledgement of your own; answer it in your reply.]";
-// Only the bot can tell whether its own reply under the send already answered it; built at each use, since that reply can land between steer and queue.
-// A steered note joins the user's own turn, where no_reply_needed neither ends nor hides anything and its "stop" could cost the work's reply.
-const ackMissed = (path: Message[], sent: Message, steered: boolean) =>
-  `[Wink note, automated, not from the person. No fast reply reached the person for "${replyExcerpt(sent.text ?? "")}"; ${repliedUnder(path, sent) ? `if your reply after it already answers it, ${steered ? "write nothing for it" : "call no_reply_needed and write nothing"}; otherwise ` : ""}reply to it now in one short visible line, then continue.]`;
 
 type BotChatRouteDeps = {
   cancelUsageWait?: (botId: string, waitId?: string, preserveTurn?: boolean) => void;
@@ -324,32 +318,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       drain: drainQueuedSends,
     }, botId, threadId, ask).catch((error) => console.warn(`[quick] ask failed: ${error instanceof Error ? error.message : String(error)}`)).finally(settle);
   };
-  const startAck = (quick: QuickRouting, botId: string, threadId: string, sent: Message) => {
-    const owed = () => {
-      const current = store.bot(botId);
-      const path = store.activePath(threadId);
-      if (!current || !store.taskByThread(botId, threadId) || askStopped(sent) || !path.some((row) => row.id === sent.id) || coveredBy(path, sent.id) || isMarkedTaken(path, sent.id, botId)) return undefined;
-      return current;
-    };
-    void ackQuick({ store, instance: instanceForBot, ask: quick.ask, userName: cfg.profile?.name?.trim() || "User", usage: quick.usage }, botId, threadId, sent)
-      .catch((error) => console.warn(`[quick] ack failed: ${error instanceof Error ? error.message : String(error)}`))
-      .then(async () => {
-        const current = owed();
-        if (!current) return;
-        // the bot owes this line now, so no later fast reply covers it as well
-        holdForReply(sent.id);
-        const adapter = instanceForBot(current, threadId)?.adapter;
-        if (current.busy && (current.activeThreadId ?? current.threadId) === threadId && adapter?.steer) {
-          const note = ackMissed(store.activePath(threadId), sent, true);
-          if (await (steerUntilTaken(adapter, threadId, note) ?? adapter.steer(threadId, note)).catch(() => false)) return;
-          if (!owed()) return;
-        }
-        // a turn that ended or refused the note, or a switch to another task, leaves it for the bot's next turn in this task, drained into the send's own row
-        queueAsk(store, botId, threadId, sent, ackMissed(store.activePath(threadId), sent, false));
-        drainQueuedSends();
-      })
-      .catch((error) => console.warn(`[quick] owed ack failed: ${error instanceof Error ? error.message : String(error)}`));
-  };
   return {
     taskFrame,
     cancelUsageWait: (res: ServerResponse, m: RegExpMatchArray) => {
@@ -503,12 +471,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 startQuick(quick, bot.id, threadId, message);
                 return { ok: true as const, quick: true as const, threadId, message };
               }
-              // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the reply beside them
+              // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the bot's mark
               const ack = Boolean(quick && gate && !call && !hasPeerWatch(threadId) && routesAck(gate));
-              const sent = await deliverBusy(currentAtStart, threadId, text, { adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack });
-              // only a question gets the helper's answer beside the bot's mark
-              if (quick && ack && "steered" in sent && sent.steered && asksQuestion(text)) startAck(quick, bot.id, threadId, sent.message);
-              return sent;
+              return await deliverBusy(currentAtStart, threadId, text, { adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack });
             }
             // Stop cleared `busy`, but the driver holds the thread for up to
             // the cancel grace and would refuse the dispatch. Queue it - that

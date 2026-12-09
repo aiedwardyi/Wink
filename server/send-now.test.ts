@@ -8,8 +8,8 @@ import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
-import { askStopped, holdForReply, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
-import { asksQuestion, isOrder } from "./quick-route.ts";
+import { askStopped, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
+import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
@@ -61,7 +61,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_SEEN: "[seen]", markTaken: vi.fn(), queuePressure: undefined,
-    userTurnReactionKeys: () => [], hasPeerWatch, holdForReply, clearUnattended: noop,
+    userTurnReactionKeys: () => [], hasPeerWatch, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
   };
@@ -283,7 +283,7 @@ describe("a line typed while the bot works", () => {
   const working = (activeThreadId: string, steer = vi.fn(async () => activeThreadId === "thread"), extra: Record<string, unknown> = {}) => {
     const startQuick = vi.fn();
     const h = harness(steer, true, {
-      routesQuick, routesAck, isOrder, asksQuestion, startQuick, startAck: vi.fn(), quick: { accountReady: () => true },
+      routesQuick, routesAck, isOrder, startQuick, quick: { accountReady: () => true },
       instanceForBot: () => ({ driverKind: "claudeAgent", fork: vi.fn(), adapter: { capabilities: { queueing: true }, steer, interruptTurn: vi.fn() } }),
       ...extra,
     });

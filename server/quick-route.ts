@@ -1,5 +1,5 @@
 // Gate 1 of the quick router: a busy-time question goes to the quick helper first; any other message goes to the bot
-// at once with one short helper reply beside it, except approvals, refusals and pauses, which go to the bot alone.
+// at once with its mark, except approvals, refusals and pauses, which go to the bot alone.
 const MAX_CHARS = 240;
 const SENTENCE = /(?<=[.!?])\s+|\n+/;
 const ATTACH_OR_LINK = /<attached-(image|file)|https?:\/\//i;
@@ -104,7 +104,7 @@ export function onlySteers(raw: string): boolean {
   return sentences.every((sentence) => (!DO_Q.test(sentence) && steersAlone(sentence, STEER)) || steersAlone(sentence, KO_STEER) || steersAlone(sentence, KO_STOP));
 }
 
-/** "quick": the helper tries it first, then confirms or hands off. "ack": the bot takes it now and the helper adds one short reply. "main": the bot alone. */
+/** "quick": the helper tries it first, then confirms or hands off. "ack": the bot takes it now with its mark. "main": the bot alone. */
 export function nominate(raw: string): "quick" | "ack" | "main" {
   const whole = raw.trim();
   if (!whole) return "main";
@@ -113,10 +113,7 @@ export function nominate(raw: string): "quick" | "ack" | "main" {
   if (!text.trim()) return "quick";
   const sentences = sentencesOf(text);
   if (!sentences.length || KO_STOP.test(text) || sentences.some((sentence) => (STEER.test(sentence) && !DO_Q.test(sentence)) || KO_STEER.test(sentence))) return "main";
-  if (whole.length > MAX_CHARS || ATTACH_OR_LINK.test(whole) || REQUEST.test(text) || REPORT.test(text) || KO_REQUEST.test(text) || KO_REPORT.test(text)) return "ack";
+  if (whole.length > MAX_CHARS || ATTACH_OR_LINK.test(whole) || isOrder(text) || REPORT.test(text) || KO_REPORT.test(text)) return "ack";
   if (sentences.some((sentence) => COMMAND.test(sentence) && !QUESTION_START.test(sentence))) return "ack";
   return asks(sentences) ? "quick" : "ack";
 }
-
-/** Asks something and orders nothing: the only kind of line the helper may answer beside the bot. */
-export const asksQuestion = (raw: string) => !isOrder(raw) && asks(sentencesOf(raw));

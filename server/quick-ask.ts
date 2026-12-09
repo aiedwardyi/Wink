@@ -45,7 +45,7 @@ const INDEX_FILE = join(DATA_DIR, "quick-asks.json");
 // engines that passed the real-engine accuracy bar
 const QUICK_ENGINES: ReadonlySet<string> = new Set(["claudeAgent"]);
 
-export type QuickAsk = (bot: QuickBot, threadId: string, ask: { text: string; notes?: string; ack?: boolean; earlier?: string[] }) => Promise<QuickResult>;
+export type QuickAsk = (bot: QuickBot, threadId: string, ask: { text: string; notes?: string; earlier?: string[] }) => Promise<QuickResult>;
 
 export interface QuickGate {
   bot: BotRecord;
@@ -78,7 +78,7 @@ function route(gate: QuickGate): ReturnType<typeof nominate> {
 }
 
 export const routesQuick = (gate: QuickGate) => route(gate) === "quick";
-/** Steered to the bot as the person's own words, with one short helper reply beside it. */
+/** Steered to the bot as the person's own words, with its mark. */
 export const routesAck = (gate: QuickGate) => route(gate) === "ack";
 
 // Earlier lines a running helper is replying to, so two helpers at once never both cover one.
@@ -101,8 +101,6 @@ function unansweredBefore(path: Message[], ask: Message, botId: string): Message
   return found.reverse();
 }
 
-/** A steered send whose own fast reply is about to start, or one left to the bot: no other fast reply covers it. */
-export const holdForReply = (id: string) => void covering.add(id);
 const releaseReply = (id: string) => void covering.delete(id);
 
 /** The earlier lines this helper run replies to as well, held with the ask until it ends. */
@@ -206,7 +204,9 @@ export function requeueDroppedAsk(store: AskStore, botId: string, threadId: stri
 
 /** The same for a call's order or ask, or a promised order: its row stays and the queue drains into it. */
 export function requeueDroppedCall(store: AskStore, botId: string, threadId: string, row: Message, drain: () => void): void {
-  if (stopped.has(row.id) || !store.activePath(threadId).some((message) => message.id === row.id && message.steered)) return;
+  const path = store.activePath(threadId);
+  // a fast reply already answered it, so a requeue would answer it twice
+  if (stopped.has(row.id) || coveredBy(path, row.id) || !path.some((message) => message.id === row.id && message.steered)) return;
   try {
     const queued = queueSteeredMessage(botId, threadId, row.text ?? "", { sendId: row.sendId, call: row.call });
     if (queued.skipped) return;
@@ -454,24 +454,4 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
     const row = store.messagesFor(threadId).find((message) => message.id === answer.id);
     if (row?.quick) store.patchMessage(threadId, answer.id, { quick: { ...row.quick, noted: true } });
   })?.catch(() => false);
-}
-
-/** The helper's answer under a question the bot already took as the person's own words; none when it hands off, since the bot's mark acks it. */
-export async function ackQuick(deps: HelperDeps, botId: string, threadId: string, sent: Message): Promise<void> {
-  const { store } = deps;
-  const bot = store.bot(botId);
-  const instance = bot ? deps.instance(bot, threadId) : null;
-  if (!instance) return;
-  const claim = claimEarlier(store, threadId, sent, botId);
-  try {
-    const result = await askHelper(deps, instance, botId, threadId, sent, claim.earlier);
-    const current = store.bot(botId);
-    if (!current || result.route === "handoff" || !result.text) return;
-    const path = store.activePath(threadId);
-    // an edit or rewind dropped the send, or the finished turn already replied to it
-    if (!path.some((row) => row.id === sent.id && row.text === sent.text) || (!current.busy && repliedUnder(path, sent))) return;
-    await land(store, instance, current, threadId, sent, result.text, claim.earlier);
-  } finally {
-    claim.release();
-  }
 }

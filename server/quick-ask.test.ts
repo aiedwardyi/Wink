@@ -11,7 +11,6 @@ import type { RuntimeEvent } from "./contracts.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, drainPeerUserReplies, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
-import { createQuietTurns } from "./quiet-turn.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, routesAck, routesQuick, type QuickGate } from "./quick-ask.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 import { CLAIM_LOG, claimLogIdle } from "./claim-check.ts";
@@ -46,6 +45,7 @@ const NOTE_LINE = "The user's own words decide; if they don't match what you ask
 const QUESTION = "what port is in the server config?";
 const ANSWER: QuickResult = { route: "answer", text: "Port 8787.", usage: { input: 100, output: 10, cachedInput: 90 }, ms: 5 };
 
+const REPORT_Q = "the build is broken on windows, it crashes at start. did you change the config?";
 const SEEN = /^\[Wink note, automated, not from the person\. The person saw your reaction on the message below/;
 const MARKS = ["👍", "🫡", "🔥"];
 
@@ -118,6 +118,11 @@ function mainAcks(h: ReturnType<typeof harness>) {
     return true;
   });
 }
+// lets a send that never reaches the helper settle
+const quiet = async (h: ReturnType<typeof harness>) => {
+  h.release();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
 const botLines = (h: ReturnType<typeof harness>) => h.rows().filter((row) => row.role === "bot" && row.kind === "text").map((row) => row.text);
 const marks = (h: ReturnType<typeof harness>, text: string) => h.rows().find((row) => row.role === "user" && row.text === text)?.reactions ?? [];
 function marked(h: ReturnType<typeof harness>, text: string) {
@@ -163,22 +168,20 @@ describe("quick route", () => {
     "Can it support Windows, please?",
     "Do both builds support Windows, please?",
     "성능 어때?",
-    "when u got time read this real quick to see if it'll help us with ci https://example.com/ci-cost",
-  ])("steers a question at once with the bot's mark, then posts the helper's answer under it: %s", async (text) => {
+  ])("gives a polite or Korean question to the helper first, then notes its answer to the bot: %s", async (text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Port 8787 in both.", ms: 4 } });
     const response = await h.send({ text });
-    expect(response.data.steered).toBe(true);
-    expect(h.steer.mock.calls[0]![1]).toContain(text);
-    marked(h, text);
+    expect(response.data.quick).toBe(true);
+    expect(h.steer).not.toHaveBeenCalled();
     await h.settled();
     expect(h.ask).toHaveBeenCalledWith(expect.anything(), h.bot.threadId, expect.objectContaining({ text }));
-    expect((h.ask.mock.calls[0] as unknown[])[2]).not.toHaveProperty("ack");
     const [sent, reply] = h.rows().slice(-2);
-    expect(sent).toMatchObject({ role: "user", text, steered: true });
-    expect(sent!.quick).toBeUndefined();
+    expect(sent).toMatchObject({ role: "user", text });
+    expect(marks(h, text)).toEqual([]);
     expect(reply).toMatchObject({ role: "bot", kind: "text", text: "Port 8787 in both.", quick: { state: "answer", askId: sent!.id } });
-    expect(h.steer.mock.calls[1]![1]).toMatch(/^\[Wink note, automated, not from the person\.[\s\S]*A: Port 8787 in both\.$/);
-    expect(h.steer.mock.calls[1]![1]).toContain(NOTE_LINE);
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.steer.mock.calls[0]![1]).toMatch(/^\[Wink note, automated, not from the person\.[\s\S]*A: Port 8787 in both\.$/);
+    expect(h.steer.mock.calls[0]![1]).toContain(NOTE_LINE);
   });
 
   it.each(["merge both", "squash both", "also update the docs when you are done", "2", "둘 다 머지해줘", "PR 머지해줘", "npm install 다시 해볼까?", "merge 2번", "fix the header color"])("marks an order with no line beside it: %s", async (text) => {
@@ -267,8 +270,8 @@ describe("quick route", () => {
     await h.send({ text: "what port is in the server config, please?" });
     await h.settled();
     expect(botLines(h)).toEqual(["Port 8787."]);
-    expect(h.steer.mock.calls[0]![1]).toMatch(SEEN);
-    expect(h.steer.mock.calls[1]![1]).toMatch(/^\[Wink note, automated, not from the person\. You already sent the person this reply[\s\S]*A: Port 8787\.$/);
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.steer.mock.calls[0]![1]).toMatch(/^\[Wink note, automated, not from the person\. You already sent the person this reply[\s\S]*A: Port 8787\.$/);
   });
 
   it("carries no question the helper answered beside the work", async () => {
@@ -290,16 +293,16 @@ describe("quick route", () => {
     marked(h, "Does it support Windows, please?");
   });
 
-  it.each(["still busy", "turn finished", "helper throws", "task switched"])("owes no ack line for a marked send when the helper has no reply: %s", async (state) => {
-    const text = "Does it support Windows, please?";
-    const h = harness({ result: { route: "handoff", ms: 3 } });
+  it.each(["still busy", "turn finished", "task switched"])("owes no ack line for a marked report with a question: %s", async (state) => {
+    const text = REPORT_Q;
+    const h = harness();
     const own = h.bot.threadId;
-    if (state === "helper throws") h.ask.mockRejectedValueOnce(new Error("helper failed"));
     const sent = await h.send({ text });
     expect(sent.data.steered).toBe(true);
     if (state === "turn finished" || state === "task switched") h.store.setActivity(h.bot.id, "idle");
     if (state === "task switched") h.store.createTask(h.bot.id);
-    await h.settled();
+    await quiet(h);
+    expect(h.ask).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
     expect(_queuedCount(own)).toBe(0);
     const rows = h.store.messagesFor(own);
@@ -309,11 +312,11 @@ describe("quick route", () => {
   });
 
   it("owes no ack for a steered send after a Stop", async () => {
-    const h = harness({ result: { route: "handoff", ms: 3 } });
-    await h.send({ text: "Does it support Windows, please?" });
-    unmark(h, "Does it support Windows, please?");
+    const h = harness();
+    await h.send({ text: REPORT_Q });
+    unmark(h, REPORT_Q);
     await h.stop();
-    await h.settled();
+    await quiet(h);
     expect(h.steer).toHaveBeenCalledTimes(1);
     expect(_queuedCount(h.bot.threadId)).toBe(0);
     expect(h.startTurn).not.toHaveBeenCalled();
@@ -359,8 +362,8 @@ describe("quick route", () => {
   });
 
   it.each([["Yes, Windows is supported.", true], ["Settings page is done.", true], ["Settings page is done.", false]])("asks nothing more of the bot for a marked send under its final reply %j, and runs it once if unread, read: %s", async (final, read) => {
-    const text = "Does it support Windows, please?";
-    const h = harness({ consumed: true, result: { route: "answer", text: "Yes, Windows is supported.", ms: 20 } });
+    const text = REPORT_Q;
+    const h = harness({ consumed: true });
     const drops: Array<(taken: boolean) => void> = [];
     h.steer.mockImplementation(async (_threadId, _text, consumed) => {
       if (consumed) drops.push(consumed);
@@ -370,7 +373,7 @@ describe("quick route", () => {
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: final });
     drops.forEach((drop) => drop(read));
     h.store.setActivity(h.bot.id, "idle");
-    await h.settled();
+    await quiet(h);
     const run = vi.fn();
     drainSteeredMessages(h.store, run);
     if (read) expect(run).not.toHaveBeenCalled();
@@ -381,86 +384,6 @@ describe("quick route", () => {
     }
     expect(h.rows().filter((row) => row.text === text)).toHaveLength(1);
     expect(botLines(h)).toEqual([final]);
-  });
-
-  it("lets the bot stay silent when its reply already stands under the send while it still works", async () => {
-    const h = harness({ consumed: true, result: { route: "handoff", ms: 20 } });
-    await h.send({ text: "Does it support Windows, please?" });
-    unmark(h, "Does it support Windows, please?");
-    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Yes, Windows is supported." });
-    await h.settled();
-    const note = h.steer.mock.calls.map((call) => call[1]).find((text) => text.includes("No fast reply reached the person"));
-    expect(note).toMatch(/; if your reply after it already answers it, write nothing for it; otherwise reply to it now/);
-  });
-
-  it("lets the bot stay silent when the turn ends with its reply before it takes the note", async () => {
-    const h = harness({ consumed: true, result: { route: "handoff", ms: 20 } });
-    h.steer.mockImplementation(async (_threadId, text, consumed) => {
-      if (text.includes("No fast reply reached the person")) {
-        h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Yes, Windows is supported." });
-        h.store.setActivity(h.bot.id, "idle");
-        consumed?.(false);
-        return true;
-      }
-      consumed?.(true);
-      return true;
-    });
-    await h.send({ text: "Does it support Windows, please?" });
-    unmark(h, "Does it support Windows, please?");
-    await h.settled();
-    const steered = h.steer.mock.calls.map((call) => call[1]).find((text) => text.includes("No fast reply reached the person"));
-    expect(steered).not.toMatch(/; if your reply after it already answers it/);
-    const run = vi.fn();
-    drainSteeredMessages(h.store, run);
-    expect(run).toHaveBeenCalledOnce();
-    expect(run.mock.calls[0]![2]).toMatch(/; if your reply after it already answers it, call no_reply_needed and write nothing; otherwise reply to it now/);
-    expect(botLines(h)).toEqual(["Yes, Windows is supported."]);
-  });
-
-  // Replays one turn through the gate index.ts runs on every runtime event; returns the text the person would see.
-  const shownIn = (h: ReturnType<typeof harness>, turnId: string, steps: string[]) => {
-    const quiet = createQuietTurns((id) => h.store.messagesFor(id));
-    // SAFETY: createQuietTurns reads only type, threadId, turnId and the item fields set here.
-    const event = (patch: { type: string; itemType?: string; itemId?: string; title?: string; streamKind?: string; delta?: string; text?: string }) => ({ provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: h.bot.threadId, turnId, ...patch }) as RuntimeEvent;
-    quiet(event({ type: "turn.started" }));
-    const shown: string[] = [];
-    for (const step of steps) {
-      if (step === "no_reply_needed") quiet(event({ type: "item.started", itemType: "tool", itemId: crypto.randomUUID(), title: "mcp__agents__no_reply_needed" }));
-      else if (!quiet(event({ type: "content.delta", streamKind: "assistant_text", delta: step })) && !quiet(event({ type: "item.completed", itemType: "assistant_text", text: step }))) shown.push(step);
-    }
-    return shown;
-  };
-  const fallbackTurn = async (final?: string) => {
-    const h = harness({ consumed: true, result: { route: "handoff", ms: 20 } });
-    await h.send({ text: "Does it support Windows, please?" });
-    unmark(h, "Does it support Windows, please?");
-    if (final) h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: final });
-    h.store.setActivity(h.bot.id, "idle");
-    await h.settled();
-    const run = vi.fn();
-    drainSteeredMessages(h.store, run);
-    expect(run).toHaveBeenCalledOnce();
-    return { h, prompt: String(run.mock.calls[0]![2]) };
-  };
-
-  it("shows nothing the bot writes after no_reply_needed in a fallback turn its own reply already answered", async () => {
-    const { h, prompt } = await fallbackTurn("Yes, Windows is supported.");
-    expect(prompt).toMatch(/call no_reply_needed and write nothing/);
-    expect(shownIn(h, "fallback", ["no_reply_needed", "Yes, Windows is supported."])).toEqual([]);
-    expect(botLines(h)).toEqual(["Yes, Windows is supported."]);
-  });
-
-  it("shows the fallback turn's answer when nothing answered the send, even after no_reply_needed", async () => {
-    const { h, prompt } = await fallbackTurn();
-    expect(prompt).not.toMatch(/no_reply_needed/);
-    expect(shownIn(h, "fallback", ["no_reply_needed", "Yes, it does."])).toEqual(["Yes, it does."]);
-  });
-
-  it("shows a turn's text when it never calls no_reply_needed", async () => {
-    const { h } = await fallbackTurn("Yes, Windows is supported.");
-    expect(shownIn(h, "fallback", ["Yes, Windows is supported."])).toEqual(["Yes, Windows is supported."]);
-    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "status?" });
-    expect(shownIn(h, "typed", ["All green."])).toEqual(["All green."]);
   });
 
   it.each([["send-288-restart-0001"], [undefined]])("runs a promised order requeued at quit once after a restart, sendId: %s", async (sendId) => {
@@ -500,18 +423,6 @@ describe("quick route", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ steered: true });
     expect(rows[0]!.queued).toBeUndefined();
-  });
-
-  it("still asks the bot once for a line when a send without its mark ended the turn with none and the helper had none", async () => {
-    const h = harness({ consumed: true, result: { route: "handoff", ms: 20 } });
-    await h.send({ text: "Does it support Windows, please?" });
-    unmark(h, "Does it support Windows, please?");
-    h.store.setActivity(h.bot.id, "idle");
-    await h.settled();
-    const run = vi.fn();
-    drainSteeredMessages(h.store, run);
-    expect(run).toHaveBeenCalledOnce();
-    expect(run.mock.calls[0]![2]).toMatch(/No fast reply reached the person for "Does it support Windows, please\?"/);
   });
 
   it("leaves a send in a peer-watched turn to the bot's own tagged line, with no reply beside it", async () => {
@@ -696,26 +607,6 @@ describe("quick route", () => {
     expect(ask).toMatchObject({ role: "user", text: QUESTION });
     expect(ask?.quick).toBeUndefined();
     expect(failed).toMatchObject({ role: "bot", kind: "activity", tool: { name: "error: queued message could not start - disk full", ok: false } });
-  });
-
-  it("shows the failed-send row when the owed ack cannot queue either", async () => {
-    const text = "Does it support Windows, please?";
-    const h = harness({ consumed: true, result: { route: "handoff", ms: 12000 } });
-    h.steer.mockImplementation(async (threadId, prompt, consumed) => {
-      consumed?.(true);
-      if (!SEEN.test(prompt)) h.store.appendMessage(threadId, { role: "bot", kind: "text", text: "Main ack" });
-      return true;
-    });
-    expect(await h.send({ text, sendId: "send-quick-0000000009" })).toMatchObject({ status: 202, data: { steered: true } });
-    unmark(h, text);
-    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Finished the original task." });
-    h.store.setActivity(h.bot.id, "idle");
-    queueFails.on = true;
-    await h.settled();
-    queueFails.on = false;
-    const outcomes = h.rows().filter((row) => row.role === "bot" && (row.text === "Main ack" || row.tool?.ok === false));
-    expect(outcomes.map((row) => row.text ?? row.tool?.name)).toEqual(["error: queued message could not start - disk full"]);
-    expect(_queuedCount(h.bot.threadId)).toBe(0);
   });
 
   it("lands a late answer in the ask's own task after a switch, without a steer", async () => {
@@ -939,7 +830,7 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
   }
   const replied = (h: ReturnType<typeof harness>) =>
     h.rows().flatMap((row) => (row.role === "bot" && row.quick?.state === "answer" ? [row.quick.askId!, ...(row.quick.covers ?? [])] : []));
-  const helperInput = (h: ReturnType<typeof harness>, call: number) => (h.ask.mock.calls[call] as unknown[])[2] as { text: string; ack?: boolean; earlier?: string[] };
+  const helperInput = (h: ReturnType<typeof harness>, call: number) => (h.ask.mock.calls[call] as unknown[])[2] as { text: string; earlier?: string[] };
 
   it.each([["a question", GITHUB]])("two lines in one busy turn both get answered, in one reply, when the second is %s", async (_kind, text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Doubles get blocked; the shot needs the file list closed.", ms: 4 } });
@@ -951,7 +842,6 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(new Set(replied(h))).toEqual(new Set([account.id, second.id]));
     expect(h.ask).toHaveBeenCalledOnce();
     expect(helperInput(h, 0)).toMatchObject({ text, earlier: [ACCOUNT.replace(/\s+/g, " ")] });
-    expect(helperInput(h, 0).ack).toBeUndefined();
     expect(botLines(h)).toEqual(["Doubles get blocked; the shot needs the file list closed."]);
     expect(h.rows().at(-1)!.quick).toMatchObject({ state: "answer", askId: second.id, covers: [account.id] });
     // the bot learns every line the reply covered
@@ -1007,25 +897,6 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(helperInput(h, 0).earlier).toBeUndefined();
     const statement = h.rows().find((row) => row.role === "user" && row.text === STATEMENT)!;
     expect(replied(h)).not.toContain(statement.id);
-  });
-
-  it("leaves a line the bot was told it still owes to the bot", async () => {
-    const h = harness({ consumed: true });
-    const owed = "Does it support Windows, please?";
-    let go: () => void = () => {};
-    const unmarked = new Promise<void>((resolve) => (go = resolve));
-    h.ask.mockImplementationOnce(async (): Promise<QuickResult> => {
-      await unmarked;
-      return { route: "answer", text: "", ms: 2 };
-    });
-    await h.send({ text: owed });
-    unmark(h, owed);
-    go();
-    await vi.waitFor(() => expect(h.steer.mock.calls.some((call) => call[1].startsWith("[Wink note, automated, not from the person. No fast reply reached"))).toBe(true));
-    await h.send({ text: GITHUB });
-    await h.settled();
-    await vi.waitFor(() => expect(h.ask).toHaveBeenCalledTimes(2));
-    expect(helperInput(h, 1).earlier).toBeUndefined();
   });
 
   it("covers no ask the helper handed to the bot, since the bot marked it", async () => {
@@ -1544,7 +1415,6 @@ describe("one voice per mid-turn send", () => {
     await steered.send({ text: "Does it support Windows, please?" });
     await settle(steered);
     expect(botLines(steered)).toEqual(["Yes, it supports Windows."]);
-    expect((steered.ask.mock.calls[0] as unknown[])[2]).not.toHaveProperty("ack", true);
   });
 
   it.each([QUESTION, "Does it support Windows, please?"])("marks a question the helper hands off, with no holding line or owed ack: %s", async (text) => {
@@ -1576,6 +1446,68 @@ describe("one voice per mid-turn send", () => {
     const run = vi.fn();
     drainSteeredMessages(h.store, run);
     expect(run).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "merge both", expect.objectContaining({ text: "merge both" }), [expect.any(String)]);
+  });
+
+  // A live bot that answers a send in its reply when told to.
+  const mainAnswers = (h: ReturnType<typeof harness>) => h.steer.mockImplementation(async (_threadId, text, consumed) => {
+    consumed?.(true);
+    if (SEEN.test(text)) h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Main answer" });
+    return true;
+  });
+
+  it.each([
+    ["Does it support Windows, please?", "Yes, it supports Windows."],
+    ["성능 어때?", "빨라요."],
+  ])("gives a polite or Korean question one answer while the bot works: %s", async (text, answer) => {
+    const h = harness({ consumed: true, result: { route: "answer", text: answer, ms: 4 } });
+    mainAnswers(h);
+    await h.send({ text });
+    await settle(h);
+    expect(botLines(h)).toEqual([answer]);
+    expect(marks(h, text)).toEqual([]);
+  });
+
+  it.each([
+    REPORT_Q,
+    "when u got time read this real quick to see if it'll help us with ci https://example.com/ci-cost",
+    `${"i went through the settings page and the layout looks off in a few places. ".repeat(3)}which file holds the grid?`,
+  ])("gives a report or long send with a question the bot's mark and its one reply, no fast reply: %s", async (text) => {
+    const h = harness({ consumed: true });
+    mainAnswers(h);
+    expect((await h.send({ text })).data.steered).toBe(true);
+    await settle(h);
+    marked(h, text);
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(botLines(h)).toEqual(["Main answer"]);
+  });
+
+  it("starts no second turn for an answered question whose steer the engine drops late", async () => {
+    const h = harness({ consumed: true });
+    const drops: Array<(taken: boolean) => void> = [];
+    h.steer.mockImplementation(async (_threadId, _text, consumed) => {
+      if (consumed) drops.push(consumed);
+      return true;
+    });
+    const text = "Does it support Windows, please?";
+    await h.send({ text });
+    await settle(h);
+    expect(botLines(h)).toEqual(["Port 8787."]);
+    drops.forEach((drop) => drop(false));
+    h.store.setActivity(h.bot.id, "idle");
+    const run = vi.fn();
+    drainSteeredMessages(h.store, run);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("never requeues a dropped steer a fast reply already answered", async () => {
+    const { requeueDroppedCall } = await import("./quick-ask.ts");
+    const h = harness({ consumed: true });
+    const row = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Does it support Windows, please?", steered: true });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Yes.", quick: { state: "answer", askId: row.id } });
+    const drain = vi.fn();
+    requeueDroppedCall(h.store, h.bot.id, h.bot.threadId, row, drain);
+    expect(drain).not.toHaveBeenCalled();
+    expect(_queuedCount(h.bot.threadId)).toBe(0);
   });
 
   it("picks the mark in code: thumbs up by default, then the salute and the fire", async () => {
