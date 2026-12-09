@@ -175,7 +175,7 @@ describe("paragraph reply reveal", () => {
     expect(document.activeElement).toBe(link);
     await act(async () => {
       FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "message", threadId: "t1", message: { ...reply(text), parentId: "u2" } }), lastEventId: "" });
-      FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "runtime", event: { type: "content.delta", threadId: "t1", turnId: "turn1", streamKind: "assistant_text", delta: "Second reply starts" } }), lastEventId: "" });
+      FakeEventSource.last.onmessage!({ data: JSON.stringify({ kind: "runtime", event: { type: "content.delta", threadId: "t1", turnId: "turn1", streamKind: "assistant_text", delta: "Second [reply](https://example.org) starts" } }), lastEventId: "" });
       vi.advanceTimersByTime(16);
     });
     await advance(320);
@@ -184,6 +184,21 @@ describe("paragraph reply reveal", () => {
     expect(nodes[0]).toBe(node);
     expect(nodes[1]).not.toBe(node);
     expect(document.activeElement).toBe(link);
+    const second = nodes[1];
+    const secondLink = second.querySelector<HTMLAnchorElement>('a[href="https://example.org"]');
+    secondLink!.focus();
+    for (const [id, parentId, at] of [["u3", "a1", user.at + 2], ["u4", "u3", user.at + 3]] as const) {
+      await emit({ kind: "message", threadId: "t1", message: { id, parentId, at, role: "user", kind: "text", text: `Steer ${id}`, steered: true } });
+      await delta(` ${id}`);
+      await advance(320);
+      expect(host.textContent).toContain(`Steer ${id}`);
+      const after = [...host.querySelectorAll(".chat-md")];
+      expect(after).toHaveLength(2);
+      expect(after[0]).toBe(node);
+      expect(after[1]).toBe(second);
+      expect(document.activeElement).toBe(secondLink);
+    }
+    expect(second.textContent).toBe("Second reply starts u3 u4");
   });
 
   it("lands history and synced replies without a fade", async () => {

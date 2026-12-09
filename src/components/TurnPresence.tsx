@@ -60,15 +60,14 @@ export function replySlot(threadId: string, message: Message, transcript: Messag
 
 // A live reply moved under a row landing mid-turn (your send, a launch) keeps the key it mounted with, through its settle.
 export function useReplyKeys(liveSlot: string | null) {
-  const [keys, setKeys] = useState<{ live: string | null; key: string; moved: Map<string, string> }>({ live: null, key: "", moved: new Map() });
+  const [keys, setKeys] = useState<{ live: string | null; moved: Map<string, string[]> }>({ live: null, moved: new Map() });
   if (liveSlot !== keys.live) {
-    const carried = liveSlot && keys.live;
-    const key = carried ? keys.key : liveSlot ?? "";
-    const moved = carried ? new Map(keys.moved).set(liveSlot, key) : keys.moved;
-    setKeys({ live: liveSlot, key, moved });
+    // the whole chain, not one key: a reply whose first key a settled row took rendered on a later one
+    const moved = liveSlot && keys.live ? new Map(keys.moved).set(liveSlot, [...(keys.moved.get(keys.live) ?? []), keys.live]) : keys.moved;
+    setKeys({ live: liveSlot, moved });
   }
   // the slot a moved reply leaves keeps its key for that reply's settle; a quick answer landing there must not take it
-  return (slot: string, taken: Set<string>, row: Message) => [row.quick?.state === "answer" ? undefined : keys.moved.get(slot), slot].find((key) => key !== undefined && !taken.has(key));
+  return (slot: string, taken: Set<string>, row: Message) => [...(row.quick?.state === "answer" ? [] : keys.moved.get(slot) ?? []), slot].find((key) => !taken.has(key));
 }
 
 /** Docks in the streaming reply, and only keeps a finished one to fade out.
