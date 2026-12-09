@@ -49,6 +49,13 @@ const REPORT_Q = "the build is broken on windows, it crashes at start. did you c
 const SEEN = /^\[Wink note, automated, not from the person\. The person saw your reaction on the message below/;
 const MARKS = ["👍", "🫡", "🔥"];
 
+// lets the turn's fake work run out after release: the file's one wait
+const releaseAndSettle = async (release: () => void, ready?: () => void) => {
+  release();
+  if (ready) await vi.waitFor(ready);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
+
 function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean; result?: QuickResult; quick?: boolean; taken?: boolean; restart?: (store: Store, threadId: string) => void } = {}) {
   const selection = { instanceId: "claude", model: "opus", effort: "max" as const };
   let store = new Store(() => selection);
@@ -102,11 +109,7 @@ function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean;
     return out;
   }
   const rows = () => store.messagesFor(bot.threadId);
-  const settled = async () => {
-    release();
-    await vi.waitFor(() => expect(ask).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  };
+  const settled = () => releaseAndSettle(release, () => expect(ask).toHaveBeenCalled());
   return { bot, store, steer, ask, usage, startTurn, send, stop, rows, settled, release };
 }
 
@@ -119,10 +122,7 @@ function mainAcks(h: ReturnType<typeof harness>) {
   });
 }
 // lets a send that never reaches the helper settle
-const quiet = async (h: ReturnType<typeof harness>) => {
-  h.release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-};
+const quiet = (h: ReturnType<typeof harness>) => releaseAndSettle(h.release);
 const botLines = (h: ReturnType<typeof harness>) => h.rows().filter((row) => row.role === "bot" && row.kind === "text").map((row) => row.text);
 const marks = (h: ReturnType<typeof harness>, text: string) => h.rows().find((row) => row.role === "user" && row.text === text)?.reactions ?? [];
 function marked(h: ReturnType<typeof harness>, text: string) {
@@ -187,8 +187,7 @@ describe("quick route", () => {
   it.each(["merge both", "squash both", "also update the docs when you are done", "2", "둘 다 머지해줘", "PR 머지해줘", "npm install 다시 해볼까?", "merge 2번", "fix the header color"])("marks an order with no line beside it: %s", async (text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Merging PR 12 and PR 14 now.", ms: 4 } });
     await h.send({ text });
-    h.release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await quiet(h);
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.rows().at(-1)).toMatchObject({ role: "user", text, steered: true });
     marked(h, text);
@@ -206,8 +205,7 @@ describe("quick route", () => {
     const body = { text, sendId: "send-quick-0000000021" };
     expect((await h.send(body)).status).toBe(202);
     await h.send(body);
-    h.release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await quiet(h);
     expect(h.steer).toHaveBeenCalledOnce();
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.rows().filter((row) => row.text === text)).toHaveLength(1);
@@ -233,8 +231,7 @@ describe("quick route", () => {
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "There are three commits in this PR." });
     mainAcks(h);
     expect((await h.send({ text: "Can you squash the two commits?" })).status).toBe(202);
-    h.release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await quiet(h);
     expect(h.ask).not.toHaveBeenCalled();
     marked(h, "Can you squash the two commits?");
     expect(botLines(h)).toEqual(["There are three commits in this PR."]);
@@ -1345,10 +1342,7 @@ describe("predicates skip quick rows", () => {
 // One voice per mid-turn send: a line the bot takes gets its mark, and only a question the chat settles gets a fast reply.
 describe("one voice per mid-turn send", () => {
   const OWED_LINE = /No fast reply reached the person/;
-  const settle = async (h: ReturnType<typeof harness>) => {
-    h.release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  };
+  const settle = quiet;
   const prompts = (h: ReturnType<typeof harness>) => h.steer.mock.calls.map((call) => call[1]);
 
   it.each([
