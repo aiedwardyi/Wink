@@ -25,6 +25,8 @@ const REASONS = { "": "inUse", busy: "inUse", recent: "inUse", written: "inUse",
 const REASON_ORDER = ["inUse", "dirty", "unpushed", "pinned", "unsure"];
 // Past this many waiting changes of its own a busy folder is walked again instead of remembered change by change.
 const FLOOD = 1_000;
+// Each change costs Windows a lookup per folder level, so past this many while the link index rests a folder is walked again instead.
+const QUIET = 10;
 // Only Windows watches recursively without a startup walk or delivery lag.
 const WATCH = process.platform === "win32";
 // `walk` caps the ignored-file walk per worktree; past it the worktree is kept, never deleted on a partial look.
@@ -569,11 +571,13 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       index.changes.set(file, { root, rel, deep: deep || !!index.changes.get(file)?.deep });
     };
     const lost = () => { if (base) note(base, true); else index.doubt ||= "lost"; };
+    let resting = 0;
     // A root is watched one level deep with a watcher per top folder, so deleting one floods no other.
     const watcher = fs.watch(dir, { recursive: !!base }, (type, rel) => {
       // Watching a resting index past what building it cost is dearer than building it again.
       if (index === linkIndex && cpu() - index.rest > index.cost) { linkIndex = null; shut(index); }
       else if (!["rename", "change"].includes(type)) index.doubt ||= "event";
+      else if (base && index === linkIndex && ++resting > QUIET) { watcher.close(); lost(); }
       else if (rel == null) lost();
       // A deleted folder's watcher names its own path without end.
       else if (path.isAbsolute(rel)) { watcher.close(); lost(); }
