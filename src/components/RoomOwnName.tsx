@@ -62,7 +62,7 @@ export function RoomOwnName({ name, fallback = "", below }: { name: string; fall
               <span className="min-w-0 truncate text-[14px] text-ink">{name || fallback}</span>
               <span className="shrink-0 text-[12px] text-ink-secondary">{t("chat.you")}</span>
             </span>
-            <button type="button" aria-label={t("teamRoom.renameSelf")} onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }} className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink"><Pencil size={14} /></button>
+            <button type="button" aria-label={t("teamRoom.renameSelf")} onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }} className="-mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink"><Pencil size={14} /></button>
           </>
         )}
       </div>

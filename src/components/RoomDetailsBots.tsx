@@ -112,7 +112,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
       const last = rows.at(-1);
       if (!adding && last) nameFocus.current = { key: last.key, start: last.name.length, end: last.name.length };
       setAdding(!adding);
-    }} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
+    }} className="w-full text-left text-[14px] font-medium text-accent-text hover:brightness-110">
       + {t("groupWizard.addBot")}
     </button>
   );

@@ -63,7 +63,7 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
   };
   const removable = (bot: { id: string; name: string }) => (mine.some((own) => own.id === bot.id) ? ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(onProblem)) : undefined);
   const addButton = room.status === "joined" && (
-    <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
+    <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent-text hover:brightness-110">
       + {t("groupWizard.addBot")}
     </button>
   );

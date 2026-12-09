@@ -183,7 +183,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
               type="button"
               onClick={() => setRemoving({ id: person.id, name: person.name })}
               aria-label={t("teamRoom.removeNamed", { name: person.name })}
-              className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
+              className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
             >
               {t("teamRoom.remove")}
             </button>
