@@ -21,9 +21,11 @@ import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 
 const require = createRequire(import.meta.url);
 const OUTPUT_LIMIT = 256 * 1024;
-// Short writes are grouped into blocks; one string per progress line costs more than the text itself.
+// History is kept in full blocks; one string per progress line costs more than the text itself.
 const OUTPUT_BLOCK = 2 * 1024;
 const OUTPUT_TAIL_PIECES = 32;
+// Own copies: a slice would keep the whole write alive until its last piece ages out.
+const own = (text) => Buffer.from(text, "utf16le").toString("utf16le");
 export function createOutputHistory() {
   let blocks = [];
   let first = 0;
@@ -31,7 +33,6 @@ export function createOutputHistory() {
   let tail = [];
   let tailLength = 0;
   const seal = () => {
-    if (!tail.length) return;
     blocks.push(tail.length === 1 ? tail[0] : tail.join(""));
     tail = [];
     tailLength = 0;
@@ -42,16 +43,17 @@ export function createOutputHistory() {
       const truncated = length + data.length > OUTPUT_LIMIT;
       const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
       length += chunk.length;
-      if (chunk.length > OUTPUT_BLOCK) {
+      let rest = chunk;
+      while (tailLength + rest.length >= OUTPUT_BLOCK) {
+        const take = OUTPUT_BLOCK - tailLength;
+        tail.push(take === rest.length && rest === data ? rest : own(rest.slice(0, take)));
         seal();
-        // Own copies: a slice would keep the whole write alive until its last piece ages out.
-        for (let at = 0; at < chunk.length; at += OUTPUT_BLOCK) blocks.push(Buffer.from(chunk.slice(at, at + OUTPUT_BLOCK), "utf16le").toString("utf16le"));
-      } else {
-        if (tailLength + chunk.length > OUTPUT_BLOCK) seal();
-        tail.push(chunk);
-        tailLength += chunk.length;
-        if (tailLength === OUTPUT_BLOCK) seal();
-        else if (tail.length >= OUTPUT_TAIL_PIECES) tail = [tail.join("")];
+        rest = rest.slice(take);
+      }
+      if (rest.length) {
+        tail.push(rest === data ? rest : own(rest));
+        tailLength += rest.length;
+        if (tail.length >= OUTPUT_TAIL_PIECES) tail = [tail.join("")];
       }
       while (first < blocks.length && length - blocks[first].length >= OUTPUT_LIMIT) {
         length -= blocks[first].length;
