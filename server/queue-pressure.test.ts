@@ -15,7 +15,7 @@ function gate(over: Partial<QueuePressureDeps> = {}) {
   const waiting: WaitingAsk[] = [];
   let now = START;
   const deps: QueuePressureDeps = {
-    turn: () => ({ turnId: "t1", botId: "nbs", helperHint: true }),
+    turn: () => ({ turnId: "t1", botId: "bot", helperHint: true }),
     startedAt: () => START,
     room: () => false,
     workerReady: () => true,
@@ -43,13 +43,21 @@ describe("queue pressure rule", () => {
     expect(queuePressure([...steers, { text: "swap the icons too", at: START }], START + 30 * SEC)).toBe(false);
   });
 
+  it.each(["ok", "okay", "yeah", "thanks", "ok thanks", "lol", "wait", "got it", "hmm"])("never counts a filler line alone: %s", (text) => {
+    expect(queuePressure([{ text, at: START }], START + 10 * 60 * SEC)).toBe(false);
+  });
+
+  it("still counts an ask behind the filler", () => {
+    expect(queuePressure([{ text: "ok also swap the footer icon", at: START }], START + QUEUE_PRESSURE_WAIT_MS)).toBe(true);
+  });
+
   it("counts the owner's lines since the last visible reply, after the turn started, plus queued sends", () => {
     const asked = user("fix the header", START + 10 * SEC, { quick: { state: "handoff" }, queueId: "q1" });
     const path = [
       user("build it", START),
       reply("On it.", START + 5 * SEC),
       user("old line", START + 6 * SEC),
-      reply("One moment while I finish this step, then I'll do it.", START + 7 * SEC, { quick: { state: "answer", receipt: true } }),
+      reply("Got it, this is next on my list.", START + 7 * SEC, { quick: { state: "answer", receipt: true } }),
       user("teammate", START + 8 * SEC, { from: { botId: "x", name: "X", color: "c" } }),
       asked,
     ];
@@ -60,7 +68,7 @@ describe("queue pressure rule", () => {
 });
 
 describe("queue pressure latch", () => {
-  it("sends one note on today's shape, at the first check it holds", async () => {
+  it("sends one note on a busy turn, at the first check it holds", async () => {
     const g = gate();
     const asks = new Map([[180, "replace the logo with the new one"], [330, "move the avatar to the top left"], [360, "swap the icons too"]]);
     const sent: number[] = [];
@@ -71,7 +79,7 @@ describe("queue pressure latch", () => {
       const arriving = text ? { text, at: START + second * SEC } : undefined;
       const open = waitingAsks(g.messages, g.waiting, START);
       if (first === undefined && queuePressure(arriving ? [...open, arriving] : open, START + second * SEC)) first = second;
-      const note = await g.pressure.note("nbs", "thread", arriving);
+      const note = await g.pressure.note("bot", "thread", arriving);
       note?.settle(true);
       if (note) sent.push(second);
       if (text) g.messages.push(user(text, START + second * SEC, { steered: true }));
@@ -84,9 +92,9 @@ describe("queue pressure latch", () => {
     const g = gate();
     g.messages.push(user("change the avatar", START + 10 * SEC, { steered: true }));
     g.at(69 * SEC);
-    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    expect(await g.pressure.note("bot", "thread")).toBeNull();
     g.at(70 * SEC);
-    expect((await g.pressure.note("nbs", "thread"))?.text).toBe(QUEUE_PRESSURE_NOTE);
+    expect((await g.pressure.note("bot", "thread"))?.text).toBe(QUEUE_PRESSURE_NOTE);
   });
 
   it("never fires for a yes or a stop alone", async () => {
@@ -94,7 +102,7 @@ describe("queue pressure latch", () => {
     g.messages.push(user("stop", START + 10 * SEC, { steered: true }), user("yes", START + 20 * SEC, { steered: true }));
     for (let second = 30; second <= 600; second += 30) {
       g.at(second * SEC);
-      expect(await g.pressure.note("nbs", "thread", second === 300 ? { text: "no", at: START + second * SEC } : undefined)).toBeNull();
+      expect(await g.pressure.note("bot", "thread", second === 300 ? { text: "no", at: START + second * SEC } : undefined)).toBeNull();
     }
   });
 
@@ -102,42 +110,42 @@ describe("queue pressure latch", () => {
     const g = gate();
     g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
     g.at(30 * SEC);
-    const dropped = await g.pressure.note("nbs", "thread");
+    const dropped = await g.pressure.note("bot", "thread");
     expect(dropped).not.toBeNull();
-    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    expect(await g.pressure.note("bot", "thread")).toBeNull();
     dropped!.settle(false);
-    const taken = await g.pressure.note("nbs", "thread");
+    const taken = await g.pressure.note("bot", "thread");
     expect(taken).not.toBeNull();
     taken!.settle(true);
     dropped!.settle(false);
-    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    expect(await g.pressure.note("bot", "thread")).toBeNull();
   });
 
   it("asks a bot with a live pane to send it to its worker", async () => {
     const g = gate({ livePanes: async () => 2 });
     g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
-    expect((await g.pressure.note("nbs", "thread"))?.text).toBe(QUEUE_PRESSURE_WORKER_NOTE);
+    expect((await g.pressure.note("bot", "thread"))?.text).toBe(QUEUE_PRESSURE_WORKER_NOTE);
   });
 
   it.each([
     ["a room turn", { room: () => true }],
     ["no worker engine", { workerReady: () => false }],
-    ["a turn nobody typed", { turn: () => ({ turnId: "t1", botId: "nbs" }) }],
+    ["a turn nobody typed", { turn: () => ({ turnId: "t1", botId: "bot" }) }],
     ["another bot's turn", { turn: () => ({ turnId: "t1", botId: "other", helperHint: true }) }],
   ] as const)("stays quiet for %s", async (_name, over) => {
     const g = gate(over);
     g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
-    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    expect(await g.pressure.note("bot", "thread")).toBeNull();
   });
 
   it("starts fresh on the next turn", async () => {
     let turnId = "t1";
-    const g = gate({ turn: () => ({ turnId, botId: "nbs", helperHint: true }) });
+    const g = gate({ turn: () => ({ turnId, botId: "bot", helperHint: true }) });
     g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
-    (await g.pressure.note("nbs", "thread"))!.settle(true);
-    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    (await g.pressure.note("bot", "thread"))!.settle(true);
+    expect(await g.pressure.note("bot", "thread")).toBeNull();
     turnId = "t2";
-    expect(await g.pressure.note("nbs", "thread")).not.toBeNull();
+    expect(await g.pressure.note("bot", "thread")).not.toBeNull();
   });
 
   it("stays about 25 tokens", () => {

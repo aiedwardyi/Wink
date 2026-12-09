@@ -3891,7 +3891,7 @@ bus.subscribe((event: RuntimeEvent) => {
       watchdog.toolStarted(event.threadId, event.itemId);
     } else if (event.type === "item.completed" && event.itemType === "tool" && event.itemId) {
       watchdog.toolCompleted(event.threadId, event.itemId);
-      void steerQueuePressure(event.threadId);
+      void steerQueuePressure(event.threadId).catch((error) => console.warn("queue pressure: steer failed", error));
     }
     watchdog.touch(event.threadId);
   }

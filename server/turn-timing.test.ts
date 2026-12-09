@@ -303,7 +303,7 @@ describe("flags off", () => {
   });
   const scope = {
     tracePart, slimStaticText, privateWorkspace: true, canMessage: true, tagged: [], opts: {}, cfg: {},
-    integrations: {}, instance: { driverKind: "claudeAgent" }, SHOW_IMAGE_GUIDANCE: "show. To create a new image, call generate_image.", roomTaskThreads: () => new Set(),
+    integrations: {}, instance: { driverKind: "claudeAgent" }, SHOW_IMAGE_GUIDANCE: "show. To create an image or logo, call generate_image first.", roomTaskThreads: () => new Set(),
   } as Record<string | symbol, unknown>;
   const build = (body: string) => {
     const run = new Function(`${ts.transpileModule(`function run(scope) { with (scope) { ${body} } }`, {
@@ -323,13 +323,13 @@ describe("flags off", () => {
     expect(untraced(system)).not.toContain("tracePart");
     const wrapped = build(`${image}\nconst system = ${system};\nreturn system;`);
     expect(wrapped).toBe(build(`${untraced(image)}\nconst system = ${untraced(system)};\nreturn system;`));
-    expect(wrapped).toContain("call generate_image.");
+    expect(wrapped).toContain("call generate_image first.");
   });
 
   it("leaves the turn flow, mount and static text alone", async () => {
     const mount = { command: "node", args: ["a"], env: { A: "1" } };
     expect(await traceClaimedTurn({ botId: "b" }, async () => currentTurnTrace())).toBeUndefined();
     expect(experimentalAgents(mount)).toBe(mount);
-    expect(slimStaticText("x To create a new image, call generate_image.", "codex")).toBe("x To create a new image, call generate_image.");
+    expect(slimStaticText("x To create an image or logo, call generate_image first.", "codex")).toBe("x To create an image or logo, call generate_image first.");
   });
 });

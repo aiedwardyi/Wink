@@ -373,7 +373,7 @@ it("files the question beside an order the sidekick only sent its fixed line for
   await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
   const mixed = "Check the release notes. Which reviewer owns the launch checklist?";
   expect((await api("POST", `/api/bots/${id}/messages`, { text: mixed })).body).toMatchObject({ steered: true });
-  await waitFor(async () => (await getBot(id)).messages.some((row: any) => row.text === "One moment while I finish this step, then I'll do it."), "the sidekick's fixed line");
+  await waitFor(async () => (await getBot(id)).messages.some((row: any) => row.text === "Got it, this is next on my list."), "the sidekick's fixed line");
   writeFileSync(join(holds, "receipt"), "");
   await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
   const input = await switched(id, "Continue after the switch.");
