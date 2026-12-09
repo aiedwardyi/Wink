@@ -65,8 +65,10 @@
 .pane-rail-title { display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
 .pane-rail-title > svg { flex-shrink: 0; color: var(--color-accent-text); }
 .pane-rail-item { position: relative; display: grid; flex-shrink: 0; width: 35px; height: 34px; color: var(--color-ink-secondary); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.pane-rail-item > [role="tab"] { display: grid; place-items: center; border-radius: 0 9px 9px 0; outline-offset: -2px; cursor: default; }
-.pane-rail-item > [role="tab"] > svg { opacity: .85; }
+/* The open item's cut lines ride on its tab, so the tab holds still while pressed and its icon takes the press dip. */
+.pane-rail-item > [role="tab"] { display: grid; place-items: center; border-radius: 0 9px 9px 0; outline-offset: -2px; cursor: default; scale: none; }
+.pane-rail-item > [role="tab"] > svg { opacity: .85; transition: scale var(--motion-fast) var(--ease-standard); }
+.pane-rail-item > [role="tab"]:active > svg { scale: 0.97; }
 .pane-rail-item > .show-pane-tab-close { position: absolute; top: -3px; right: -4px; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--tray-edge); }
 .pane-rail-item > .show-pane-tab-close { pointer-events: none; }
 .pane-rail-item:focus-within { --tab-close-visible: 1; }
@@ -83,7 +85,11 @@
 .show-pane:is([data-tab="workers"], [data-tab="map"], [data-people]) .pane-rail-item[data-selected] { --rail-face: var(--tray-well); --rail-face-end: var(--tray-well); }
 .show-pane:not([data-people]):has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) .pane-rail-item[data-selected]:first-child { --rail-face: color-mix(in oklab, var(--tray-plate-top) 75%, var(--tray-plate)); --rail-face-end: color-mix(in oklab, var(--tray-plate-top) 16%, var(--tray-plate)); }
 .show-pane .pane-rail-item[data-selected]::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 -1px; border: 1px solid var(--tray-edge); border-left: 0; border-radius: 0 10px 10px 0; background: linear-gradient(180deg, var(--rail-face), var(--rail-face-end)); box-shadow: inset -1px 0 0 var(--tray-hi); pointer-events: none; }
-.show-pane .pane-rail-item[data-selected]::after { --l: 8px; content: ""; position: absolute; z-index: -1; top: calc(-1 * var(--l)); bottom: calc(-1 * var(--l)); left: -1px; width: calc(var(--l) + 1px); background: radial-gradient(circle at calc(var(--l) + .5px) .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--rail-face) calc(var(--l) + .8px)) 0 0 / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--l) + .5px) calc(var(--l) + .5px), transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--rail-face-end) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat; pointer-events: none; }
+.show-pane .pane-rail-item[data-selected]::after { --l: 8px; content: ""; position: absolute; z-index: -1; top: calc(-1 * var(--l)); bottom: calc(-1 * var(--l)); left: -1px; width: calc(var(--l) + 1px); background: radial-gradient(circle at calc(var(--l) + .5px) .5px, transparent calc(var(--l) - .25px), var(--rail-face) calc(var(--l) + .25px)) 0 0 / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--l) + .5px) calc(var(--l) + .5px), transparent calc(var(--l) - .25px), var(--rail-face-end) calc(var(--l) + .25px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat; pointer-events: none; }
+/* The cut's lines are borders sized from the item's left edge, so they snap onto the card border's pixels; gradient lines land a pixel off at fractional scales. */
+.show-pane .pane-rail-item[data-selected] > [role="tab"]::before, .show-pane .pane-rail-item[data-selected] > [role="tab"]::after { --l: 8px; content: ""; position: absolute; right: calc(100% - var(--l)); box-sizing: content-box; width: var(--l); height: var(--l); border: 0 solid var(--tray-edge); border-left-width: 1px; pointer-events: none; }
+.show-pane .pane-rail-item[data-selected] > [role="tab"]::before { top: calc(-1 * var(--l)); border-bottom-width: 1px; border-bottom-left-radius: calc(var(--l) + .5px); }
+.show-pane .pane-rail-item[data-selected] > [role="tab"]::after { bottom: calc(-1 * var(--l)); border-top-width: 1px; border-top-left-radius: calc(var(--l) + .5px); }
 .pane-rail-add { display: grid; flex-shrink: 0; place-items: center; width: 35px; }
 /* The rule stands clear of the fillet an open item under it grows, so it never reads as part of the cut. */
 .pane-rail-rule { flex-shrink: 0; width: 18px; height: 1px; margin: 10px 8.5px; background: var(--tray-edge); }

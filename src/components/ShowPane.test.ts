@@ -1810,6 +1810,27 @@ it("lights the open rail item on its outer edge, as the top tab is lit on top, s
   expect(face).toContain("box-shadow: inset -1px 0 0 var(--tray-hi);");
 });
 
+const cssRule = (css: string, selector: string) => Object.fromEntries(css.match(new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`, "m"))![1]!.split(";").map((d) => d.trim().split(/:\s*/)).filter(([k]) => k));
+
+it("draws the open rail item's cut lines as borders on the card border's pixels, mirrored top and bottom", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const rule = (selector: string) => cssRule(css, selector);
+  const item = ".show-pane .pane-rail-item[data-selected]";
+  const fill = rule(`${item}::after`);
+  expect(fill.background).not.toContain("var(--tray-edge)");
+  const line = rule(`${item} > [role="tab"]::before, ${item} > [role="tab"]::after`);
+  const [top, bottom] = [rule(`${item} > [role="tab"]::before`), rule(`${item} > [role="tab"]::after`)];
+  expect([line["--l"], line.right, line["box-sizing"], line.width, line.border, line["border-left-width"]]).toEqual([fill["--l"], "calc(100% - var(--l))", "content-box", "var(--l)", "0 solid var(--tray-edge)", "1px"]);
+  expect([top.top, top["border-bottom-width"], top["border-bottom-left-radius"]]).toEqual([bottom.bottom, bottom["border-top-width"], bottom["border-top-left-radius"]]);
+});
+
+it("holds a pressed rail tab still, since the open item's cut lines ride on it, and dips its icon instead", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const dip = readFileSync("src/motion.css", "utf8").match(/:where\(button, \[role="button"\]\):not\(:disabled\):active \{\s*scale: ([\d.]+);/)![1];
+  expect(cssRule(css, '.pane-rail-item > [role="tab"]').scale).toBe("none");
+  expect(cssRule(css, '.pane-rail-item > [role="tab"]:active > svg').scale).toBe(dip);
+});
+
 it.each<[string, boolean, boolean, WorkerSource]>([
   ["a group's chat", true, false, crew({ readRoster: readCrew })],
   ["a bot-to-bot channel", false, false, crew()],
@@ -1876,7 +1897,7 @@ it("keeps the rail's icons at 3:1 on the rail and on the open item's face, and P
   const own = (id: string) => Object.assign({}, ...blocks.filter((block) => block.selector.split(",").some((each) => each.trim() === `[data-skin="${id}"]`)).map((block) => declared(block.body)));
   const shades = declared(tray.match(/^\.show-pane \{([^}]*)\}/m)![1]!);
   const idle = tray.match(/^\.pane-rail-item \{[^}]*?[;\s]color: ([^;]+);/m)![1]!;
-  const dim = Number(tray.match(/^\.pane-rail-item > \[role="tab"\] > svg \{ opacity: ([\d.]+); \}/m)![1]);
+  const dim = Number(tray.match(/^\.pane-rail-item > \[role="tab"\] > svg \{[^}]*opacity: ([\d.]+);/m)![1]);
   const open = tray.match(/\.pane-rail-item\[data-selected\] > \[role="tab"\] > svg \{[^}]*color: ([^;]+);/)![1]!;
   const faces = [...tray.matchAll(/--rail-face(?:-end)?: ([^;]+);/g)].map(([, face]) => face!);
   expect(faces.length).toBeGreaterThanOrEqual(6);
