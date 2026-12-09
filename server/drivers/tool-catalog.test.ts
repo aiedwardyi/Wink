@@ -13,7 +13,7 @@ describe("tool catalog", () => {
     vi.stubEnv("ORBIT_WINK_TOOL_CATALOG", "");
     vi.stubEnv("ORBIT_WINK_STATIC_SLIM", "");
     const integration = { command: "node", args: ["proxy"], env: { OMB_COMMS_TOKEN: "fixture" } };
-    const text = "Memory and task instructions. To create a new image, call generate_image.";
+    const text = "Memory and task instructions. To create an image or logo, call generate_image first.";
     expect(experimentalAgents(integration)).toBe(integration);
     expect(slimStaticText(text, "claudeAgent")).toBe(text);
     vi.stubEnv("ORBIT_WINK_STATIC_SLIM", "1");
@@ -45,7 +45,7 @@ describe("tool catalog", () => {
 
   it.each(["acp", "grokAgent", "museAgent", "boxAgent"])("preserves %s static instructions", (kind) => {
     vi.stubEnv("ORBIT_WINK_STATIC_SLIM", "1");
-    const text = " To create a new image, call generate_image.";
+    const text = " To create an image or logo, call generate_image first.";
     expect(slimStaticText(text, kind)).toBe(text);
   });
 

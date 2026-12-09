@@ -76,6 +76,24 @@ export function isOrder(raw: string): boolean {
     });
 }
 
+// A steer word with a new order after it still asks: "yes, also add a footer", "빨간색 말고 파란색으로 해줘".
+function steersAlone(sentence: string, word: RegExp): boolean {
+  const head = word.exec(sentence);
+  if (!head) return false;
+  const rest = sentence.slice(head.index + head[0].length).replace(/^[\s,.!:~]+/, "");
+  return !isOrder(rest) || onlySteers(rest);
+}
+
+/** Only approves, refuses, pauses or fills ("ok thanks", "wait"): every sentence steers the running work and asks for nothing new. */
+export function onlySteers(raw: string): boolean {
+  const sentences = raw
+    .split(SENTENCE)
+    .map((sentence) => sentence.trim().replace(LEAD, "").replace(KO_LEAD, "").trim())
+    .filter(Boolean);
+  if (!sentences.length) return Boolean(raw.trim());
+  return sentences.every((sentence) => (!DO_Q.test(sentence) && steersAlone(sentence, STEER)) || steersAlone(sentence, KO_STEER) || steersAlone(sentence, KO_STOP));
+}
+
 /** "quick": the helper tries it first, then confirms or hands off. "ack": the bot takes it now and the helper adds one short reply. "main": the bot alone. */
 export function nominate(raw: string): "quick" | "ack" | "main" {
   const whole = raw.trim();

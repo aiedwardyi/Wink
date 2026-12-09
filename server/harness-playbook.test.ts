@@ -219,7 +219,9 @@ describe("harness playbook", () => {
     const prompt = loadHarnessPlaybook();
     expect(prompt).toContain("Hand big jobs to workers");
     expect(prompt).toContain("Do quick asks");
-    expect(prompt).toContain("small edits and any part that");
+    expect(prompt).toContain("Do quick asks and any part that");
+    expect(prompt.replace(/\s+/g, " ")).toContain("or a stream of small asks (size the stream, not each ask).");
+    expect(prompt.replace(/\s+/g, " ")).toContain("A stream worker instead takes each later small ask via terminal_send.");
     expect(prompt).toContain("a whole big job only when no worker can start");
     expect(prompt).toContain("needs tools only you have, like connected apps or the browser");
     expect(prompt).toContain("Decide before your first edit");

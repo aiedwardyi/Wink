@@ -171,15 +171,15 @@ describe("quick route", () => {
   });
 
   it.each([
-    ["merge both", "One moment while I finish this step, then I'll do it."],
-    ["squash both", "One moment while I finish this step, then I'll do it."],
-    ["also update the docs when you are done", "One moment while I finish this step, then I'll do it."],
-    ["2", "One moment while I finish this step, then I'll do it."],
-    ["둘 다 머지해줘", "이 단계 마무리하고 바로 할게요. 잠시만요."],
-    ["PR 머지해줘", "이 단계 마무리하고 바로 할게요. 잠시만요."],
-    ["npm install 다시 해볼까?", "이 단계 마무리하고 바로 할게요. 잠시만요."],
-    ["merge 2번", "One moment while I finish this step, then I'll do it."],
-    ["fix the header color", "One moment while I finish this step, then I'll do it."],
+    ["merge both", "Got it, this is next on my list."],
+    ["squash both", "Got it, this is next on my list."],
+    ["also update the docs when you are done", "Got it, this is next on my list."],
+    ["2", "Got it, this is next on my list."],
+    ["둘 다 머지해줘", "확인했어요, 다음으로 챙길게요."],
+    ["PR 머지해줘", "확인했어요, 다음으로 챙길게요."],
+    ["npm install 다시 해볼까?", "확인했어요, 다음으로 챙길게요."],
+    ["merge 2번", "Got it, this is next on my list."],
+    ["fix the header color", "Got it, this is next on my list."],
   ])("answers an order with the fixed line only: %s", async (text, line) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Merging PR 12 and PR 14 now.", ms: 4 } });
     await h.send({ text });
@@ -198,13 +198,13 @@ describe("quick route", () => {
     await h.send({ text });
     h.release();
     await vi.waitFor(() => expect(botLines(h)).toHaveLength(1));
-    expect(botLines(h)[0]).not.toMatch(/^(Got it|알겠어요)/);
+    expect(botLines(h)[0]).not.toMatch(/^(Got it|알겠어요)[.!]/);
   });
 
   it.each([
-    ["merge both", "One moment while I finish this step, then I'll do it."],
-    ["squash both", "One moment while I finish this step, then I'll do it."],
-    ["둘 다 머지해줘", "이 단계 마무리하고 바로 할게요. 잠시만요."],
+    ["merge both", "Got it, this is next on my list."],
+    ["squash both", "Got it, this is next on my list."],
+    ["둘 다 머지해줘", "확인했어요, 다음으로 챙길게요."],
   ])("gives a mid-turn order one reply, even when its send is replayed: %s", async (text, line) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "I take that to mean the first two.", ms: 4 } });
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "PRs 12, 14 and 15 are ready. Which should I merge?" });
@@ -240,7 +240,7 @@ describe("quick route", () => {
     h.release();
     await vi.waitFor(() => expect(botLines(h)).toHaveLength(2));
     expect(h.ask).not.toHaveBeenCalled();
-    expect(botLines(h).slice(1)).toEqual(["One moment while I finish this step, then I'll do it."]);
+    expect(botLines(h).slice(1)).toEqual(["Got it, this is next on my list."]);
   });
 
   it("leaves the question beside an order owed when the fixed line was the only reply", async () => {
@@ -249,15 +249,15 @@ describe("quick route", () => {
     await h.send({ text });
     await vi.waitFor(() => expect(botLines(h)).toHaveLength(1));
     expect(h.ask).not.toHaveBeenCalled();
-    expect(botLines(h)).toEqual(["One moment while I finish this step, then I'll do it."]);
+    expect(botLines(h)).toEqual(["Got it, this is next on my list."]);
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "The notes are ready." });
     expect(turnLeftovers(h.rows())).toEqual([{ ask: "Which reviewer owns the launch checklist?", held: true }]);
   });
 
   it.each([
-    ["plz do disk cleanup for pokkey while ur at it", "One moment while I finish this step, then I'll do it."],
-    ["ask me questions now if you have any, and tell me what ambitious goals we changed for tonights eval", "One moment while I finish this step, then I'll do it."],
-    ["둘 다 머지해줘", "이 단계 마무리하고 바로 할게요. 잠시만요."],
+    ["plz do disk cleanup for pokkey while ur at it", "Got it, this is next on my list."],
+    ["ask me questions now if you have any, and tell me what ambitious goals we changed for tonights eval", "Got it, this is next on my list."],
+    ["둘 다 머지해줘", "확인했어요, 다음으로 챙길게요."],
   ])("tells the bot a mid-turn order behind the fixed line is still owed: %s", async (text, line) => {
     const h = harness({ consumed: true });
     await h.send({ text });
@@ -364,7 +364,7 @@ describe("quick route", () => {
     h.store.setActivity(h.bot.id, "idle");
     const run = vi.fn();
     drainSteeredMessages(h.store, run);
-    expect(botLines(h).slice(-1)).toEqual(["One moment while I finish this step, then I'll do it."]);
+    expect(botLines(h).slice(-1)).toEqual(["Got it, this is next on my list."]);
     expect(h.rows().filter((row) => row.text === text)).toHaveLength(1);
     if (stopped) return expect(run).not.toHaveBeenCalled();
     expect(run).toHaveBeenCalledOnce();
@@ -755,7 +755,7 @@ describe("quick route", () => {
     h.release();
     await vi.waitFor(() => expect(h.rows().at(-1)).toMatchObject({ role: "bot", kind: "text" }));
     const [sent, reply] = h.rows().slice(-2);
-    expect(reply).toMatchObject({ text: "One moment while I finish this step, then I'll do it.", quick: { state: "answer", askId: sent!.id } });
+    expect(reply).toMatchObject({ text: "Got it, this is next on my list.", quick: { state: "answer", askId: sent!.id } });
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.steer).not.toHaveBeenCalled();
     h.store.setActivity(h.bot.id, "idle");

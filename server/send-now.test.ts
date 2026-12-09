@@ -8,7 +8,7 @@ import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
-import { holdForReply, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
+import { askStopped, holdForReply, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
@@ -17,6 +17,7 @@ import type { RuntimeEvent } from "./contracts.ts";
 import * as queue from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
+import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
 // a Windows checkout has CRLF, and the end marker spans two lines
@@ -28,6 +29,7 @@ const busy = source.slice(source.indexOf("  const deliverBusy = async ("), sourc
 const route = ts.transpileModule(busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 // Run only the POST body; importing the server would boot its listeners.
 const runPost = new Function("scope", `return (async () => { with (scope) { ${route} } })();`) as (scope: object) => Promise<{ status: number; body: any }>;
+const deliverIn = new Function("scope", `with (scope) { ${ts.transpileModule(busy, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText} return deliverBusy; }`) as (scope: object) => (...args: unknown[]) => Promise<unknown>;
 
 afterEach(() => { queue._resetSteerQueue(); _resetPeerUserReplies(); vi.restoreAllMocks(); });
 
@@ -58,7 +60,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
-    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]", ACK_OWED: "[owed]",
+    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]", ACK_OWED: "[owed]", queuePressure: undefined,
     userTurnReactionKeys: () => [], hasPeerWatch, holdForReply, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
@@ -69,7 +71,8 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     return { text, sendId, queueId: held.id, threadId: bot.threadId };
   };
   const post = (body: object) => runPost({ ...scope, readBody: async () => body });
-  return { bot, messages, store, steer, startTurn, drain, drainRun, hold, post, interruptTurn, busyResumeThreads };
+  const deliver = (...args: unknown[]) => deliverIn(scope)(...args);
+  return { bot, messages, store, steer, startTurn, drain, drainRun, hold, post, deliver, interruptTurn, busyResumeThreads };
 }
 
 describe("queued send through the message POST", () => {
@@ -125,6 +128,67 @@ describe("queued send through the message POST", () => {
       expect(h.drainRun).toHaveBeenCalledOnce();
       expect(h.messages.map((message) => message.text)).toEqual(["User question"]);
     } finally { end(); }
+  });
+
+  it.each([false, true])("steers the queue-pressure line once a turn, again after a dropped steer (engine tells: %s)", async (consumable) => {
+    const taken = [true, false, true, true];
+    const steer = vi.fn(async (...args: unknown[]) => {
+      const ok = taken[steer.mock.calls.length - 1]!;
+      // SAFETY: deliverBusy passes the engine's taken callback third.
+      const consumed = args[2] as (taken: boolean) => void;
+      if (consumable) consumed(ok);
+      return consumable || ok;
+    });
+    const adapter = { capabilities: { queueing: true, steerConsumed: consumable }, steer, interruptTurn: vi.fn() };
+    let rows: Message[] = [];
+    const queuePressure = createQueuePressure({
+      turn: () => ({ turnId: "t1", botId: "bot", helperHint: true }),
+      startedAt: () => -1,
+      room: () => false,
+      workerReady: () => true,
+      livePanes: async () => 0,
+      messages: () => rows,
+      waiting: (threadId) => queue.waitingSends()[threadId] ?? [],
+      now: () => 0,
+    });
+    const h = harness(steer, true, { queuePressure, instanceForBot: () => ({ adapter }) });
+    rows = h.messages;
+    for (const text of ["replace the logo", "move the avatar", "swap the icons", "and the banner"]) await h.post({ text });
+    const prompts = steer.mock.calls.map((call) => call[1]);
+    expect(prompts).toEqual(["replace the logo", `${QUEUE_PRESSURE_NOTE}\n\nmove the avatar`, `${QUEUE_PRESSURE_NOTE}\n\nswap the icons`, "and the banner"]);
+  });
+
+  it("queues a line for the new model when a switch is held while the pressure note is written", async () => {
+    const settle = vi.fn();
+    let bot!: BotRecord;
+    const queuePressure = { note: async () => { bot.pendingModelSelection = { instanceId: "other", model: "other" }; return { text: "[pressure]", settle }; } };
+    const h = harness(undefined, true, { queuePressure });
+    bot = h.bot;
+    expect((await h.post({ text: "swap the logo" })).body).toMatchObject({ queued: true });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledWith(false);
+    expect(queue.waitingSends()[bot.threadId]?.map((item) => item.text)).toEqual(["swap the logo"]);
+  });
+
+  it("counts a quick ask handed to the bot as it arrives", async () => {
+    let rows: Message[] = [];
+    const queuePressure = createQueuePressure({
+      turn: () => ({ turnId: "t1", botId: "bot", helperHint: true }),
+      startedAt: () => -1,
+      room: () => false,
+      workerReady: () => true,
+      livePanes: async () => 0,
+      messages: () => rows,
+      waiting: () => [],
+      now: () => 2,
+    });
+    const h = harness(undefined, true, { queuePressure, askStopped });
+    rows = h.messages;
+    const ask: Message = { id: "ask", role: "user", kind: "text", text: "fix the header too", at: 1, quick: { state: "asked" } };
+    h.messages.push({ id: "order", role: "user", kind: "text", text: "swap the logo", at: 0, steered: true }, ask);
+    const adapter = { capabilities: { queueing: true }, steer: h.steer, interruptTurn: h.interruptTurn };
+    await h.deliver(h.bot, h.bot.threadId, ask.text, { adapter, after: false, ask });
+    expect(h.steer.mock.calls[0]![1]).toBe(`${QUEUE_PRESSURE_NOTE}\n\nfix the header too`);
   });
 
   it("uses the same live steer as Enter and consumes only the selected queue receipt", async () => {

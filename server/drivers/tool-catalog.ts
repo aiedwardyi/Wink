@@ -27,7 +27,7 @@ export function experimentalAgents(integration: Integration, byDefault = false):
 
 export function slimStaticText(text: string, driverKind: string): string {
   if (process.env.ORBIT_WINK_STATIC_SLIM !== "1" || !["claudeAgent", "codex"].includes(driverKind)) return text;
-  return text.replace(" To create a new image, call generate_image.", "");
+  return text.replace(" To create an image or logo, call generate_image first.", "");
 }
 
 /** Claude's ToolSearch lists these by name only and loads a schema when the model selects it. */

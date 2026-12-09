@@ -505,7 +505,7 @@ const TOOLS = [
   {
     name: "generate_image",
     description:
-      "Create a new PNG image from a text prompt using the user's saved OpenAI image key (you never see the key). Saves it under generated-images in your working folder, shows it in this chat by default, and returns the saved path. If no key is saved, call request_credential with openaiImageApiKey, end the turn, then retry. To show an image file that already exists, use show_image instead.",
+      "PNG from a prompt with the user's saved OpenAI image key (hidden from you), saved under generated-images. Quick logo, icon, ad, banner or mock: start here, 3-4 distinct options at once with show false, view them, show_image the best. Image models garble text: draw in code only for exact text over a mark. No key: request_credential openaiImageApiKey, end the turn, retry. Existing image file: show_image.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
