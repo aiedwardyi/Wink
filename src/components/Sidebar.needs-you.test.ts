@@ -50,7 +50,7 @@ const run = (id: string, sourceThreadId: string, patch: { status?: string; runOn
   botId: id,
   runOn: "maus",
   scheduledFor: 1,
-  status: "completed",
+  status: "running",
   manual: false,
   sourceThreadId,
   createdAt: 1,
@@ -247,6 +247,22 @@ describe("Sidebar needs-you glow", () => {
       expect(expand?.className).toContain("needs-you-glow");
     } finally {
       await rail.unmount();
+    }
+  });
+
+  it("shows a finished routine as unread, not as needing you", async () => {
+    const report = { id: "report", role: "bot", kind: "text", text: "All checks passed", at: 30 };
+    const { host, unmount } = await mountSidebar(
+      { bots: [{ ...bot("checker", [report]), unread: true, readAt: 5 }], groups: [] },
+      [run("checker", "checker-thread", { status: "completed" })],
+    );
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-sidebar-row-id="checker"] [data-sidebar-unread-count]')?.textContent).toBe("1"));
+      const { row, control } = rowControl(host, "checker");
+      expect(row?.hasAttribute("data-sidebar-needs-you")).toBe(false);
+      expect(control?.className).not.toContain("needs-you-glow");
+    } finally {
+      await unmount();
     }
   });
 

@@ -3,7 +3,8 @@ import { runThread } from "../../shared/working-thread";
 
 type RingRun = Pick<RoutineRun, "runOn" | "status" | "threadId" | "sourceThreadId" | "seenAt">;
 
-const RINGS = new Set(["running", "waiting", "completed"]);
+// a finished run is only unread; the glow is for runs still working or waiting on you
+const RINGS = new Set(["running", "waiting"]);
 
 /** A local run that fired in its chat and has not been opened there yet. */
 export function isRinging(run: RingRun): boolean {

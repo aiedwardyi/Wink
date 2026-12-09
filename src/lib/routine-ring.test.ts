@@ -4,7 +4,7 @@ import * as ring from "./routine-ring";
 
 const run = (patch: Partial<Parameters<typeof ring.routineRinging>[0][number]> = {}) => ({
   runOn: "maus" as const,
-  status: "completed" as const,
+  status: "running" as const,
   sourceThreadId: "old-task",
   ...patch,
 });
@@ -22,6 +22,14 @@ describe("routine rings", () => {
     expect(ring.routineRinging([run({ threadId: "exec" })], "active-thread", tasks)).toBe(false);
     expect(ring.routineRinging([run({ seenAt: 5 })], "active-thread", tasks)).toBe(false);
     expect(ring.ringingRuns([run()], "active-thread")).toEqual([]);
+  });
+
+  it("rings while a run works or waits, not once it finished", () => {
+    const tasks = [{ threadId: "old-task" }];
+    expect(ring.routineRinging([run({ status: "running" })], "active-thread", tasks)).toBe(true);
+    expect(ring.routineRinging([run({ status: "waiting" })], "active-thread", tasks)).toBe(true);
+    expect(ring.routineRinging([run({ status: "completed" })], "active-thread", tasks)).toBe(false);
+    expect(ring.ringingRuns([run({ status: "completed", sourceThreadId: "active-thread" })], "active-thread")).toEqual([]);
   });
 
   it("treats app settings and plugins as covering the chat", () => {
