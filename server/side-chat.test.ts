@@ -11,7 +11,7 @@ import { ClaudeDriver } from "./drivers/claude.ts";
 import { forkClaude } from "./drivers/claude-fork.ts";
 import { EventBus } from "./harness/bus.ts";
 import { createMemoryPass } from "./memory-pass.ts";
-import { dropOpener, quickAsk, sideIdle, sweepSide } from "./side-chat.ts";
+import { quickAsk, sideIdle, sweepSide } from "./side-chat.ts";
 import { observeLive } from "./side-live-state.ts";
 import { Store, type Message } from "./store.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -97,28 +97,15 @@ describe("quickAsk on a fork", () => {
     expect(text).toBe("where's the plan?");
   });
 
-  it("asks a send the bot already took for one short line, never a handoff", async () => {
-    const stub = stubFork();
-    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "help me answer ur questions", ack: true });
-    stub.emit({ type: "done", ok: true, text: "On it, I'll lay out each question with my pick." });
-    expect(await pending).toMatchObject({ route: "answer", text: "I'll lay out each question with my pick." });
-    const [preamble, text] = stub.inputs[0]!.text.split("\n\n");
-    expect(preamble).toMatch(/^\[Quick helper\. .*already reached your main task as their own words.*never reply HANDOFF\.\]$/);
-    expect(preamble).not.toContain("reply with exactly HANDOFF");
-    expect(preamble).not.toContain("acknowledge what they said");
-    expect(preamble).toContain("Never open with filler");
-    expect(text).toBe("help me answer ur questions");
-  });
-
   it("asks one reply that also covers the earlier unanswered lines, oldest first", async () => {
-    for (const ack of [false, true]) {
+    {
       const stub = stubFork();
-      const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "dont u think?", ack, earlier: ["theres a double account in claude, can we prevent that?", "also remove the dead slot"] });
+      const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "dont u think?", earlier: ["theres a double account in claude, can we prevent that?", "also remove the dead slot"] });
       stub.emit({ type: "done", ok: true, text: "Doubles get blocked, the dead slot goes, and yes, the shot needs the file list closed." });
       expect(await pending).toMatchObject({ route: "answer" });
       const [, earlier, text] = stub.inputs[0]!.text.split("\n\n");
       expect(earlier).toMatch(/^\[The person also sent these earlier while you were busy, and no reply reached them yet\..*under 400 characters\./);
-      expect(earlier!.includes("HANDOFF depends on the message below alone")).toBe(!ack);
+      expect(earlier).toContain("HANDOFF depends on the message below alone");
       expect(earlier!.split("\n").slice(1)).toEqual(["- theres a double account in claude, can we prevent that?", "- also remove the dead slot"]);
       expect(text).toBe("dont u think?");
     }
@@ -301,43 +288,6 @@ describe("quickAsk on a fork", () => {
     await sideIdle();
     expect(ledger()).toEqual([]);
     expect(existsSync(stub.tempDir)).toBe(false);
-  });
-});
-
-describe("dropOpener", () => {
-  it.each([
-    ["Got it, that goes in next.", "That goes in next."],
-    ["Okay. Sure, the settings page first.", "The settings page first."],
-    ["On it - the CI link is about caching.", "The CI link is about caching."],
-    ["알겠어요, 설정 페이지 먼저 할게요.", "설정 페이지 먼저 할게요."],
-    ["네. 둘 다 머지 대상이에요.", "둘 다 머지 대상이에요."],
-    ["Got it.", "Got it."],
-    ["네!", "네!"],
-    ["On item 3 the test is flaky.", "On item 3 the test is flaky."],
-    ["네가 말한 파일은 server에 있어요.", "네가 말한 파일은 server에 있어요."],
-    ["Port 8080.", "Port 8080."],
-    ["notes.md says Tue Nov 24.", "notes.md says Tue Nov 24."],
-  ])("%s", (line, expected) => {
-    expect(dropOpener(line)).toBe(expected);
-  });
-
-  it.each([
-    "Got it, the header should be blue from here on.",
-    "Noted, the header should be blue from here on.",
-    "Sure, the header should be blue from here on.",
-    "알겠어요, the header should be blue from here on.",
-  ])("an ack line lands without its opener: %s", async (said) => {
-    const stub = stubFork();
-    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "the header should be blue from now on", ack: true });
-    stub.emit({ type: "done", ok: true, text: said });
-    expect(await pending).toMatchObject({ route: "answer", text: "The header should be blue from here on." });
-  });
-
-  it("leaves a quick answer that is not an ack alone", async () => {
-    const stub = stubFork();
-    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "what port?" });
-    stub.emit({ type: "done", ok: true, text: "Sure, port 8080." });
-    expect(await pending).toMatchObject({ route: "answer", text: "Sure, port 8080." });
   });
 });
 

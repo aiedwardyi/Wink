@@ -265,7 +265,7 @@ describe("isOrder", () => {
 
 // "do both" approves whatever follows; a "do" question with its own verb and a "?" asks.
 const DO_BOTH: Array<[string, "quick" | "ack" | "main"]> = [
-  ["Do both builds support Windows, please?", "ack"],
+  ["Do both builds support Windows, please?", "quick"],
   ["Do all tests pass on CI?", "quick"],
   ["do both", "main"],
   ["do both PRs?", "main"],

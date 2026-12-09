@@ -22,24 +22,29 @@ const BLOCK_HEAD =
   "[Your earlier fast replies in this chat, sent while you were busy. They are your own words and the person has seen them. If one was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you:]";
 const NOTE_HEAD =
   "[Wink note, automated, not from the person. You already sent the person this reply earlier in this chat, and they have seen it. Do not repeat it. Use it only if it changes your current work, and then say only what changes. If it was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you. The user's own words decide; if they don't match what you asked (like 'both' for 3 items), take every item or ask one short question.]";
-// An order gets a fixed line, never the helper's reading of it; the bot decides what the order means.
-const ORDER_ACK = "Got it, this is next on my list.";
-const ORDER_ACK_KO = "확인했어요, 다음으로 챙길게요.";
-const HANGUL = /[\u3131-\u318e\uac00-\ud7a3]/g;
-const LATIN = /[a-z]/gi;
-// the message's main script: one stray Hangul character ("merge 2번") stays English
-const isKorean = (text: string) => {
-  const korean = text.match(HANGUL)?.length ?? 0;
-  return korean > 0 && korean * 4 >= korean + (text.match(LATIN)?.length ?? 0);
-};
-const orderAck = (text: string) => (isKorean(text) ? ORDER_ACK_KO : ORDER_ACK);
+// The bot's mark on a line it took, by weight: mostly a thumbs up.
+export const ON_IT_REACTIONS = [["👍", 6], ["🫡", 2], ["🔥", 2]] as const;
+const ON_IT_TOTAL = ON_IT_REACTIONS.reduce((sum, [, weight]) => sum + weight, 0);
+export function onItReaction(roll = Math.random()): string {
+  let left = roll * ON_IT_TOTAL;
+  for (const [emoji, weight] of ON_IT_REACTIONS) if ((left -= weight) < 0) return emoji;
+  return ON_IT_REACTIONS[0][0];
+}
+const markedTaken = (row: Message, botId: string) => Boolean(row.reactions?.some((mark) => mark.by === botId && ON_IT_REACTIONS.some(([emoji]) => emoji === mark.emoji)));
+
+/** The bot's mark on a line it took, stored as its react tool stores one; the mark is the line's ack. */
+export function markTaken(store: Pick<Store, "messagesFor" | "toggleReaction">, threadId: string, botId: string, line: Message): void {
+  const row = store.messagesFor(threadId).find((message) => message.id === line.id);
+  if (row && !markedTaken(row, botId)) store.toggleReaction(threadId, row.id, onItReaction(), botId);
+}
+/** The bot already marked this line, so it owes no ack line for it. */
 const BLOCK_PAIRS = 6;
 const BLOCK_TOKENS = 1_500;
 const INDEX_FILE = join(DATA_DIR, "quick-asks.json");
 // engines that passed the real-engine accuracy bar
 const QUICK_ENGINES: ReadonlySet<string> = new Set(["claudeAgent"]);
 
-export type QuickAsk = (bot: QuickBot, threadId: string, ask: { text: string; notes?: string; ack?: boolean; earlier?: string[] }) => Promise<QuickResult>;
+export type QuickAsk = (bot: QuickBot, threadId: string, ask: { text: string; notes?: string; earlier?: string[] }) => Promise<QuickResult>;
 
 export interface QuickGate {
   bot: BotRecord;
@@ -72,7 +77,7 @@ function route(gate: QuickGate): ReturnType<typeof nominate> {
 }
 
 export const routesQuick = (gate: QuickGate) => route(gate) === "quick";
-/** Steered to the bot as the person's own words, with one short helper reply beside it. */
+/** Steered to the bot as the person's own words, with its mark. */
 export const routesAck = (gate: QuickGate) => route(gate) === "ack";
 
 // Earlier lines a running helper is replying to, so two helpers at once never both cover one.
@@ -81,7 +86,7 @@ const COVER_ROWS = 4;
 const COVER_CHARS = 500;
 
 /** Typed lines before `ask` in its busy turn that no fast reply covers yet, oldest first: a send that waited and then joined the turn, an ask handed to the bot. Automated rows, card taps and call lines never count. */
-function unansweredBefore(path: Message[], ask: Message): Message[] {
+function unansweredBefore(path: Message[], ask: Message, botId: string): Message[] {
   const at = path.findIndex((row) => row.id === ask.id);
   const replied = new Set(path.flatMap((row) => (row.role === "bot" && row.quick?.state === "answer" ? [row.quick.askId, ...(row.quick.covers ?? [])] : [])));
   const found: Message[] = [];
@@ -90,25 +95,23 @@ function unansweredBefore(path: Message[], ask: Message): Message[] {
     // the bot's own reply answered what came before it; a line that started the turn is that turn's work
     if (endsNoteWindow(row) || (row.role === "bot" && row.kind === "text" && !row.quick && !isVoiceLine(row) && row.text?.trim())) break;
     if (row.role !== "user" || row.kind !== "text" || !row.text?.trim() || row.from || row.call || row.answersCard || row.quick?.state === "asked") continue;
-    if (!replied.has(row.id) && !covering.has(row.id)) found.push(row);
+    if (!replied.has(row.id) && !covering.has(row.id) && !markedTaken(row, botId)) found.push(row);
   }
   return found.reverse();
 }
 
-/** A steered send whose own fast reply is about to start, or one left to the bot: no other fast reply covers it. */
-export const holdForReply = (id: string) => void covering.add(id);
 const releaseReply = (id: string) => void covering.delete(id);
 
 /** The earlier lines this helper run replies to as well, held with the ask until it ends. */
-function claimEarlier(store: Pick<Store, "activePath">, threadId: string, ask: Message): { earlier: Message[]; release: () => void } {
-  const earlier = unansweredBefore(store.activePath(threadId), ask);
+function claimEarlier(store: Pick<Store, "activePath">, threadId: string, ask: Message, botId: string): { earlier: Message[]; release: () => void } {
+  const earlier = unansweredBefore(store.activePath(threadId), ask, botId);
   const ids = [ask.id, ...earlier.map((row) => row.id)];
   for (const id of ids) covering.add(id);
   return { earlier, release: () => ids.forEach(releaseReply) };
 }
 
 /** A fast reply already covers this line. */
-export const coveredBy = (path: Message[], id: string) => path.some((row) => row.role === "bot" && row.quick?.state === "answer" && (row.quick.askId === id || row.quick.covers?.includes(id)));
+const coveredBy = (path: Message[], id: string) => path.some((row) => row.role === "bot" && row.quick?.state === "answer" && (row.quick.askId === id || row.quick.covers?.includes(id)));
 
 /** The asked lines of one fast reply, oldest first. */
 function asked(messages: Message[], covers: string[] | undefined, ask: Message): string {
@@ -158,7 +161,7 @@ export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow">, event:
 }
 
 export interface QuickDeps {
-  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "loaded" | "appendMessage" | "patchMessage" | "patchRow">;
+  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "loaded" | "appendMessage" | "patchMessage" | "patchRow" | "toggleReaction">;
   instance(bot: BotRecord, threadId: string): ProviderInstance | null | undefined;
   ask: QuickAsk;
   userName: string;
@@ -175,7 +178,7 @@ export const pending = (store: Pick<Store, "activePath">, threadId: string, ask:
   store.activePath(threadId).some((row) => row.id === ask.id && row.text === ask.text && !row.steered && row.quick?.state !== "handoff");
 
 /** The ask as the bot's ordinary next turn in its own thread, else the failed-send row. */
-export function queueAsk(store: AskStore, botId: string, threadId: string, ask: Message, prompt?: string): void {
+function queueAsk(store: AskStore, botId: string, threadId: string, ask: Message, prompt?: string): void {
   try {
     const queued = queueSteeredMessage(botId, threadId, ask.text ?? "", { prompt });
     store.patchRow(threadId, ask.id, { quick: { state: "handoff" }, queueId: queued.id });
@@ -200,7 +203,9 @@ export function requeueDroppedAsk(store: AskStore, botId: string, threadId: stri
 
 /** The same for a call's order or ask, or a promised order: its row stays and the queue drains into it. */
 export function requeueDroppedCall(store: AskStore, botId: string, threadId: string, row: Message, drain: () => void): void {
-  if (stopped.has(row.id) || !store.activePath(threadId).some((message) => message.id === row.id && message.steered)) return;
+  const path = store.activePath(threadId);
+  // a fast reply already answered it, so a requeue would answer it twice
+  if (stopped.has(row.id) || coveredBy(path, row.id) || !path.some((message) => message.id === row.id && message.steered)) return;
   try {
     const queued = queueSteeredMessage(botId, threadId, row.text ?? "", { sendId: row.sendId, call: row.call });
     if (queued.skipped) return;
@@ -358,7 +363,7 @@ function recoverThread(store: RecoveryStore, botId: string, threadId: string, fo
 
 type HelperDeps = Omit<QuickDeps, "handoff" | "drain">;
 
-async function askHelper(deps: HelperDeps, instance: ProviderInstance, botId: string, threadId: string, ask: Message, ack?: boolean, earlier: Message[] = []): Promise<QuickResult> {
+async function askHelper(deps: HelperDeps, instance: ProviderInstance, botId: string, threadId: string, ask: Message, earlier: Message[] = []): Promise<QuickResult> {
   const usageId = `quick:${ask.id}`;
   let result: QuickResult = { route: "handoff", ms: 0 };
   deps.usage?.start(botId, threadId, usageId);
@@ -367,10 +372,10 @@ async function askHelper(deps: HelperDeps, instance: ProviderInstance, botId: st
     const calls = ask.call ? callLinesSinceLastUserTurn(messages, new Set()) : [];
     const notes = [...quickAnswersSinceLastUserTurn(messages, new Set()), ...calls].join("\n\n");
     const lines = earlier.map((row) => row.text!.trim().replace(/\s+/g, " ").slice(0, COVER_CHARS));
-    result = await deps.ask({ instance, messages, userName: deps.userName }, threadId, { text: ask.text ?? "", notes, ack, ...(lines.length ? { earlier: lines } : {}) });
+    result = await deps.ask({ instance, messages, userName: deps.userName }, threadId, { text: ask.text ?? "", notes, ...(lines.length ? { earlier: lines } : {}) });
   } catch {}
   deps.usage?.settle(usageId);
-  console.info(`[quick] ${JSON.stringify({ id: usageId, accountId: instance.instanceId, route: result.route, ms: result.ms, ack, ...(earlier.length ? { covers: earlier.length } : {}), ...result.usage })}`);
+  console.info(`[quick] ${JSON.stringify({ id: usageId, accountId: instance.instanceId, route: result.route, ms: result.ms, ...(earlier.length ? { covers: earlier.length } : {}), ...result.usage })}`);
   return result;
 }
 
@@ -382,13 +387,13 @@ export async function answerQuick(deps: QuickDeps, botId: string, threadId: stri
   const text = ask.text ?? "";
   if (isOrder(text)) {
     if (!bot || !pending(store, threadId, ask)) return;
-    store.appendMessage(threadId, { role: "bot", kind: "text", text: orderAck(text), engine: instance?.driverKind, quick: { state: "answer", askId: ask.id, receipt: true } });
+    markTaken(store, threadId, botId, ask);
     // this route never gave the bot the order, so it waits for the bot's next turn here
     queueAsk(store, botId, threadId, ask);
     deps.drain();
     return;
   }
-  const claim = claimEarlier(store, threadId, ask);
+  const claim = claimEarlier(store, threadId, ask, botId);
   try {
     await answerWith(deps, botId, threadId, ask, instance, claim.earlier);
   } finally {
@@ -399,12 +404,13 @@ export async function answerQuick(deps: QuickDeps, botId: string, threadId: stri
 /** The helper's reply to the ask and the earlier lines it covers, or the handoff. */
 async function answerWith(deps: QuickDeps, botId: string, threadId: string, ask: Message, instance: ProviderInstance | null | undefined, earlier: Message[]): Promise<void> {
   const { store } = deps;
-  const result: QuickResult = instance ? await askHelper(deps, instance, botId, threadId, ask, undefined, earlier) : { route: "handoff", ms: 0 };
+  const result: QuickResult = instance ? await askHelper(deps, instance, botId, threadId, ask, earlier) : { route: "handoff", ms: 0 };
   const current = store.bot(botId);
   // a stopped ask still takes its late answer; one handed to the bot any other way is the bot's
   const live = stopped.has(ask.id) ? store.activePath(threadId).some((row) => row.id === ask.id && row.text === ask.text) : pending(store, threadId, ask);
   if (!current || !live) return;
   if (result.route === "handoff" || !result.text) {
+    if (pending(store, threadId, ask)) markTaken(store, threadId, botId, ask);
     // A turn can end or be claimed under a try; the second takes the idle or queue path.
     for (let tries = 0; tries < 2 && pending(store, threadId, ask); tries++) {
       try {
@@ -424,54 +430,27 @@ async function answerWith(deps: QuickDeps, botId: string, threadId: string, ask:
     deps.drain();
     return;
   }
-  await land(store, instance, current, threadId, ask, result.text, false, earlier);
+  await land(store, instance, current, threadId, ask, result.text, earlier);
 }
 
-export const repliedUnder = (path: Message[], ask: Message) => {
+const repliedUnder = (path: Message[], ask: Message) => {
   const asked = path.findIndex((row) => row.id === ask.id);
   return asked >= 0 && path.slice(asked + 1).some((row) => row.role === "bot" && row.kind === "text" && !row.quick && !isVoiceLine(row) && row.text?.trim());
 };
 
 /** The helper's reply as a row under the ask, then a note to the bot while it still works there. */
-async function land(store: QuickDeps["store"], instance: ProviderInstance | null | undefined, current: BotRecord, threadId: string, ask: Message, text: string, receipt = false, earlier: Message[] = []): Promise<void> {
+async function land(store: QuickDeps["store"], instance: ProviderInstance | null | undefined, current: BotRecord, threadId: string, ask: Message, text: string, earlier: Message[] = []): Promise<void> {
   const quick: NonNullable<Message["quick"]> = { state: "answer", askId: ask.id };
-  if (receipt) quick.receipt = true;
   // an edit or rewind while the helper ran takes a line out of the cover
   const path = earlier.length ? store.activePath(threadId) : [];
   const covered = earlier.filter((row) => path.some((line) => line.id === row.id && line.text === row.text));
   if (covered.length) quick.covers = covered.map((row) => row.id);
   const answer = store.appendMessage(threadId, { role: "bot", kind: "text", text, engine: instance?.driverKind, quick });
-  if (!receipt) logReplyClaims(DATA_DIR, { threadId, messageId: answer.id, botId: current.id, quick: true, text, rows: [], before: () => store.loaded(threadId) ? store.messagesFor(threadId) : undefined });
-  // the steered send already told the bot an order is still owed; "you already sent this" would close it
-  if (receipt || !current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
+  logReplyClaims(DATA_DIR, { threadId, messageId: answer.id, botId: current.id, quick: true, text, rows: [], before: () => store.loaded(threadId) ? store.messagesFor(threadId) : undefined });
+  if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} ${[...covered, ask].map((row) => `Q: ${row.text?.trim()}`).join(" ")} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
     const row = store.messagesFor(threadId).find((message) => message.id === answer.id);
     if (row?.quick) store.patchMessage(threadId, answer.id, { quick: { ...row.quick, noted: true } });
   })?.catch(() => false);
-}
-
-/** One short helper reply under a send the bot already took as the person's own words; none when the helper has none. */
-export async function ackQuick(deps: HelperDeps, botId: string, threadId: string, sent: Message): Promise<void> {
-  const { store } = deps;
-  const bot = store.bot(botId);
-  const instance = bot ? deps.instance(bot, threadId) : null;
-  const text = sent.text ?? "";
-  const order = isOrder(text);
-  // the fixed line under an order runs no helper, so it covers nothing earlier
-  const claim = order || !instance ? { earlier: [], release: () => releaseReply(sent.id) } : claimEarlier(store, threadId, sent);
-  try {
-    if (!instance) return;
-    const result: QuickResult = order
-      ? { route: "answer", text: orderAck(text), ms: 0 }
-      : await askHelper(deps, instance, botId, threadId, sent, true, claim.earlier);
-    const current = store.bot(botId);
-    if (!current || result.route === "handoff" || !result.text) return;
-    const path = store.activePath(threadId);
-    // an edit or rewind dropped the send, or the finished turn already replied to it
-    if (!path.some((row) => row.id === sent.id && row.text === sent.text) || (!current.busy && repliedUnder(path, sent))) return;
-    await land(store, instance, current, threadId, sent, result.text, order, claim.earlier);
-  } finally {
-    claim.release();
-  }
 }

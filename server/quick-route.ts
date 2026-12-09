@@ -1,5 +1,5 @@
 // Gate 1 of the quick router: a busy-time question goes to the quick helper first; any other message goes to the bot
-// at once with one short helper reply beside it, except approvals, refusals and pauses, which go to the bot alone.
+// at once with its mark, except approvals, refusals and pauses, which go to the bot alone.
 const MAX_CHARS = 240;
 const SENTENCE = /(?<=[.!?])\s+|\n+/;
 const ATTACH_OR_LINK = /<attached-(image|file)|https?:\/\//i;
@@ -58,6 +58,16 @@ const REPORTED = /^(switched|done)\b/i;
 const ENDS_Q = /\?[\s!?.)]*((lol|lmao|haha)\s*)?\W*$/i;
 const TAG_Q = /\b(right|correct|or not|or no)[\s.!]*$/i;
 
+const sentencesOf = (text: string) =>
+  text
+    .split(SENTENCE)
+    .map((sentence) => sentence.trim().replace(LEAD, "").replace(KO_LEAD, "").trim())
+    .filter(Boolean);
+const asks = (sentences: string[]) => {
+  const last = sentences.at(-1);
+  return last !== undefined && (sentences.some((sentence) => ENDS_Q.test(sentence)) || QUESTION_START.test(last) || KO_QUESTION.test(last) || TAG_Q.test(last));
+};
+
 /** An order or a decision for the bot, whose meaning only the bot may read. */
 export function isOrder(raw: string): boolean {
   return raw
@@ -94,21 +104,16 @@ export function onlySteers(raw: string): boolean {
   return sentences.every((sentence) => (!DO_Q.test(sentence) && steersAlone(sentence, STEER)) || steersAlone(sentence, KO_STEER) || steersAlone(sentence, KO_STOP));
 }
 
-/** "quick": the helper tries it first, then confirms or hands off. "ack": the bot takes it now and the helper adds one short reply. "main": the bot alone. */
+/** "quick": the helper tries it first, then confirms or hands off. "ack": the bot takes it now with its mark. "main": the bot alone. */
 export function nominate(raw: string): "quick" | "ack" | "main" {
   const whole = raw.trim();
   if (!whole) return "main";
   // the rest decides; nothing left means it only greets or pings
   const text = HELLO.test(whole) ? whole.split(SENTENCE).filter((sentence) => !CASUAL.test(sentence.trim())).join("\n") : whole;
   if (!text.trim()) return "quick";
-  const sentences = text
-    .split(SENTENCE)
-    .map((sentence) => sentence.trim().replace(LEAD, "").replace(KO_LEAD, "").trim())
-    .filter(Boolean);
+  const sentences = sentencesOf(text);
   if (!sentences.length || KO_STOP.test(text) || sentences.some((sentence) => (STEER.test(sentence) && !DO_Q.test(sentence)) || KO_STEER.test(sentence))) return "main";
-  if (whole.length > MAX_CHARS || ATTACH_OR_LINK.test(whole) || REQUEST.test(text) || REPORT.test(text) || KO_REQUEST.test(text) || KO_REPORT.test(text)) return "ack";
+  if (whole.length > MAX_CHARS || ATTACH_OR_LINK.test(whole) || isOrder(text) || REPORT.test(text) || KO_REPORT.test(text)) return "ack";
   if (sentences.some((sentence) => COMMAND.test(sentence) && !QUESTION_START.test(sentence))) return "ack";
-  const last = sentences.at(-1)!;
-  const asks = sentences.some((sentence) => ENDS_Q.test(sentence)) || QUESTION_START.test(last) || KO_QUESTION.test(last) || TAG_Q.test(last);
-  return asks ? "quick" : "ack";
+  return asks(sentences) ? "quick" : "ack";
 }
