@@ -202,7 +202,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
       pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),
-      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), readOnly: opts.readOnly === true,
+      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: opts.readOnly === true,
     });
     expect(await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId)).toMatchObject({ ok: ended !== "refused" });
     recorder.stop();

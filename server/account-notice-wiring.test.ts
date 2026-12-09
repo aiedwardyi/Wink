@@ -88,7 +88,7 @@ it("delivers a pending note on a room-member turn", async () => {
     providerReload: { started: () => ({ adapter: { sendTurn: async (input: { text: string }) => { sent.push(input.text); return { turnId: "room-turn" }; } } }) },
     dispatchAdapterTurn: (_threadId: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
     isUnattended: () => false, turnCwdByThread: new Map(), memberTurnSelection: () => ({}), bindInterruptedTurn: vi.fn(), markMailRead: vi.fn(),
-    store: {}, liveTurnIdByThread: new Map(), reply: { claim: () => false }, finish: vi.fn(), usageStats: { capturing: () => false },
+    store: {}, liveTurnIdByThread: new Map(), reply: { claim: () => false }, wordlessReply: { dispatched() {} }, typed: true, finish: vi.fn(), usageStats: { capturing: () => false },
     askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "", GROUP_REPLY_LINE, cfg: {}, detailedRepliesEnabled: () => false,
   };
   await runRoom(scope);
