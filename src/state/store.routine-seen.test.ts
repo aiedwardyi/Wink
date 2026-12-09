@@ -30,7 +30,7 @@ const run = {
   botId: "ringer",
   runOn: "maus",
   scheduledFor: 1,
-  status: "completed",
+  status: "running",
   manual: false,
   sourceThreadId: "ringer-thread",
   createdAt: 1,
