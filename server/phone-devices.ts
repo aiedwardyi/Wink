@@ -34,6 +34,7 @@ const storedPhoneSchema = z.object({
   lastSeenAt: storedTime,
   cookieAt: storedTime,
   via: z.enum(["code", "google"]).optional().catch(undefined),
+  sub: z.string().min(1).optional().catch(undefined),
 });
 const phonesFileSchema = z.object({ phones: z.array(z.unknown()) });
 
@@ -48,6 +49,8 @@ interface PhoneRecord {
   lastSeenAt: number;
   cookieAt: number;
   via?: PhoneVia;
+  /** The Google account that admitted it. */
+  sub?: string;
   /** Refused, but kept until a write leaves it out, so a failed removal can be retried. */
   revoked?: boolean;
 }
@@ -106,6 +109,7 @@ function storedPhone(entry: z.infer<typeof storedPhoneSchema>, now: number): Pho
     lastSeenAt: entry.lastSeenAt ?? createdAt,
     cookieAt: entry.cookieAt ?? createdAt,
     via: entry.via,
+    sub: entry.sub,
   };
 }
 
@@ -152,6 +156,12 @@ export class PhoneDevices {
   paired(id: string): boolean {
     const record = this.phones.find((phone) => phone.id === id);
     return !!record && !record.revoked && this.clock.now() - record.lastSeenAt < PHONE_IDLE_MS;
+  }
+
+  /** Admitted by the Google account this PC is signed in to now (`sub`), so it may add and remove devices. */
+  owner(id: string, sub: string | null | undefined): boolean {
+    const record = this.phones.find((phone) => phone.id === id);
+    return !!sub && this.paired(id) && record?.via === "google" && record.sub === sub;
   }
 
   /** Opens a fresh window, replacing any open one. */
@@ -223,7 +233,7 @@ export class PhoneDevices {
   }
 
   /** Adds a phone and mints its cookie token. The caller has already checked its proof. */
-  admit(name: string | undefined, via: PhoneVia): AdmitResult {
+  admit(name: string | undefined, via: PhoneVia, sub?: string): AdmitResult {
     const now = this.clock.now();
     const token = `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     const record: PhoneRecord = {
@@ -234,6 +244,7 @@ export class PhoneDevices {
       lastSeenAt: now,
       cookieAt: now,
       via,
+      sub,
     };
     this.phones.push(record);
     try {

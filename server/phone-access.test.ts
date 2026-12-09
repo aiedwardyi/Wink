@@ -120,7 +120,7 @@ function app(access: PhoneAccess, reached: string[], linkedRoot: string, staticD
       reached.push("internal");
       return send(res, 200, { ok: true });
     }
-    if (await access.handle(req, res, path, method, credentials.bearerOk)) return;
+    if (await access.handle(req, res, path, method, credentials.bearerOk, phone)) return;
     if (method === "GET" && path === "/api/remote-link") {
       reached.push("remote-link");
       return send(res, 200, { url: `https://home.tail1234.ts.net/remote?key=${REMOTE_KEY}` });
@@ -534,7 +534,7 @@ describe("phone Google sign-in through the relay", () => {
     expect(res.headers["set-cookie"]).toBeUndefined();
   });
 
-  it("needs this PC's exact Origin and keeps management routes hidden from a Google phone", async () => {
+  it("needs this PC's exact Origin and lets a Google phone add and remove devices, never switch or set up the relay", async () => {
     const w = await world({ google: {} });
     const { token, gpair } = await googleSignIn(w, { cookie: "" });
     const plain = { "content-type": "application/json", cookie: gpair };
@@ -543,11 +543,66 @@ describe("phone Google sign-in through the relay", () => {
       expect(res.status, JSON.stringify(headers)).toBe(403);
     }
     const session = String((await googleSignIn(w)).res.headers["set-cookie"]?.[0]).split(";")[0]!;
-    for (const [method, path] of [["POST", "/api/phone/pairing"], ["GET", "/api/phone/devices"], ["DELETE", "/api/phone/devices/x"], ["GET", "/api/phone-relay/status"], ["GET", "/api/phone/google/wait"], ["GET", "/api/phone/approvals"]]) {
-      const res = await viaRelay(w.r, path!, { method, headers: { cookie: session, origin: w.origin, authorization: `Bearer ${COMMS}` } });
-      expect(res.status, `${method} ${path}`).toBe(404);
+    const other = await pairPhone(w);
+    const call = (method: string, path: string, body?: JsonObject, origin = w.origin) => {
+      const text = body && JSON.stringify(body);
+      const length: Record<string, string> = text ? { "content-length": String(Buffer.byteLength(text)) } : {};
+      return viaRelay(w.r, path, { method, headers: { cookie: session, origin, "content-type": "application/json", ...length }, body: text });
+    };
+    expect((await call("GET", "/api/phone-relay/status")).status).toBe(200);
+    expect((await call("GET", "/api/phone-relay/code")).status).toBe(200);
+    expect((await call("POST", "/api/phone/pairing", undefined, "https://evil.example")).status).toBe(403);
+    const pairing = await call("POST", "/api/phone/pairing");
+    expect(pairing.status).toBe(200);
+    expect((await call("DELETE", "/api/phone/pairing", { id: (JSON.parse(pairing.body) as { id: string }).id })).status).toBe(200);
+    const { phones } = JSON.parse((await call("GET", "/api/phone/devices")).body) as { phones: Array<{ id: string; name: string }> };
+    expect(phones.map((phone) => phone.name).sort()).toEqual(["Galaxy S25", "Pixel"]);
+    expect((await call("DELETE", `/api/phone/devices/${phones.find((phone) => phone.name === "Pixel")!.id}`)).status).toBe(200);
+    expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: other } })).status).toBe(401);
+    for (const [method, path] of [["PUT", "/api/phone-relay"], ["POST", "/api/phone-relay/enroll"], ["POST", "/api/phone-relay/setup"], ["POST", "/api/phone-relay/google-enroll"], ["GET", "/api/phone/google/wait"], ["GET", "/api/phone/approvals"]]) {
+      expect((await call(method!, path!, method === "GET" ? undefined : {})).status, `${method} ${path}`).toBe(404);
     }
     expect(w.reached).toEqual([]);
+  });
+
+  it("keeps the QR, code, pairing and phone list from a code-paired phone", async () => {
+    const w = await world({ google: {} });
+    await googleSignIn(w);
+    const session = await pairPhone(w);
+    const listed = async () => (JSON.parse((await w.local("/api/phone/devices")).body) as { phones: Array<{ id: string; name: string }> }).phones;
+    const google = (await listed()).find((phone) => phone.name === "Galaxy S25")!;
+    for (const [method, path] of [["GET", "/api/phone-relay/status"], ["GET", "/api/phone-relay/code"], ["POST", "/api/phone/pairing"], ["DELETE", "/api/phone/pairing"], ["GET", "/api/phone/devices"], ["DELETE", `/api/phone/devices/${google.id}`]]) {
+      const res = await viaRelay(w.r, path!, { method, headers: { cookie: session, origin: w.origin, "content-type": "application/json" }, body: method === "GET" ? undefined : "{}" });
+      expect(res.status, `${method} ${path}`).toBe(404);
+    }
+    expect(await listed()).toHaveLength(2);
+    expect(w.reached).toEqual([]);
+  });
+
+  it("lets a Google phone manage devices only while this PC is signed in to the account that admitted it", async () => {
+    const w = await world({ google: {} });
+    const session = String((await googleSignIn(w)).res.headers["set-cookie"]?.[0]).split(";")[0]!;
+    const devices = async () => (await viaRelay(w.r, "/api/phone/devices", { headers: { cookie: session } })).status;
+    expect(await devices()).toBe(200);
+    w.google.pc.sub = "sub-next";
+    expect(await devices()).toBe(404);
+    w.google.pc.sub = null;
+    expect(await devices()).toBe(404);
+    w.google.pc.sub = OWNER;
+    expect(await devices()).toBe(200);
+    expect(w.reached).toEqual([]);
+  });
+
+  it("answers a Google phone removing itself, then ends its session", async () => {
+    const w = await world({ google: {} });
+    const { res } = await googleSignIn(w);
+    const session = res.headers["set-cookie"]![0]!.split(";")[0]!;
+    const id = JSON.parse(res.body).phone.id;
+    const removed = await viaRelay(w.r, `/api/phone/devices/${id}`, { method: "DELETE", headers: { cookie: session, origin: w.origin } });
+    expect(removed.status).toBe(200);
+    expect(JSON.parse(removed.body)).toEqual({ ok: true });
+    expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: session } })).status).toBe(401);
+    expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toEqual([]);
   });
 
   it("repeats a lost Google admission for the same cookie and credential", async () => {

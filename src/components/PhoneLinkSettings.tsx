@@ -7,6 +7,7 @@ import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { ConnectDevices } from "./ConnectDevices";
 import { DeviceRow, DevicesGroup, YourPcs } from "./DeviceRows";
+import { useDevices } from "./DeviceSwitcher";
 import { PhoneAccessSettings } from "./PhoneAccessSettings";
 import { PhonePairing, pairingOwner } from "./PhonePairing";
 import { Fold } from "./Fold";
@@ -29,6 +30,10 @@ export function PhoneLinkSettings() {
   const otherWays = useRef<HTMLElement>(null);
   const pairing = useRef<HTMLDivElement>(null);
   const tailscale = useRef<HTMLDivElement>(null);
+  const remote = !onThisPc();
+  const [devices] = useDevices(remote, false, true);
+  // Only the PC itself can flip the switch or set up Tailscale, so another device is told where.
+  const onPc = remote ? t("settings.devices.onPc", { name: devices.find((device) => device.current)?.name ?? t("settings.devices.thisPc") }) : null;
   // No relay on this PC: Connect from my devices opens the Tailscale QR here instead.
   const showOtherWays = useCallback(() => {
     setOthersOpen(true);
@@ -36,13 +41,18 @@ export function PhoneLinkSettings() {
     otherWays.current?.scrollIntoView?.({ block: "start" });
   }, []);
 
-  if (!onThisPc()) {
-    return <div data-phone-settings className="rounded-xl bg-card p-4"><ConnectDevices /></div>;
-  }
+  const codeRow = (
+    <DeviceRow name={t("settings.devices.codeInstead")} sub={onPc && !on ? onPc : t("settings.devices.codeInsteadHelp")}
+      control={onPc && !on ? null : <button type="button" disabled={!on && !signIn} aria-expanded={pair.open} aria-controls="phone-pairing" onClick={() => (on || !signIn ? togglePairing() : signIn())} className={ROW_BUTTON}>{t("settings.devices.getCode")}</button>}>
+      <Fold open={pair.open} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
+        <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} onPaired={onPaired} onClose={closePairing} /></div>
+      </Fold>
+    </DeviceRow>
+  );
 
   return (
     <div data-phone-settings className="usage-sections">
-      <PhoneAccessSettings refresh={paired} onPairable={setOn} onNoRelay={showOtherWays} onSignIn={onSignIn} pcs={<YourPcs />} />
+      <PhoneAccessSettings refresh={paired} onPairable={setOn} onNoRelay={showOtherWays} onSignIn={onSignIn} onPc={onPc} codeRow={codeRow} pcs={<YourPcs />} />
       <section ref={otherWays} data-other-ways="" className="min-w-0">
         <button type="button" aria-expanded={othersOpen} aria-controls="devices-other" onClick={() => setOthersOpen((open) => !open)}
           className="group flex items-center gap-2 text-[14px] font-semibold leading-5 text-ink">
@@ -51,14 +61,8 @@ export function PhoneLinkSettings() {
         </button>
         <Fold open={othersOpen} id="devices-other" onOpened={() => revealOnOpen(otherWays.current?.querySelector<HTMLElement>("[role='group']") ?? null)}>
           <DevicesGroup label={t("settings.devices.otherWays")}>
-            <DeviceRow name={t("settings.devices.codeInstead")} sub={t("settings.devices.codeInsteadHelp")}
-              control={<button type="button" disabled={!on && !signIn} aria-expanded={pair.open} aria-controls="phone-pairing" onClick={() => (on || !signIn ? togglePairing() : signIn())} className={ROW_BUTTON}>{t("settings.devices.getCode")}</button>}>
-              <Fold open={pair.open} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
-                <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} onPaired={onPaired} onClose={closePairing} /></div>
-              </Fold>
-            </DeviceRow>
-            <DeviceRow name={t("settings.devices.tailscale")} sub={t("settings.devices.tailscaleHelp")}
-              control={<button type="button" aria-expanded={tailscaleOpen} aria-controls="devices-tailscale" onClick={() => setTailscaleOpen((open) => !open)} className={ROW_BUTTON}>{t("settings.devices.setUp")}</button>} />
+            <DeviceRow name={t("settings.devices.tailscale")} sub={onPc ?? t("settings.devices.tailscaleHelp")}
+              control={onPc ? null : <button type="button" aria-expanded={tailscaleOpen} aria-controls="devices-tailscale" onClick={() => setTailscaleOpen((open) => !open)} className={ROW_BUTTON}>{t("settings.devices.setUp")}</button>} />
           </DevicesGroup>
           {/* Below the box: the store QRs need the full width at 360 px. */}
           <Fold open={tailscaleOpen} id="devices-tailscale" onOpened={() => revealOnOpen(tailscale.current)}>

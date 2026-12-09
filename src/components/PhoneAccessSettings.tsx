@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Check, Copy } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
-import { onThisPc } from "@/lib/devices-setup";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
 import { googleSignInError } from "@/lib/google-signin-error";
 import { cn } from "@/lib/cn";
@@ -100,7 +99,6 @@ function keep(next: Partial<Saved>) {
 
 /** This PC's relay, Google state and signed-in phones, fetched at idle so Devices paints them on its first open. */
 export function warmRelay(): Promise<unknown> {
-  if (!onThisPc()) return Promise.resolve();
   pending ??= Promise.all([
     api("/api/phone-relay/status").then((status: RelayStatus) => keep({ status }), () => {}),
     api("/api/google-account").then((google: GoogleAccountStatus) => keep({ google }), () => {}),
@@ -115,8 +113,8 @@ export function resetRelay(): void {
   pending = null;
 }
 
-/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in for Get Code while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
-export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
+/** This PC's relay switch, its link with `codeRow` under it, and the devices signed in to it, with `pcs` between. `onPc` replaces the switch's line off this PC, which can't flip it. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in for Get Code while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
+export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, onPc = null, codeRow, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; onPc?: string | null; codeRow?: ReactNode; pcs?: ReactNode }) {
   const { t, locale } = useI18n();
   const mac = window.ogb?.platform === "darwin";
   const unavailableKey = mac ? "settings.devices.reachUnavailableMac" : "settings.devices.reachUnavailable";
@@ -365,7 +363,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       role="switch"
       aria-checked={enabled}
       aria-label={t("settings.devices.reach")}
-      disabled={busy || (!enabled && unavailable)}
+      disabled={busy || onPc !== null || (!enabled && unavailable)}
       onClick={() => {
         if (enabled) return void save(false);
         // No relay: no one sent a setup code, so go to the other ways to connect.
@@ -386,8 +384,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       <button type="button" onClick={() => setAsking(true)} className={ROW_BUTTON}>
         {t("settings.devices.signIn")}
       </button>
-    ) : toggle;
-  const sub = enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t(unavailableKey) : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email;
+    ) : onPc !== null && !status ? null : toggle;
+  const sub = onPc ?? (enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t(unavailableKey) : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email);
 
   const tag = localeTag(locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
@@ -470,6 +468,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
             </div>
           </div>
         ) : null}
+        {codeRow}
       </DevicesSection>
 
       {pcs}

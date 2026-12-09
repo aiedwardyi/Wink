@@ -154,6 +154,28 @@ describe("phone devices", () => {
     expect(phones.list()).toHaveLength(22);
   });
 
+  it("makes a Google phone owner only while this PC is on the account that admitted it", () => {
+    const { dir, clock, phones } = registry();
+    const google = phones.admit("google phone", "google", "sub-a");
+    if (!google.ok) throw new Error(google.error);
+    const code = pairOne(phones);
+    expect(phones.owner(google.phone.id, "sub-a")).toBe(true);
+    expect(phones.owner(google.phone.id, "sub-b")).toBe(false);
+    expect(phones.owner(google.phone.id, null)).toBe(false);
+    expect(phones.owner(google.phone.id, undefined)).toBe(false);
+    expect(phones.owner(code.phone.id, "sub-a")).toBe(false);
+    expect(new PhoneDevices(dir, clock).owner(google.phone.id, "sub-b")).toBe(false);
+    expect(new PhoneDevices(dir, clock).owner(google.phone.id, "sub-a")).toBe(true);
+  });
+
+  it("never makes a Google phone saved without its account owner", () => {
+    const dir = freshDir();
+    writeFileSync(join(dir, PHONES_FILE), JSON.stringify({ phones: [{ id: "old", tokenHash: "f".repeat(64), via: "google" }] }));
+    const phones = new PhoneDevices(dir);
+    expect(phones.list().map((phone) => phone.id)).toEqual(["old"]);
+    expect(phones.owner("old", "sub-a")).toBe(false);
+  });
+
   it("keeps phones across a restart but not the pairing window", () => {
     const { dir, phones, clock } = registry();
     const paired = pairOne(phones);

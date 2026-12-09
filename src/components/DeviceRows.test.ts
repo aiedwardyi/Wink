@@ -60,6 +60,14 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
+  it("leaves an offline PC's Remove to this PC when viewed from another device", async () => {
+    vi.stubGlobal("location", { hostname: "pc.fixture.invalid" });
+    const { host, root } = await renderView();
+    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOffline", "DenChecking"]);
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  });
+
   it("open uses primary style", async () => {
     const open = vi.fn().mockResolvedValue(true);
     vi.stubGlobal("ogb", { deviceWindow: { open } });
