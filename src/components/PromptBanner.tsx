@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState } from "react";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -17,10 +17,12 @@ const STROKE_BOTTOM = 25;
 const STROKE_COLS = 26;
 const MIN_CELL = 6;
 
-export const PromptBanner = memo(function PromptBanner({ cell, intro }: {
+export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop = false }: {
   cell: number;
   intro: HTMLDivElement | null;
+  backdrop?: boolean;
 }) {
+  const [openedWithMessages] = useState(backdrop);
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
@@ -64,8 +66,8 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro }: {
     for (let col = from; col <= to; col++) out.push(col * cell, col * cell + size * 0.6);
     return out.join(" ");
   };
-  const run = (row: number, from: number, to: number) => (
-    <text key={`${row}:${from}`} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
+  const run = (row: number, from: number, to: number, className?: string) => (
+    <text key={`${row}:${from}`} className={className} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
   );
   const mark = (row: number, col: number) => {
     const delay = Math.max(0, Math.min(1120, (col - 42) * 32 + row * 6));
@@ -73,11 +75,14 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro }: {
       <text key={`${row}:${col}`} className="prompt-banner-mark" x={xs(col, col)} y={row * cell + cell * 0.72} style={{ animationDelay: `${delay}ms` }}>{">."}</text>
     );
   };
-  const stroke = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
+  const star = openedWithMessages ? (row: number, col: number) => run(row, col, col, "prompt-banner-ink") : mark;
+  const stroke = ([row, from, to]: number[]) => openedWithMessages
+    ? run(row, from, to, "prompt-banner-ink")
+    : Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
-    <div ref={clipRef} aria-hidden data-prompt-banner className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
+    <div ref={clipRef} aria-hidden data-prompt-banner data-prompt-banner-open={openedWithMessages || undefined} className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
       <svg
         ref={svgRef}
         width={w}
@@ -103,8 +108,8 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro }: {
           {Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
         </g>
         <g fill="var(--prompt-chevron)">
-          <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
-          <g>{STARS.map(([row, col]) => mark(row, col))}</g>
+          <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => star(row, col))}</g>
+          <g>{STARS.map(([row, col]) => star(row, col))}</g>
           <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
         </g>
         <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>

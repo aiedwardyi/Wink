@@ -1859,7 +1859,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
       {arcadeBanner && (
-        <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} intro={arcadeBackdrop ? null : emptyIntro} />
+        <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />
       )}
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div

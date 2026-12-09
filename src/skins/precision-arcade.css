@@ -17,7 +17,8 @@
 }
 
 .prompt-banner-grid,
-.prompt-banner-mark {
+.prompt-banner-mark,
+.prompt-banner-ink {
   opacity: var(--prompt-strength);
 }
 
@@ -34,6 +35,10 @@
   background: var(--color-app);
 }
 
+[data-arcade-backdrop] [data-prompt-banner] {
+  transform: translateZ(0);
+}
+
 [data-arcade-backdrop] [data-prompt-banner] > svg {
   opacity: var(--prompt-backdrop-opacity);
 }
@@ -48,11 +53,22 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  [data-prompt-banner-open] {
+    animation: prompt-banner-open var(--motion-large) var(--ease-standard) backwards;
+  }
+
   .prompt-banner-mark {
     transform-box: fill-box;
     transform-origin: center;
     animation: prompt-banner-twinkle calc(var(--motion-large) + var(--motion-moderate)) var(--ease-standard) backwards;
   }
+}
+
+@keyframes prompt-banner-open {
+  0% { opacity: 0; }
+  48% { opacity: 1; }
+  64% { opacity: 0.76; }
+  100% { opacity: 1; }
 }
 
 @keyframes prompt-banner-twinkle {

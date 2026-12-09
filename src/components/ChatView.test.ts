@@ -137,12 +137,15 @@ describe("Arcade chat background", () => {
       expect(host.querySelector("[data-prompt-banner]")).toBe(banner);
       expect(banner?.nextElementSibling).toBe(transcript);
       expect(host.querySelectorAll("[data-prompt-banner]")).toHaveLength(1);
+      expect(banner?.hasAttribute("data-prompt-banner-open")).toBe(false);
 
       await render(botA.messages, "reopen");
       const reopened = host.querySelector<HTMLElement>("[data-prompt-banner]");
       expect(reopened).not.toBe(banner);
       expect(reopened?.style.visibility).toBe("");
       expect(reopened?.style.height).toBe("600px");
+      expect(reopened?.hasAttribute("data-prompt-banner-open")).toBe(true);
+      expect(reopened?.querySelector(".prompt-banner-mark")).toBeNull();
     } finally {
       await act(async () => root.unmount());
       host.remove();
