@@ -3221,6 +3221,8 @@ async function steerQueuePressure(threadId: string) {
   if (!steersSend(adapter, bot.busy, false)) return;
   const note = await queuePressure.note(bot.id, threadId);
   if (!note) return;
+  const current = store.bot(bot.id);
+  if (!current || current.threadId !== threadId || switchHeld(current)) return note.settle(false);
   const written = await adapter.steer(threadId, note.text, note.settle).catch(() => false);
   if (!written || adapter.capabilities.steerConsumed !== true) note.settle(written);
 }

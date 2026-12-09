@@ -15,12 +15,12 @@ export function queuePressure(asks: ReadonlyArray<WaitingAsk>, now: number): boo
   return open.length >= 2 || open.some((ask) => now - (ask.at ?? now) >= QUEUE_PRESSURE_WAIT_MS);
 }
 
-const visibleReply = (message: Message) => message.role === "bot" && message.kind === "text" && Boolean(message.text?.trim()) && !message.quick?.receipt && !message.roomEcho;
+const visibleReply = (message: Message) => message.role === "bot" && message.kind === "text" && Boolean(message.text?.trim()) && !message.quick && !message.roomEcho;
 
 /** The owner's own lines since the bot's last visible reply and since `since`, then the sends still queued. */
 export function waitingAsks(path: ReadonlyArray<Message>, waiting: ReadonlyArray<WaitingAsk>, since: number): WaitingAsk[] {
   const tail = path.slice(path.findLastIndex(visibleReply) + 1);
-  const joined = tail.filter((message) => message.role === "user" && message.kind === "text" && !message.from && !message.comm && message.at > since);
+  const joined = tail.filter((message) => message.role === "user" && message.kind === "text" && !message.from && !message.comm && message.quick?.state !== "asked" && message.at > since);
   const shown = new Set(tail.flatMap((message) => [message.id, message.queueId ?? ""]));
   return [...joined, ...waiting.filter((item) => !item.queueId || !shown.has(item.queueId))];
 }
@@ -52,6 +52,7 @@ export function createQueuePressure(deps: QueuePressureDeps) {
       if (!queuePressure(arriving ? [...asks, arriving] : asks, now())) return null;
       latched.set(threadId, turn.turnId);
       const text = noteFor(await deps.livePanes(botId).catch(() => null));
+      if (deps.turn(threadId)?.turnId !== turn.turnId) return null;
       let settled = false;
       return {
         text,

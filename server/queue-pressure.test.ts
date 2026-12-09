@@ -65,6 +65,41 @@ describe("queue pressure rule", () => {
     expect(asks.map((ask) => ask.text)).toEqual(["fix the header", "and the footer"]);
     expect(waitingAsks([...path, reply("Done, both fixed.", START + 12 * SEC)], [], 0)).toEqual([]);
   });
+
+  it("keeps an order waiting past a quick helper answer", () => {
+    const order = user("swap the logo", START + 10 * SEC, { steered: true });
+    const asked = user("which branch are we on?", START + 20 * SEC, { quick: { state: "asked" } });
+    const path = [
+      user("build the landing page", START),
+      order,
+      reply("Got it, this is next on my list.", START + 11 * SEC, { quick: { state: "answer", askId: order.id, receipt: true } }),
+      asked,
+      reply("main", START + 22 * SEC, { quick: { state: "answer", askId: asked.id } }),
+    ];
+    expect(queuePressure(waitingAsks(path, [], START), START + 80 * SEC)).toBe(true);
+  });
+
+  it("counts reports the quick helper acked", () => {
+    const first = user("the logo looks blurry", START + 10 * SEC, { steered: true });
+    const second = user("the avatar is off-center", START + 20 * SEC, { steered: true });
+    const path = [
+      user("build the landing page", START),
+      first,
+      reply("Noted on the blurry logo.", START + 12 * SEC, { quick: { state: "answer", askId: first.id } }),
+      second,
+      reply("Noted on the avatar alignment.", START + 22 * SEC, { quick: { state: "answer", askId: second.id } }),
+    ];
+    expect(waitingAsks(path, [], START).map((ask) => ask.text)).toEqual(["the logo looks blurry", "the avatar is off-center"]);
+  });
+
+  it("never counts a question the quick helper owns", () => {
+    const path = [
+      user("build the landing page", START),
+      user("which branch are we on?", START + 10 * SEC, { quick: { state: "asked" } }),
+      user("what port is dev on?", START + 11 * SEC, { quick: { state: "asked" } }),
+    ];
+    expect(waitingAsks(path, [], START)).toEqual([]);
+  });
 });
 
 describe("queue pressure latch", () => {
@@ -146,6 +181,20 @@ describe("queue pressure latch", () => {
     expect(await g.pressure.note("bot", "thread")).toBeNull();
     turnId = "t2";
     expect(await g.pressure.note("bot", "thread")).not.toBeNull();
+  });
+
+  it("drops a note whose turn ended while it was being written", async () => {
+    let turn = { turnId: "t1", botId: "bot", helperHint: true };
+    let panes!: (count: number) => void;
+    const g = gate({ turn: () => turn, livePanes: () => new Promise((resolve) => (panes = resolve)) });
+    g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
+    const pending = g.pressure.note("bot", "thread");
+    turn = { turnId: "t2", botId: "bot", helperHint: true };
+    panes(0);
+    expect(await pending).toBeNull();
+    const next = g.pressure.note("bot", "thread");
+    panes(0);
+    expect(await next).not.toBeNull();
   });
 
   it("stays about 25 tokens", () => {
