@@ -38,7 +38,6 @@ export function markTaken(store: Pick<Store, "messagesFor" | "toggleReaction">, 
   if (row && !markedTaken(row, botId)) store.toggleReaction(threadId, row.id, onItReaction(), botId);
 }
 /** The bot already marked this line, so it owes no ack line for it. */
-export const isMarkedTaken = (path: Message[], id: string, botId: string) => path.some((row) => row.id === id && markedTaken(row, botId));
 const BLOCK_PAIRS = 6;
 const BLOCK_TOKENS = 1_500;
 const INDEX_FILE = join(DATA_DIR, "quick-asks.json");
@@ -112,7 +111,7 @@ function claimEarlier(store: Pick<Store, "activePath">, threadId: string, ask: M
 }
 
 /** A fast reply already covers this line. */
-export const coveredBy = (path: Message[], id: string) => path.some((row) => row.role === "bot" && row.quick?.state === "answer" && (row.quick.askId === id || row.quick.covers?.includes(id)));
+const coveredBy = (path: Message[], id: string) => path.some((row) => row.role === "bot" && row.quick?.state === "answer" && (row.quick.askId === id || row.quick.covers?.includes(id)));
 
 /** The asked lines of one fast reply, oldest first. */
 function asked(messages: Message[], covers: string[] | undefined, ask: Message): string {
@@ -179,7 +178,7 @@ export const pending = (store: Pick<Store, "activePath">, threadId: string, ask:
   store.activePath(threadId).some((row) => row.id === ask.id && row.text === ask.text && !row.steered && row.quick?.state !== "handoff");
 
 /** The ask as the bot's ordinary next turn in its own thread, else the failed-send row. */
-export function queueAsk(store: AskStore, botId: string, threadId: string, ask: Message, prompt?: string): void {
+function queueAsk(store: AskStore, botId: string, threadId: string, ask: Message, prompt?: string): void {
   try {
     const queued = queueSteeredMessage(botId, threadId, ask.text ?? "", { prompt });
     store.patchRow(threadId, ask.id, { quick: { state: "handoff" }, queueId: queued.id });
@@ -434,7 +433,7 @@ async function answerWith(deps: QuickDeps, botId: string, threadId: string, ask:
   await land(store, instance, current, threadId, ask, result.text, earlier);
 }
 
-export const repliedUnder = (path: Message[], ask: Message) => {
+const repliedUnder = (path: Message[], ask: Message) => {
   const asked = path.findIndex((row) => row.id === ask.id);
   return asked >= 0 && path.slice(asked + 1).some((row) => row.role === "bot" && row.kind === "text" && !row.quick && !isVoiceLine(row) && row.text?.trim());
 };
