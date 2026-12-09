@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,41 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { startIdleMotion } from "./idle-motion";
 
 const root = document.documentElement;
+const src = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Endless loops allowed to run in the background: step carets tick twice a second, nothing renders maus-motion, and the quick model picker only mounts while open.
+const BACKGROUND_LOOPS = new Set([
+  "term-blink",
+  "glass-blink",
+  "maus-working-body",
+  "maus-working-orbit",
+  "maus-working-dot",
+  "quick-glow-drift",
+  "quick-neon-pulse",
+  "quick-neon-spin",
+  "quick-aurora-pulse",
+  "quick-bar-breathe",
+  "quick-thumb-pulse",
+]);
+
+const topLevel = (text: string) => text.split(/,(?![^(]*\))/).map((part) => part.trim()).filter(Boolean);
+const flat = (selector: string) => selector.replace(/\s+/g, " ").replace(/ ?> ?/g, " > ");
+
+function cssRules(css: string) {
+  const rules: { selector: string; body: string }[] = [];
+  const open: string[] = [];
+  let text = "";
+  for (const ch of css.replace(/\/\*[\s\S]*?\*\//g, "")) {
+    if (ch === "{") {
+      open.push(text.slice(text.lastIndexOf(";") + 1).trim());
+      text = "";
+    } else if (ch === "}") {
+      const selector = open.pop() ?? "";
+      if (!selector.startsWith("@") && !open.some((at) => at.startsWith("@keyframes"))) rules.push({ selector, body: text });
+      text = "";
+    } else text += ch;
+  }
+  return rules;
+}
 
 afterEach(() => {
   root.removeAttribute("data-orbit-idle");
@@ -116,6 +151,65 @@ describe("idle motion attribute", () => {
     expect(rule).not.toContain("unread-ring");
     expect(rule).not.toContain("term-blink");
     expect(rule).not.toContain("maus-working");
+  });
+
+  it("pauses every endless CSS animation in the background", () => {
+    const sheets = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((path) => path.endsWith(".css"))
+      .map((path) => ({ path: path.replace(/\\/g, "/"), rules: cssRules(readFileSync(join(src, path), "utf8")) }));
+    const idle = sheets
+      .flatMap((sheet) => sheet.rules)
+      .filter((rule) => rule.selector.includes("html[data-orbit-idle]") && /animation-play-state:\s*paused/.test(rule.body))
+      .map((rule) => flat(rule.selector))
+      .join(", ");
+    const listed = (selector: string) => new RegExp(`(^|[^\\w-])${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(idle);
+    const seen = new Set<string>();
+    const running: string[] = [];
+    for (const { path, rules } of sheets) {
+      for (const { selector, body } of rules) {
+        for (const declaration of body.split(";")) {
+          const [property, value = ""] = declaration.split(/:(.*)/s).map((part) => part.trim());
+          const loops = property === "animation"
+            ? topLevel(value).filter((part) => /\binfinite\b/.test(part) && !/\bpaused\b/.test(part)).map((part) => part.split(/\s+/).find((word) => /^[a-z][\w-]*$/.test(word) && !/^(infinite|linear|ease(-in|-out|-in-out)?|step-(start|end)|both|forwards|backwards|alternate|normal|reverse)$/.test(word)) ?? part)
+            : property === "animation-play-state" && value === "running" ? ["play-state running"] : [];
+          for (const name of loops) {
+            seen.add(name);
+            if (BACKGROUND_LOOPS.has(name)) continue;
+            for (const each of topLevel(selector).map(flat)) {
+              const last = each.split(/ (?:[>+~] )?/).at(-1) ?? each;
+              if (!listed(each) && !(last.includes(".") && listed(last))) running.push(`${path}: ${each} (${name})`);
+            }
+          }
+        }
+      }
+    }
+    expect(running, "Endless animation runs while Wink is in the background: add it to the html[data-orbit-idle] pause list in src/styles.css").toEqual([]);
+    expect([...BACKGROUND_LOOPS].filter((name) => !seen.has(name)), "Allowed background loop no longer exists: drop it from BACKGROUND_LOOPS").toEqual([]);
+  });
+
+  it("computes worker and Verify loops as paused only while idle", () => {
+    const css = readFileSync(join(src, "styles.css"), "utf8");
+    const start = css.indexOf("html[data-orbit-idle] .show-workers");
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = [css.slice(start, css.indexOf("}", start) + 1), ...["PaneTray", "VerifyCard", "VerifyDoc"].map((name) => readFileSync(join(src, `components/${name}.css`), "utf8"))].join("\n");
+    const states = () => {
+      const host = document.body.appendChild(document.createElement("div"));
+      host.innerHTML = `
+        <div class="show-workers"><span data-tag-fit="a" data-worker-state="working"><span data-worker-mark><i></i></span></span></div>
+        <ol class="verify-card-plan"><li data-state="running"><span class="verify-card-dots"></span></li></ol>
+        <ul class="verify-doc-kinds"><li data-state="running"><i></i></li></ul>
+      `;
+      const paused = [...host.querySelectorAll("[data-worker-mark] > i, .verify-card-dots, .verify-doc-kinds i")].map((node) => getComputedStyle(node).animationPlayState);
+      host.remove();
+      return paused;
+    };
+    try {
+      expect(states()).toEqual(["", "", ""]);
+      root.setAttribute("data-orbit-idle", "blur");
+      expect(states()).toEqual(["paused", "paused", "paused"]);
+    } finally {
+      style.remove();
+    }
   });
 
   it("pauses the theme colors ring with the rainbow, changing only its colors", () => {
