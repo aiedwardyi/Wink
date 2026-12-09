@@ -2,6 +2,7 @@
   --prompt-chevron: #ff4d9d;
   --prompt-cursor: #ffd447;
   --prompt-strength: 0.55;
+  --prompt-backdrop-opacity: calc(0.4 / 0.55);
   --prompt-grid: var(--color-ink-secondary);
   --prompt-grid-opacity: 0.2;
 }
@@ -10,12 +11,14 @@
   --prompt-chevron: #59217e;
   --prompt-cursor: #9a4e00;
   --prompt-strength: 0.96;
+  --prompt-backdrop-opacity: calc(0.8 / 0.96);
   --prompt-grid: #51539a;
   --prompt-grid-opacity: 0.065;
 }
 
 .prompt-banner-grid,
-.prompt-banner-mark {
+.prompt-banner-mark,
+.prompt-banner-ink {
   opacity: var(--prompt-strength);
 }
 
@@ -32,12 +35,40 @@
   background: var(--color-app);
 }
 
+[data-arcade-backdrop] [data-prompt-banner] {
+  transform: translateZ(0);
+}
+
+[data-arcade-backdrop] [data-prompt-banner] > svg {
+  opacity: var(--prompt-backdrop-opacity);
+}
+
+[data-arcade-backdrop] :is(.orbit-message-speaker, [data-room-speaker], [data-orbit-message] button.tabular-nums, [data-peer-body], [data-image-caption], [data-room-join]) {
+  width: fit-content;
+  background: var(--color-app);
+}
+
+[data-arcade-backdrop] [data-room-join] {
+  align-self: center;
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  [data-prompt-banner-open] {
+    animation: prompt-banner-open var(--motion-large) var(--ease-standard) backwards;
+  }
+
   .prompt-banner-mark {
     transform-box: fill-box;
     transform-origin: center;
     animation: prompt-banner-twinkle calc(var(--motion-large) + var(--motion-moderate)) var(--ease-standard) backwards;
   }
+}
+
+@keyframes prompt-banner-open {
+  0% { opacity: 0; }
+  48% { opacity: 1; }
+  64% { opacity: 0.76; }
+  100% { opacity: 1; }
 }
 
 @keyframes prompt-banner-twinkle {

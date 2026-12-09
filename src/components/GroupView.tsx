@@ -8,6 +8,7 @@ import { AppErrorBanner } from "./AppErrorBanner";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
+import { PromptBanner } from "./PromptBanner";
 import { VerifyCard } from "./VerifyCard";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
@@ -28,7 +29,7 @@ import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
@@ -216,7 +217,7 @@ function ClusterLabel({ bot, teamBot, name, color }: { bot?: Bot; teamBot?: Team
         motionKey={0}
         animated={false}
       />
-      <span className="text-[11px] font-medium text-ink-secondary">{name}</span>
+      <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{name}</span>
     </div>
   );
 }
@@ -505,7 +506,7 @@ export const Transcript = memo(function Transcript({
                 style={CHAT_IMAGE}
                 className="rounded-2xl border border-hairline/40"
               />
-              {m.text && <p className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{m.text}</p>}
+              {m.text && <p data-image-caption className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{m.text}</p>}
             </div>
           ) : m.kind === "text" && (m.text || m.roomFiles?.length) ? (
             <div
@@ -997,6 +998,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [emptyIntro, setEmptyIntro] = useState<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1434,6 +1436,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     });
   };
 
+  const arcadeBanner = !preview && isArcadeSkin(skin);
+  const arcadeBackdrop = arcadeBanner && (Boolean(group.hasMore || streamingMessage) || shown.length > 0);
+
   return (
     <MediaViewerProvider threadId={group.threadId} messages={shown}>
     <main data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
@@ -1491,7 +1496,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
 
       <ReconnectingCue />
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
+      {arcadeBanner && <PromptBanner key={transcriptKey} transcriptKey={`group:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />}
       <div
         ref={scrollRef}
         data-orbit-transcript
@@ -1568,7 +1574,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           aria-label={t("chat.roomAria", { name: group.name })}
         >
           {messages.length === 0 && (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
+            <div ref={arcadeBanner && !arcadeBackdrop ? setEmptyIntro : undefined} className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
               <div data-no-swipe className="flex -space-x-2">
                 {members.slice(0, 3).map((b) => (
                   <BotAvatar

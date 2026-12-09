@@ -204,6 +204,7 @@ export const isTerminalToolSkin = (id: SkinId): boolean => isTerminalSkin(id) ||
 
 const TOOL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["logfile", "multiplexer", "modal"]);
 export const HUD_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["mono-hud", "servo-gray"]);
+export const isArcadeSkin = (id: SkinId): boolean => id === "precision-arcade" || id === "precision-arcade-light";
 
 export const DEFAULT_SKIN: SkinId = "precision-arcade";
 

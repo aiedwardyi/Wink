@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type RefObject } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState } from "react";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -16,18 +16,26 @@ const STROKE_TOP = 5.5;
 const STROKE_BOTTOM = 25;
 const STROKE_COLS = 26;
 const MIN_CELL = 6;
+const openedTranscripts = new Set<string>();
 
-export function PromptBanner({ cell, transcriptRef, intro }: {
+export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, intro, backdrop = false }: {
+  transcriptKey: string;
   cell: number;
-  transcriptRef: RefObject<HTMLDivElement | null>;
   intro: HTMLDivElement | null;
+  backdrop?: boolean;
 }) {
+  const [openedWithMessages] = useState(backdrop);
+  const [pulseOnOpen] = useState(() => backdrop && !openedTranscripts.has(transcriptKey));
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
-    const transcript = transcriptRef.current;
+    openedTranscripts.add(transcriptKey);
+  }, [transcriptKey]);
+  useLayoutEffect(() => {
     const clip = clipRef.current;
     const svg = svgRef.current;
+    // The sibling is in the DOM before React attaches its ref.
+    const transcript = clip?.parentElement?.querySelector<HTMLElement>(":scope > [data-orbit-transcript]");
     if (!transcript || !clip || !svg) return;
 
     const fit = () => {
@@ -49,12 +57,17 @@ export function PromptBanner({ cell, transcriptRef, intro }: {
       svg.style.width = `${COLS * pitch}px`;
       svg.style.height = `${ROWS * pitch}px`;
     };
-    fit();
+    if (typeof ResizeObserver === "undefined") {
+      fit();
+      return;
+    }
+    // The first resize notification sizes a populated backdrop without forcing layout on open.
+    if (!openedWithMessages) fit();
     const observer = new ResizeObserver(fit);
     observer.observe(transcript);
     if (intro) observer.observe(intro);
     return () => observer.disconnect();
-  }, [cell, intro, transcriptRef]);
+  }, [cell, intro, openedWithMessages]);
 
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const size = cell * 0.56;
@@ -74,10 +87,14 @@ export function PromptBanner({ cell, transcriptRef, intro }: {
     );
   };
   const stroke = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
+  const tile = (color: string) => `url(#${id}-${color}-tile)`;
+  const cells = (ranges: number[][]) => ranges.map(([row, from, to = from]) =>
+    `M${from * cell} ${row * cell}H${(to + 1) * cell}V${(row + 1) * cell}H${from * cell}Z`,
+  ).join("");
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
-    <div ref={clipRef} aria-hidden data-prompt-banner className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
+    <div ref={clipRef} aria-hidden data-prompt-banner data-prompt-banner-open={pulseOnOpen || undefined} className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
       <svg
         ref={svgRef}
         width={w}
@@ -98,17 +115,35 @@ export function PromptBanner({ cell, transcriptRef, intro }: {
           <mask id={`${id}-grid`} maskUnits="userSpaceOnUse" x="0" y="0" width={w} height={h}>
             <rect width={w} height={h} fill={`url(#${id}-fade)`} />
           </mask>
+          {openedWithMessages && ["grid", "chevron", "cursor"].map((color) => (
+            <pattern key={color} id={`${id}-${color}-tile`} width={cell} height={cell} patternUnits="userSpaceOnUse">
+              <text x={xs(0, 0)} y={cell * 0.72} fill={`var(--prompt-${color})`}>{">."}</text>
+            </pattern>
+          ))}
         </defs>
         <g className="prompt-banner-grid" mask={`url(#${id}-grid)`}>
-          {Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
+          {openedWithMessages
+            ? <rect width={w} height={h} fill={tile("grid")} />
+            : Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
         </g>
-        <g fill="var(--prompt-chevron)">
-          <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
-          <g>{STARS.map(([row, col]) => mark(row, col))}</g>
-          <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
-        </g>
-        <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
+        {openedWithMessages ? (
+          <>
+            <path className="prompt-banner-ink" d={cells(SOFT_STARS)} fill={tile("chevron")} fillOpacity={0.6} />
+            <path className="prompt-banner-ink" d={cells(STARS)} fill={tile("chevron")} />
+            <path className="prompt-banner-ink prompt-banner-stroke" d={cells(CHEVRON)} fill={tile("chevron")} />
+            <path className="prompt-banner-ink prompt-banner-stroke" d={cells(CURSOR)} fill={tile("cursor")} />
+          </>
+        ) : (
+          <>
+            <g fill="var(--prompt-chevron)">
+              <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
+              <g>{STARS.map(([row, col]) => mark(row, col))}</g>
+              <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
+            </g>
+            <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
+          </>
+        )}
       </svg>
     </div>
   );
-}
+});
