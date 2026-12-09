@@ -48,7 +48,7 @@ interface TeamCatalog {
   teams: TeamCatalogEntry[];
 }
 
-export interface ArchivedTeamBot {
+interface ArchivedTeamBot {
   id: string;
   chiefOfStaff: boolean;
 }

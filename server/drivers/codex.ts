@@ -61,8 +61,6 @@ import { CODEX_PROMO_MESSAGE, isCodexPromo, markCodexPromo, requireCodexPromoAcc
 import { warmPool, type Lease } from "./warm-pool.ts";
 import { FREE_ACCESS, routedAccess, type AccessTurn } from "./turn-access.ts";
 
-export { decodeCodexSelection, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
-
 const DRIVER_KIND = "codex";
 const STEER_NOTE = "[Wink note: Any earlier final answer in this running turn is already shown to the user and stays visible. Continue from it; do not repeat it when answering this follow-up.]";
 

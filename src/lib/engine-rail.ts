@@ -4,7 +4,7 @@ import { isRetiredEngineKind } from "../../shared/model-selection.ts";
 // Friends featured rail — Claude, Codex, Grok, Antigravity, Meta Muse, matching
 // the DEFAULT_FLEET order so the rail leads with the same engine selection does.
 // Gemini API is not a rail engine: Gemini models live on Antigravity.
-export const FRIENDS_DRIVER_ORDER = [
+const FRIENDS_DRIVER_ORDER = [
   "claudeAgent",
   "codex",
   "grokAgent",
@@ -12,7 +12,7 @@ export const FRIENDS_DRIVER_ORDER = [
   "museAgent",
 ] as const;
 
-export const FRIENDS_CLI_DRIVERS = new Set([
+const FRIENDS_CLI_DRIVERS = new Set([
   "claudeAgent",
   "codex",
   "grokAgent",

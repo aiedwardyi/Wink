@@ -1,7 +1,7 @@
 import { parseJson } from "./schema.ts";
 import type { ProjectProfile } from "./project-scout.ts";
 
-export const BOT_DIRECTORY_URL = "https://botdirectory.ai";
+const BOT_DIRECTORY_URL = "https://botdirectory.ai";
 export const BOT_DIRECTORY_API_URL = "https://api.botdirectory.ai/api/bots";
 
 const MAX_DIRECTORY_BYTES = 1_000_000;

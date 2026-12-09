@@ -17,9 +17,9 @@ const REFRESH_TIMEOUT_MS = 120_000;
 // Subscription engines with a documented usage surface answer a refresh POST.
 // Muse limits arrive only inside a model reply, so Muse never refreshes by itself.
 const REFRESH_DRIVERS = new Set(["claudeAgent", "codex", "grokAgent"]);
-export const canRefresh = (instance: InstanceInfo) => REFRESH_DRIVERS.has(instance.driverKind)
+const canRefresh = (instance: InstanceInfo) => REFRESH_DRIVERS.has(instance.driverKind)
   && instance.canRefreshUsage !== false;
-export const refreshReady = (instance: InstanceInfo) => instance.snapshot.authenticated !== false
+const refreshReady = (instance: InstanceInfo) => instance.snapshot.authenticated !== false
   && (!instance.accountState || accountReady(instance));
 // The open quick view also refreshes what the Refresh button does: Muse, and Gemini once the board shows it.
 const refreshable = (instance: InstanceInfo, board?: UsageBoard | null) => canRefresh(instance) || Boolean(board && instance.canRefreshUsage !== false

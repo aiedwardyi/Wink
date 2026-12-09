@@ -109,7 +109,7 @@ export interface VerifyCardData {
   doc?: VerifyDocData;
 }
 
-export const VERIFY_ACTIVE_STATUSES: readonly VerifyCardStatus[] = ["offered", "waiting", "preparing", "running"];
+const VERIFY_ACTIVE_STATUSES: readonly VerifyCardStatus[] = ["offered", "waiting", "preparing", "running"];
 
 export const VERIFY_LIMITS = {
   /** Ask while attended: Watch / Skip stays open this long, then the card goes stale. */
@@ -159,8 +159,6 @@ export interface VerifyReplayEnd {
   issues: VerifyIssue[];
   notChecked: string[];
 }
-
-export type VerifyDecision = "watch" | "skip" | "rerun";
 
 export interface VerifyToolReply {
   status: VerifyCardStatus;

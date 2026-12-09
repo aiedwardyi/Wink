@@ -1,12 +1,12 @@
-export type RoutineSchedule =
+type RoutineSchedule =
   | { type: "once"; at: number }
   | { type: "daily"; time: string; weekdays: number[] };
 
-export type RoutineRunOn = "maus" | "cloud";
+type RoutineRunOn = "maus" | "cloud";
 
-export type RoutineRunTrigger = "schedule" | "manual" | "webhook";
+type RoutineRunTrigger = "schedule" | "manual" | "webhook";
 
-export type RoutineRunStatus =
+type RoutineRunStatus =
   | "queued"
   | "running"
   | "waiting"

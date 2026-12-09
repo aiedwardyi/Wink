@@ -36,7 +36,7 @@ export function ReplyQuote({
 }
 
 /** The quote row over the composer: an icon, a label over one truncated line, and an x. `lead` and `trail` sit outside the jump button, before and after it. */
-export function QuoteRow({
+function QuoteRow({
   icon,
   label,
   text,

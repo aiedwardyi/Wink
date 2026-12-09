@@ -19,7 +19,7 @@ import "./KeepGoingMark.css";
 export type KeepGoingMarkState = "on" | "paused";
 
 // On is one red on every engine; Grok's gray would read as Off.
-export const KEEP_GOING_ON_ACCENT = modelFamilyAccent("claudeAgent");
+const KEEP_GOING_ON_ACCENT = modelFamilyAccent("claudeAgent");
 export type KeepGoingSurface = "header" | "sidebar" | "settings";
 
 export function keepGoingMarkState(bot: Pick<Bot, "keepGoing">): KeepGoingMarkState | null {

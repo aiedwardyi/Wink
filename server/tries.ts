@@ -12,8 +12,8 @@ export const VERIFY_TRIES_DIR = join(DATA_DIR, "verify-tries");
 const KEPT = 500;
 const TAIL = 256 * 1024;
 
-export type TryStatus = "completed" | "blocked" | "timeout" | "cancelled";
-export interface TryRow { ts: string; bot: string; chat: string; runId: string; episode: string; try: number; expected: 0; got: number | null; fixed: boolean; status: TryStatus; files: string[]; sha?: string }
+type TryStatus = "completed" | "blocked" | "timeout" | "cancelled";
+interface TryRow { ts: string; bot: string; chat: string; runId: string; episode: string; try: number; expected: 0; got: number | null; fixed: boolean; status: TryStatus; files: string[]; sha?: string }
 /** repo: a folder whose git HEAD the row keeps, when it has one */
 export interface TryEnd { bot: string; chat: string; runId: string; episode: string; status: VerifyCardStatus; errorCode?: VerifyErrorCode; problems?: number; files: string[]; repo?: string }
 

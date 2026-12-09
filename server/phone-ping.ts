@@ -3,8 +3,8 @@ import { summarize, type Notification } from "./notify.ts";
 import { noteLead, parsePaneNote } from "../shared/pane-note.ts";
 import { redactSecretsInText } from "./redact.ts";
 
-export const PHONE_PING_DONE_MIN_MS = 60_000;
-export const PHONE_PING_REPEAT_MS = 10_000;
+const PHONE_PING_DONE_MIN_MS = 60_000;
+const PHONE_PING_REPEAT_MS = 10_000;
 
 export type PhonePing = { title: string; message: string; icon: string; tags?: string[]; priority?: number };
 

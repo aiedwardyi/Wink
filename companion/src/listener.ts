@@ -85,7 +85,7 @@ export function tailnetName(): string | null {
 }
 
 /** Every place the Tailscale CLI is plausibly installed, best first. */
-export function tailscaleCandidates(home = homedir()): string[] {
+function tailscaleCandidates(home = homedir()): string[] {
   // Absolute paths first, PATH last: a process the desktop app forks inherits
   // whatever PATH the app was launched with, and an app opened from Finder
   // gets /usr/bin:/bin:/usr/sbin:/sbin — no Homebrew, no /usr/local. Relying

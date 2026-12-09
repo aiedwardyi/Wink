@@ -3,7 +3,7 @@
 export const NAME_MAX = 40;
 
 /** The comparison form: NFC, then case-folded. */
-export const nameKey = (name: string) => name.normalize("NFC").toLowerCase();
+const nameKey = (name: string) => name.normalize("NFC").toLowerCase();
 
 /** The stored form, or why it can't be one. */
 export function checkedRoomName(value: unknown, taken: readonly string[]): { ok: true; name: string } | { ok: false; error: string } {

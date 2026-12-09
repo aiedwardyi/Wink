@@ -16,7 +16,7 @@ const holdKey = (card: string, text: string) => text === PLAYBOOK_HOLD ? PLAYBOO
 export const heldSpawnNote = (text: string) => `[Wink note, automated, not from the person. Your terminal_spawn was not sent: ${text}]`;
 
 /** noteType is set only here, so no pane or mailbox can write a row that is delivered unwrapped. */
-export const heldSpawnRow = (text: string): Omit<Message, "id" | "at"> => ({ role: "bot", kind: "note", noteType: "held-spawn", text: heldSpawnNote(text) });
+const heldSpawnRow = (text: string): Omit<Message, "id" | "at"> => ({ role: "bot", kind: "note", noteType: "held-spawn", text: heldSpawnNote(text) });
 
 export function createHeldSpawns(deps: {
   live(botId: string, threadId: string): boolean;

@@ -11,8 +11,8 @@ import { COLD_OPEN_QUERY, firstStreamId, markColdOpen, noteResumeCurrent, noteSs
 
 export const LIVE_EVENTS_PATH = "/api/events";
 export const LIVE_EVENTS_STALE_MS = 40_000;
-export const LIVE_EVENTS_RETRY_MIN_MS = 500;
-export const LIVE_EVENTS_RETRY_MAX_MS = 10_000;
+const LIVE_EVENTS_RETRY_MIN_MS = 500;
+const LIVE_EVENTS_RETRY_MAX_MS = 10_000;
 // The reconnecting cue's 2 s grace follows this, so a dead link still shows at 10 s.
 export const LIVE_EVENTS_WAKE_QUIET_MS = 8_000;
 

@@ -4,7 +4,7 @@
 // ask, or its layer is scrolled out of view, or under reduced motion.
 import { reducedMotion } from "@/lib/phone-swipe";
 
-export type SceneRect = { x: number; y: number; w: number; h: number; cx: number; cy: number };
+type SceneRect = { x: number; y: number; w: number; h: number; cx: number; cy: number };
 
 export type SceneEvent =
   | { name: "send"; at: Element }
@@ -26,7 +26,7 @@ export type SceneApi = {
   after(ms: number, fn: () => void): void;
 };
 
-export type Scene = {
+type Scene = {
   /** False ends the loop; the last frame stays up as a still. */
   frame(t: number, dt: number): boolean;
   /** Ms to wait before asking for the next frame; none or 0 asks at once. */

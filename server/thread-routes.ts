@@ -19,7 +19,7 @@ import type { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { turnIndex } from "./turn-index.ts";
 
 // PC-local; never a profile-sync.json field, which builds through 1.0.205 read strictly.
-export const OPEN_THREAD_FILE = "open-thread.json";
+const OPEN_THREAD_FILE = "open-thread.json";
 
 type ThreadRouteDeps = {
   cfg: AppConfig;

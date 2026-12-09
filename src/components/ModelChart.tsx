@@ -27,7 +27,7 @@ type Point = { x: number; y: number };
 type Box = Point & { w: number; h: number };
 type Plot = { W: number; H: number; phone: boolean; pad: { l: number; r: number; t: number; b: number }; cw: number };
 
-export const charted = (stop: Stop | undefined) => stop?.score != null && stop.cost != null;
+const charted = (stop: Stop | undefined) => stop?.score != null && stop.cost != null;
 const usd = (cost: number | undefined) => cost == null ? "-" : `$${cost < 0.1 ? cost.toFixed(3) : cost.toFixed(2)}`;
 const one = (value: number | undefined) => value == null ? "-" : value.toFixed(1);
 const signed = (n: number, format: (value: number) => string) => (n < 0 ? "−" : "+") + format(Math.abs(n));
@@ -41,7 +41,7 @@ function anchor(line: Line | undefined, at: number): number {
   return line.stops.map((_, k) => k).filter((k) => charted(line.stops[k])).sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || b - a)[0] ?? -1;
 }
 
-export function lineOf(item: Item): Line {
+function lineOf(item: Item): Line {
   const option = item.cell.options[0]!;
   const contrib = !item.cell.offList && item.cell.options.length === 1 && /-contributor$/i.test(option.id);
   const efforts = pickerEfforts(item, item.cell);
@@ -52,7 +52,7 @@ export function lineOf(item: Item): Line {
   return { row: item, key: option.id, name: contrib ? option.label.replace(/\s+contributor$/i, "") : item.cell.label, tag: contrib ? "Contrib" : "", offList: item.cell.offList, stops };
 }
 
-export function locate(lines: Line[], selection: ModelSelection) {
+function locate(lines: Line[], selection: ModelSelection) {
   const index = lines.findIndex((line) => line.row.instance.instanceId === selection.instanceId && line.row.cell.options.some((option) => option.id === selection.model));
   const line = lines[index];
   const level = line ? line.stops.findIndex((stop) => !stop.option || (stop.option.model ? stop.option.model === selection.model : stop.option.effort === selection.effort)) : -1;

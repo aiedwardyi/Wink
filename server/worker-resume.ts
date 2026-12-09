@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import type { AccountContext } from "./account-policy.ts";
 import type { AccountService } from "./accounts.ts";
+import { CODEX_PANE_ENV, codexConfigArg, legacyCodexPaneVar } from "../electron/codex-pane-env.mjs";
 import type { InstanceConfigMap } from "./contracts.ts";
 
 const RESUME_CHECK = "Wink restarted and resumed this conversation. Your last step may not have finished. Check the real state first (git status, git log, remote branch, test output) and skip anything already done. Never redo a push, merge or release unless you confirm it did not happen; if unsure, report BLOCKED with what you found.";
@@ -63,12 +64,24 @@ export function resumeArgs(resume: WorkerResume) {
   const args: string[] = [];
   const input = resume.template.args;
   let prompt = false;
+  let legacyPaneEnv = false;
+  let panePolicy = false;
   for (let i = 0; i < input.length; i++) {
     const arg = input[i];
     const key = arg.split("=", 1)[0];
     if (["--session-id", "--resume", "-r"].includes(key)) { if (!arg.includes("=")) i++; continue; }
     if (["--continue", "--last", "--fork-session", "--all"].includes(key) || (resume.engine === "claude" && arg === "-c")) continue;
     if (arg === "resume" && resume.engine === "codex") { if (input[i + 1] && !input[i + 1].startsWith("-")) i++; continue; }
+    const config = resume.engine === "codex" ? codexConfigArg(arg, input[i + 1]) : undefined;
+    if (config?.value !== undefined) {
+      if (legacyCodexPaneVar(config.value)) legacyPaneEnv = true;
+      else {
+        panePolicy ||= CODEX_PANE_ENV.includes(config.value);
+        args.push(...input.slice(i, i + config.count));
+      }
+      i += config.count - 1;
+      continue;
+    }
     if (VALUES.has(key) || (resume.engine === "codex" && key === "-c")) {
       args.push(arg);
       if (!arg.includes("=")) {
@@ -80,6 +93,10 @@ export function resumeArgs(resume: WorkerResume) {
     else if (arg.startsWith("-")) throw new Error("Unsupported worker resume flags");
     else if (prompt) throw new Error("Ambiguous worker resume prompt");
     else prompt = true;
+  }
+  if (legacyPaneEnv) {
+    if (!panePolicy) args.push(...CODEX_PANE_ENV.flatMap((setting) => ["-c", setting]));
+    if (!args.includes("--no-daemon")) args.push("--no-daemon");
   }
   return [...(resume.engine === "codex" ? ["resume", resume.nativeId, ...args] : [...args, "-r", resume.nativeId]), resume.blocked ? blockedNudge(resume.blocked) : RESUME_NUDGE];
 }

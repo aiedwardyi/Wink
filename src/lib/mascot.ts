@@ -44,7 +44,7 @@ const CURSOR_STATES = [
 
 type CursorState = (typeof CURSOR_STATES)[number];
 export type MausState = CursorState;
-export const MAUS_STATES = CURSOR_STATES;
+const MAUS_STATES = CURSOR_STATES;
 
 export const MAUS_COLOR_NAMES = [
   "green",
@@ -66,7 +66,9 @@ export type MausColor = (typeof MAUS_COLOR_NAMES)[number];
 
 // Compile-time guard: client MAUS_COLOR_NAMES and server MausColor must match exactly.
 type AssertSubset<T, U extends T> = [T, U];
+/** @public - compile-time guard: the declaration itself enforces the color match. */
 export type _ServerColorGuard = AssertSubset<ServerMausColor, MausColor>;
+/** @public - compile-time guard: the declaration itself enforces the color match. */
 export type _ClientColorGuard = AssertSubset<MausColor, ServerMausColor>;
 
 export const MAUS_COLORS = {
@@ -97,7 +99,7 @@ export function mausColorHex(color: string | null | undefined): string {
   return MAUS_COLORS[DEFAULT_MAUS_COLOR];
 }
 
-export const MAUS_MOTIONS = [
+const MAUS_MOTIONS = [
   "arrive",
   "switch",
   "customize",

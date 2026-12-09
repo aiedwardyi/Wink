@@ -16,7 +16,7 @@ const summaryLabel = (message: Message) => (message.summarized ? ENGINE_SUMMARY_
 type Line = { role?: string; author?: { kind: string; owner?: string }; from?: unknown; comm?: unknown; guest?: boolean };
 
 /** Room words from anyone but the host: a teammate, or a teammate's own bot. */
-export const typedByGuest = (author?: { kind: string; owner?: string }) => author?.kind === "person" || (author?.kind === "bot" && author.owner !== undefined);
+const typedByGuest = (author?: { kind: string; owner?: string }) => author?.kind === "person" || (author?.kind === "bot" && author.owner !== undefined);
 
 /** Words the host typed: never a teammate's, a bot's, a bot's mail or a summary. */
 export const typedByHost = (line: Line) => (line.author ? line.author.kind === "host" : line.role === "user" && !line.from && !line.comm && !line.guest);
@@ -59,7 +59,7 @@ export function replyExcerpt(text: string, limit = MAX_REPLY_EXCERPT): string {
   if (clean.length <= limit) return clean;
   return `${clean.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
-export function replySpeaker(message: Message, userName = "User"): string {
+function replySpeaker(message: Message, userName = "User"): string {
   if (message.role === "user") return message.author?.kind === "person" ? message.author.name : userName;
   return message.from?.name ?? "Assistant";
 }

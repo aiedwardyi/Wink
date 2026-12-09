@@ -48,7 +48,7 @@ const SITES = {
   "server/engine-login.ts": { launches: 1 },
   "server/env-path.ts": { launches: 2 },
   "server/kill-cli-tree.ts": { launches: 1 },
-  "server/map-git.ts": { launches: 1 },
+  "server/map-git-queue.ts": { launches: 1 },
   "server/map-pr.ts": { launches: 1 },
   "server/mcp-bridge.ts": { launches: 2 },
   "server/procs.ts": { launches: 6 },

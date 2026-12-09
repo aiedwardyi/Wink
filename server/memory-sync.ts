@@ -13,7 +13,7 @@ import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
 import { DONE_LOG, isMemoryTopicName, MEMORY_SEED } from "./workspace.ts";
 
 // each PC writes only its own snapshot here; builds before it share one copy per file under "memory" and never read this folder
-export const MEMORY_SYNC_DIR = "memory-v2";
+const MEMORY_SYNC_DIR = "memory-v2";
 const FORMAT = "orbit.memory-sync";
 const LEDGER_FILE = "memory-sync-v2.json";
 const LEGACY_LEDGER_FILE = "memory-sync.json";

@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { MapDiff, MapDiffLine, MapFile } from "../shared/map-pane.ts";
 import { mapEmptyTree } from "../shared/map-empty-tree.mjs";
-import { scrubbedEnv } from "./config.ts";
+import { gitRead } from "./map-git-queue.ts";
 
 const LIMIT = 512 * 1024;
 export const MAP_LINE_LIMIT = 500;
@@ -35,12 +34,7 @@ function git(cwd: string, args: string[], limit: number): Promise<string> {
 }
 
 function gitBytes(cwd: string, args: string[], limit: number): Promise<Buffer> {
-  return new Promise((done, fail) => {
-    execFile("git", ["--literal-pathspecs", "-C", cwd, ...args], {
-      windowsHide: true, timeout: 5_000, maxBuffer: limit, encoding: "buffer",
-      env: scrubbedEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat" }),
-    }, (error, stdout) => error ? fail(Object.assign(error, { stdout: stdout.toString("utf8") })) : done(stdout));
-  });
+  return gitRead(["--literal-pathspecs", "-C", cwd, ...args], limit);
 }
 
 export async function mapHead(cwd: string): Promise<string | null> {

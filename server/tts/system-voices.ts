@@ -35,7 +35,7 @@ const defaultRun: Runner = (file, args, timeout) => execFileAsync(file, args, { 
  * `Albert              en_US    # Hello! My name is Albert.`
  * The header above the table is localized, so anything without the
  * `name  lang  # sample` shape is ignored rather than parsed. */
-export function parseVoiceList(stdout: string): Voice[] {
+function parseVoiceList(stdout: string): Voice[] {
   const voices: Voice[] = [];
   for (const line of stdout.split("\n")) {
     const match = /^(.+?)\s{2,}(\S+)\s+#\s*(.+)$/.exec(line.trimEnd());

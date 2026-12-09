@@ -22,9 +22,9 @@ import {
 } from "../../shared/relay-protocol.ts";
 import { TICKET_TTL_SEC } from "./enroll.ts";
 
-export const ACCOUNT_CONTEXT = "wink-relay-account/1";
+const ACCOUNT_CONTEXT = "wink-relay-account/1";
 /** A desktop ID token older than this is refused, before clock skew. */
-export const ACCOUNT_TOKEN_MAX_AGE_SEC = 10 * 60;
+const ACCOUNT_TOKEN_MAX_AGE_SEC = 10 * 60;
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
@@ -48,7 +48,7 @@ type GoogleCheck = { ok: true; token: GoogleIdToken } | Denied;
 export const BAD_ACCOUNT_REQUEST: AccountResult = { ok: false, status: 400, error: "bad-request" };
 
 /** Bytes the account-registration signature covers. */
-export function accountPayload(idToken: string, ticket: string, pk: string): Buffer {
+function accountPayload(idToken: string, ticket: string, pk: string): Buffer {
   return Buffer.from(JSON.stringify([ACCOUNT_CONTEXT, idToken, ticket, pk]), "utf8");
 }
 

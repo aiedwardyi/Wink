@@ -33,7 +33,7 @@ export function routineTriggerIsUnattended(trigger?: RoutineRunTrigger): boolean
   return trigger === "schedule" || trigger === "webhook";
 }
 
-export type RoutineRunStatus =
+type RoutineRunStatus =
   | "queued"
   | "running"
   | "waiting"
@@ -265,7 +265,7 @@ function isBusyRejection(error: Error): boolean {
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-export function routineFireLine(run: Pick<RoutineRun, "routineName" | "scheduledFor">, prompt: string): string {
+function routineFireLine(run: Pick<RoutineRun, "routineName" | "scheduledFor">, prompt: string): string {
   const at = new Date(run.scheduledFor);
   const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
   return `[Routine] ${run.routineName} fired at ${time} ${DAYS[at.getDay()]} ${MONTHS[at.getMonth()]} ${at.getDate()}: ${prompt}`;

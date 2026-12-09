@@ -1,11 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const RETRY_MS = 15_000;
-const TRIES = 20;
 const MISSES = 3;
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function readRuns(file) {
   try {
@@ -85,30 +81,3 @@ export function createPaneRuns(file) {
   };
 }
 
-export function restartNoteText(panes) {
-  const lines = panes.map((pane) => `- ${pane.label ? `${pane.label} ` : ""}[pane ${pane.id.slice(0, 8)}] in ${pane.cwd}, spawned ${new Date(pane.spawnedAt).toISOString()}`);
-  return `RESTARTED: Wink restarted, so these panes you spawned closed mid-run:\n${lines.join("\n")}\nEdits in their folders are still there. Spawn a FRESH worker to continue, or tell the user.`;
-}
-
-/** One note per bot, through the pane mailbox so it wakes the bot once. */
-export async function notifyRestartedPanes({ runs, mailbox, notePane, retryMs = RETRY_MS, tries = TRIES, warn = () => {} }) {
-  const bots = runs.restarted();
-  if (!bots.size) return;
-  const mail = await Promise.resolve().then(mailbox).catch(() => null);
-  await Promise.all([...bots].map(async ([botId, panes]) => {
-    const scope = { pane: panes[0].id, bot: botId, teacher: panes[0].teacher ?? botId };
-    let reason = "no mailbox";
-    for (let attempt = 1; mail && attempt <= tries; attempt++) {
-      try {
-        await notePane(mail, scope, restartNoteText(panes));
-        return runs.forget(botId);
-      } catch (error) {
-        reason = error?.message ?? error;
-        if (attempt < tries) await sleep(retryMs);
-      }
-    }
-    const dropped = runs.missed(botId);
-    warn(`restart note for ${botId} not delivered: ${reason}`);
-    if (dropped) warn(`restart note for ${botId} dropped ${dropped} pane(s) after ${MISSES} launches`);
-  }));
-}

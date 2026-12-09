@@ -12,12 +12,12 @@ import { httpsRequest, type HttpsDeps } from "./https.ts";
 import { relayHostFor } from "./mode.ts";
 import { accountProblem, loadOrCreateIdentity, ticketProblem, writeAccount, writeTicket } from "./store.ts";
 
-export const GOOGLE_ENROLL_CONTEXT = "wink-relay-enroll-google/1";
+const GOOGLE_ENROLL_CONTEXT = "wink-relay-enroll-google/1";
 
 const googleEnrollResponseSchema = z.object({ ticket: z.string().min(1).max(16 * 1024), account: z.string().min(1).max(4096) });
 const googleEnrollErrorSchema = z.object({ error: z.string().regex(/^[a-z0-9-]{1,64}$/) });
 
-export type GoogleJoinError = "relay-full" | "relay-unavailable" | "signed-out" | "enroll-failed";
+type GoogleJoinError = "relay-full" | "relay-unavailable" | "signed-out" | "enroll-failed";
 export type GoogleJoinResult = { ok: true } | { ok: false; error: GoogleJoinError; reason: string };
 
 export interface GoogleEnrollOptions {

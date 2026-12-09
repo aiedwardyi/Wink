@@ -27,7 +27,7 @@ export const PROTOCOL_VERSION = 1;
 const count = z.int().min(0);
 
 /** Relay to PC: first frame on a control channel. */
-export const helloMessageSchema = z.object({ type: z.literal("hello"), v: count, nonce: z.string() });
+const helloMessageSchema = z.object({ type: z.literal("hello"), v: count, nonce: z.string() });
 /** Display name a PC may attach to its account directory entry. */
 export const PC_NAME_MAX = 200;
 /** Wink profile name a PC may attach. Older relays strip this field. */
@@ -65,25 +65,25 @@ export const readyMessageSchema = z.object({
   pokes: z.literal(true).optional(),
 });
 /** Relay to PC: a phone waits on an empty pool. */
-export const wantMessageSchema = z.object({ type: z.literal("want"), n: count });
-export const pingMessageSchema = z.object({ type: z.literal("ping") });
-export const pongMessageSchema = z.object({ type: z.literal("pong") });
-export const noticeCodeSchema = z.enum(["superseded", "draining", "revoked"]);
-export const noticeMessageSchema = z.object({ type: z.literal("notice"), code: noticeCodeSchema });
+const wantMessageSchema = z.object({ type: z.literal("want"), n: count });
+const pingMessageSchema = z.object({ type: z.literal("ping") });
+const pongMessageSchema = z.object({ type: z.literal("pong") });
+const noticeCodeSchema = z.enum(["superseded", "draining", "revoked"]);
+const noticeMessageSchema = z.object({ type: z.literal("notice"), code: noticeCodeSchema });
 /** PC to relay: parks this data channel in the pool. */
-export const joinMessageSchema = z.object({ type: z.literal("join"), session: z.string(), poolToken: z.string() });
+const joinMessageSchema = z.object({ type: z.literal("join"), session: z.string(), poolToken: z.string() });
 /** Relay to PC: a phone arrived. Raw bytes follow; neither side frames again. */
-export const goMessageSchema = z.object({ type: z.literal("go"), peer: z.string() });
+const goMessageSchema = z.object({ type: z.literal("go"), peer: z.string() });
 /** PC to relay, only after a ready with `snags`. The relay validates `data` with teamSnagSchema and drops a bad one. */
-export const snagMessageSchema = z.object({ type: z.literal("snag"), data: z.unknown() });
+const snagMessageSchema = z.object({ type: z.literal("snag"), data: z.unknown() });
 /** Relay to PC: the snag with this id is stored or dropped for good. */
-export const snaggedMessageSchema = z.object({ type: z.literal("snagged"), id: z.string() });
+const snaggedMessageSchema = z.object({ type: z.literal("snagged"), id: z.string() });
 /** PC to relay, only after a ready with `active`: its person used Wink just now. */
-export const activeMessageSchema = z.object({ type: z.literal("active") });
+const activeMessageSchema = z.object({ type: z.literal("active") });
 /** PC to relay, only after a ready with `pokes`: this PC uploaded a change. Not `ping`, which is the keepalive. */
-export const pokeMessageSchema = z.object({ type: z.literal("poke") });
+const pokeMessageSchema = z.object({ type: z.literal("poke") });
 /** Relay to PC, only after an auth with `pokes`: another PC of the same Google account uploaded a change. */
-export const pokedMessageSchema = z.object({ type: z.literal("poked") });
+const pokedMessageSchema = z.object({ type: z.literal("poked") });
 
 /** A short room join code: 8 characters with no 0, O, 1 or I. 6-character codes minted earlier stay valid until they expire. */
 export const ROOM_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -92,9 +92,9 @@ export const ROOM_CODE_RE = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/;
 export const ROOM_CODE_TTL_MS = 7 * 24 * 60 * 60_000;
 /** PC to relay, only after a ready with `roomCodes`: a new short code that points at this PC.
  * `long` asks for 8 characters; an older relay drops it and mints 6, and an older PC never sends it because it can't read 8. */
-export const roomCodeMessageSchema = z.object({ type: z.literal("roomcode"), id: z.string().max(64), long: z.literal(true).optional() });
+const roomCodeMessageSchema = z.object({ type: z.literal("roomcode"), id: z.string().max(64), long: z.literal(true).optional() });
 /** Relay to PC: the code and when it expires, or neither when the relay refused. */
-export const roomCodedMessageSchema = z.object({ type: z.literal("roomcoded"), id: z.string(), code: z.string().regex(ROOM_CODE_RE).optional(), exp: count.optional() });
+const roomCodedMessageSchema = z.object({ type: z.literal("roomcoded"), id: z.string(), code: z.string().regex(ROOM_CODE_RE).optional(), exp: count.optional() });
 
 export const relayMessageSchema = z.discriminatedUnion("type", [
   helloMessageSchema,
@@ -115,23 +115,23 @@ export const relayMessageSchema = z.discriminatedUnion("type", [
   pokedMessageSchema,
 ]);
 
-export type HelloMessage = z.infer<typeof helloMessageSchema>;
+type HelloMessage = z.infer<typeof helloMessageSchema>;
 export type AuthMessage = z.infer<typeof authMessageSchema>;
 export type ReadyMessage = z.infer<typeof readyMessageSchema>;
-export type WantMessage = z.infer<typeof wantMessageSchema>;
-export type PingMessage = z.infer<typeof pingMessageSchema>;
-export type PongMessage = z.infer<typeof pongMessageSchema>;
+type WantMessage = z.infer<typeof wantMessageSchema>;
+type PingMessage = z.infer<typeof pingMessageSchema>;
+type PongMessage = z.infer<typeof pongMessageSchema>;
 export type NoticeCode = z.infer<typeof noticeCodeSchema>;
-export type NoticeMessage = z.infer<typeof noticeMessageSchema>;
-export type JoinMessage = z.infer<typeof joinMessageSchema>;
+type NoticeMessage = z.infer<typeof noticeMessageSchema>;
+type JoinMessage = z.infer<typeof joinMessageSchema>;
 export type GoMessage = z.infer<typeof goMessageSchema>;
 export type SnagMessage = z.infer<typeof snagMessageSchema>;
-export type SnaggedMessage = z.infer<typeof snaggedMessageSchema>;
-export type ActiveMessage = z.infer<typeof activeMessageSchema>;
-export type RoomCodeMessage = z.infer<typeof roomCodeMessageSchema>;
-export type RoomCodedMessage = z.infer<typeof roomCodedMessageSchema>;
-export type PokeMessage = z.infer<typeof pokeMessageSchema>;
-export type PokedMessage = z.infer<typeof pokedMessageSchema>;
+type SnaggedMessage = z.infer<typeof snaggedMessageSchema>;
+type ActiveMessage = z.infer<typeof activeMessageSchema>;
+type RoomCodeMessage = z.infer<typeof roomCodeMessageSchema>;
+type RoomCodedMessage = z.infer<typeof roomCodedMessageSchema>;
+type PokeMessage = z.infer<typeof pokeMessageSchema>;
+type PokedMessage = z.infer<typeof pokedMessageSchema>;
 
 export type ControlMessage =
   | HelloMessage
@@ -167,8 +167,7 @@ export function isDataMessage(message: RelayMessage): message is DataMessage {
 export const SNAG_EVENTS = ["stalled", "note-lost", "wake-failed", "reply-unwoken"] as const;
 /** Bytes of the `snag` frame's JSON. */
 export const SNAG_MAX_BYTES = 8 * 1024;
-export const SNAG_TAIL_LINES = 30;
-export const SNAG_TAIL_CHARS = 3000;
+const SNAG_TAIL_CHARS = 3000;
 export const SNAG_DETAIL_CHARS = 300;
 export const SNAG_NOTES_MAX = 12;
 export const SNAG_ID_RE = /^[0-9a-f]{32}$/;
@@ -194,7 +193,7 @@ export type TeamSnag = z.infer<typeof teamSnagSchema>;
 // ---------------------------------------------------------------------------
 // Frame codec
 
-export const FRAME_HEADER_BYTES = 4;
+const FRAME_HEADER_BYTES = 4;
 export const MAX_FRAME_BYTES = 16 * 1024;
 
 export class FrameError extends Error {
@@ -278,7 +277,7 @@ export class FrameDecoder {
 // ---------------------------------------------------------------------------
 // Labels
 
-export const LABEL_LENGTH = 16;
+const LABEL_LENGTH = 16;
 export const LABEL_RE = /^[a-z2-7]{16}$/;
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -328,18 +327,18 @@ export function labelFromHost(host: string, base: string): string | null {
 // ---------------------------------------------------------------------------
 // Ed25519 helpers
 
-export const ED25519_KEY_BYTES = 32;
+const ED25519_KEY_BYTES = 32;
 export const ED25519_SIG_BYTES = 64;
-export const NONCE_BYTES = 32;
+const NONCE_BYTES = 32;
 /** Allowed clock difference between signer and verifier, in seconds. */
 export const CLOCK_SKEW_SEC = 300;
 
 export const TICKET_PREFIX = "wkt1";
 export const ACCOUNT_TICKET_PREFIX = "wka1";
 /** base64url(sha256(utf8 Google sub)), no padding. */
-export const SUB_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
+const SUB_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 export const INVITE_PREFIX = "wki1";
-export const AUTH_CONTEXT = "wink-relay-auth/1";
+const AUTH_CONTEXT = "wink-relay-auth/1";
 
 const B64URL_RE = /^[A-Za-z0-9_-]*$/;
 
@@ -410,7 +409,7 @@ export const ticketClaimsSchema = z.object({
 export type TicketClaims = z.infer<typeof ticketClaimsSchema>;
 
 /** Operator-signed enrollment invite. `exp` is seconds since epoch. `test` keeps the PC off the team page. */
-export const inviteClaimsSchema = z.object({ exp: z.int(), nonce: z.string().min(1), test: z.literal(true).optional() });
+const inviteClaimsSchema = z.object({ exp: z.int(), nonce: z.string().min(1), test: z.literal(true).optional() });
 export type InviteClaims = z.infer<typeof inviteClaimsSchema>;
 
 /** Signed `<prefix>.<b64url json>.<b64url sig>`; the signature covers `<prefix>.<b64url json>`. */
@@ -544,7 +543,7 @@ export function buildSetupCode(base: string, invite: string): string {
 }
 
 /** Bytes the control `auth` signature covers: "wink-relay-auth/1" | nonce | label. */
-export function authPayload(nonce: string, label: string): Buffer | null {
+function authPayload(nonce: string, label: string): Buffer | null {
   const nonceBytes = fromB64url(nonce);
   if (!nonceBytes || nonceBytes.length !== NONCE_BYTES || !LABEL_RE.test(label)) return null;
   return Buffer.concat([Buffer.from(AUTH_CONTEXT, "ascii"), nonceBytes, Buffer.from(label, "ascii")]);

@@ -55,7 +55,7 @@ interface Jws {
   jwkThumbprint: string;
 }
 
-export function jwkThumbprint(jwk: JsonWebKey): string {
+function jwkThumbprint(jwk: JsonWebKey): string {
   const canonical = jwk.kty === "EC" ? { crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y } : { e: jwk.e, kty: jwk.kty, n: jwk.n };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("base64url");
 }

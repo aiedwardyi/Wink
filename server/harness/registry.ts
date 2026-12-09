@@ -29,7 +29,7 @@ import type {
   ProviderSnapshot,
 } from "../contracts.ts";
 
-export interface ShadowInstance {
+interface ShadowInstance {
   instanceId: InstanceId;
   driverKind: string;
   displayName: string | undefined;

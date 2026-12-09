@@ -6,7 +6,7 @@ export const TEXT_CAP = 8_000;
 
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "-", mdash: "-", hellip: "...", rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', copy: "(c)", reg: "(R)", trade: "(TM)", middot: "·", bull: "*" };
 
-export function decodeEntities(text: string): string {
+function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
     if (code[0] === "#") {
       const point = code[1]?.toLowerCase() === "x" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
@@ -293,7 +293,7 @@ export function capText(text: string, cap = TEXT_CAP): string {
 export const PART_CHARS = TEXT_CAP;
 
 /** Where each part starts: every PART_CHARS chars, one earlier when the cut would split a surrogate pair. */
-export function partStarts(text: string): number[] {
+function partStarts(text: string): number[] {
   const starts = [0];
   for (let at = PART_CHARS; at < text.length; at = starts.at(-1)! + PART_CHARS) {
     const code = text.charCodeAt(at - 1);

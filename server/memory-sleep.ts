@@ -34,13 +34,13 @@ const stateSchema = z.object({ bots: z.record(z.string(), botStateSchema) });
 
 type BotState = z.infer<typeof botStateSchema>;
 type JudgeLog = { input: number; output: number; ms: number };
-export type UndoResult = { ok: true; revision: string; restored: number; skipped: number } | { ok: false; error: "no-run" | "not-newest" | "undone" | "busy" };
-export type MemoryCleanRun = {
+type UndoResult = { ok: true; revision: string; restored: number; skipped: number } | { ok: false; error: "no-run" | "not-newest" | "undone" | "busy" };
+type MemoryCleanRun = {
   runId: string; at: number; files: string[]; beforeBytes: number; afterBytes: number; merged: number; replaced: number; moved: number; undoneAt: number | null; undoable: boolean;
 };
 /** section: the index of the heading or label the note sits under, -1 for none; alone: no line under it belongs to it. */
 export type NoteLine = { at: number; text: string; date?: string; section: number; alone: boolean };
-export type Why = "duplicate" | "replaced" | "expired";
+type Why = "duplicate" | "replaced" | "expired";
 export type Move = { at: number; text: string; by: string; why: Why };
 
 interface SleepLog {
@@ -166,7 +166,7 @@ export function noteLines(raw: string): NoteLine[] {
 }
 
 /** keep says all drop says: keep starts with drop's words, and what it adds turns none of them. */
-export function holds(keep: string, drop: string): boolean {
+function holds(keep: string, drop: string): boolean {
   const [have, need] = [tokens(keep), tokens(drop)];
   return need.length > 0 && need.length <= have.length && need.every((token, index) => have[index] === token) && !have.slice(need.length).some(negates);
 }

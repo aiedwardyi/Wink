@@ -11,7 +11,7 @@ export const CODE_MODE_CAVEATS = Object.freeze(["codeModeCaveatsAcceptedV1", "co
 const keyOf = (env, name) => Object.keys(env).find((key) => key.toUpperCase() === name.toUpperCase()) ?? name;
 
 /** The global config file of the Claude this env starts, or null when the env names no home. */
-export function claudeConfigFile(env, platform = process.platform) {
+function claudeConfigFile(env, platform = process.platform) {
   const dir = env[keyOf(env, "CLAUDE_CONFIG_DIR")];
   const home = platform === "win32" ? env[keyOf(env, "USERPROFILE")] : env.HOME;
   return dir ? join(dir, ".claude.json") : home ? join(home, ".claude.json") : null;

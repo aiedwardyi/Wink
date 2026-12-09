@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { trackSetting } from "./usage-stats";
 
-export const TERMINAL_POPUPS_KEY = "omb-terminal-popups";
+const TERMINAL_POPUPS_KEY = "omb-terminal-popups";
 const watchers = new Set<() => void>();
 
 function readTerminalPopups(): boolean {

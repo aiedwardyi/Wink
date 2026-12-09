@@ -8,10 +8,10 @@
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import type { TurnTrace, UsageObserver } from "./turn-timing.ts";
 
-export type DriverKind = string;
+type DriverKind = string;
 export type InstanceId = string;
 export type ThreadId = string;
-export type TurnId = string;
+type TurnId = string;
 export type CloudBackend = "box" | "vps";
 
 export type ProviderErrorCode =
@@ -48,7 +48,7 @@ export interface ModelSelection {
 // `driver` is any slug — NOT validated against known drivers; unknown
 // drivers round-trip and surface as unavailable shadow snapshots so a
 // config from a newer build downgrades safely.
-export interface InstanceConfig {
+interface InstanceConfig {
   account?: import("./account-policy.ts").AccountContext;
   driver: DriverKind;
   displayName?: string;
@@ -65,7 +65,7 @@ export type InstanceConfigMap = Record<InstanceId, InstanceConfig>;
 // the recipe says to start with, sharing one base. `raw` carries the
 // native protocol message when a consumer needs to see behind the
 // normalization.
-export interface RuntimeEventBase {
+interface RuntimeEventBase {
   eventId: string;
   provider: DriverKind;
   providerInstanceId?: InstanceId;
@@ -564,7 +564,7 @@ export interface ProviderInstance {
 /** How an engine is presented in the picker rail.
  *  `subscription` — first-party cloud catalog; Custom is extra.
  *  `custom` — no subscription catalog; Custom is the product. */
-export type EngineAccess = "subscription" | "custom";
+type EngineAccess = "subscription" | "custom";
 
 export interface ProviderDriver<Config = unknown> {
   readonly driverKind: DriverKind;

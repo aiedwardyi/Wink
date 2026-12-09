@@ -7,7 +7,7 @@ import {
   shouldDismissCompletedReopen,
 } from "../../shared/task-resume";
 
-export const TASK_RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
+const TASK_RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
 
 export type TaskRecoveryDismissal = {
   updatedAt: number;

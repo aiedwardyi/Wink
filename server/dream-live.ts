@@ -15,8 +15,8 @@ import { DROPPED_KEEP_MS } from "./task-dropped.ts";
 import { normalize, serializeBounded, type TaskResumePacket } from "./task-state.ts";
 
 const DAY = 24 * 60 * 60_000;
-export const DREAM_FILE = "dream-live.json";
-export const RUN_KEEP_MS = 14 * DAY;
+const DREAM_FILE = "dream-live.json";
+const RUN_KEEP_MS = 14 * DAY;
 const RUNS_DIR = join("dream-live", "runs");
 
 const modeFileSchema = z.object({ bots: z.record(z.string(), z.unknown()) });
@@ -49,8 +49,7 @@ const planSchema = z.object({
 const manifestSchema = z.object({ runId: z.string(), botId: z.string(), at: z.number(), items: z.array(askItemSchema) });
 
 export type DreamPlan = z.infer<typeof planSchema>;
-export type AskItem = z.infer<typeof askItemSchema>;
-export type NoteItem = z.infer<typeof noteItemSchema>;
+type NoteItem = z.infer<typeof noteItemSchema>;
 export type DreamAsks = DreamPlan["asks"];
 export type DryNotes = { state: (typeof NOTES_STATES)[number]; moves: Move[]; reason?: z.infer<typeof notesReasonSchema> };
 
@@ -223,4 +222,3 @@ export function createDreamLive(deps: DreamLiveDeps) {
   };
 }
 
-export type DreamLive = ReturnType<typeof createDreamLive>;

@@ -91,7 +91,7 @@ export function sameText(a: string, b: string): boolean {
 }
 
 /** Phone-supplied display text: no control characters, bounded. */
-export function cleanPhoneName(raw: string | undefined): string {
+function cleanPhoneName(raw: string | undefined): string {
   const name = (raw ?? "").replace(/\p{Cc}/gu, " ").trim().slice(0, 60);
   return name || "Phone";
 }

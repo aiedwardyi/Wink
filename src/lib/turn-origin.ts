@@ -1,6 +1,6 @@
 import type { Message } from "@/state/store";
 
-export type TurnOrigin = { turnKey: string; originMs: number; source: "dispatch" | "row" | "observed" };
+type TurnOrigin = { turnKey: string; originMs: number; source: "dispatch" | "row" | "observed" };
 export type TurnOriginState = {
   origin?: TurnOrigin;
   dispatchKey?: string;

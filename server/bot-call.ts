@@ -5,7 +5,7 @@ import { buildNotification, type NotifyBot } from "./notify.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { pushPayload, type PushPayload } from "./web-push.ts";
 
-export const CALL_RINGS = 3;
+const CALL_RINGS = 3;
 export const CALL_RING_GAP_MS = 45_000;
 
 type Blocker = TaskResumePacket["blockers"][number];
@@ -26,7 +26,7 @@ const calls = (blocker: Blocker) => blocker.kind === "login" || blocker.kind ===
 const keyOf = (blocker: Blocker) => `${blocker.kind}\n${blocker.note}`;
 
 /** `ring` 1..CALL_RINGS is the call; past that it is the plain alert left behind on the same tag. */
-export function botCallPayload(bot: NotifyBot, threadId: string, note: string, call: { id: string; ring: number }, at = Date.now()): PushPayload | null {
+function botCallPayload(bot: NotifyBot, threadId: string, note: string, call: { id: string; ring: number }, at = Date.now()): PushPayload | null {
   const alert = buildNotification("question", bot, threadId, note);
   if (!alert) return null;
   const base = pushPayload({ title: alert.title, message: alert.body, icon: alert.icon }, { botId: bot.id, threadId }, undefined, at);

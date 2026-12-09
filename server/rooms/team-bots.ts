@@ -15,7 +15,7 @@ export interface TeamBot {
   mascotStyle?: string;
 }
 
-export const TEAM_BOTS_PER_PERSON = 5;
+const TEAM_BOTS_PER_PERSON = 5;
 
 const ready = new WeakSet<DatabaseSync>();
 

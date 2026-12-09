@@ -15,7 +15,7 @@ export function selectInstalledPlaybooks(text: string, playbooks: InstalledPlayb
     .slice(0, MAX_SELECTED);
 }
 
-export function renderInstalledPlaybooks(playbooks: InstalledPlaybook[]): string {
+function renderInstalledPlaybooks(playbooks: InstalledPlaybook[]): string {
   if (!playbooks.length) return "";
   let remaining = MAX_RENDERED_CHARS;
   const sections: string[] = [];

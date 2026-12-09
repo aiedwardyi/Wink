@@ -31,7 +31,7 @@ export const VPS_IMAGE = CUA_IMAGE;
 export const VPS_MANAGED_LABEL = "com.openmausbot.vps";
 export const VPS_CONTAINER_LABEL = "com.openmausbot.container";
 export const VPS_VIEWER_LABEL = "com.openmausbot.vps-viewer";
-export const VPS_CONTAINER_PREFIX = "openmausbot-vps";
+const VPS_CONTAINER_PREFIX = "openmausbot-vps";
 // SIGTERM must give ssh + docker time to tear down the remote exec before the
 // SIGKILL escalation; 1s was routinely too short over a WAN round-trip, and an
 // orphaned remote exec keeps the driver socket busy for the next command.
@@ -180,10 +180,6 @@ function stopDesktopTunnel(botId: string): boolean {
   clearTimeout(tunnel.expiry);
   if (tunnel.child.exitCode === null && !tunnel.child.killed) tunnel.child.kill("SIGTERM");
   return true;
-}
-
-export function closeVpsDesktopTunnel(botId: string) {
-  return { closed: stopDesktopTunnel(botId) };
 }
 
 export function closeAllVpsDesktopTunnels(): void {

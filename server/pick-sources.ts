@@ -13,7 +13,7 @@ const PREVIEW_REQUEST = /^(?:please\s+|(?:can|could) you\s+)?(?:show\b|let me se
 const CORRECTION = /^(?:actually\b|(?:no[,\s]+)?wait\b|i changed my mind\b)/i;
 const CONFIRMATION = /^(?:option\s+)?[a-z1-9]\s+it is\b[^?]*$/i;
 
-export type ShownPicture = Picture & { original?: string };
+type ShownPicture = Picture & { original?: string };
 type PictureTurn = { questionId: string; context?: string; contextIds?: string[]; options?: string[]; pictures: ShownPicture[] };
 export type ReplyPictures = PictureTurn & {
   prior?: PictureTurn & { kind: "preview" | "correction" }; previousAnswerId?: string; invalidCard?: boolean; question?: string;
@@ -93,7 +93,7 @@ const POINTER = /^(?:option\s+)?([a-z]|\d{1,2})[.)]?$/i;
 const PLACE = /^(?:the\s+)?(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)(?:\s+(?:one|option|choice))?(?:,?\s+please)?[.!]?$/i;
 
 /** The card's own option an answer names: its whole text as written, else its letter, number or place on this card. Never a near name: "C++" is not "C#". */
-export function cardChoice(answer: string, options: readonly string[]): string | undefined {
+function cardChoice(answer: string, options: readonly string[]): string | undefined {
   const said = answer.trim();
   const own = options.map((option) => option.trim()).filter(Boolean);
   if (own.includes(said)) return said;

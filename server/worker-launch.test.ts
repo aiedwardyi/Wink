@@ -275,9 +275,9 @@ describe("trusted worker accounts", () => {
     expect(nameOf).toHaveBeenCalledWith("codex", "Codex");
   });
 
-  it.each(["claude", "codex"])("persists the %s argv template before grant substitution", async (engine) => {
+  it.each(["claude", "codex"])("persists the %s argv template without pane grant values", async (engine) => {
     const f = await fixture();
-    const command = engine === "codex" ? 'codex -c "shell_environment_policy.set.ORBIT_MSG_AUTH=\'$env:ORBIT_MSG_AUTH\'" task' : "claude --effort high task";
+    const command = engine === "codex" ? `codex ${workerReportText("win32").env}task` : "claude --effort high task";
     const launch = await f.prepare({ ...f.input, command });
     const parsed = workers!.workerCommand(command);
     if (parsed.kind !== "managed") throw new Error("Expected managed command");
@@ -696,15 +696,39 @@ describe("trusted worker accounts", () => {
       environment: { CODEX_HOME: base.home } });
   });
 
-  it("keeps the existing Codex worker template and trusted pane grant expansion", async () => {
+  it("admits the documented Codex worker policy without grant expansion", async () => {
     const f = await fixture();
     const report = workerReportText("win32", true);
     const launch = await f.prepare({ ...f.input, command: `codex --model fixture -c model_reasoning_effort=high -c "projects={'C:/worktree'={trust_level='trusted'}}" --dangerously-bypass-approvals-and-sandbox ${report.env}${report.notify}'task'` });
     expect(launch).toMatchObject({ kind: "managed", account: { id: f.third.id } });
     if (launch?.kind !== "managed") throw new Error("expected managed launch");
-    expect(launch.args.join(" ")).toContain("\u0000ORBIT_MSG_AUTH\u0000");
-    expect(launch.args.join(" ")).toContain("\u0000ORBIT_WEB_AUTH\u0000");
+    expect(launch.args).toContain("shell_environment_policy.inherit='all'");
+    expect(launch.args.join(" ")).not.toContain("\u0000");
+    expect(launch.args.join(" ")).not.toMatch(/\$env:ORBIT_(?:MSG|WEB)_AUTH|shell_environment_policy\.set/);
     expect(launch.args).toContain("--no-daemon");
+  });
+
+  it.each(["shell_environment_policy.inherit='none'", "shell_environment_policy.include_only=['*']", "shell_environment_policy.set.ORBIT_MSG_AUTH='fixture'"])("rejects a custom worker shell policy %s", async (setting) => {
+    const f = await fixture();
+    await expect(f.prepare({ ...f.input, command: `codex -c "${setting}" task` })).rejects.toThrow("Conflicting worker account selector");
+  });
+
+  it.each([true, false])("strips joined legacy pane settings when recovery routing is %s", async (routed) => {
+    const f = await fixture();
+    const account = f.third;
+    const nativeId = "00000000-0000-4000-8000-000000000004";
+    const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+      bases: () => f.bases, available: f.available, usage: async () => ({}), resumeAccount: () => account });
+    const launch = await prepare({ ...f.input, resume: { engine: "codex", nativeId, accountId: account.id,
+      accountGeneration: account.generation, unrouted: routed ? undefined : true, template: { executable: "codex", args: [
+        "--config=shell_environment_policy.set.ORBIT_MSG_AUTH='\u0000ORBIT_MSG_AUTH\u0000'", "-c=shell_environment_policy.set.ORBIT_WEB_AUTH='fixture'", "old task",
+      ] } } });
+    expect(launch).toMatchObject({ kind: routed ? "managed" : "unrouted", session: { nativeId } });
+    if (launch?.kind !== "managed" && launch?.kind !== "unrouted") throw new Error("Expected worker launch");
+    expect(launch.args).toContain("shell_environment_policy.inherit='all'");
+    expect(launch.args).toContain("--no-daemon");
+    expect(launch.args.join("\n")).not.toContain("shell_environment_policy.set");
+    expect(launch.args.join("\n")).not.toContain("\u0000");
   });
 
   it.each([true, false])("routes Claude account 3 with a configured base %s and replaces only the installed worker settings hook", async (configured) => {

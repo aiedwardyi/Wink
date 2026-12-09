@@ -10,7 +10,7 @@ export const BUILT_REMINDER = "Add or edit its built.md line now (PR or not).";
 
 // A stored pane note, split into what a person reads and what only the bot needs.
 export type PaneNoteStatus = "done" | "failed" | "blocked";
-export type PaneNoteAlert = { kind: "stalled"; minutes: number } | { kind: "waiting" } | { kind: "finished" } | { kind: "restarted"; panes: string[] } | { kind: "kept"; panes: string[] } | { kind: "limit"; engine: string; reset: string };
+type PaneNoteAlert = { kind: "stalled"; minutes: number } | { kind: "waiting" } | { kind: "finished" } | { kind: "restarted"; panes: string[] } | { kind: "kept"; panes: string[] } | { kind: "limit"; engine: string; reset: string };
 export type PaneNote = {
   pane8: string | null;
   label: string | null;

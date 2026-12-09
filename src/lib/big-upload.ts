@@ -6,11 +6,11 @@ import { z } from "zod";
 import { holdReload } from "./reload-hold.js";
 import { shrunkPicture } from "./shrink-image.js";
 
-export const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
+const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 30000];
 const MAX_FAILURES = 10;
 
-export type UploadPhase = "uploading" | "resuming";
+type UploadPhase = "uploading" | "resuming";
 export type UploadDone = { path: string; name: string; size: number; type: string; preview?: string };
 export type UploadErrorKey =
   | "composer.uploadDiskFull"
@@ -118,7 +118,7 @@ export function startUpload(file: UploadFile, options: UploadOptions = {}): Prom
   return holdReload(run(file, options));
 }
 
-export async function cancelUpload(id: string): Promise<void> {
+async function cancelUpload(id: string): Promise<void> {
   await fetch(`/api/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
 }
 

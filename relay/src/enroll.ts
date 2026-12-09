@@ -13,11 +13,11 @@ import {
 } from "../../shared/relay-protocol.ts";
 import type { InviteStore } from "./invites.ts";
 
-export const ENROLL_CONTEXT = "wink-relay-enroll/1";
+const ENROLL_CONTEXT = "wink-relay-enroll/1";
 export const TICKET_TTL_SEC = 365 * 24 * 60 * 60;
 
 /** Bytes the enrollment signature covers. */
-export function enrollPayload(invite: string, pk: string): Buffer {
+function enrollPayload(invite: string, pk: string): Buffer {
   return Buffer.from(JSON.stringify([ENROLL_CONTEXT, invite, pk]), "utf8");
 }
 

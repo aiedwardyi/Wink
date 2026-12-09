@@ -90,7 +90,7 @@ export function buildNotificationOptions(bot: NotificationBotIdentity): Notifica
 const NOTIFY_ICON_MAX_PX = 256;
 
 /** Main can only toast a local image, so the shell gets the bot's face as PNG bytes. Undefined on any failure. */
-export async function notifyIconDataUrl(path: string | undefined): Promise<string | undefined> {
+async function notifyIconDataUrl(path: string | undefined): Promise<string | undefined> {
   if (!path) return undefined;
   try {
     const res = await fetch(path);

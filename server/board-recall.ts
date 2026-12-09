@@ -27,7 +27,7 @@ const fit = (text: string, bytes = RECALL_BYTES) => {
 };
 // a fix post restates the error its title names, so the line starts at its Fix label when it has one
 const remedy = (fix: string) => fix.replace(/^[\s\S]*?\bFix\b[^:\n]{0,20}:\s*/, "");
-export const recallLine = (post: BoardPost) => {
+const recallLine = (post: BoardPost) => {
   const head = `${HEADER} [${post.id}] `;
   const fix = ` Fix: ${clean(remedy(post.fix) || post.fix, true)}`;
   const room = RECALL_BYTES - Buffer.byteLength(head, "utf8") - Math.min(Buffer.byteLength(fix, "utf8"), FIX_BYTES);

@@ -11,7 +11,7 @@ import { validateBotCwd, validateBotCwdAsync } from "./bot-cwd.ts";
 import { scoutProject } from "./project-scout.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
 
-export type ProjectFolderSource = "pin" | "named" | "remembered";
+type ProjectFolderSource = "pin" | "named" | "remembered";
 
 export type ProjectFolderResolution = {
   cwd: string | null;

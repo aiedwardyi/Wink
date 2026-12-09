@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { sessionNoticeDue, type SessionNoticeMarks } from "./session-notice.ts";
 
-export const PROJECT_NOTES_MAX_CHARS = 1_024;
+const PROJECT_NOTES_MAX_CHARS = 1_024;
 const DAY_MS = 24 * 60 * 60_000;
 const STALE_DAYS = 3;
 // orbit-msg --report leads with "STATUS NICK branch= sha= dirty="; plain notes and Stop hooks don't.

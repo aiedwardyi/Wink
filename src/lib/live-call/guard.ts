@@ -49,7 +49,7 @@ const CHANGE_EN = new RegExp(`\\b(?:can|could|would|will) you (?:please )?(?:jus
 const CHANGE_KO = /(?:열어|실행해|재시작해|재부팅해|고쳐|수정해|보내|추가해|삭제해|지워|예약해|설치해|배포해|푸시해|머지해|만들어|바꿔|옮겨|닫아|꺼|시작해|켜)\s?(?:줄|줘|주세요|주실|줄래|주시겠)/;
 
 /** A request to change something, even phrased as a question: it needs propose_work and a yes. */
-export function asksForChange(question: string): boolean {
+function asksForChange(question: string): boolean {
   return CHANGE_EN.test(question) || CHANGE_KO.test(question);
 }
 

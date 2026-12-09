@@ -157,7 +157,7 @@ export const PASTE_CHARS = 900;
 export const PASTE_LINES = 12;
 
 /** Matches readBody's default, the send routes' JSON body limit. */
-export const SEND_BODY_MAX_BYTES = 1_000_000;
+const SEND_BODY_MAX_BYTES = 1_000_000;
 
 /** Room for the send's other fields beside the message text. */
 export function fitsOneSend(text: string): boolean {
@@ -168,7 +168,7 @@ export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
 }
 
-export function countLines(text: string): number {
+function countLines(text: string): number {
   return text.split("\n").length;
 }
 
@@ -199,10 +199,10 @@ export function uploadAttachment(file: Pick<File, "name" | "size" | "type" | "la
 
 /** Matches the server's IMAGE_MAX_BYTES — checked client-side so an
  * oversized paste is refused before the upload starts, not mid-stream. */
-export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-export const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024;
+const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024;
 /** Matches claude.ts NATIVE_IMAGE_MAX_BYTES, the lowest inline limit; other engines open the path. */
-export const IMAGE_INLINE_MAX_BYTES = 5 * 1024 * 1024;
+const IMAGE_INLINE_MAX_BYTES = 5 * 1024 * 1024;
 
 const DOCUMENT_EXTENSION = /\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|json)$/i;
 
@@ -338,7 +338,7 @@ export function movePasteAnchors(attachments: Attachment[], before: string, afte
   return moved ? next : attachments;
 }
 
-export const INLINE_DROP_LIMIT = 512 * 1024;
+const INLINE_DROP_LIMIT = 512 * 1024;
 
 export type DroppedFile = Pick<File, "name" | "size" | "type" | "text">;
 
@@ -440,7 +440,7 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
 
 /** File paths are untrusted prompt content. Keep them inside the quoted
  * attribute even when a filename contains XML characters or line breaks. */
-export function escapeAttribute(value: string): string {
+function escapeAttribute(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")

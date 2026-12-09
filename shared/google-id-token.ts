@@ -12,7 +12,7 @@ const ISSUERS = new Set(["accounts.google.com", "https://accounts.google.com"]);
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 const MAX_TOKEN_CHARS = 8192;
 
-export const GOOGLE_ID_TOKEN_ERRORS = [
+const GOOGLE_ID_TOKEN_ERRORS = [
   "malformed",
   "unsupported-alg",
   "bad-signature",
@@ -49,7 +49,7 @@ export interface GoogleIdToken {
 }
 
 /** RSA public JWK. `d` is never kept. */
-export interface GoogleRsaJwk {
+interface GoogleRsaJwk {
   kty: "RSA";
   n: string;
   e: string;

@@ -4,7 +4,7 @@
 // composer locks, the watchdog runs, and queued sends wait for its settle.
 import type { ProviderAdapter, SendTurnInput, TurnStartResult } from "./contracts.ts";
 
-export interface ContinuationBot {
+interface ContinuationBot {
   id: string;
   busy?: boolean;
   activeThreadId?: string;

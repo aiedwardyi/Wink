@@ -6,7 +6,7 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 export type Encoding = "br" | "gzip";
 
-export const STATIC_TEXT_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".webmanifest", ".svg"]);
+const STATIC_TEXT_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".webmanifest", ".svg"]);
 export const JSON_COMPRESS_MIN_BYTES = 8 * 1024;
 export const IMMUTABLE_CACHE = "private, max-age=31536000, immutable";
 // Level 4 gzips a 1.3 MB /api/bots body in about 11 ms; brotli q5 runs once per static file.
@@ -31,7 +31,7 @@ export function acceptedEncoding(header: string | undefined, offered: readonly E
   return offered.find((encoding) => (weights.get(encoding) ?? weights.get("*") ?? 0) > 0) ?? null;
 }
 
-export function withVaryAcceptEncoding(existing: number | string | string[] | undefined): string {
+function withVaryAcceptEncoding(existing: number | string | string[] | undefined): string {
   const values = (Array.isArray(existing) ? existing.join(",") : String(existing ?? ""))
     .split(",")
     .map((value) => value.trim())
@@ -95,7 +95,7 @@ export function sendText(res: ServerResponse, status: number, headers: OutgoingH
 }
 
 /** One `bytes=` range as inclusive offsets; null serves the whole file (no header, several ranges, or not bytes). */
-export function byteRange(header: string | undefined, size: number): [number, number] | "unsatisfiable" | null {
+function byteRange(header: string | undefined, size: number): [number, number] | "unsatisfiable" | null {
   const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "");
   if (!match || (!match[1] && !match[2])) return null;
   const suffix = !match[1];

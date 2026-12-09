@@ -14,7 +14,7 @@ import { GoogleIdTokenError, verifyGoogleIdToken, type GoogleIdTokenErrorCode, t
 import { singleCookie } from "./phone-auth.ts";
 import type { Clock } from "./phone-relay/clock.ts";
 
-export const GPAIR_COOKIE = "__Host-wink_gpair";
+const GPAIR_COOKIE = "__Host-wink_gpair";
 export const GPAIR_TTL_MS = 10 * 60_000;
 const GPAIR_CONTEXT = "wink-gpair/1\0";
 /** Open challenges kept in memory; the oldest goes first. */
@@ -58,7 +58,7 @@ export function pairNonce(label: string, mark: string): string {
   return digest(`${GPAIR_CONTEXT}${label}\0${mark}`);
 }
 
-export function gpairSetCookie(challenge: string): string {
+function gpairSetCookie(challenge: string): string {
   return `${GPAIR_COOKIE}=${challenge}; Path=/; Max-Age=${GPAIR_TTL_MS / 1000}; HttpOnly; Secure; SameSite=Lax`;
 }
 

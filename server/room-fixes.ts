@@ -36,7 +36,7 @@ export const groupPostSchema = z.object({ group: z.string().trim().min(1), text:
 type GroupPost = z.infer<typeof groupPostSchema>;
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
-export type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
+type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
 
 export type RoomFixDeps = {
   dataDir: string;
@@ -84,7 +84,7 @@ function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, t
 }
 
 /** The branch a pane's newest DONE report names, from its `branch=` header field. */
-export function reportedBranch(messages: readonly Message[], sessionId: string): string | null {
+function reportedBranch(messages: readonly Message[], sessionId: string): string | null {
   const pane8 = sessionId.slice(0, 8).toLowerCase();
   for (let index = messages.length - 1; index >= 0; index--) {
     const text = messages[index]!.kind === "note" ? messages[index]!.text : undefined;

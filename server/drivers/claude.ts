@@ -143,7 +143,7 @@ export function claudeAuthStatus(
 
 /** `work` runs alone in the login's line, right after a check that ends after this call, with that check's answer
  * (the one running or waiting, else a new one); a check asked meanwhile starts after `work`. A sign-out logs out in `work`. */
-export function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>): Promise<T> {
+function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>): Promise<T> {
   const key = `${cli}\n${account?.home ?? claudeConfigDir(env)}`;
   const check = claudeAuthCheck(cli, env, run, account, key);
   authLines.get(key)!.check = undefined;
@@ -331,7 +331,7 @@ const rulePath = (path: string) => {
 
 /** Sign-ins, SSH keys and Wink's data stay unread on a read-only turn. A root holding the turn's folder is skipped:
  * the folder stays readable, and the rest of that root is outside it, where reads need an approval nobody gives. */
-export function readOnlyReadDeny(cwd: string, env: Record<string, string | undefined>, account?: AccountContext): string[] {
+function readOnlyReadDeny(cwd: string, env: Record<string, string | undefined>, account?: AccountContext): string[] {
   const home = env.HOME || env.USERPROFILE || homedir();
   const roots = [DATA_DIR, join(DATA_DIR, "accounts"), join(home, ".ssh"), claudeConfigDir(env),
     baseAccount("codex", "codex", env).home, baseAccount("grokAgent", "grokAgent", env).home, ...(account ? [account.home] : [])];

@@ -340,8 +340,8 @@ export function readAntigravityModelCatalog(
 // static: each MCP child inherits its agy process's env (verified agy
 // 1.2.16), so a turn's identity rides there, never in the shared file.
 export const ANTIGRAVITY_COMPUTER_MCP_KEY = "openmausbot-computer";
-export const ANTIGRAVITY_AGENTS_MCP_KEY = "openmausbot-agents";
-export const ANTIGRAVITY_TERMINAL_MCP_KEY = "openmausbot-terminal";
+const ANTIGRAVITY_AGENTS_MCP_KEY = "openmausbot-agents";
+const ANTIGRAVITY_TERMINAL_MCP_KEY = "openmausbot-terminal";
 
 type TurnUsage = { input: number; output: number; cachedInput?: number };
 
@@ -660,7 +660,7 @@ export function antigravityStreamUserLine(prompt: string): string {
 }
 
 /** Quote one argv token the way Node approximates CreateProcess on win32. */
-export function quoteWin32ArgvToken(arg: string): string {
+function quoteWin32ArgvToken(arg: string): string {
   if (arg.length === 0) return '""';
   if (!/[ \t"]/.test(arg)) return arg;
   return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;

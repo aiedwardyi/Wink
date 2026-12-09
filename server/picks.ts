@@ -43,7 +43,7 @@ const CAPTIONED = /^(.+?\.(?:png|jpe?g|gif|webp|svg)) \((.*)\)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 
 export type Picture = { path: string; caption?: string };
-export type Tweak = { at: string; said: string };
+type Tweak = { at: string; said: string };
 export type PickEntry = {
   id: string;
   source?: string;

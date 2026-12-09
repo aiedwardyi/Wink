@@ -28,7 +28,7 @@ const reportSchema = z.object({
 });
 const fileSchema = z.record(z.string(), reportSchema);
 
-export function rateLimitsFile(dataDir: string): string {
+function rateLimitsFile(dataDir: string): string {
   return join(dataDir, "rate-limits.json");
 }
 

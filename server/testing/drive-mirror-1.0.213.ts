@@ -10,11 +10,11 @@ import { DriveClientError, type DriveChange, type DriveClient, type DriveFile } 
 import { driveOwnIdsSchema, type DriveOwnIds } from "../drive-own-ids.ts";
 
 const ownerSchema = z.object({ issuer: z.literal("https://accounts.google.com"), sub: z.string().min(1) }).strict();
-export type DriveOwner = z.infer<typeof ownerSchema>;
+type DriveOwner = z.infer<typeof ownerSchema>;
 export type DrivePathRule = "own" | "once" | "peer" | "ignore" | "unknown";
-export type DriveMirrorProblem = "binding" | "corrupt-table" | "missing-table" | "mirror-unavailable" | "unsafe-path" | "path-alias" | "split-root" | "invalid-remote" | "content-changed" | "busy";
+type DriveMirrorProblem = "binding" | "corrupt-table" | "missing-table" | "mirror-unavailable" | "unsafe-path" | "path-alias" | "split-root" | "invalid-remote" | "content-changed" | "busy";
 
-export class DriveMirrorError extends Error {
+class DriveMirrorError extends Error {
   readonly problem: DriveMirrorProblem;
   constructor(problem: DriveMirrorProblem) {
     super(`Drive mirror stopped (${problem})`);
@@ -55,19 +55,19 @@ export interface DriveMirrorSummary {
 }
 
 /** Local md5s by path, trusted while size and mtime hold; outlives one mirror so later passes skip rehashing. */
-export type DriveHashes = Map<string, { size: bigint; mtimeNs: bigint; md5: string }>;
+type DriveHashes = Map<string, { size: bigint; mtimeNs: bigint; md5: string }>;
 type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; chatFirst?: boolean; openThread?: string | null; downloaded?: (path: string) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
 const passes = new Set<string>();
 const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
-export const drivePathHash = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 32);
+const drivePathHash = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 32);
 
-export function encodeDrivePath(path: string): string {
+function encodeDrivePath(path: string): string {
   if (!validPath(path)) throw new DriveMirrorError("unsafe-path");
   return encodeURIComponent(path);
 }
 
-export function decodeDrivePath(name: string): string | null {
+function decodeDrivePath(name: string): string | null {
   try {
     const path = decodeURIComponent(name);
     return validPath(path) && encodeDrivePath(path) === name ? path : null;
@@ -153,7 +153,7 @@ function sameBinding(a: Binding, b: Binding): boolean {
     && samePath(a.mirrorPath, b.mirrorPath) && a.generation === b.generation;
 }
 
-export async function renameDriveFile(source: string, target: string, check: () => void, rename = renameSync): Promise<void> {
+async function renameDriveFile(source: string, target: string, check: () => void, rename = renameSync): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     check();
     try {

@@ -118,7 +118,7 @@ type Lookup = { at: number; final: boolean; pr: Omit<UnlandedPr, "at"> | null; l
 type WorkItem = { at: number; text: string };
 
 /** Newest first, WORK_SHOWN of them, then a count of the rest. */
-export function workLine(items: readonly WorkItem[]): string {
+function workLine(items: readonly WorkItem[]): string {
   if (!items.length) return "";
   const ordered = items.toSorted((left, right) => right.at - left.at);
   const more = ordered.length > WORK_SHOWN ? `; +${ordered.length - WORK_SHOWN} older` : "";

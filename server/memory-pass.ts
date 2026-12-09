@@ -199,7 +199,7 @@ export function userTyping(text: string, dropSensitive = true, keepImages = fals
 const CONTEXT_TAGS = /<\/?(?:context|user_lines|notes|picks|pictures|source|prior)\b[^>]*>/gi;
 
 /** The end of the bot's reply, as plain text that cannot close or open a prompt block. */
-export function replyContext(text: string): string {
+function replyContext(text: string): string {
   const plain = redactSecretsInText(
     text.replace(/(^|\n)(```|~~~)[\s\S]*?(\n\2[^\n]*|$)/g, "$1").replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim(),
   );

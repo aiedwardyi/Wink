@@ -1,11 +1,11 @@
 import { createHmac } from "node:crypto";
 
-export const TERMINAL_GRANT_PREFIX = "orbit-terminal-read-v1";
-export const TERMINAL_SEND_GRANT_PREFIX = "orbit-terminal-send-v1";
+const TERMINAL_GRANT_PREFIX = "orbit-terminal-read-v1";
+const TERMINAL_SEND_GRANT_PREFIX = "orbit-terminal-send-v1";
 export const TERMINAL_INPUT_GRANT_PREFIX = "orbit-terminal-input-v1";
-export const TERMINAL_PANE_COUNTS_GRANT_PREFIX = "orbit-terminal-pane-counts-v1";
-export const UPDATE_GRANT_PREFIX = "orbit-update-v1";
-export const STORAGE_GRANT_PREFIX = "orbit-storage-v1";
+const TERMINAL_PANE_COUNTS_GRANT_PREFIX = "orbit-terminal-pane-counts-v1";
+const UPDATE_GRANT_PREFIX = "orbit-update-v1";
+const STORAGE_GRANT_PREFIX = "orbit-storage-v1";
 
 const BOT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 

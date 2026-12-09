@@ -26,7 +26,7 @@ import { join } from "node:path";
 import type { AutoVerdictSource } from "./auto-approve.ts";
 import { redactSecrets } from "./redact.ts";
 
-export type DecisionKind =
+type DecisionKind =
   | "auto-approved"
   | "auto-denied"
   | "card-shown"
@@ -40,7 +40,7 @@ export type DecisionKind =
  * never answer, `auto-fallback` a card shown after delivery failed, `routine`
  * a durable chat scheduling proposal, `user` the human's answer, and
  * auto-review sources the isolated model reviewer. */
-export type DecisionSource =
+type DecisionSource =
   | AutoVerdictSource
   | "question"
   | "auto-fallback"

@@ -25,7 +25,7 @@ export const APPROVAL_WORD = {
   review: "term.notice.review",
 } as const satisfies Record<"auto" | "always" | "review", MessageKey>;
 
-export function termDuration(ms: number): string {
+function termDuration(ms: number): string {
   return ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
 }
 
@@ -42,7 +42,7 @@ export function termHeaderArgs(verb: string, summary: string | undefined, detail
   return (INPUT_HEADERS.has(verb) ? detail?.input ?? summary : summary ?? detail?.input) ?? fallback;
 }
 
-export type TermRow = { text: string; tone?: "add" | "remove" };
+type TermRow = { text: string; tone?: "add" | "remove" };
 
 export type TermBlock =
   | { kind: "hidden" }

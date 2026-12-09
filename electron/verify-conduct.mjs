@@ -1,5 +1,5 @@
-export const BPM = 174, B = 60000 / BPM, E = B / 2, S = B / 4, BAR = 4 * B;
-export const at = (bar, beat = 0, s16 = 0) => (bar - 1) * BAR + beat * B + s16 * S;
+const BPM = 174, B = 60000 / BPM, E = B / 2, S = B / 4, BAR = 4 * B;
+const at = (bar, beat = 0, s16 = 0) => (bar - 1) * BAR + beat * B + s16 * S;
 const up16 = (t) => Math.ceil(t / S - 1e-6) * S;
 const META = new Set(["MAP", "PLAN", "VIEW"]);
 

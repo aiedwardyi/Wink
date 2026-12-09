@@ -322,10 +322,10 @@ export function applyStreamDelta(buffers: StreamBuffers, kind: StreamKind, delta
 }
 
 /** How long a live delta takes to type out, so the screen never trails a steady engine by more. */
-export const STREAM_REVEAL_MS = 150;
+const STREAM_REVEAL_MS = 150;
 
 /** A burst types out no later than this after the engine's last delta. */
-export const STREAM_PACE_MS = 1000;
+const STREAM_PACE_MS = 1000;
 const STREAM_PACE_CHARS_PER_MS = 0.4;
 // 60 characters in 50 ms opens a burst; 60 over STREAM_REVEAL_MS is the pace floor.
 const STREAM_BURST_MS = 50;

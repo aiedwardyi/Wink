@@ -1,6 +1,6 @@
 import type React from "react";
 
-export const SEND_HOLD_MS = 500;
+const SEND_HOLD_MS = 500;
 const SEND_HOLD_SLOP = 10;
 
 let press: { x: number; y: number; timer: ReturnType<typeof setTimeout> } | null = null;
