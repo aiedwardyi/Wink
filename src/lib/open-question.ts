@@ -22,23 +22,24 @@ export interface NeedsYou {
 export interface OpenedChat {
   messages: readonly Message[];
   pageHead?: string;
+  hasMore?: boolean;
 }
 
 const NONE: NeedsYou = { question: null, questions: [], request: false };
-const cache = new WeakMap<readonly Message[], { head?: string; result: NeedsYou }>();
+const cache = new WeakMap<readonly Message[], { head?: string; more: boolean; result: NeedsYou }>();
 
 /** What in this chat is waiting on the person, memoized per message array. */
-export function needsYou({ messages, pageHead }: OpenedChat): NeedsYou {
+export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): NeedsYou {
   if (!messages.length) return NONE;
   const cached = cache.get(messages);
-  if (cached && cached.head === pageHead) return cached.result;
+  if (cached && cached.head === pageHead && cached.more === hasMore) return cached.result;
   const head = pageHead ? messages.findIndex((message) => message.id === pageHead) : -1;
   const rows = head > 0 ? messages.slice(head) : messages;
-  const questions = [...askStates(rows)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
+  const questions = [...askStates(rows, rows.length, undefined, head > 0 || hasMore)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
   const question = questions.at(-1) ?? null;
   const request = rows.some(isOpenRequest);
   const result = question || request ? { question, questions, request } : NONE;
-  cache.set(messages, { head: pageHead, result });
+  cache.set(messages, { head: pageHead, more: hasMore, result });
   return result;
 }
 

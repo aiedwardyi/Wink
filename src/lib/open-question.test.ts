@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { anyChatNeedsYou, askUserStatus, chatMovedOn, chatNeedsYou, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
 import { initialState, reducer, type AppState, type Message } from "@/state/store";
 import { offscreenLimit } from "../../server/chat-tail";
-import { answerText } from "../../shared/open-question";
+import { answerText, askStates } from "../../shared/open-question";
+import { closedAskNotes } from "../../server/ask-user";
 
 let at = 0;
 const ask = (id: string, card: Partial<NonNullable<Message["card"]>> = {}): Message => ({
@@ -285,5 +286,49 @@ describe("an answer to a card above the rows a chat pins from", () => {
     const tail = thread.slice(-offscreenLimit(thread as never, 200, {}));
     expect(tail[0]!.id).toBe("m300");
     expect(needsYou(scrolled(tail, thread.slice(-tail.length - 200, -tail.length))).questions).toEqual([thread[300]]);
+  });
+});
+
+describe("a reply that starts like a quoted answer", () => {
+  const waiting = (rows: readonly Message[]) => [...askStates(rows)].flatMap(([card, status]) => (status.state === "waiting" ? [card.id] : []));
+  const said = (id: string, text: string, more: Partial<Message> = {}): Message => ({ ...typed(id, text), ...more });
+
+  it("answers a free-text question when typed on one line", () => {
+    const question = ask("q1", { staysOpen: true, options: [] });
+    const reply = said("u1", "Re: “Q4 Budget”");
+    expect(waiting([question, reply])).toEqual([]);
+    expect(askStates([question, reply]).get(question)).toEqual({ state: "answered", reply: "Re: “Q4 Budget”", by: reply });
+    // SAFETY: closedAskNotes reads only the ask fields these rows share with a server row
+    expect(closedAskNotes([question, reply] as never, reply.text!, reply.id)).toEqual([]);
+  });
+
+  it("answers a free-text question when typed over several lines", () => {
+    const question = ask("q1", { staysOpen: true, options: [] });
+    const reply = said("u1", "Re: “Q4 Budget”\nLooks good to me");
+    expect(askStates([question, reply]).get(question)).toEqual({ state: "answered", reply: "Re: “Q4 Budget”", by: reply });
+  });
+
+  it("answers the card a tapped choice names before its answered patch", () => {
+    const question = ask("q1", { staysOpen: true, options: ["Re: “Q4 Budget”", "Q4 Budget"] });
+    const reply = said("u1", "Re: “Q4 Budget”", { answersCard: "q1" });
+    expect(askStates([question, reply]).get(question)).toEqual({ state: "answered", reply: "Re: “Q4 Budget”", by: reply });
+    // SAFETY: closedAskNotes reads only the ask fields these rows share with a server row
+    expect(closedAskNotes([question, reply] as never, reply.text!, reply.id)).toEqual([]);
+  });
+
+  it("closes an older-style card", () => {
+    expect(waiting([ask("q1"), said("u1", "Re: “notes”")])).toEqual([]);
+  });
+
+  it("answers the room host's free-text question", () => {
+    const ada = { botId: "ada", name: "Ada", color: "blue" as const };
+    const max = { botId: "max", name: "Max", color: "green" as const };
+    const q1 = { ...ask("q1", { staysOpen: true, options: ["Prod", "Staging"] }), from: ada };
+    const q2 = { ...ask("q2", { staysOpen: true, options: [] }), from: max };
+    const host = { kind: "host" as const, id: "h", name: "Host" };
+    const teammate = said("t1", "Looks fine", { author: { kind: "person", id: "p1", name: "Pat" } });
+    const choice = said("h1", answerText([q1, q2], q1, "Prod"), { author: host, answersCard: "q1" });
+    expect(waiting([q1, q2, teammate, choice])).toEqual(["q2"]);
+    expect(waiting([q1, q2, teammate, choice, said("h2", "Re: “v2.1 rollout”", { author: host })])).toEqual([]);
   });
 });
