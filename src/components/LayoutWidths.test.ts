@@ -28,6 +28,7 @@ const { mockState } = vi.hoisted(() => {
       appSettingsSection: "connections",
       bots: [sampleBot],
       groups: [],
+      createdSections: [],
       selectedId: "bot-1",
       activeChannelId: null,
       pluginsOpen: true,

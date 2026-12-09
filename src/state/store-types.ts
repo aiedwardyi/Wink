@@ -586,6 +586,7 @@ export interface AppState {
   hydrated: boolean;
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
   botsUnreadable: boolean;
+  createdSections: string[];
   error: string | null;
   /** A passing "it worked" line; never shown over an error, and never clears one. */
   notice?: { text: string } | null;
@@ -647,10 +648,12 @@ export type Action =
       bots: Bot[];
       groups: Group[];
       botsUnreadable?: boolean;
+      createdSections?: string[];
       computerControl?: Record<string, { held: boolean; helpReason: string | null }>;
       queued?: AppState["pendingQueued"];
       sidebarOrder: SidebarOrder;
     }
+  | { type: "createdSections"; names: string[] }
   | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number }
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
   | { type: "routinePatched"; routine: Routine }

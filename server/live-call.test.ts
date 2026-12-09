@@ -710,6 +710,11 @@ describe("brief caps", () => {
     expect(tail).not.toContain("line 0 ");
   });
 
+  it("puts an existing replay day line before the speaker", () => {
+    const day = "-- Mon, Mar 2, 2026 --\n";
+    expect(chatTail([{ role: "user", day, text: `${day}Can you help me plan the bookstore event?` }], "Ed")).toBe(`${day}Ed: Can you help me plan the bookstore event?`);
+  });
+
   it("T3 one reply longer than the budget is clipped, not dropped", () => {
     const tail = chatTail([{ role: "user", text: "what did you do" }, { role: "assistant", text: `Fixed the login bug. ${"word ".repeat(4_000)}` }], "Ed");
     expect(tail.startsWith("You: Fixed the login bug. word")).toBe(true);

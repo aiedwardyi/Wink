@@ -359,6 +359,14 @@ describe("quickAsk without a fork", () => {
     expect(Math.ceil(Buffer.byteLength(prompt) / 3)).toBeLessThan(18_000);
   });
 
+  it("keeps the user label before a date-like heading in a quick answer", async () => {
+    const generateText = vi.fn(async (_prompt: string) => "Saturday works.");
+    const at = new Date(2026, 2, 2, 9).getTime();
+    const text = "-- Mon, Mar 2, 2026 --\nCan you help me plan the bookstore event?";
+    await quickAsk({ instance: instanceWith({ generateText }), messages: [{ id: "u1", role: "user", kind: "text", text, at }] }, "t-day", { text: "q?" });
+    expect(generateText.mock.calls[0]![0]).toContain(`[Conversation so far]\nUser: ${text}`);
+  });
+
   it("hands off on HANDOFF, an error, or no text helper", async () => {
     const say = (text: string) => quickAsk({ instance: instanceWith({ generateText: async () => text }), messages: [] }, "t1", { text: "q?" });
     expect(await say("HANDOFF")).toMatchObject({ route: "handoff" });

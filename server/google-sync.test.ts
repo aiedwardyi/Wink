@@ -233,6 +233,29 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect((await work.sync.read()).join).toEqual({ first: false, pcs: 2 });
   });
 
+  it("counts a PC whose only published change is an empty section creation", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    await startOn(home);
+    const work = makePC("work");
+    await startOn(work);
+    const createdAt = 1_800_000_000_001;
+    const operationId = randomUUID();
+    writeSyncOperation(work.folder!, createSyncOperation({
+      operationId, deviceId: work.deviceId, sequence: work.sequence++, recordedAt: createdAt,
+      entity: "section", entityId: randomUUID(), changes: { name: "Research", createdAt },
+    }));
+    await settle(work);
+    expect(drivePaths(driveA()).filter((path) => path.startsWith("changes/"))).toEqual([
+      expect.stringMatching(/^changes\/000000000001-device-home-[0-9a-f-]+\.json$/),
+      `changes/000000000001-device-work-${operationId}.section-created-${createdAt}.json`,
+    ]);
+
+    const laptop = makePC("laptop");
+    keepStart(laptop);
+    laptop.account.setSession(A);
+    expect((await laptop.sync.read()).join).toEqual({ first: false, pcs: 2 });
+  });
+
   it("journey 1: weeks of local data reach Drive and a fresh second PC gets it all", async () => {
     const home = makePC("home", { bots: [bot("Counsel"), bot("Clerk")], pictures: { "scan.png": "scan bytes" } });
     home.account.setSession(A);

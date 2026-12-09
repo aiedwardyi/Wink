@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type WheelEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
+import { Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -8,29 +8,26 @@ import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, tabKey, takeFolder, usePanePulse, usePaneTabs, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showPeople, tabKey, takeFolder, usePanePulse, usePaneTabs, usePeopleThread, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verify-watch";
-import { edgeFade } from "./Segmented";
 import { PaneEdge } from "./PaneEdge";
-import { FILE_ICON, PaneTabs, PaneToolList, PaneToolMenu, TOOL_ICON, TOOL_LABEL, type TabView, type ToolRow } from "./PaneTabs";
+import { FILE_ICON, PaneTabs, PaneToolList, PaneToolMenu, railKeyDown, TOOL_ICON, TOOL_LABEL, type TabView, type ToolRow } from "./PaneTabs";
 import { MediaFiles, ShowMedia } from "./ShowMedia";
 import { TimelinePane } from "./TimelinePane";
 import { VerifyDocWatchFrame } from "./VerifyDocWatch";
 import { VerifyWatchFrame } from "./VerifyWatch";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { listedFor, useSharedWorkers, WorkerPage } from "./WorkerRows";
+import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRows";
 import "./VerifyWatch.css";
 import "./ShowPane.css";
 import "./PaneTray.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
 const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
-// Matches Segmented's fade: the open tab keeps clear of it.
-const TAB_FADE = 24;
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
 
@@ -78,6 +75,12 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const opened = usePaneTabs(threadId);
   const activeEntry: PaneEntry | null = tab === "show" ? item! : tab === "tools" ? null : tab;
   const active = activeEntry && tabKey(activeEntry);
+  // The desktop pane's tabs run down a rail; a group's chat adds People.
+  const rail = !phone && Boolean(threadId);
+  const people = rail && Boolean(crew?.readRoster);
+  // People covers the open tab until another tab opens; the store lifts it on any open.
+  const peopleHere = usePeopleThread();
+  const onPeople = people && peopleHere === threadId;
   // Today's rules for when a tool is there: Workers with helpers, Check with a check, Map and Timeline in a bot chat.
   const there = (entry: PaneEntry) => joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
@@ -125,7 +128,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   let keep = kept.threadId === threadId ? kept.entries.filter((entry) => tabKey(entry) === active || opened.some((tab) => tabKey(tab) === tabKey(entry))) : [];
   if (activeEntry && !keep.some((entry) => tabKey(entry) === active)) keep = [...keep, activeEntry];
   if (kept.threadId !== threadId || keep.map(tabKey).join("\n") !== kept.entries.map(tabKey).join("\n")) setKept({ threadId, entries: keep });
-  const hides = (entry: PaneEntry) => tabKey(entry) !== active || undefined;
+  const hides = (entry: PaneEntry) => onPeople || tabKey(entry) !== active || undefined;
   const hasTimeline = keep.includes("timeline");
   const preloadTimeline = phone && !hidden && !closing && shown.includes("timeline");
   const [said, setSaid] = useState("");
@@ -133,76 +136,56 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const order = views.map((view) => view.key).join("\n");
   const ref = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const placed = useRef(false);
+  const column = useRef<HTMLDivElement>(null);
   const aim = useRef<number | null>(null);
-  const [fade, setFade] = useState<string>();
-  const [ends, setEnds] = useState<readonly boolean[]>([false, false]);
-  // The hovered edge: 0 the start, 1 the end.
-  const [peek, setPeek] = useState<number | null>(null);
-  const pointer = useRef<{ x: number; y: number; side: number | null } | null>(null);
   const dock = useRef<number | undefined>(undefined);
   // The sidebar unfolds as this closes; its open width keeps the content from reflowing mid-exit.
   if (!closing) dock.current = undefined;
   else dock.current ??= ref.current?.getBoundingClientRect().width;
 
   // Keep the open tab in view on phones, with its starting edge shown if it is too wide.
+  const placePhoneTab = useCallback(() => {
+    const row = strip.current;
+    const on = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row || !on || row.scrollWidth <= row.clientWidth) return;
+    const box = row.getBoundingClientRect();
+    const pick = (on.parentElement ?? on).getBoundingClientRect();
+    if (pick.left < box.left || pick.right > box.right) row.scrollBy({ left: pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2, behavior: "instant" });
+  }, []);
+  useLayoutEffect(() => {
+    if (phone) placePhoneTab();
+  }, [phone, active, order, placePhoneTab]);
   useLayoutEffect(() => {
     const row = strip.current;
-    if (!row) return;
-    const place = () => {
-      const on = row.querySelector<HTMLElement>('[aria-selected="true"]');
-      if (on && row.scrollWidth > row.clientWidth) {
-        const box = row.getBoundingClientRect();
-        const pick = (phone ? on.parentElement ?? on : on).getBoundingClientRect();
-        const inset = phone ? 0 : TAB_FADE;
-        if (pick.left < box.left + inset || pick.right > box.right - inset) {
-          const glide = !phone && placed.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-          const left = phone && pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2;
-          row.scrollBy({ left, behavior: glide ? "smooth" : "instant" });
-        }
-      }
-      placed.current = true;
-      faded(row);
-    };
-    place();
+    if (!phone || !row) return;
     const settle = () => { aim.current = null; };
     row.addEventListener("scrollend", settle);
-    const observer = window.ResizeObserver ? new ResizeObserver(place) : undefined;
+    const observer = window.ResizeObserver ? new ResizeObserver(placePhoneTab) : undefined;
     observer?.observe(row);
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
-  }, [tab, order, phone]);
+  }, [phone, order, placePhoneTab]);
 
-  // An edge that has more tabs past it fades; a resting pointer keeps its hint only while the row still points that way under it.
-  const faded = (row: HTMLDivElement) => {
-    setFade(phone ? undefined : edgeFade(row, TAB_FADE));
-    const [start, end] = beyond(row);
-    setEnds((was) => was[0] === start && was[1] === end ? was : [start, end]);
-    const at = pointer.current;
-    if (at) point(at, document.elementFromPoint(at.x, at.y));
-  };
-  // A row only a few px too long hides no more than its fade shows, so that edge gets no hint; the end keeps one while the last x is cut off.
-  const beyond = (row: HTMLElement) => {
-    const last = Array.from(row.querySelectorAll("[data-pane-tab] [data-tab-close]")).at(-1);
-    return [row.scrollLeft > TAB_FADE, Boolean(last && last.getBoundingClientRect().right > row.getBoundingClientRect().right)];
-  };
-  // The edge a pointer at x points through: within the fade of a side with a hint, but never on a close x.
-  const edgeAt = (x: number, target: EventTarget | null): number | null => {
-    const row = strip.current;
-    const close = target instanceof Element ? target.closest("[data-tab-close]") : null;
-    if (phone || !row || !(target instanceof Element) || !row.contains(target) || close) return null;
-    const box = row.getBoundingClientRect();
-    const side = x < box.left + TAB_FADE ? 0 : x > box.right - TAB_FADE ? 1 : null;
-    return side !== null && beyond(row)[side] ? side : null;
-  };
-  const point = (at: { x: number; y: number } | null, target: EventTarget | null) => {
-    pointer.current = at && { ...at, side: edgeAt(at.x, target) };
-    setPeek(pointer.current?.side ?? null);
-  };
-  // A press is a tap or a drag, never a hover, and a finger has none.
-  const hover = (event: PointerEvent<HTMLDivElement>) => {
-    if (!event.buttons && event.pointerType !== "touch") point({ x: event.clientX, y: event.clientY }, event.target);
-  };
+  // A crowded rail scrolls, so the open tab (or People) stays in view like on the phone strip.
+  const placeRailTab = useCallback(() => {
+    const railList = column.current;
+    const on = railList?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!railList || !on || railList.scrollHeight <= railList.clientHeight) return;
+    const box = railList.getBoundingClientRect();
+    const pick = (on.closest("[data-pane-tab], [data-pane-people]") ?? on).getBoundingClientRect();
+    if (pick.top < box.top || pick.bottom > box.bottom) railList.scrollBy({ top: pick.height > box.height ? pick.top - box.top : (pick.top + pick.bottom - box.top - box.bottom) / 2, behavior: "instant" });
+  }, []);
+  useLayoutEffect(() => {
+    if (rail) placeRailTab();
+  }, [rail, order, active, onPeople, placeRailTab]);
+  useLayoutEffect(() => {
+    const railList = column.current;
+    if (!rail || !railList) return;
+    const observer = window.ResizeObserver ? new ResizeObserver(placeRailTab) : undefined;
+    observer?.observe(railList);
+    return () => observer?.disconnect();
+  }, [rail, placeRailTab]);
+
   const slide = (row: HTMLDivElement, by: number) => {
     const from = aim.current ?? row.scrollLeft;
     const to = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, from + by));
@@ -235,22 +218,25 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     return () => window.removeEventListener("keydown", onKey);
   }, [closing, expanded]);
 
+  const menuRows = rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row);
+  const title = onPeople ? { name: t("teamRoom.people"), icon: Users } : views.find((view) => view.key === active);
+  const roster = useMemo(
+    () => onPeople ? crew?.readRoster?.() : undefined,
+    // Worker updates can replace the source without changing the roster.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onPeople, threadId, crew?.rosterVersion],
+  );
   const pane = (
-    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
+    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head">
-        {threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel} onPointerMove={hover} onPointerLeave={() => point(null, null)}>
-          <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => faded(event.currentTarget)} style={{ maskImage: fade, WebkitMaskImage: fade }}>
+        {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
+        {!rail && threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel}>
+          <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs">
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={active} onOpen={open} onClose={close} onSay={setSaid} />
           </div>
-          {/* A faded edge with more tabs past it: hovered it shows which way they are. It takes no pointer, so the tab under it keeps its own; a phone swipes instead. */}
-          {!phone && ends.map((more, side) => more && (
-            <span key={side} aria-hidden data-tab-edge={side ? "right" : "left"} className="show-pane-more">
-              {peek === side && (side ? <ChevronRight size={14} /> : <ChevronLeft size={14} />)}
-            </span>
-          ))}
         </div>}
-        {threadId && <PaneToolMenu rows={rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row)} onPick={open} />}
+        {!rail && threadId && <PaneToolMenu rows={menuRows} onPick={open} />}
         <span className="sr-only" aria-live="polite">{said}</span>
         <span className="verify-watch-grow" />
         <span className="show-pane-holder">
@@ -264,12 +250,25 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {watch && (watch.card.doc
         ? <VerifyDocWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />
         : <VerifyWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />)}
-      {tab === "tools" && <PaneToolList rows={rows} onPick={open} />}
+      {tab === "tools" && !onPeople && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
-      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
+      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !onPeople && !hidden && !closing} kept={hides("map")} /></Suspense>}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
+      {onPeople && roster && <PeoplePage roster={roster} maximized={expanded} />}
+      {rail && threadId && (
+        <div ref={column} role="tablist" aria-orientation="vertical" className="pane-rail" onKeyDown={railKeyDown}>
+          <PaneTabs rail row={column} threadId={threadId} tabs={views} active={onPeople ? null : active} onOpen={open} onClose={close} onSay={setSaid} />
+          <span className="pane-rail-add"><PaneToolMenu rows={menuRows} onPick={open} /></span>
+          {people && <i aria-hidden className="pane-rail-rule" />}
+          {people && (
+            <div data-pane-people className="pane-rail-item" data-selected={onPeople || undefined}>
+              <button type="button" role="tab" aria-selected={onPeople} title={t("teamRoom.people")} onClick={() => showPeople(threadId)}><Users size={17} aria-hidden /><span className="sr-only">{t("teamRoom.people")}</span></button>
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
   // The chat's dock is a size container, which would trap a fixed sheet under the app's own buttons. One portal box moves between the dock and the body, so crossing the phone width keeps the pane mounted.

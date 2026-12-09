@@ -210,7 +210,7 @@ function penLoop(r: () => number, cx: number, cy: number, rx: number, ry: number
 }
 
 // Pen strokes over the laid-out sheet: branches from each question, the pick circled, the rest struck, and a line down to the next pick.
-function drawInk(sheet: HTMLElement, ink: SVGSVGElement) {
+function drawInk(sheet: HTMLElement, ink: SVGSVGElement, width: number, height: number) {
   const box = (el: HTMLElement) => {
     let x = 0;
     let y = 0;
@@ -267,8 +267,8 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement) {
       add("route", smooth(route.map(([x, y], i) => (i && i < route.length - 1 ? [x + (r() - 0.5) * 2, y + (r() - 0.5) * 2] : [x, y]))), LINE, 1.3, ' stroke-dasharray="6 6"');
     }
   }
-  ink.setAttribute("width", String(sheet.offsetWidth));
-  ink.setAttribute("height", String(sheet.offsetHeight));
+  ink.setAttribute("width", String(width));
+  ink.setAttribute("height", String(height));
   // only numbers and token names go in, never the user's words
   ink.innerHTML = paths.join("");
 }
@@ -359,7 +359,7 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
                 <small className={DEMO_CHIP}>{t("timeline.sample")}</small>
                 <p className="show-media-empty">{t("timeline.empty")}</p>
               </div>
-              <Canvas key="sample" days={days} needle="" botId={botId} threadId={threadId} you={you} closing={closing} />
+              <Canvas key="sample" days={days} needle="" botId={botId} threadId={threadId} you={you} closing={closing} kept={kept} />
             </>
           )
           : (
@@ -380,7 +380,7 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
               </label>
               {shown.length === 0
                 ? <p className="show-media-empty">{t("find.noResults")}</p>
-                : <Canvas days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} />}
+                : <Canvas days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept} />}
             </>
           )}
     </div>
@@ -390,11 +390,13 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
 // where the sheet sits with its newest pick at the bottom of the pane, or at the top if it is shorter
 const pinY = (box: HTMLElement, sheet: HTMLElement, scale: number) => Math.min(PAD.y, box.clientHeight - sheet.offsetHeight * scale);
 
-function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: string; rows: Row[] }[]; needle: string; botId: string; threadId: string; you: string; closing: boolean }) {
+function Canvas({ days, needle, botId, threadId, you, closing, kept }: { days: { day: string; rows: Row[] }[]; needle: string; botId: string; threadId: string; you: string; closing: boolean; kept?: boolean }) {
   const { t, locale } = useI18n();
   const frame = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const ink = useRef<SVGSVGElement>(null);
+  const inkSize = useRef<{ width: number; height: number } | null>(null);
+  const hidden = useRef(kept);
   const zoom = useRef<HTMLElement>(null);
   const view = useRef<View | null>(null);
   const pinned = useRef(false);
@@ -509,10 +511,27 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
 
   // A resize can land after React detached the sheet, so the refs may be gone.
   const redraw = useCallback(() => {
-    if (sheet.current && ink.current) drawInk(sheet.current, ink.current);
+    if (hidden.current || !sheet.current || !ink.current) return;
+    const { offsetWidth: width, offsetHeight: height } = sheet.current;
+    if (inkSize.current?.width === width && inkSize.current.height === height) return;
+    drawInk(sheet.current, ink.current, width, height);
+    inkSize.current = { width, height };
   }, []);
+  const invalidateInk = useCallback(() => {
+    inkSize.current = null;
+    redraw();
+  }, [redraw]);
+
+  // Pins can move inside a sheet whose outer size stayed the same.
+  useLayoutEffect(() => { inkSize.current = null; }, [drawn, open, locale, t, you]);
 
   useLayoutEffect(() => {
+    const revealed = hidden.current && !kept;
+    hidden.current = kept;
+    if (kept) {
+      wasClosing.current ||= closing;
+      return;
+    }
     redraw();
     const box = frame.current!;
     const width = sheet.current!.offsetWidth;
@@ -532,7 +551,7 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
       const scale = !at || reopened || !needle ? fit : at.scale;
       next = { x: PAD.x, y: floor(scale), scale };
     // the same picks keep the view, unless one grew (a tweak landed) while it sat on the newest pick
-    } else if (was.rows === rows && (was.height === height || was.opened !== open)) next = at;
+    } else if (!revealed && was.rows === rows && (was.height === height || was.opened !== open)) next = at;
     else if (pinned.current) next = { ...at, y: floor(at.scale) };
     // older picks mounting above keep a scrolled-up view on what it shows
     else next = first === was.first ? at : { ...at, y: at.y - (height - was.height) * at.scale };
@@ -540,12 +559,24 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
     wasClosing.current = closing;
     searched.current = needle;
     show(next, true);
-  }, [closing, drawn, needle, open, redraw, show, stopGlide]);
+  }, [closing, drawn, kept, locale, needle, open, redraw, show, stopGlide, t, you]);
+
+  useLayoutEffect(() => {
+    const appearance = new MutationObserver(invalidateInk);
+    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["data-skin", "data-shape"] });
+    const fonts = document.fonts;
+    fonts?.addEventListener("loadingdone", invalidateInk);
+    return () => {
+      appearance.disconnect();
+      fonts?.removeEventListener("loadingdone", invalidateInk);
+    };
+  }, [invalidateInk]);
 
   useEffect(() => {
     const box = frame.current!;
     // a pane resize while the view sits on the newest pick keeps it there
     const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (hidden.current) return;
       redraw();
       const at = view.current;
       if (at && pinned.current && sheet.current) show({ ...at, y: pinY(box, sheet.current, at.scale) }, true);
@@ -659,7 +690,7 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
         show({ ...at, x: at.x + box.left + box.width / 2 - (to.left + to.width / 2), y: at.y + box.top + box.height / 2 - (to.top + to.height / 2) });
       }}
     >
-      <Redraw.Provider value={redraw}>
+      <Redraw.Provider value={invalidateInk}>
         <div ref={sheet} className="timeline-sheet">
           <svg ref={ink} className="timeline-ink" aria-hidden="true" />
           {drawn.map(({ day, rows }) => {

@@ -2,6 +2,38 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.324] - 2026-12-09
+
+### Added
+- A new theme, Precision Arcade, with a light twin: new users start in it, or in Arcade Light when their PC or phone is set to light, and a theme you already picked stays.
+- Group chats have a People tab in the side pane listing every member with their role, the Lead, model and whether they are working or can't be reached right now.
+- New section in the bot list's + menu: name it and drag bots into it.
+- Turning on Can make bots work for someone in a group offers to switch your bots there that are still on Ask to Auto.
+- In a group, the working line says whose ask a bot is on and the step it has reached, and an ask's end line says who stopped it or why it couldn't finish.
+
+### Changed
+- The side pane's tabs now sit in a strip of icons down its right edge.
+- In group chats, bots answer in short chat-sized replies, result first, unless Longer Replies is on.
+- Worker rows in the Workers tab are flat lines again, with the model and effort beside the status, so twice as many fit.
+- Bots in a group can tell when something was said: the chat history they read marks each new day.
+
+### Fixed
+- Saving a memory on its own no longer marks a chat unread.
+- On a phone, worker names in the side pane stay whole, and a short model name stays visible beside a long name.
+- In a group, the working row no longer shows a member that is busy in its own chat before it switches to the bot that answers.
+- In a group, the working row shows the bot that will answer as soon as you send, and keeps its picture while the reply comes in.
+- In groups, the working ring hugs the bot's picture like it does in a 1:1 chat.
+- A Queued for chip now opens the message it will send.
+- In the desktop app, Code file tabs no longer offer Open, which opened a signed-out browser page; Save a copy still works.
+- Code tab changes load on the first try.
+- The usage popup closes when the side pane opens or closes.
+- On a phone, the side pane shows recent pictures and the Timeline sooner, and tab names fit beside the + button.
+- On a phone with a light theme, the terminal's text has the right contrast from the first screen.
+- When a worker launch is held, the bot hears everything that is missing at once, so launches are held again less often.
+- Codex bots load your installed skills before a new chat starts, so they can use them from the first message.
+- Opening a chat for the first time since Wink started is faster.
+
+
 ## [1.0.323] - 2026-12-08
 
 ### Fixed

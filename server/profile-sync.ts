@@ -8,6 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
+import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../shared/section-names.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
 export const PROFILE_SYNC_VERSION = 1 as const;
@@ -49,7 +50,12 @@ const portableBotChanges = z.object({
 const sectionChanges = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   order: z.number().int().min(0).max(10_000).optional(),
+  createdAt: z.number().int().positive().optional(),
 }).strict();
+const createdSectionName = z.string().trim().min(1).max(60).refine((name) => !isUnassignedSection(name));
+const createdSectionSchema = z.object({ name: createdSectionName, createdAt: z.number().int().positive() });
+export const createdSectionNames = z.array(createdSectionName).min(1).max(CREATED_SECTION_LIMIT);
+type CreatedSection = z.infer<typeof createdSectionSchema>;
 const orderChanges = z.object({
   sectionOrder: z.array(ID).max(200).optional(),
   itemOrder: z.record(z.string().max(96), z.array(ID).max(500)).optional(),
@@ -237,7 +243,11 @@ const CHANGE_SCHEMAS = { bot: portableBotChanges, section: sectionChanges, order
 
 function validateChanges(operation: ProfileSyncOperation): Record<string, unknown> | undefined {
   if (!operation.changes) return undefined;
-  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(operation.changes);
+  const createdAt = operation.entity === "section" && operation.changes.createdAt === undefined
+    ? /\.section-created-(\d+)$/.exec(operation.operationId)?.[1]
+    : undefined;
+  const changes = createdAt === undefined ? operation.changes : { ...operation.changes, createdAt: Number(createdAt) };
+  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(changes);
   if (!parsed.success) throw new Error(`Invalid ${operation.entity} sync changes`);
   return parsed.data as Record<string, unknown>;
 }
@@ -252,6 +262,11 @@ function parseSyncOperation(value: unknown): ProfileSyncOperation {
 }
 
 export function createSyncOperation(input: Omit<ProfileSyncOperation, "format" | "version">): ProfileSyncOperation {
+  if (input.entity === "section" && input.changes?.createdAt !== undefined) {
+    const { createdAt, ...changes } = sectionChanges.parse(input.changes);
+    // Older readers reject new section fields but treat operation IDs as opaque.
+    input = { ...input, operationId: `${input.operationId}.section-created-${createdAt}`, changes };
+  }
   return parseSyncOperation({ format: PROFILE_SYNC_FORMAT, version: PROFILE_SYNC_VERSION, ...input });
 }
 
@@ -539,6 +554,31 @@ export function saveProfileSyncSettings(dataDir: string, settings: ProfileSyncSe
   return parsed;
 }
 
+export function loadCreatedSections(dataDir: string): CreatedSection[] {
+  try {
+    return createdSectionSchema.array().max(CREATED_SECTION_LIMIT).parse(JSON.parse(readFileSync(join(dataDir, "created-sections.json"), "utf8")));
+  } catch {
+    return [];
+  }
+}
+
+export function saveCreatedSections(dataDir: string, sections: CreatedSection[]): void {
+  writeFileAtomic(join(dataDir, "created-sections.json"), `${JSON.stringify(sections)}\n`);
+}
+
+export function mergeCreatedSections(local: CreatedSection[], remote: Iterable<unknown>): CreatedSection[] {
+  const newest = new Map(local.map((section) => [section.name, section]));
+  for (const section of remote) {
+    const parsed = createdSectionSchema.safeParse(section);
+    if (!parsed.success) continue;
+    const { name, createdAt } = parsed.data;
+    if (createdAt > (newest.get(name)?.createdAt ?? 0)) newest.set(name, parsed.data);
+  }
+  return [...newest.values()]
+    .sort((a, b) => b.createdAt - a.createdAt || a.name.localeCompare(b.name, "en"))
+    .slice(0, CREATED_SECTION_LIMIT);
+}
+
 export function validateSyncFolder(folder: string): string {
   const candidate = folder.trim();
   if (!candidate) throw new Error("Choose a Google Drive folder first");
@@ -735,7 +775,7 @@ export function compatibleSyncChanges(synced: Record<string, string>, item: Sync
   return { ...item, changes };
 }
 
-/** Bot fields older builds reject go out in their own op, so those builds skip only that op. Empty ops drop out. */
+/** Fields older builds reject travel separately so those builds can still read the rest. */
 export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
   const own = item.entity === "bot" ? ownOpFields(item.changes).map(([field]) => field) : [];
   const rest = Object.fromEntries(Object.entries(item.changes).filter(([field]) => !own.includes(field)));

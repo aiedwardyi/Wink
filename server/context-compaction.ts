@@ -9,7 +9,7 @@ import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedVal
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
 import { STOPPED_PREFIX } from "./stopped-reply.ts";
-import type { NativePrompt, ReplayMessage, ResumeSeed, SessionPrompt } from "./turn-context.ts";
+import { replayDayLine, type NativePrompt, type ReplayMessage, type ResumeSeed, type SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
   readContextCompaction,
@@ -84,11 +84,6 @@ interface ReplayUnit extends ReplayMessage {
 }
 
 type ModelContextMessage = ReplayMessage;
-
-interface TailSelection {
-  old: ReplayUnit[];
-  tail: ReplayUnit[];
-}
 
 export interface ApplicableCompaction {
   messageId: string;
@@ -703,11 +698,27 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
   return folded;
 }
 
-function replayMessage({ role, text, engine, speaker }: ReplayUnit): ReplayMessage {
+function replayMessage({ role, text, engine, speaker, day }: ReplayUnit): ReplayMessage {
   const message: ReplayMessage = { role, text };
   if (engine) message.engine = engine;
   if (speaker) message.speaker = speaker;
+  if (day) message.day = day;
   return message;
+}
+
+function unitDay(unit: ReplayUnit, roomMessages?: Message[]): string | undefined {
+  return roomMessages && !unit.atomic ? replayDayLine(roomMessages[unit.pathIndex]?.at) : undefined;
+}
+
+function withDays(units: ReplayUnit[], roomMessages?: Message[]): ReplayUnit[] {
+  if (!roomMessages) return units;
+  let day = "";
+  return units.map((unit) => {
+    const line = unitDay(unit, roomMessages);
+    if (!line || line === day) return unit;
+    day = line;
+    return { ...unit, text: line + unit.text, day: line };
+  });
 }
 
 function compactionAt(
@@ -832,7 +843,8 @@ function spanUnits(input: {
 }
 
 function boundaryLabel(at: number): string {
-  return Number.isFinite(at) ? new Date(at).toISOString() : "an earlier message";
+  const date = new Date(Number.isFinite(at) ? at : Number.NaN);
+  return Number.isNaN(date.getTime()) ? "an earlier message" : date.toISOString();
 }
 
 // a group's summary is model text, so its @ names no file
@@ -844,31 +856,31 @@ function summaryMessage(summary: string, coveredAt: number, group = false): Mode
 }
 
 /** The estimate misses the CLI's own prompt, so scale the tail by the transcript's real share. */
-function nativeTailBudget(units: ReplayUnit[], tailBudget: number, estimate: number, prompt: NativePromptSize): number {
-  const lastTurn = estimateContextTokens(units.slice(units.findLastIndex((unit) => unit.turn)));
+function nativeTailBudget(units: ReplayUnit[], tailBudget: number, estimate: number, prompt: NativePromptSize, roomMessages?: Message[]): number {
+  const lastTurn = estimateContextTokens(withDays(units.slice(units.findLastIndex((unit) => unit.turn)), roomMessages));
   return Math.max(lastTurn, Math.floor(tailBudget * Math.min(1, estimate / nextPromptSize(prompt))));
 }
 
-function selectTail(units: ReplayUnit[], budgetTokens: number): TailSelection {
+/** Where the tail starts in dated units; the tail is replayed with withDays, so its first dated row opens with its day line. */
+function selectTail(units: ReplayUnit[], budgetTokens: number, roomMessages?: Message[]): number {
   let used = 0;
+  let opening = 0;
   let kept = 0;
   let start = units.length;
   while (start > 0 && kept < MAX_TAIL_MESSAGES) {
     const candidate = units[start - 1]!;
     const tokens = messageTokens(candidate);
-    if (used + tokens > budgetTokens) {
-      if (start === units.length) {
-        return { old: units, tail: [] };
-      }
-      break;
-    }
+    const line = candidate.day ? undefined : unitDay(candidate, roomMessages);
+    const opens = candidate.day ? 0 : line ? messageTokens({ text: line + candidate.text }) - tokens : opening;
+    if (used + tokens + opens > budgetTokens) break;
     used += tokens;
+    opening = opens;
     if (candidate.turn) kept++;
     start--;
   }
   // A reply is never split from its question.
   while (start < units.length && !units[start]!.turn) start++;
-  return { old: units.slice(0, start), tail: units.slice(start) };
+  return start;
 }
 
 function summaryBatches(units: ReplayUnit[], contextWindow: number): ReplayUnit[][] {
@@ -1136,13 +1148,12 @@ export function planCompaction(input: {
   // A grown window keeps the summary and only allows a bigger tail; replaying
   // the covered history re-summarized a whole day at once.
   // Folded after the cut, so no line spans a summary boundary.
-  const units = foldToolRuns(
-    tailUnits,
-    input.includeSpeakers ?? false,
-  );
+  const units = foldToolRuns(tailUnits, input.includeSpeakers ?? false);
+  const roomMessages = input.includeSpeakers ? input.messages : undefined;
+  const dated = withDays(units, roomMessages);
   const currentTranscript = [
     ...(previous ? [summaryMessage(storedSummary, input.messages[previous.coveredIndex]!.at, input.includeSpeakers)] : []),
-    ...units.map(replayMessage),
+    ...dated.map(replayMessage),
   ];
   const currentTokens = estimateContextTokens(currentTranscript);
   // Counting bot bubbles made compaction a function of the bot's chattiness;
@@ -1166,7 +1177,10 @@ export function planCompaction(input: {
   );
   const valuesRoom = valuesRoomFor(typedLines, budgetTokens);
   const tailBudget = budgetTokens - summaryBudget - valuesRoom;
-  let { old, tail } = selectTail(units, near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE));
+  const tailLimit = near ? nativeTailBudget(units, tailBudget, currentTokens, near, roomMessages) : Math.floor(tailBudget * TAIL_FILL_SHARE);
+  const tailStart = selectTail(dated, tailLimit, roomMessages);
+  let old = units.slice(0, tailStart);
+  let tail = withDays(units.slice(tailStart), roomMessages);
   if (near && !old.length) return fits;
   if (!old.length && !previous && units.length) {
     old = units;
@@ -1174,7 +1188,7 @@ export function planCompaction(input: {
   }
   const coveredThroughIndex = Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1);
   const coveredLines = typedLines.filter((line) => line.index <= coveredThroughIndex);
-  const tailFree = tailBudget - tail.reduce((sum, unit) => sum + messageTokens(unit), 0);
+  const tailFree = tailBudget - estimateContextTokens(tail);
   const wordsRoom = coveredLines.some((line) => line.words) ? Math.max(0, Math.min(WORDS_ROOM_TOKENS, Math.floor(budgetTokens * WORDS_ROOM_SHARE), tailFree)) : 0;
   if (coveredThroughIndex < 0) {
     return { needed: false, status: "failed", error: "Context summarization found no durable message boundary." };

@@ -22,6 +22,31 @@ test("models cursor movement, erase, resize, and wrapped text", () => {
   assert.equal(screen.snapshot().rows, 4);
 });
 
+test("reuses screen text for repeated reads and refreshes it after screen changes", (t) => {
+  const screen = createTerminalScreen({ cols: 8, rows: 2 });
+  screen.consume("한🙂e\u0301");
+  assert.equal(screen.text(), "한 🙂 e\u0301\n");
+  const replace = String.prototype.replace;
+  let trims = 0;
+  const spy = t.mock.method(String.prototype, "replace", function (pattern, replacement) {
+    if (pattern?.source === "\\s+$") trims += 1;
+    return replace.call(this, pattern, replacement);
+  });
+  try {
+    screen.text();
+    screen.text();
+  } finally {
+    spy.mock.restore();
+  }
+  screen.consume("\x1b[?1049h界");
+  assert.equal(screen.text(), "界\n");
+  screen.consume("\x1b[?1049l");
+  assert.equal(screen.text(), "한 🙂 e\u0301\n");
+  screen.resize(4, 3);
+  assert.equal(screen.text(), "한 🙂\n\n");
+  assert.equal(trims, 0);
+});
+
 test("keeps the main screen while a TUI uses the alternate buffer", () => {
   const screen = createTerminalScreen({ cols: 12, rows: 3 });
   screen.consume("shell prompt\r\nready");

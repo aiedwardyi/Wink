@@ -21,6 +21,7 @@ import type { RoomVoiceTail } from "./rooms/voice-tail.ts";
 import { hasQueuedSends } from "./steer-queue.ts";
 import type { BotRecord, Message, SecretRequestCardData, Store } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
+import { replayLabeled } from "./turn-context.ts";
 import { loadMemory, readMemoryTopic, shownMemory } from "./workspace.ts";
 
 export const LIVE_CALL_FILE = join("diag", "live-call.jsonl");
@@ -127,11 +128,11 @@ export function plainNames(text: string, botName: string): string {
 }
 
 /** Newest transcript lines within the token budget, oldest first. */
-export function chatTail(lines: Array<{ role: string; text: string }>, userName: string, budget = CHAT_TAIL_TOKENS): string {
+export function chatTail(lines: Array<{ role: string; text: string; day?: string }>, userName: string, budget = CHAT_TAIL_TOKENS): string {
   const kept: string[] = [];
   let used = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = `${lines[i]!.role === "user" ? userName : "You"}: ${lines[i]!.text}`;
+    const line = replayLabeled(lines[i]!, `${lines[i]!.role === "user" ? userName : "You"}: `);
     used += estimateContextTokens([{ text: line }]);
     if (used > budget) {
       // One long newest line is clipped, never dropped: RECENT CHAT would read "(none)".

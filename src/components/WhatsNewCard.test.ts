@@ -367,6 +367,34 @@ describe("whats new card", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it("shows the Side strip tile alone in 1.0.324, with a light clip, in English and Korean", () => {
+    const entry = WHATS_NEW["1.0.324"];
+    expect(entry.tiles.map((tile) => "show" in tile && tile.show)).toEqual(["pane"]);
+    expect(entry.tiles[0].lightClip).toBeTruthy();
+    for (const locale of ["en", "ko"] as const) {
+      applyLocale(locale);
+      act(() => root.unmount());
+      root = createRoot(host);
+      render("1.0.324");
+      const tiles = [...host.querySelectorAll(".whats-new-tile")];
+      expect(tiles).toHaveLength(1);
+      expect(tiles[0].querySelector(".whats-new-tile-title")?.textContent).toBe(entry.tiles[0].title[locale]);
+      expect(tiles[0].textContent).toContain(entry.tiles[0].line[locale]);
+    }
+  });
+
+  it("opens this chat's side pane from the Side strip tile's Show me in 1.0.324", () => {
+    const { tile, text } = showMe("1.0.324", "Side strip");
+    let opened: string | null = null;
+    const probe = createRoot(document.createElement("div"));
+    act(() => probe.render(createElement(() => ((opened = useToolsThread()), null))));
+    act(() => probe.unmount());
+    closeShow();
+    expect(opened).toBe("t-atlas");
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("opens Settings > Themes at the four new themes from its Show me", () => {
     const { tile, text } = showMe("1.0.273", "Four new themes that move");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp", "circuit"] });
@@ -692,7 +720,7 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps the previews under 9 MiB, room for the 1.0.322 worker list clips in dark and light", () => {
+  it("keeps the previews under 9 MiB, room for the 1.0.324 side strip clips in dark and light", () => {
     const dir = "src/assets/whats-new";
     const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
     expect(bytes).toBeLessThan(9 * 1024 * 1024);

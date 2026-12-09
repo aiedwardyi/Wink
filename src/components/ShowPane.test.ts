@@ -1,16 +1,32 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { VerifyCardData } from "../../shared/live-verify";
-import { applyLocale } from "@/lib/i18n";
+import { applyLocale, translate } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useMapThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
-import { closeVerifyWatch, openVerifyWatch, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
+import { closeShow, closeTab, onTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
+import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
 import { ShowPane } from "./ShowPane";
+import { buildPeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
+import type { Translate } from "@/lib/i18n";
+
+// Track the roster identity handed to the memoized People page.
+const seenRosters = vi.hoisted<unknown[]>(() => []);
+vi.mock("./WorkerRows", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("./WorkerRows")>();
+  const React = await import("react");
+  const Seen = (props: { roster: PeopleRoster; maximized: boolean }) => {
+    seenRosters.push(props.roster);
+    return React.createElement(mod.PeoplePage, props);
+  };
+  return { ...mod, PeoplePage: Seen };
+});
+const fakeT: Translate = (key) => key;
 
 const pdf = vi.hoisted(() => ({ pages: [] as number[], broken: [] as number[], params: undefined as unknown, gate: Promise.resolve() }));
 vi.mock("pdfjs-dist", () => ({
@@ -262,12 +278,13 @@ it("hosts the checker with its Maximize and pane toggle in the header", async ()
   expect(host.querySelector(".verify-watch-frame")!.hasAttribute("data-maximized")).toBe(true);
 });
 
-it("names two same-named file tabs by their folders and titles each with its full path", async () => {
+it.each([false, true])("names two same-named file tabs by their folders; the rail titles each with its name, a phone with its full path, phone %s", async (phone) => {
+  vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
   await act(async () => { showItem(item("C:\\w\\src\\config.json", "text")); showItem(item("C:\\w\\tests\\config.json", "text")); showItem(item("C:\\w\\notes.md", "text")); });
   await render({ item: item("C:\\w\\notes.md", "text"), hidden: false });
-  const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   expect(tabs.map((tab) => tab.textContent)).toEqual(["src/config.json", "tests/config.json", "notes.md"]);
-  expect(tabs.map((tab) => tab.title)).toEqual(["C:\\w\\src\\config.json", "C:\\w\\tests\\config.json", "C:\\w\\notes.md"]);
+  expect(tabs.map((tab) => tab.title)).toEqual(phone ? ["C:\\w\\src\\config.json", "C:\\w\\tests\\config.json", "C:\\w\\notes.md"] : ["src/config.json", "tests/config.json", "notes.md"]);
 });
 
 it("docks files wide and closes from the header", async () => {
@@ -290,7 +307,8 @@ it.each([false, true])("closes from the far right of the header, phone %s", asyn
   await render({ item: item("C:\\w\\a.png", "image"), hidden: false });
   const head = document.querySelector(".show-pane-head")!;
   const buttons = [...head.querySelectorAll<HTMLButtonElement>(":scope > button, :scope > .show-pane-holder > button")];
-  expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual(phone ? ["Open a tool", "Close"] : ["Open a tool", "Maximize", "Side pane"]);
+  expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual(phone ? ["Open a tool", "Close"] : ["Maximize", "Side pane"]);
+  expect(Boolean(document.querySelector(".pane-rail [data-pane-add]"))).toBe(!phone);
   expect(head.lastElementChild!.lastElementChild).toBe(buttons.at(-1));
   expect(head.querySelector(".lucide-chevron-right")).toBeNull();
   await act(async () => buttons.at(-1)!.click());
@@ -369,7 +387,7 @@ it("speaks Korean", async () => {
   expect(button("도구 열기")).not.toBeNull();
   expect(button("새로고침")).not.toBeNull();
   expect(button("사이드 패널")).not.toBeNull();
-  expect(host.querySelectorAll(".show-pane-head > button, .show-pane-holder > button")).toHaveLength(3);
+  expect(host.querySelectorAll(".show-pane-head > button, .show-pane-holder > button")).toHaveLength(2);
 });
 
 it("shares one pane with the checker, and Bot Details still takes the spot", async () => {
@@ -395,9 +413,9 @@ it("shares one pane with the checker, and Bot Details still takes the spot", asy
   expect(app).toContain('...(paneThreads.some(Boolean) ? ["show" as const] : [])');
 });
 
-const tabs = () => [...document.querySelectorAll(".show-pane-tabs [role='tab']")].map((tab) => tab.textContent);
-const selected = () => host.querySelector(".show-pane-tabs [aria-selected='true']")?.textContent;
-const tab = (name: string) => [...host.querySelectorAll<HTMLButtonElement>(".show-pane-tabs [role='tab']")].find((el) => el.textContent === name)!;
+const tabs = () => [...document.querySelectorAll("[data-pane-tab] [role='tab']")].map((tab) => tab.textContent);
+const selected = () => host.querySelector("[data-pane-tab] [aria-selected='true']")?.textContent;
+const tab = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-pane-tab] [role='tab']")].find((el) => el.textContent === name)!;
 const source = { threadId: "t1", messages: [], hasMore: false };
 const openTabs = () => act(async () => { showItem(item("C:\\w\\a.png", "image")); for (const open of [showMedia, showCheck, showMap, showTimeline]) open("t1"); closeShow(); });
 const probe = async (read: () => void) => {
@@ -558,8 +576,8 @@ it("the open tab's x takes clicks across its whole box: the label moved toward i
 
 it("the pane head's buttons point and take focus like the chat header's", () => {
   const css = readFileSync("src/components/ShowPane.css", "utf8");
-  expect(css).toMatch(/\.show-pane-head \.verify-watch-icon \{[^}]*cursor: default/);
-  expect(css).toMatch(/\.show-pane-head \.verify-watch-icon:focus-visible \{[^}]*color: var\(--color-ink-secondary\)/);
+  expect(css).toMatch(/:is\(\.show-pane-head, \.pane-rail-add\) \.verify-watch-icon \{[^}]*cursor: default/);
+  expect(css).toMatch(/:is\(\.show-pane-head, \.pane-rail-add\) \.verify-watch-icon:focus-visible \{[^}]*color: var\(--color-ink-secondary\)/);
 });
 
 it("keeps Maximize and Close in the pane: tabs scroll instead of growing the row, and the sheet starts under the Windows caption", () => {
@@ -797,7 +815,7 @@ const type = (input: HTMLInputElement, text: string) => act(async () => {
 it("draws the bot's picks on the Timeline canvas, oldest day first, each pick circled and the rest struck, a replaced pick folded under the newer one", async () => {
   pickList();
   await openTimeline("b-canvas");
-  const tab = [...host.querySelectorAll(".show-pane-tabs [role=tab]")].find((each) => each.textContent === "Timeline");
+  const tab = [...host.querySelectorAll("[data-pane-tab] [role=tab]")].find((each) => each.textContent === "Timeline");
   expect(tab?.getAttribute("aria-selected")).toBe("true");
   await until(() => picked().length > 0);
   expect([...host.querySelectorAll("[data-timeline-day]")].map((day) => day.getAttribute("data-timeline-day"))).toEqual(["2026-11-14", "2026-11-17"]);
@@ -1625,7 +1643,7 @@ it("shows the native error under the filename when Open, Save original HTML, or 
   }
 });
 
-// The tab row laid out as Chromium does: 100 px tabs from 2 px in, each a 78 px name, an 18 px x and a 4 px margin, and the edge strips over its ends.
+// The tab row laid out as Chromium does: 100 px tabs from 2 px in, each a 78 px name, an 18 px x and a 4 px margin.
 const layTabs = (width: number, scrollWidth = 404) => {
   const style = Object.assign(document.createElement("style"), { textContent: readFileSync("src/components/ShowPane.css", "utf8") });
   document.head.append(style);
@@ -1634,93 +1652,18 @@ const layTabs = (width: number, scrollWidth = 404) => {
   Object.defineProperties(row, { scrollWidth: { value: scrollWidth, configurable: true }, clientWidth: { value: width, configurable: true } });
   const left = (el: Element) => 2 + 100 * [...row.querySelectorAll("[data-pane-tab]")].indexOf(el.closest("[data-pane-tab]")!) - row.scrollLeft;
   const box = (el: Element) => el === row ? new DOMRect(0, 0, width, 30)
-    : el.matches("[data-tab-edge]") ? new DOMRect(el.getAttribute("data-tab-edge") === "left" ? 0 : width - 24, 0, 24, 30)
     : el.matches("[data-tab-close]") ? new DOMRect(left(el) + 78, 6, 18, 18)
     : el.matches('[role="tab"]') ? new DOMRect(left(el), 2, 78, 26)
     : el.matches("[data-pane-tab]") ? new DOMRect(left(el), 2, 100, 26) : new DOMRect();
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return box(this); });
   // What a pointer at x lands on: the topmost box there that takes pointer events.
-  const under = (x: number) => [...host.querySelectorAll("[data-tab-edge]"), ...row.querySelectorAll("[data-tab-close]"), ...row.querySelectorAll('[role="tab"]'), ...row.querySelectorAll("[data-pane-tab]"), row]
+  const under = (x: number) => [...row.querySelectorAll("[data-tab-close]"), ...row.querySelectorAll('[role="tab"]'), ...row.querySelectorAll("[data-pane-tab]"), row]
     .find((el) => { const b = box(el); return x >= b.left && x < b.right && getComputedStyle(el).pointerEvents !== "none"; }) ?? null;
   vi.spyOn(document, "elementFromPoint").mockImplementation((x) => under(x));
   const fire = (x: number, ...types: string[]) => act(async () => { for (const type of types) under(x)!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 15, pointerType: types.includes("pointerover") ? "mouse" : "touch", button: 0, buttons: type === "pointerdown" ? 1 : 0, detail: type === "click" ? 1 : 0 })); });
   const scrolled = (to: number) => act(async () => { row.scrollLeft = to; row.dispatchEvent(new Event("scroll")); });
   return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click"), tap: (x: number) => fire(x, "pointerdown", "pointerup", "click") };
 };
-const arrow = (side: string) => Boolean(host.querySelector(`[data-tab-edge="${side}"] svg`));
-
-it("hints at more tabs only on the hovered edge that has them, and a click there goes to the tab under the hint", async () => {
-  await openTabs();
-  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  const lay = layTabs(250);
-  const scrollTo = vi.spyOn(lay.row, "scrollTo");
-  await lay.scrolled(0);
-  const edge = (side: string) => host.querySelector<HTMLElement>(`[data-tab-edge="${side}"]`);
-  expect(edge("left")).toBeNull();
-  expect(edge("right")).not.toBeNull();
-  expect(arrow("right")).toBe(false);
-  await act(async () => { lay.under(240)!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 240, pointerType: "touch" })); });
-  expect(arrow("right")).toBe(false);
-  await lay.move(240);
-  expect(arrow("right")).toBe(true);
-  await lay.move(120);
-  expect(arrow("right")).toBe(false);
-  await lay.click(240);
-  let map: string | null = null;
-  await probe(() => { map = useMapThread(); });
-  expect(map).toBe("t1");
-  expect(scrollTo).not.toHaveBeenCalled();
-  await lay.scrolled(154);
-  expect(edge("left")).not.toBeNull();
-  await lay.move(10);
-  expect(arrow("left")).toBe(true);
-  expect(arrow("right")).toBe(false);
-  await act(async () => { lay.row.parentElement!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body })); });
-  expect(arrow("left")).toBe(false);
-  const css = readFileSync("src/components/ShowPane.css", "utf8");
-  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.show-pane-more > svg \{ animation: none; \} \}/);
-});
-
-it("x under the strip closes on the first click: a row a few px too long gets no strip over the tab in view", async () => {
-  await openTabs();
-  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  const lay = layTabs(401);
-  const scrollTo = vi.spyOn(lay.row, "scrollTo");
-  await lay.scrolled(0);
-  expect(lay.row.style.maskImage).not.toBe("");
-  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
-  await lay.move(389);
-  expect(arrow("right")).toBe(false);
-  await lay.click(389);
-  expect(tabs()).toEqual(["a.png", "Media", "Code"]);
-  expect(scrollTo).not.toHaveBeenCalled();
-});
-
-it("x under the strip closes on the first click: at the left edge and under the resting pointer", async () => {
-  await openTabs();
-  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  const lay = layTabs(220, 504);
-  const scrollTo = vi.spyOn(lay.row, "scrollTo");
-  await lay.scrolled(172);
-  expect(arrow("right")).toBe(false);
-  await lay.move(17);
-  expect(arrow("left")).toBe(false);
-  await lay.click(17);
-  expect(tabs()).toEqual(["a.png", "Code", "Timeline"]);
-  expect(scrollTo).not.toHaveBeenCalled();
-});
-
-it("the end keeps its hint while the last tab's x is cut off", async () => {
-  await openTabs();
-  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  const lay = layTabs(220);
-  await lay.scrolled(172);
-  await lay.move(205);
-  expect(arrow("right")).toBe(true);
-  await lay.scrolled(184);
-  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
-});
-
 it("a phone strip swipes without fading labels or showing an edge hint", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   await openTabs();
@@ -1741,6 +1684,19 @@ it("scrolls the whole selected phone tab into view, including its x", async () =
   await lay.scrolled(186);
   await render({ timeline: true, source, botId: "b1", hidden: false });
   expect(scroll).toHaveBeenCalledWith({ left: 66, behavior: "instant" });
+});
+
+it.each([true, false])("keeps observing the same tab list when selection changes (phone: %s)", async (phone) => {
+  if (phone) phoneMotion();
+  const observe = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { observe = observe; disconnect() {} });
+  await openTabs();
+  await render({ media: true, source, botId: "b1", hidden: false });
+  const list = document.querySelector('[role="tablist"]');
+  expect(list).not.toBeNull();
+  expect(observe.mock.calls.filter(([element]) => element === list)).toHaveLength(1);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(observe.mock.calls.filter(([element]) => element === list)).toHaveLength(1);
 });
 
 it("starts at the beginning of a selected phone tab wider than the strip", async () => {
@@ -1777,4 +1733,301 @@ it("grays out a tool in the + menu while its tab is open, and offers it again on
   expect(row("media").className).not.toContain("opacity-45");
   await act(async () => row("media").click());
   expect(tabs()).toContain("Media");
+});
+
+function Crew({ team }: { team: WorkerSource }) {
+  useShareWorkers("t1", team);
+  return null;
+}
+const crew = (extra: Partial<WorkerSource> = {}): WorkerSource => ({ name: "Crew", runs: [], jobs: { read: () => ({ lines: [], bots: [], people: [], host: "", me: { id: "host", host: true }, working: [] }), onJump() {} }, ...extra });
+const rosterRoom = { bots: [], people: [], host: "", me: { id: "host", host: true }, working: [] };
+const readCrew = () => buildPeopleRoster({ name: "Crew", room: rosterRoom, directory: [], instances: [], t: fakeT });
+
+it("lists the same tabs in the same order down the desktop rail as across the phone strip", async () => {
+  await openTabs();
+  const names = async (phone: boolean) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+    expect(Boolean(document.querySelector(".pane-rail"))).toBe(!phone);
+    return tabs();
+  };
+  const strip = await names(true);
+  expect(strip.length).toBeGreaterThan(3);
+  expect(await names(false)).toEqual(strip);
+});
+
+it("names each rail tab on hover, closes one from its x, and shows the open tab's icon and name in the head", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const rail = host.querySelector<HTMLElement>(".pane-rail")!;
+  expect([rail.getAttribute("role"), rail.getAttribute("aria-orientation")]).toEqual(["tablist", "vertical"]);
+  const items = [...rail.querySelectorAll<HTMLButtonElement>("[data-pane-tab] > [role=tab]")];
+  expect(items.map((each) => each.title)).toEqual(tabs());
+  expect(items.every((each) => each.querySelector("svg"))).toBe(true);
+  const head = () => host.querySelector(".pane-rail-title")!;
+  expect(head().textContent).toBe(selected());
+  expect(head().querySelector("svg")).not.toBeNull();
+  await act(async () => rail.querySelector<HTMLButtonElement>('[data-pane-tab="media"] [data-tab-close]')!.click());
+  expect(tabs()).not.toContain("Media");
+  await act(async () => openVerifyWatch({ threadId: "t1", owner: "bot", live: false }));
+  await render({ item: item("C:\\w\\a.png", "image"), watch: { card, threadId: "t1", live: false }, check: true, source, botId: "b1", hidden: false });
+  expect([selected(), head().textContent]).toEqual(["Check", "Check"]);
+});
+
+it("shows a rail tab's x on hover or focus, and rings a focused tab inside its box", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  expect(css).toMatch(/\.pane-rail-item:hover \{ --tab-close-visible: 1; \}/);
+  expect(css).toMatch(/\.pane-rail-item:focus-within \{ --tab-close-visible: 1; \}/);
+  expect(css).toMatch(/\.pane-rail-item > \[role="tab"\] \{[^}]*outline-offset: -2px/);
+});
+
+it("keeps the rail's rule clear of the fillet an open item under it grows, so it never reads as part of the cut", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const fillet = Number(css.match(/\.pane-rail-item\[data-selected\]::after \{ --l: (\d+)px;/)![1]);
+  const gap = Number(css.match(/^\.pane-rail \{[^}]*gap: (\d+)px;/m)![1]);
+  const margin = Number(css.match(/^\.pane-rail-rule \{[^}]*margin: (\d+)px /m)![1]);
+  expect(gap + margin - fillet).toBeGreaterThanOrEqual(4);
+});
+
+it("lights the open rail item on its outer edge, as the top tab is lit on top, so no highlight runs into the cut", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const face = css.match(/\.pane-rail-item\[data-selected\]::before \{([^}]*)\}/)![1];
+  expect(face).toContain("box-shadow: inset -1px 0 0 var(--tray-hi);");
+});
+
+it.each<[string, boolean, boolean, WorkerSource]>([
+  ["a group's chat", true, false, crew({ readRoster: readCrew })],
+  ["a bot-to-bot channel", false, false, crew()],
+  ["a 1:1 chat", false, false, { name: "Atlas", runs: [] }],
+  ["a group's chat on a phone", false, true, crew({ readRoster: readCrew })],
+])("%s gets People: %s", async (_, shown, phone, team) => {
+  vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
+  await openTabs();
+  await act(async () => root.render(createElement(Fragment, null, createElement(Crew, { team }), createElement(ShowPane, { item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false }))));
+  const people = document.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]");
+  expect(Boolean(people)).toBe(shown);
+  if (people) expect([people.title, people.getAttribute("aria-selected"), people.parentElement!.previousElementSibling?.className]).toEqual(["People", "false", "pane-rail-rule"]);
+});
+
+// Tray colors as the browser resolves them: light-dark() by the skin's scheme, color-mix() in oklab, a gradient by its first stop.
+const linear = (c: number) => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const oklab = (rgb: number[]) => {
+  const [l, m, s] = [[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566], [0.0883024619, 0.2817188376, 0.6299787005]].map((row) => Math.cbrt(row.reduce((sum, k, i) => sum + k * linear(rgb[i]!), 0)));
+  return [[0.2104542553, 0.793617785, -0.0040720468], [1.9779984951, -2.428592205, 0.4505937099], [0.0259040371, 0.7827717662, -0.808675766]].map((row) => row[0]! * l! + row[1]! * m! + row[2]! * s!);
+};
+const srgb = ([L, a, b]: number[]) => {
+  const [l, m, s] = [[1, 0.3963377774, 0.2158037573], [1, -0.1055613458, -0.0638541728], [1, -0.0894841775, -1.291485548]].map((row) => (row[0]! * L! + row[1]! * a! + row[2]! * b!) ** 3);
+  return [[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.707614701]].map((row) => {
+    const c = Math.max(0, row[0]! * l! + row[1]! * m! + row[2]! * s!);
+    return Math.min(255, 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+  });
+};
+const split = (args: string) => {
+  const out = [""];
+  let depth = 0;
+  for (const ch of args) {
+    if (ch === "," && !depth) out.push("");
+    else { depth += ch === "(" ? 1 : ch === ")" ? -1 : 0; out[out.length - 1] += ch; }
+  }
+  return out.map((each) => each.trim());
+};
+const tone = (expr: string, vars: Record<string, string>, light: boolean): number[] => {
+  const [, fn, args = ""] = expr.trim().match(/^([\w-]+)\((.*)\)$/s) ?? [];
+  if (fn === "var") return tone(vars[args.trim()]!, vars, light);
+  if (fn === "light-dark") return tone(split(args)[light ? 0 : 1]!, vars, light);
+  if (fn === "linear-gradient") return tone(split(args)[1]!, vars, light);
+  if (fn === "rgb") return args.split(/[\s/]+/).filter(Boolean).map(Number);
+  if (fn === "color-mix") {
+    const [, first, second] = split(args);
+    const [, color, share] = first!.match(/^(.*\S)\s+([\d.]+)%$/)!;
+    const [x, y] = [tone(color!, vars, light), tone(second!, vars, light)].map(oklab);
+    return srgb(x!.map((v, i) => v * Number(share) / 100 + y![i]! * (1 - Number(share) / 100)));
+  }
+  const hex = expr.trim().slice(1);
+  return [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16)).concat(hex.length === 8 ? parseInt(hex.slice(6), 16) / 255 : []);
+};
+const over = (top: number[], bottom: number[], alpha = 1) => bottom.slice(0, 3).map((c, i) => c + (top[i]! - c) * (top[3] ?? 1) * alpha);
+const ratio = (a: number[], b: number[]) => {
+  const [hi, lo] = [a, b].map((rgb) => rgb.slice(0, 3).reduce((sum, c, i) => sum + linear(c) * [0.2126, 0.7152, 0.0722][i]!, 0)).sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+};
+
+it("keeps the rail's icons at 3:1 on the rail and on the open item's face, and People's text at 4.5:1, in every skin", () => {
+  const skins = ["src/styles.css", "src/skins/fresh-dark.css", "src/skins/tool-skins.css", "src/skins/mono-hud.css"].map((file) => readFileSync(file, "utf8")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+  const tray = readFileSync("src/components/PaneTray.css", "utf8");
+  const declared = (body: string) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name!, value!.trim()]));
+  const blocks = [...skins.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selector: selector!.replace(/@[\w-]+[^;{}]*;/g, "").trim(), body: body! }));
+  const root = Object.assign({}, ...blocks.filter((block) => /^(:root|@theme)\b/.test(block.selector)).map((block) => declared(block.body)));
+  const own = (id: string) => Object.assign({}, ...blocks.filter((block) => block.selector.split(",").some((each) => each.trim() === `[data-skin="${id}"]`)).map((block) => declared(block.body)));
+  const shades = declared(tray.match(/^\.show-pane \{([^}]*)\}/m)![1]!);
+  const idle = tray.match(/^\.pane-rail-item \{[^}]*?[;\s]color: ([^;]+);/m)![1]!;
+  const dim = Number(tray.match(/^\.pane-rail-item > \[role="tab"\] > svg \{ opacity: ([\d.]+); \}/m)![1]);
+  const open = tray.match(/\.pane-rail-item\[data-selected\] > \[role="tab"\] > svg \{[^}]*color: ([^;]+);/)![1]!;
+  const faces = [...tray.matchAll(/--rail-face(?:-end)?: ([^;]+);/g)].map(([, face]) => face!);
+  expect(faces.length).toBeGreaterThanOrEqual(6);
+  for (const id of SKIN_IDS) {
+    const vars = { ...root, ...own(id), ...shades };
+    const color = (expr: string) => tone(expr, vars, LIGHT_SKIN_IDS.has(id));
+    for (const bay of [color("var(--tray-bay-top)"), color("var(--tray-bay)")]) expect(ratio(over(over(color(idle), bay), bay, dim), bay), `${id} idle`).toBeGreaterThanOrEqual(3);
+    for (const face of faces.map(color)) expect(ratio(over(color(open), face), face), `${id} open`).toBeGreaterThanOrEqual(3);
+    const well = color("var(--tray-well)");
+    // A name can sit in the list's top recess; a row's second line starts below it.
+    for (const ground of [well, over(color("var(--tray-recess)"), well)]) expect(ratio(over(color("var(--color-ink)"), ground), ground), `${id} name`).toBeGreaterThanOrEqual(4.5);
+    expect(ratio(over(color("var(--color-ink-secondary)"), well), well), `${id} second line`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+// A crowded rail laid out as Chromium does: 34 px items with a 4 px gap from 18 px in.
+const layRail = (height: number) => {
+  const rail = host.querySelector<HTMLElement>(".pane-rail")!;
+  const rows = [...rail.querySelectorAll<HTMLElement>("[data-pane-tab], [data-pane-people], .pane-rail-add")];
+  Object.defineProperties(rail, { scrollHeight: { value: rows.length * 38 + 18, configurable: true }, clientHeight: { value: height, configurable: true } });
+  const y = (el: Element) => 118 + 38 * rows.indexOf(el.closest("[data-pane-tab], [data-pane-people], .pane-rail-add")!) - rail.scrollTop;
+  const box = (el: Element) => el === rail ? new DOMRect(0, 100, 42, height)
+    : new DOMRect(3, y(el), 35, el.closest(".pane-rail-add") ? 28 : 34);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return box(this); });
+  const scroll = vi.spyOn(rail, "scrollBy");
+  // What a pointer at y lands on: the topmost row there that takes pointer events.
+  vi.spyOn(document, "elementFromPoint").mockImplementation((x, yAt) => {
+    if (x < 3 || x > 38) return null;
+    const hit = rows.find((row) => { const b = box(row); return yAt >= b.top && yAt < b.top + b.height; });
+    return hit?.querySelector('[role="tab"], [data-pane-add]') ?? null;
+  });
+  return { rail, rows, scroll, box };
+};
+
+it("scrolls a clipped rail tab into view and keeps the add button reachable", async () => {
+  seenRosters.length = 0;
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  expect(css).toMatch(/\.pane-rail \{[^}]*overflow-y: auto/);
+  await openTabs();
+  await act(async () => { for (let i = 0; i < 26; i++) showItem(item(`C:\\w\\file${i}.txt`, "text")); });
+  await render({ item: item("C:\\w\\file0.txt", "text"), source, botId: "b1", hidden: false });
+  const lay = layRail(400);
+  expect(lay.rows.length).toBeGreaterThan(10);
+  await render({ item: item("C:\\w\\file25.txt", "text"), source, botId: "b1", hidden: false });
+  expect(lay.scroll).toHaveBeenCalled();
+  expect(lay.scroll.mock.calls[0]?.[0]).toMatchObject({ behavior: "instant" });
+  // SAFETY: the rail effect always calls scrollBy with the options object.
+  const top = (lay.scroll.mock.calls[0]?.[0] as ScrollToOptions)?.top ?? 0;
+  expect(top).toBeGreaterThan(0);
+  // the newly selected tab takes a real pointer hit once scrolled into view
+  lay.rail.scrollTop = top;
+  const tab25 = host.querySelector<HTMLElement>("[data-pane-tab][data-selected]")!;
+  const center = lay.box(tab25);
+  expect(document.elementFromPoint(center.x + 4, center.y + center.height / 2)?.closest("[data-pane-tab]")).toBe(tab25);
+  // and the add button is one scroll away at the bottom
+  lay.rail.scrollTop = lay.rail.scrollHeight - 400;
+  const add = host.querySelector<HTMLElement>(".pane-rail-add")!;
+  const addBox = lay.box(add);
+  expect(addBox.top).toBeGreaterThanOrEqual(100);
+  expect(addBox.top + addBox.height).toBeLessThanOrEqual(500);
+  expect(document.elementFromPoint(addBox.x + 4, addBox.y + 4)?.closest(".pane-rail-add")).toBe(add);
+});
+
+it("leaves room inside the scroller for the selected tab to overlap the frame", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const rail = css.match(/\.pane-rail \{[^}]*\}/)![0];
+  expect(rail).toContain("width: calc(var(--rail) + 1px)");
+  expect(rail).toContain("padding-left: 1px");
+});
+
+it("opens the add menu above its button when below space runs out", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const opener = host.querySelector<HTMLButtonElement>("[data-pane-add]")!;
+  const openerBox = new DOMRect(980, 640, 28, 28);
+  const height = 220;
+  const prevH = window.innerHeight;
+  Object.defineProperty(window, "innerHeight", { value: 700, configurable: true });
+  const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this === opener) return openerBox;
+    if (this instanceof HTMLElement && this.hasAttribute("data-pane-tools-menu")) {
+      const top = Number(this.style.top.replace("px", "")) || openerBox.bottom + 6;
+      return new DOMRect(792, top, 224, height);
+    }
+    return new DOMRect();
+  });
+  try {
+    await act(async () => opener.click());
+    const menu = document.querySelector<HTMLElement>("[data-pane-tools-menu]")!;
+    expect(document.querySelectorAll("[data-pane-tools-menu]")).toHaveLength(1);
+    const top = Number(menu.style.top.replace("px", ""));
+    expect(top).toBe(640 - height - 6);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(top + height).toBeLessThanOrEqual(700 - 8);
+  } finally {
+    rect.mockRestore();
+    Object.defineProperty(window, "innerHeight", { value: prevH, configurable: true });
+  }
+});
+
+const showWithCrew = (team: WorkerSource, props: Parameters<typeof ShowPane>[0]) => act(async () => root.render(createElement(Fragment, null, createElement(Crew, { team }), createElement(ShowPane, props))));
+
+it("opens Workers from People with Alt+W instead of shutting the pane", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  await showWithCrew(crew({ readRoster: readCrew }), { workers: true, source, hidden: false });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  await act(async () => togglePaneTool("workers", "t1", undefined));
+  expect(onTab("t1")).toBe("workers");
+  expect(host.querySelector("[data-side-panel]")).not.toBeNull();
+  expect(host.querySelector("[data-people-list]")).toBeNull();
+});
+
+it("does not bring People back after Alt+P then Alt+W", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  const team = crew({ readRoster: readCrew });
+  await showWithCrew(team, { workers: true, source, hidden: false });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  await act(async () => togglePaneTool("media", "t1", undefined));
+  await showWithCrew(team, { media: true, source, botId: "b1", hidden: false });
+  expect(host.querySelector("[data-people-list]")).toBeNull();
+  await act(async () => togglePaneTool("workers", "t1", undefined));
+  await showWithCrew(team, { workers: true, source, botId: "b1", hidden: false });
+  expect(onTab("t1")).toBe("workers");
+  expect(host.querySelector("[data-people-list]")).toBeNull();
+});
+
+it("lists archived members in People exactly like Group Details", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  const team = crew({
+    readRoster: () => buildPeopleRoster({
+      name: "Crew", directory: [], instances: [], t: (key, vars) => translate("en", key, vars),
+      room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }, { id: "b2", name: "Scout" }, { id: "b9", name: "Archive", hidden: true }] },
+    }),
+  });
+  await showWithCrew(team, { workers: true, source, hidden: false });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  const names = [...host.querySelectorAll("[data-member]")].map((row) => row.querySelector(".truncate.font-medium")?.textContent);
+  expect(names).toEqual(["You", "Juno", "Scout", "Archive"]);
+});
+
+it("reads People only on open and refreshes its roster on reopen", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  const readFirst = vi.fn(readCrew);
+  const readLatest = vi.fn(() => buildPeopleRoster({ name: "Crew", room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }] }, directory: [], instances: [], t: fakeT }));
+  const openPeople = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  await showWithCrew(crew({ readRoster: readFirst }), { workers: true, source, hidden: false });
+  expect(readFirst).not.toHaveBeenCalled();
+  await openPeople();
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  expect(readFirst).toHaveBeenCalledTimes(1);
+  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  expect(readLatest).not.toHaveBeenCalled();
+  expect(seenRosters.length).toBeGreaterThan(1);
+  expect(new Set(seenRosters).size).toBe(1);
+  await act(async () => togglePaneTool("workers", "t1", undefined));
+  await openPeople();
+  expect(readLatest).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('[data-member="bot"]')?.textContent).toContain("Juno");
 });

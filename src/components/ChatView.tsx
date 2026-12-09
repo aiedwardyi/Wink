@@ -1856,7 +1856,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {showToolCallsEnabled(state.config) && <TaskTimeline messages={messages} busy={bot.busy ?? false} />}
 
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div data-arcade-banner={arcadeBanner || undefined} className="relative flex min-h-0 flex-1 flex-col">
       {arcadeBanner && (
         <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={emptyIntro} />
       )}

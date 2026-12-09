@@ -188,6 +188,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
   let osc = "";
   let scrollbackLines = [];
   let pen = null;
+  let cachedText;
 
   function makeBuffer() {
     return { rows: blankBuffer(width, height) };
@@ -413,6 +414,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
   }
 
   function consume(data) {
+    if (data !== "") cachedText = undefined;
     for (const char of String(data)) {
       if (parserState === "normal") {
         if (char === "\x1b") parserState = "escape";
@@ -476,6 +478,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     const newWidth = clamp(Number.isInteger(nextCols) ? nextCols : width, 2, MAX_COLS);
     const newHeight = clamp(Number.isInteger(nextRows) ? nextRows : height, 1, MAX_ROWS);
     if (newWidth === width && newHeight === height) return;
+    cachedText = undefined;
     const resizeBuffer = (buffer) => {
       const rows = buffer.rows.slice(0, newHeight).map((line) => {
         const pad = Math.max(0, newWidth - line.chars.length);
@@ -494,9 +497,16 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     normalizeCursor();
   }
 
+  function screenText() {
+    if (!cachedText) {
+      const lines = active.rows.map((line) => line.chars.join("").replace(/\s+$/u, ""));
+      cachedText = { lines, text: lines.join("\n") };
+    }
+    return cachedText;
+  }
+
   function snapshot({ maxScreenChars = 64 * 1024, maxScrollbackChars = 16 * 1024, maxScreenRuns = MAX_SCREEN_RUNS } = {}) {
-    const lines = active.rows.map((line) => line.chars.join("").replace(/\s+$/u, ""));
-    const screen = lines.join("\n");
+    const { lines, text: screen } = screenText();
     const recent = scrollbackLines.join("\n");
     const limitedScreen = limitText(screen, maxScreenChars);
     const limitedRecent = limitText(recent, maxScrollbackChars);
@@ -525,7 +535,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     };
   }
 
-  const text = () => active.rows.map((line) => line.chars.join("").replace(/\s+$/u, "")).join("\n");
+  const text = () => screenText().text;
 
   return { consume, resize, snapshot, text };
 }

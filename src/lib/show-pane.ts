@@ -68,6 +68,8 @@ let working: string | null = null;
 let timeline: string | null = null;
 let tools: string | null = null;
 let terminal: string | null = null;
+/** The thread whose People covers its pane tab; a tab opening there or a chat switch lifts it. */
+let people: string | null = null;
 const last = new Map<string, ShowItem>();
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
@@ -189,12 +191,35 @@ const PANE_SCREENS = { file: "pane-files", map: "pane-code", media: "pane-media"
 /** A tab came to the front, by click, key, link or restore; Workers and Terminal count in their own views. */
 const fronted = (tab: keyof typeof PANE_SCREENS) => trackScreen(PANE_SCREENS[tab]);
 
+/** A tab opening in this chat lifts its People cover, so the tab it opens shows. */
+function clearPeople(threadId: string): boolean {
+  if (people !== threadId) return false;
+  people = null;
+  return true;
+}
+
+/** A group's People covers its open tab until another tab opens or the chat changes. */
+export function showPeople(threadId: string) {
+  if (people === threadId) return;
+  people = threadId;
+  emit();
+}
+
+/** The thread whose People covers its pane tab, if any. */
+export const peopleThread = () => people;
+
+/** The thread whose People covers its pane tab, if any. */
+export function usePeopleThread(): string | null {
+  return useSyncExternalStore(subscribe, () => people, () => null);
+}
+
 /** False when this exact file was already on the Show tab, so nothing changed. */
 function openItem(next: ShowItem): boolean {
   last.set(next.threadId, next);
   const added = addTab(next.threadId, next);
+  const lifted = clearPeople(next.threadId);
   if (!media && !checking && !mapping && !working && !timeline && !tools && !terminal && showing?.threadId === next.threadId && showing.path === next.path && showing.src === next.src) {
-    if (added) emit();
+    if (added || lifted) emit();
     return false;
   }
   showing = next;
@@ -224,7 +249,8 @@ export function usePanePulse(): number {
 
 function openMedia(threadId: string) {
   addTab(threadId, "media");
-  if (media === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (media === threadId) { if (lifted) emit(); return; }
   fronted("media");
   media = threadId;
   leaveFile(threadId);
@@ -245,7 +271,8 @@ export function showMedia(threadId: string) {
 /** Fronts the Check tab; the checker itself lives in verify-watch. */
 export function showCheck(threadId: string) {
   addTab(threadId, "check");
-  if (checking === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (checking === threadId) { if (lifted) emit(); return; }
   fronted("check");
   checking = threadId;
   leaveFile(threadId);
@@ -304,7 +331,7 @@ export function endPaneHop(hop: PaneHop) {
 
 export function closeShow() {
   parked = null;
-  if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal) return;
+  if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal && !people) return;
   showing = null;
   media = null;
   checking = null;
@@ -313,6 +340,7 @@ export function closeShow() {
   timeline = null;
   tools = null;
   terminal = null;
+  people = null;
   emit();
 }
 
@@ -377,7 +405,8 @@ function nextTab(threadId: string, map?: "idle" | "live", workers?: "listed" | "
 }
 
 function openTools(threadId: string) {
-  if (tools === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (tools === threadId) { if (lifted) emit(); return; }
   tools = threadId;
   leaveFile(threadId);
   media = null;
@@ -410,7 +439,8 @@ export function useCheckThread(): string | null {
 
 function openMap(threadId: string) {
   addTab(threadId, "map");
-  if (mapping === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (mapping === threadId) { if (lifted) emit(); return; }
   fronted("map");
   mapping = threadId;
   leaveFile(threadId);
@@ -434,7 +464,8 @@ export function useMapThread(): string | null {
 
 function openWorkers(threadId: string) {
   addTab(threadId, "workers");
-  if (working === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (working === threadId) { if (lifted) emit(); return; }
   working = threadId;
   leaveFile(threadId);
   checking = null;
@@ -458,7 +489,8 @@ export function useWorkersThread(): string | null {
 
 function openTimeline(threadId: string) {
   addTab(threadId, "timeline");
-  if (timeline === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (timeline === threadId) { if (lifted) emit(); return; }
   fronted("timeline");
   timeline = threadId;
   leaveFile(threadId);
@@ -484,7 +516,8 @@ export function useTimelineThread(): string | null {
 /** Fronts the Terminal tab; the shell itself lives in App, so it runs on with the tab closed. */
 export function showTerminal(threadId: string) {
   addTab(threadId, "terminal");
-  if (terminal === threadId) return;
+  const lifted = clearPeople(threadId);
+  if (terminal === threadId) { if (lifted) emit(); return; }
   terminal = threadId;
   leaveFile(threadId);
   checking = null;
