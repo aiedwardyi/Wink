@@ -176,7 +176,7 @@ export function ShownImage({ name, picture, caption, messageId }: { name?: strin
           Image not available
         </div>
       )}
-      {caption && <p className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{caption}</p>}
+      {caption && <p data-image-caption className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{caption}</p>}
       {preview.value && <AttachmentPreviewDialog image={preview.value} closing={preview.closing} onClose={() => setOpen(false)} />}
     </div>
   );

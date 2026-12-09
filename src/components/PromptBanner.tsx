@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type RefObject } from "react";
+import { memo, useId, useLayoutEffect, useRef, type RefObject } from "react";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -17,7 +17,7 @@ const STROKE_BOTTOM = 25;
 const STROKE_COLS = 26;
 const MIN_CELL = 6;
 
-export function PromptBanner({ cell, transcriptRef, intro }: {
+export const PromptBanner = memo(function PromptBanner({ cell, transcriptRef, intro }: {
   cell: number;
   transcriptRef: RefObject<HTMLDivElement | null>;
   intro: HTMLDivElement | null;
@@ -111,4 +111,4 @@ export function PromptBanner({ cell, transcriptRef, intro }: {
       </svg>
     </div>
   );
-}
+});

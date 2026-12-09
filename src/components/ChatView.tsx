@@ -41,7 +41,7 @@ import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
 import { TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { usePhoneHeaderNameFloor } from "@/lib/use-phone-header-name";
@@ -379,7 +379,7 @@ function ScreenFrame({ src, caption }: { src: string; caption?: string }) {
         style={CHAT_IMAGE}
         className="rounded-2xl border border-hairline/40"
       />
-      {caption && <p className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{caption}</p>}
+      {caption && <p data-image-caption className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{caption}</p>}
     </div>
   );
 }
@@ -1650,8 +1650,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
   const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
   const keepGoingAccent = useBotModel(bot)?.accent;
-  const arcadeBanner = (skin === "precision-arcade" || skin === "precision-arcade-light")
-    && !preview && !bot.hasMore && !streamingMessage && shown.every(shouldHideOnboardingCard);
+  const arcadeBanner = !preview && isArcadeSkin(skin);
+  const arcadeBackdrop = arcadeBanner && (Boolean(bot.hasMore || streamingMessage) || !shown.every(shouldHideOnboardingCard));
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
@@ -1857,9 +1857,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {showToolCallsEnabled(state.config) && <TaskTimeline messages={messages} busy={bot.busy ?? false} />}
 
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
-      <div data-arcade-banner={arcadeBanner || undefined} className="relative flex min-h-0 flex-1 flex-col">
+      <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
       {arcadeBanner && (
-        <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={emptyIntro} />
+        <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={arcadeBackdrop ? null : emptyIntro} />
       )}
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
@@ -1961,7 +1961,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onCall={onLiveCall}
             queuedActions={queuedActions}
             hidden={hidden}
-            emptyIntroRef={arcadeBanner ? setEmptyIntro : undefined}
+            emptyIntroRef={arcadeBanner && !arcadeBackdrop ? setEmptyIntro : undefined}
           />
           {!whatsNewAnchor && <WhatsNewSlot hidden={hidden} last={lastMessage?.id} thread={bot.threadId} />}
           {jump.forwardFailed && (

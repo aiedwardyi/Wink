@@ -2,6 +2,7 @@
   --prompt-chevron: #ff4d9d;
   --prompt-cursor: #ffd447;
   --prompt-strength: 0.55;
+  --prompt-backdrop-opacity: calc(0.4 / 0.55);
   --prompt-grid: var(--color-ink-secondary);
   --prompt-grid-opacity: 0.2;
 }
@@ -10,6 +11,7 @@
   --prompt-chevron: #59217e;
   --prompt-cursor: #9a4e00;
   --prompt-strength: 0.96;
+  --prompt-backdrop-opacity: calc(0.8 / 0.96);
   --prompt-grid: #51539a;
   --prompt-grid-opacity: 0.065;
 }
@@ -30,6 +32,19 @@
   padding: 2px 10px;
   border-radius: 999px;
   background: var(--color-app);
+}
+
+[data-arcade-backdrop] [data-prompt-banner] > svg {
+  opacity: var(--prompt-backdrop-opacity);
+}
+
+[data-arcade-backdrop] :is(.orbit-message-speaker, [data-room-speaker], [data-orbit-message] button.tabular-nums, [data-peer-body], [data-image-caption], [data-room-join]) {
+  width: fit-content;
+  background: var(--color-app);
+}
+
+[data-arcade-backdrop] [data-room-join] {
+  align-self: center;
 }
 
 @media (prefers-reduced-motion: no-preference) {

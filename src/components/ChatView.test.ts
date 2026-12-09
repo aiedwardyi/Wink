@@ -101,6 +101,81 @@ afterEach(() => {
   localStorage.clear();
 });
 
+describe("Arcade chat background", () => {
+  it.each([
+    ["precision-arcade", "direct"],
+    ["precision-arcade-light", "direct"],
+    ["precision-arcade", "group"],
+    ["precision-arcade-light", "group"],
+  ] as const)("keeps one %s banner when the first %s message arrives", async (skin, kind) => {
+    localStorage.setItem("omb-skin", skin);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (messages: Message[]) => act(async () => {
+      const group: Group = { id: "g", threadId: "thread-g", name: "Room", memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages };
+      const chat = kind === "group" ? createElement(GroupView, { group }) : createElement(ChatView, { bot: { ...botA, busy: false, messages } });
+      root.render(createElement(StoreProvider, null, chat));
+    });
+    try {
+      await render([]);
+      const banner = host.querySelector("[data-prompt-banner]");
+      expect(banner).not.toBeNull();
+      await render(botA.messages);
+      const transcript = host.querySelector("[data-orbit-transcript]");
+      expect(transcript?.querySelector("[data-orbit-message]")).not.toBeNull();
+      expect(host.querySelector("[data-prompt-banner]")).toBe(banner);
+      expect(banner?.nextElementSibling).toBe(transcript);
+      expect(host.querySelectorAll("[data-prompt-banner]")).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("keeps the twinkle marks mounted through send, streaming, and settlement", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    localStorage.setItem("omb-skin", "precision-arcade");
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (bot: Bot) => act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot }))));
+    const mark = () => host.querySelector(".prompt-banner-mark");
+    try {
+      await render({ ...botA, busy: false, activity: "idle", messages: [] });
+      const openingMark = mark();
+      expect(openingMark).not.toBeNull();
+      await render(botA);
+      expect(mark()).toBe(openingMark);
+
+      live.current = { streaming: { "thread-a": "Streaming reply" }, reasoning: {}, signal: {}, turn: { "thread-a": "0:ua" } };
+      await render({ ...botA });
+      expect(host.querySelector('[data-orbit-message="bot"]')?.textContent).toContain("Streaming reply");
+      expect(mark()).toBe(openingMark);
+
+      const reply: Message = { id: "reply", parentId: "ua", at: 2, role: "bot", kind: "text", text: "Finished reply" };
+      live.current = { streaming: {}, reasoning: {}, signal: {}, gen: {}, turn: {} };
+      await render({ ...botA, busy: false, activity: "idle", messages: [...botA.messages, reply], activeLeafId: reply.id });
+      expect(host.querySelector('[data-orbit-message="bot"]')?.textContent).toContain("Finished reply");
+      expect(mark()).toBe(openingMark);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+});
+
 describe("ChatView reply settle", () => {
   it.each(["user", "tools", "legacy"])("keeps the reply row and code card after a %s tail", async (tail) => {
     vi.stubGlobal("EventSource", FakeEventSource);

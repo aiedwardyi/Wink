@@ -11,6 +11,7 @@ import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from 
 import { useI18n } from "@/lib/i18n";
 import { openFile, tapOpen, type FileTap } from "@/lib/open-file";
 import { useRoomFilesState } from "@/lib/room-files-state";
+import { isArcadeSkin, useSkin } from "@/lib/skins";
 import { useBubbleSwipe } from "@/lib/use-bubble-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
@@ -31,6 +32,7 @@ import { JumpToLatest } from "./JumpToLatest";
 import { MediaViewerProvider, useMediaViewer } from "./MediaViewerProvider";
 import { MediaViewer } from "./MediaViewer";
 import { contextClickKind, holdToOpen, isTouchPrimary, keepsNativeMenu, MessageMenu, SelectionMenu, type MessageMenuRequest } from "./MessageMenu";
+import { PromptBanner } from "./PromptBanner";
 import { ReactionBar, ReactionChips } from "./Reactions";
 import { ReplyQuote } from "./ReplyQuote";
 import { RoomNotice } from "./RoomNotice";
@@ -160,7 +162,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
       {named && line.author.kind === "bot" ? (
         <div className="mt-1 flex items-center gap-1.5 pl-0.5" data-team-room-bot>
           <RoomBotAvatar bot={{ name: line.author.name, color: line.color, mascotStyle: line.mascotStyle }} state="happy" size={16} motion="none" motionKey={0} animated={false} />
-          <span className="text-[11px] font-medium text-ink-secondary">{authorName ?? line.author.name}</span>
+          <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{authorName ?? line.author.name}</span>
         </div>
       ) : named && <PersonLabel name={authorName ?? line.author.name} />}
       <div
@@ -254,6 +256,10 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
   const shownRows = useChatPeekRows();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
+  const skin = useSkin();
+  const arcadeBanner = !preview && isArcadeSkin(skin);
+  const arcadeBackdrop = arcadeBanner && (hasMore || lines.length > 0);
+  const [emptyIntro, setEmptyIntro] = useState<HTMLDivElement | null>(null);
   const { t } = useI18n();
   const [menu, setMenu] = useState<MessageMenuRequest | null>(null);
   const { value: shownMenu, closing: menuClosing } = usePresence(menu);
@@ -382,13 +388,14 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
       />}
       {notice?.entryId && <RoomNotice base={base} line={lines.find((line) => (line.entryId ?? line.id) === notice.entryId)} text={notice.text} onJump={jump} />}
       {shownMenu?.kind === "selection" && <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} {...shownMenu} closing={menuClosing} onClose={() => setMenu(null)} />}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
+      {arcadeBanner && <PromptBanner key={base} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={arcadeBackdrop ? null : emptyIntro} />}
       <div
         ref={scrollRef}
         data-team-room-transcript
         data-orbit-transcript
         data-compact-transcript={compactWindow && atEnd.current || undefined}
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+        className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", arcadeBanner && "isolate")}
         onWheel={(event) => { reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight; }}
         onTouchStart={(event) => { touchY.current = event.touches[0]?.clientY ?? 0; reaching.current = false; }}
         onTouchMove={(event) => {
@@ -421,7 +428,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
         <div ref={logRef} data-swipe-list role="log" aria-live="polite" aria-label={label} className={cn("flex w-full flex-col gap-3 px-5 pb-4", CHAT_COLUMN_CLASS)}>
           {fileState.error && <div role="alert" className="text-[13px] text-danger">{t("teamRoom.folderError")}</div>}
           {!preview && empty && !lines.length && !hasMore && (
-            <div data-room-empty className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
+            <div ref={arcadeBanner ? setEmptyIntro : undefined} data-room-empty className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
               <RoomPicture src={empty.picture} size={64} retry={empty.retry} />
               <div className="text-[17px] font-semibold text-ink">{empty.name}</div>
               <div className="max-w-[360px] text-[14px] text-ink-secondary">{empty.members.join(", ")}</div>

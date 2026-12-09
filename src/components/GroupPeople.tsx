@@ -13,7 +13,7 @@ export function PersonLabel({ name }: { name: string }) {
   return (
     <div className="mt-1 flex items-center gap-1.5 pl-0.5">
       <InitialsAvatar initials={profileInitials({ name })} size={16} />
-      <span className="text-[11px] font-medium text-ink-secondary">{name}</span>
+      <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{name}</span>
     </div>
   );
 }
