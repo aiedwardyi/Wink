@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { isTaskRecoveryVisible } from "@/lib/task-recovery";
-import { pinnedQuestion } from "@/lib/open-question";
+import { openQuestions, pinnedQuestion } from "@/lib/open-question";
 import { turnPresenceWaiting } from "@/lib/send-accept";
 import {
   autoSpeaks,
@@ -2026,10 +2026,38 @@ describe("paged transcripts", () => {
     const messages = type === "groupPatched" && delivery === "full frame" ? [...rows(1, 3), row(271)] : rows(1, 3);
     const switched = reducer(pending, replace("thread-b", messages));
     expect.soft(switched[list][0]!.pageHead).toBeUndefined();
+    expect.soft(pinnedQuestion(switched[list][0]!)).toBeNull();
+    expect.soft(switched[list][0]!.messages.map((message) => message.id)).toEqual(messages.map((message) => message.id));
 
     const returned = reducer(switched, replace("thread-a", [...rows(101, 200), question, ...rows(201, 301)]));
     expect.soft(pinnedQuestion(returned[list][0]!)).toBe(question);
     expect(returned[list][0]!.pageHead).toBeUndefined();
+  });
+
+  it.each([
+    ["passive window", ["botPatched"]],
+    ["SSE first", ["botPatched", "taskSwitched"]],
+    ["HTTP first", ["taskSwitched", "botPatched"]],
+  ] as const)("pins only the destination question after a slim frame (%s)", (_delivery, frames) => {
+    const opened = bot(rows(271, 301), true);
+    const scrolled = scrollBack({ ...initialState, bots: [opened] });
+    const waiting: Message = { ...question, id: "b1", card: { ...question.card!, subtitle: "Pick for B" } };
+    const live: Message = { id: "b2", role: "bot", kind: "text", text: "Live", at: 302, parentId: waiting.id };
+    const destination = { ...opened, threadId: "thread-b", hasMore: false, activeLeafId: waiting.id };
+    const slim = { ...destination, messages: undefined, activeLeafId: undefined };
+    const pending = reducer(scrolled, { type: "botPatched", bot: slim });
+    expect(pending.bots[0]!.messages).toBe(scrolled.bots[0]!.messages);
+    expect(visibleMessages(pending.bots[0]!)).not.toHaveLength(0);
+
+    let state = reducer(pending, { type: "messageAdded", threadId: "thread-b", message: live });
+    for (const type of frames) {
+      state = reducer(state, { type, bot: { ...destination, messages: [waiting] } });
+      const switched = state.bots[0]!;
+      expect.soft(switched.pageHead).toBeUndefined();
+      expect.soft(ids(state)).toEqual([waiting.id, live.id]);
+      expect.soft(pinnedQuestion(switched)).toBe(waiting);
+      expect.soft(openQuestions(switched)).toEqual([waiting]);
+    }
   });
 
   it("keeps older questions unpinned after a same-thread task response", () => {
