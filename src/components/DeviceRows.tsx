@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 
 import { leaveFor } from "@/lib/back-navigation";
 import { cn } from "@/lib/cn";
+import { onThisPc } from "@/lib/devices-setup";
 import { useI18n } from "@/lib/i18n";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Presence } from "@/lib/use-presence";
@@ -103,7 +104,7 @@ export function YourPcs() {
         const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : undefined;
         return <DeviceRow key={device.deviceId} name={device.name} sub={sub} ready={online ? t("settings.devices.online") : undefined}
           control={online ? <button type="button" disabled={opening === device.host} onClick={() => open(device.host, device.name, device.relayHost)} className={OPEN_BUTTON}>{t("settings.devices.openButton")}</button>
-            : device.offline ? <button type="button" onClick={() => {
+            : device.offline && onThisPc() ? <button type="button" onClick={() => {
               setRemoving(device);
               setAsking(true);
             }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null} />;

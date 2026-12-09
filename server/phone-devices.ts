@@ -154,6 +154,11 @@ export class PhoneDevices {
     return !!record && !record.revoked && this.clock.now() - record.lastSeenAt < PHONE_IDLE_MS;
   }
 
+  /** Signed in with this PC's own Google account, so it may add and remove devices. */
+  owner(id: string): boolean {
+    return this.paired(id) && this.phones.find((phone) => phone.id === id)?.via === "google";
+  }
+
   /** Opens a fresh window, replacing any open one. */
   openPairing(): PairingWindow {
     this.clearReplay();

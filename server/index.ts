@@ -9363,8 +9363,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return usageStats.ingest(await readBody(req, 64 * 1024)) ? json(res, 200, { ok: true }) : json(res, 409, { error: "stats are off" });
     }
 
-    // ── phone access from anywhere: pairing, phones and relay status (PC only) ──
-    if (await phoneAccess.handle(req, res, path, method, credentials.bearerOk)) return;
+    // ── phone access from anywhere: pairing, phones and relay status (this PC, or its Google sign-in) ──
+    if (await phoneAccess.handle(req, res, path, method, credentials.bearerOk, phone)) return;
 
     // ── phone link (this PC's own /remote?key= url, never synced) ──
     if (method === "GET" && path === "/api/remote-link") {

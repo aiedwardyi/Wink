@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, StrictMode, useEffect } from "react";
+import { act, createElement, StrictMode, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QRCodeSVG } from "qrcode.react";
@@ -9,10 +9,10 @@ const store = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock("@/state/store", () => store);
 const relay = vi.hoisted(() => ({ on: true, signIn: null as (() => void) | null }));
 vi.mock("./PhoneAccessSettings", () => ({
-  PhoneAccessSettings: ({ onPairable, onNoRelay, onSignIn }: { onPairable?: (ready: boolean) => void; onNoRelay?: () => void; onSignIn?: (open: (() => void) | null) => void }) => {
+  PhoneAccessSettings: ({ onPairable, onNoRelay, onSignIn, codeRow }: { onPairable?: (ready: boolean) => void; onNoRelay?: () => void; onSignIn?: (open: (() => void) | null) => void; codeRow?: ReactNode }) => {
     useEffect(() => onPairable?.(relay.on), [onPairable]);
     useEffect(() => onSignIn?.(relay.signIn), [onSignIn]);
-    return createElement("div", { "data-this-pc": true }, createElement("button", { type: "button", "data-no-relay": "", onClick: onNoRelay }));
+    return createElement("div", { "data-this-pc": true }, createElement("button", { type: "button", "data-no-relay": "", onClick: onNoRelay }), codeRow);
   },
 }));
 vi.mock("./DeviceRows", async (original) => ({ ...await original<typeof import("./DeviceRows")>(), YourPcs: () => null }));
@@ -20,6 +20,7 @@ vi.mock("./DeviceRows", async (original) => ({ ...await original<typeof import("
 import { I18nProvider } from "@/lib/i18n";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { landFold, spyReveal } from "./Fold.test-land";
+import { ConnectDevices } from "./ConnectDevices";
 import { PhoneLinkSettings } from "./PhoneLinkSettings";
 
 const url = "https://fixture.invalid/remote?key=fixture";
@@ -58,6 +59,12 @@ async function render(body: object) {
   if (host.querySelector('[aria-controls="devices-other"]')) await openTailscale();
 }
 
+async function renderTailscale(body: object) {
+  store.api.mockResolvedValue(body);
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(ConnectDevices))));
+}
+
 describe("Phone setup steps", () => {
   it("keeps both QR sections in a narrow desktop window", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -67,11 +74,20 @@ describe("Phone setup steps", () => {
     expect(host.querySelector("[data-phone-link-qr]")).not.toBeNull();
   });
 
-  it("does not probe PC-only relay status from a remote phone", async () => {
+  it("shows this PC's link, QR and code off this PC, with Code instead of Google under them", async () => {
     vi.stubGlobal("ogb", undefined);
-    vi.stubGlobal("location", { hostname: "pc.fixture.ts.net" });
-    await render({ url, setup: { state: "ready" } });
-    expect(store.api.mock.calls.some(([path]) => path === "/api/phone-relay/status")).toBe(false);
+    vi.stubGlobal("location", { hostname: "pc.fixture.invalid" });
+    store.api.mockResolvedValue({ devices: [{ deviceId: "d1", name: "Desk PC", host: "pc.fixture.invalid", current: true, offline: false }] });
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
+    const pc = host.querySelector("[data-this-pc]");
+    expect(pc).not.toBeNull();
+    expect(button("Get Code").closest("[data-this-pc]")).toBe(pc);
+    expect((button("Get Code") as HTMLButtonElement).disabled).toBe(false);
+    expect(host.querySelector("[data-devices-settings]")).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>('[aria-controls="devices-other"]')!.click());
+    expect(host.querySelector("[data-other-ways]")!.textContent).toContain("Do this on Desk PC.");
+    expect(button("Set Up")).toBeUndefined();
   });
 
   it("probes twice a minute while ready and slowly while offline", async () => {
@@ -133,7 +149,7 @@ describe("Phone setup steps", () => {
   it("sends a phone to the PC for Tailscale sign-in", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     vi.stubGlobal("location", { hostname: "pc.fixture.ts.net" });
-    await render({ url: null, setup: { state: "not-running", backendState: "NeedsLogin" } });
+    await renderTailscale({ url: null, setup: { state: "not-running", backendState: "NeedsLogin" } });
     expect(button("Sign In")).toBeUndefined();
     expect(host.textContent).toContain("Sign in on the PC itself.");
   });
@@ -259,7 +275,7 @@ describe("Phone setup steps", () => {
   it("shows store buttons and no QR on a phone", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width") }));
     vi.stubGlobal("location", { hostname: "pc.fixture.ts.net" });
-    await render({ url, setup: { state: "ready" } });
+    await renderTailscale({ url, setup: { state: "ready" } });
     expect(button("App Store")).toBeDefined();
     expect(button("Google Play")).toBeDefined();
     expect(host.querySelector("[data-store-codes]")).toBeNull();
@@ -331,7 +347,7 @@ describe("Phone setup steps", () => {
     expect(button("Get Tailscale")).toBeDefined();
   });
 
-  it("leads with this PC and folds pairing and Tailscale behind their buttons", async () => {
+  it("leads with this PC and Get Code under it, and folds Tailscale behind Other ways", async () => {
     store.api.mockResolvedValue({ url: null, setup: { state: "missing" } });
     root = createRoot(host);
     await act(async () => root!.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
@@ -339,28 +355,32 @@ describe("Phone setup steps", () => {
     expect(host.querySelector("[data-phone-pairing]")).toBeNull();
     expect(host.querySelector("[data-devices-settings]")).toBeNull();
     expect(store.api.mock.calls.some(([path]) => path === "/api/remote-link?setup=1")).toBe(false);
-    await act(async () => button("Other ways to connect").click());
     const pair = button("Get Code");
+    expect(pair.closest("[data-this-pc]")).not.toBeNull();
     await act(async () => pair.click());
     expect(document.getElementById(pair.getAttribute("aria-controls")!)?.querySelector("[data-phone-pairing]")).not.toBeNull();
+    await act(async () => button("Other ways to connect").click());
     await act(async () => button("Set Up").click());
     expect(document.getElementById("devices-tailscale")?.querySelector("[data-devices-settings]")).not.toBeNull();
   });
 
-  it("one fold holds code and tailscale", async () => {
+  it("keeps Code instead of Google under the link and only Tailscale in the fold", async () => {
     store.api.mockResolvedValue({ url: null, setup: { state: "missing" } });
     root = createRoot(host);
     await act(async () => root!.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
     const fold = button("Other ways to connect");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(button("Get Code")).toBeUndefined();
+    const pc = host.querySelector("[data-this-pc]")!;
+    for (const text of ["Code instead of Google", "For someone without your Google account. Needs this PC on."]) expect(pc.textContent).toContain(text);
+    expect(button("Set Up")).toBeUndefined();
     await act(async () => fold.click());
     const body = document.getElementById(fold.getAttribute("aria-controls")!)!;
-    for (const text of ["Code instead of Google", "For someone without your Google account. Needs this PC on.", "Tailscale", "Your own private network. Install Tailscale on each device."]) expect(body.textContent).toContain(text);
+    for (const text of ["Tailscale", "Your own private network. Install Tailscale on each device."]) expect(body.textContent).toContain(text);
+    expect(body.textContent).not.toContain("Code instead of Google");
     expect(button("Pair with a code")).toBeUndefined();
     expect(button("Use Tailscale instead")).toBeUndefined();
     await act(async () => button("Get Code").click());
-    expect(body.querySelector("[data-phone-pairing]")).not.toBeNull();
+    expect(pc.querySelector("[data-phone-pairing]")).not.toBeNull();
     await act(async () => button("Set Up").click());
     expect(body.querySelector("[data-devices-settings]")).not.toBeNull();
   });
@@ -370,8 +390,8 @@ describe("Phone setup steps", () => {
     store.api.mockResolvedValue({ url: null, setup: { state: "missing" } });
     root = createRoot(host);
     await act(async () => root!.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
-    await act(async () => button("Other ways to connect").click());
     expect((button("Get Code") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => button("Other ways to connect").click());
     expect((button("Set Up") as HTMLButtonElement).disabled).toBe(false);
     expect(store.api.mock.calls.some(([path]) => path === "/api/phone/pairing")).toBe(false);
   });
@@ -382,7 +402,6 @@ describe("Phone setup steps", () => {
     store.api.mockResolvedValue({ url: null, setup: { state: "missing" } });
     root = createRoot(host);
     await act(async () => root!.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
-    await act(async () => button("Other ways to connect").click());
     const code = button("Get Code") as HTMLButtonElement;
     expect(code.disabled).toBe(false);
     await act(async () => code.click());
@@ -407,14 +426,6 @@ describe("Phone setup steps", () => {
     expect(button(label).getAttribute("aria-expanded")).toBe("true");
     expect(document.getElementById("devices-tailscale")?.querySelector("[data-phone-link-qr]")).not.toBeNull();
     expect(scroll.mock.contexts).toContain(host.querySelector("[data-other-ways]"));
-  });
-
-  it("keeps the Tailscale page on a remote device, with no relay parts", async () => {
-    vi.stubGlobal("location", { hostname: "pc.fixture.ts.net" });
-    await render({ url, setup: { state: "ready", phoneJoined: true } });
-    expect(host.querySelector("[data-devices-settings]")).not.toBeNull();
-    expect(host.querySelector("[data-this-pc]")).toBeNull();
-    expect(button("Other ways to connect")).toBeUndefined();
   });
 
   it.each(["focus", "poll"])("refreshes on %s even after ready and stops on unmount", async (trigger) => {
@@ -593,7 +604,6 @@ describe("Pairing fold", () => {
     root = createRoot(host);
     const view = createElement(I18nProvider, null, createElement(PhoneLinkSettings));
     await act(async () => root!.render(strict ? createElement(StrictMode, null, view) : view));
-    await press("Other ways to connect");
   }
   const reopen = {
     "Get Code": async () => {
@@ -601,26 +611,7 @@ describe("Pairing fold", () => {
       await settle();
       await press("Get Code");
     },
-    "Other ways to connect": async () => {
-      await press("Other ways to connect");
-      await settle();
-      expect(host.querySelector("[data-phone-pairing]")).toBeNull();
-      await press("Other ways to connect");
-    },
   };
-
-  it("keeps a code reopened through Other ways to connect when the previous cancel completes", async () => {
-    let finish!: () => void;
-    const remove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
-    await openPairing(remove);
-    await press("Cancel");
-    await reopen["Other ways to connect"]();
-    await act(async () => finish());
-    await settle();
-    expect(remove.mock.calls).toEqual([["1"]]);
-    expect(button("Get Code").getAttribute("aria-expanded")).toBe("true");
-    expect(code()).toBe("222222");
-  });
 
   describe.each(Object.keys(reopen) as (keyof typeof reopen)[])("reopened through %s", (path) => {
     it.each([true, false])("mints nothing for an opening left during its first device lookup (lookup aborts: %s)", async (aborts) => {

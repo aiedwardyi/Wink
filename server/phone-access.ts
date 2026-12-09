@@ -18,6 +18,7 @@ import {
   PHONE_CLEAR_COOKIE,
   RateLimiter,
   enrollError,
+  ownerRoute,
   phoneCookieToken,
   phoneSetCookie,
   rateKey,
@@ -471,6 +472,12 @@ export class PhoneAccess {
         if (this.options.room) await this.options.room(req, res, { host, peer: this.client?.peer(req) ?? null });
         else send(res, 404, { error: "not found" });
         return HANDLED;
+      case "owner": {
+        const phone = this.session(req, res);
+        if (phone && this.phones.owner(phone.id)) return { handled: false, phone };
+        send(res, 404, { error: "not found" });
+        return HANDLED;
+      }
     }
     const phone = this.session(req, res);
     if (phone) return { handled: false, phone };
@@ -715,16 +722,17 @@ export class PhoneAccess {
     return readTicket(this.options.dataDir).kind !== "missing";
   }
 
-  /** PC-only management routes. False when `path` is not one of them. */
-  async handle(req: IncomingMessage, res: ServerResponse, path: string, method: string, bearerOk: boolean): Promise<boolean> {
+  /** Management routes: this PC's own token, or for the Devices ones a relay browser signed in with this PC's Google account. False when `path` is not one of them. */
+  async handle(req: IncomingMessage, res: ServerResponse, path: string, method: string, bearerOk: boolean, phone: PublicPhone | null = null): Promise<boolean> {
     const device = DEVICE_ROUTE.exec(path);
     if (!MANAGEMENT_ROUTES.has(path) && !device) return false;
     const reply = (status: number, body: Reply) => {
       send(res, status, body);
       return true;
     };
-    if (isRelayRequest(req)) return reply(404, { error: "not found" });
-    if (!bearerOk) return reply(403, { error: "manage phone access on this PC" });
+    if (isRelayRequest(req)) {
+      if (!phone || !ownerRoute(method, path) || !this.phones.owner(phone.id)) return reply(404, { error: "not found" });
+    } else if (!bearerOk) return reply(403, { error: "manage phone access on this PC" });
 
     if (method === "GET" && path === "/api/phone-relay/status") return reply(200, this.describe());
     if (method === "GET" && path === "/api/phone-relay/code") return reply(200, { code: await this.openCode() });

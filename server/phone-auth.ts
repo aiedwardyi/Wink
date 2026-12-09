@@ -22,6 +22,10 @@ const PHONE_PUBLIC = new Set(["/api/phone/pair", "/api/phone/google/start", "/ap
 const SIGN_OUT_PATH = "/api/phone/sign-out";
 /** Whether a short code is still this PC's, for the sign-in page. */
 export const OPEN_CODE_PATH = "/api/phone/open-code";
+/** Devices routes a relay browser may use once signed in with this PC's own Google account. Switching and setup stay on the PC. */
+const OWNER_ROUTES = new Set(["GET /api/phone-relay/status", "GET /api/phone-relay/code", "POST /api/phone/pairing", "DELETE /api/phone/pairing", "GET /api/phone/devices"]);
+export const ownerRoute = (method: string, path: string) =>
+  OWNER_ROUTES.has(`${method} ${path}`) || (method === "DELETE" && /^\/api\/phone\/devices\/[\w-]{1,64}$/.test(path));
 
 export interface RelayRequestLine {
   method?: string;
@@ -40,6 +44,7 @@ export type RelayVerdict =
   | { kind: "room" }
   | { kind: "open-code" }
   | { kind: "sign-out" }
+  | { kind: "owner" }
   | { kind: "app" };
 
 function headerValues(rawHeaders: string[], name: string): string[] {
@@ -78,6 +83,7 @@ export function relayVerdict(req: RelayRequestLine, relayHost: string): RelayVer
   }
   const read = method === "GET" || method === "HEAD";
   if (!origins.length && !read) return { kind: "deny", status: 403, error: "forbidden: origin required" };
+  if (ownerRoute(method, path)) return { kind: "owner" };
   if (localOnly(path)) return { kind: "deny", status: 404, error: "not found" };
   if (roomDoorPath(path)) return { kind: "room" };
   if (path === "/api/health" && read) return { kind: "health" };

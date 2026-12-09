@@ -537,12 +537,33 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("skips the warm-up off this PC", async () => {
-    const fetch = vi.fn();
+  it("warms off this PC too, where its own Google sign-in can manage it", async () => {
+    const fetch = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetch);
-    vi.stubGlobal("location", { hostname: "pc.fixture.ts.net" });
+    vi.stubGlobal("location", { hostname: "pc.fixture.invalid" });
     await warmRelay();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows the link and code off this PC, with Code under them and the switch left to the PC by name", async () => {
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }), "GET /api/phone-relay/code": () => ({ code: "ABC123" }) });
+    const { host, root } = await renderView({ onPc: "Do this on Desk PC.", codeRow: createElement("div", { "data-code-row": "" }) });
+    const pc = host.querySelector("[data-this-pc]")!;
+    expect([...pc.querySelectorAll("[data-relay-qr], [data-relay-link], [data-code-row]")].map((node) => node.hasAttribute("data-code-row"))).toEqual([false, false, true]);
+    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(toggle.disabled).toBe(true);
+    expect(pc.textContent).toContain("Do this on Desk PC.");
+    await act(async () => root.unmount());
+  });
+
+  it("names the PC instead of a dead switch when it refuses another device", async () => {
+    serve({ "GET /api/phone-relay/status": () => Promise.reject(new Error("not found")), "GET /api/google-account": signedIn });
+    const { host, root } = await renderView({ onPc: "Do this on Desk PC." });
+    expect(host.querySelector('[role="switch"]')).toBeNull();
+    expect(host.textContent).toContain("Do this on Desk PC.");
+    expect(host.textContent).not.toContain("Not available on this PC yet");
+    await act(async () => root.unmount());
   });
 
   it("not available offers tailscale", async () => {

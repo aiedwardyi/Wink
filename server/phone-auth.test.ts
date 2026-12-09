@@ -72,7 +72,8 @@ describe("relay origin gate", () => {
 describe("relay routes", () => {
   const withOrigin: Array<[string, string]> = [["host", HOST], ["origin", ORIGIN]];
 
-  it("hides local-only and management routes", () => {
+  it("hides local-only and management routes, and leaves the Devices ones to the session", () => {
+    const devices = ["GET /api/phone-relay/status", "GET /api/phone-relay/code", "POST /api/phone/pairing", "DELETE /api/phone/pairing", "GET /api/phone/devices", "DELETE /api/phone/devices/abc"];
     const hidden = [
       "/api/mailbox",
       "/remote?key=abc",
@@ -89,13 +90,19 @@ describe("relay routes", () => {
       "/api/phone/approvals",
       "/api/phone-relay",
       "/api/phone-relay/status",
+      "/api/phone-relay/code",
       "/api/phone-relay/enroll",
+      "/api/phone-relay/setup",
+      "/api/phone-relay/google-enroll",
     ];
     for (const path of hidden) {
       for (const method of ["GET", "POST", "PUT", "DELETE"]) {
-        expect(verdict(method, path, withOrigin), `${method} ${path}`).toEqual({ kind: "deny", status: 404, error: "not found" });
+        const want = devices.includes(`${method} ${path}`) ? { kind: "owner" } : { kind: "deny", status: 404, error: "not found" };
+        expect(verdict(method, path, withOrigin), `${method} ${path}`).toEqual(want);
       }
     }
+    expect(verdict("HEAD", "/api/phone/devices", [["host", HOST]])).toEqual({ kind: "deny", status: 404, error: "not found" });
+    expect(verdict("DELETE", "/api/phone/devices/abc", [["host", HOST]])).toMatchObject({ kind: "deny", status: 403 });
   });
 
   it("routes rooms through the phone session gate", () => {
