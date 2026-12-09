@@ -64,15 +64,11 @@ export function useReplyKeys(liveSlot: string | null) {
   if (liveSlot !== keys.live) {
     const carried = liveSlot && keys.live;
     const key = carried ? keys.key : liveSlot ?? "";
-    const moved = carried ? new Map(keys.moved) : keys.moved;
-    if (carried) {
-      // the slot it leaves goes to the row landing there (a quick answer), which must not take the carried key
-      if (moved.get(keys.live!) === key) moved.delete(keys.live!);
-      moved.set(liveSlot, key);
-    }
+    const moved = carried ? new Map(keys.moved).set(liveSlot, key) : keys.moved;
     setKeys({ live: liveSlot, key, moved });
   }
-  return (slot: string, taken: Set<string>) => [keys.moved.get(slot), slot].find((key) => key !== undefined && !taken.has(key));
+  // the slot a moved reply leaves keeps its key for that reply's settle; a quick answer landing there must not take it
+  return (slot: string, taken: Set<string>, row: Message) => [row.quick?.state === "answer" ? undefined : keys.moved.get(slot), slot].find((key) => key !== undefined && !taken.has(key));
 }
 
 /** Docks in the streaming reply, and only keeps a finished one to fade out.
