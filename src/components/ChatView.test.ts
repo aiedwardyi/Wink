@@ -149,6 +149,7 @@ describe("Arcade chat background", () => {
       expect(reopened?.style.height).toBe("600px");
       expect(reopened?.hasAttribute("data-prompt-banner-open")).toBe(true);
       expect(reopened?.querySelector(".prompt-banner-mark")).toBeNull();
+      expect(reopened?.querySelectorAll("svg text")).toHaveLength(3);
     } finally {
       await act(async () => root.unmount());
       host.remove();

@@ -71,8 +71,8 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop =
     for (let col = from; col <= to; col++) out.push(col * cell, col * cell + size * 0.6);
     return out.join(" ");
   };
-  const run = (row: number, from: number, to: number, className?: string) => (
-    <text key={`${row}:${from}`} className={className} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
+  const run = (row: number, from: number, to: number) => (
+    <text key={`${row}:${from}`} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
   );
   const mark = (row: number, col: number) => {
     const delay = Math.max(0, Math.min(1120, (col - 42) * 32 + row * 6));
@@ -80,10 +80,11 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop =
       <text key={`${row}:${col}`} className="prompt-banner-mark" x={xs(col, col)} y={row * cell + cell * 0.72} style={{ animationDelay: `${delay}ms` }}>{">."}</text>
     );
   };
-  const star = openedWithMessages ? (row: number, col: number) => run(row, col, col, "prompt-banner-ink") : mark;
-  const stroke = ([row, from, to]: number[]) => openedWithMessages
-    ? run(row, from, to, "prompt-banner-ink")
-    : Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
+  const stroke = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
+  const tile = (color: string) => `url(#${id}-${color}-tile)`;
+  const cells = (ranges: number[][]) => ranges.map(([row, from, to = from]) =>
+    `M${from * cell} ${row * cell}H${(to + 1) * cell}V${(row + 1) * cell}H${from * cell}Z`,
+  ).join("");
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
@@ -108,16 +109,34 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop =
           <mask id={`${id}-grid`} maskUnits="userSpaceOnUse" x="0" y="0" width={w} height={h}>
             <rect width={w} height={h} fill={`url(#${id}-fade)`} />
           </mask>
+          {openedWithMessages && ["grid", "chevron", "cursor"].map((color) => (
+            <pattern key={color} id={`${id}-${color}-tile`} width={cell} height={cell} patternUnits="userSpaceOnUse">
+              <text x={xs(0, 0)} y={cell * 0.72} fill={`var(--prompt-${color})`}>{">."}</text>
+            </pattern>
+          ))}
         </defs>
         <g className="prompt-banner-grid" mask={`url(#${id}-grid)`}>
-          {Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
+          {openedWithMessages
+            ? <rect width={w} height={h} fill={tile("grid")} />
+            : Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
         </g>
-        <g fill="var(--prompt-chevron)">
-          <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => star(row, col))}</g>
-          <g>{STARS.map(([row, col]) => star(row, col))}</g>
-          <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
-        </g>
-        <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
+        {openedWithMessages ? (
+          <>
+            <path className="prompt-banner-ink" d={cells(SOFT_STARS)} fill={tile("chevron")} fillOpacity={0.6} />
+            <path className="prompt-banner-ink" d={cells(STARS)} fill={tile("chevron")} />
+            <path className="prompt-banner-ink prompt-banner-stroke" d={cells(CHEVRON)} fill={tile("chevron")} />
+            <path className="prompt-banner-ink prompt-banner-stroke" d={cells(CURSOR)} fill={tile("cursor")} />
+          </>
+        ) : (
+          <>
+            <g fill="var(--prompt-chevron)">
+              <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
+              <g>{STARS.map(([row, col]) => mark(row, col))}</g>
+              <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
+            </g>
+            <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
+          </>
+        )}
       </svg>
     </div>
   );
