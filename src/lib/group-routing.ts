@@ -89,7 +89,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   const landed = group.messages.findIndex((row) => row.sendId === send.sendId);
   const beforeSend = landed < 0 ? group.messages : group.messages.slice(0, landed);
   const replyTo = send.replyToId ? beforeSend.find((row) => row.id === send.replyToId) : undefined;
-  const question = send.answersCard ? beforeSend.find((row) => row.id === send.answersCard && row.card?.askUser) : openQuestion(beforeSend);
+  const question = send.answersCard ? beforeSend.find((row) => row.id === send.answersCard && row.card?.askUser) : openQuestion({ messages: beforeSend });
   const asker = members.find((member) => !member.hidden && member.id === question?.from?.botId);
   // a reply outside the loaded page routes to its author on the server: only a tag can name the responder here
   const unresolved = Boolean(send.replyToId) && !replyTo;

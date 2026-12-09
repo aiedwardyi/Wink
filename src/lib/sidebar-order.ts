@@ -60,12 +60,12 @@ export function sidebarPriorityFor(value: { chiefOfStaff?: boolean; pinned?: boo
 }
 
 /** Bot-to-bot channels stay out of every list until the person posts there or a card waits on them; their comm chips open them. */
-export function listedGroups<T extends { dm?: boolean; messages?: readonly Message[] }>(groups: readonly T[]): T[] {
-  return groups.filter((group) => !group.dm || isJoined(group.messages ?? []));
+export function listedGroups<T extends { dm?: boolean; messages?: readonly Message[]; pageHead?: string; hasMore?: boolean }>(groups: readonly T[]): T[] {
+  return groups.filter((group) => !group.dm || isJoined(group.messages ?? [], group.pageHead, group.hasMore));
 }
 
-function isJoined(messages: readonly Message[]): boolean {
-  return messages.some(isSentByPerson) || chatNeedsYou(messages);
+function isJoined(messages: readonly Message[], pageHead?: string, hasMore?: boolean): boolean {
+  return messages.some(isSentByPerson) || chatNeedsYou({ messages, pageHead, hasMore });
 }
 
 /** Search hits minus those inside a bot-to-bot channel that listedGroups hides. */

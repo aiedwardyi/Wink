@@ -302,8 +302,10 @@ export function Composer({
   // A bot's open ask_user question pins above the composer but never locks
   // it; a pending approval shows first and the pin waits behind it.
   const chatMessages = group ? group.messages : (bot?.messages ?? []);
-  const pinned = useMemo(() => pinnedQuestion(chatMessages, threadMessages), [chatMessages, threadMessages]);
-  const questions = pinned ? openQuestions(chatMessages) : [];
+  const pageHead = (group ?? bot)?.pageHead;
+  const hasMore = (group ?? bot)?.hasMore;
+  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore }, threadMessages), [chatMessages, pageHead, hasMore, threadMessages]);
+  const questions = pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore }) : [];
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
   const [questionPick, setQuestionPick] = useState<{ id: string; newest: string } | null>(null);
   const pickHidden = useQuestionHidden(questionPick?.id ?? "");

@@ -468,7 +468,7 @@ export const Transcript = memo(function Transcript({
                 message={m}
                 transcript={transcript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
-                pinned={pinnedQuestion(group.messages)?.id === m.id}
+                pinned={pinnedQuestion(group)?.id === m.id}
                 onPick={readOnly ? undefined : (answer) => dispatch({ type: "answerGroupCard", groupId: group.id, messageId: m.id, answer })}
               />
             </div>
@@ -1216,7 +1216,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     online,
   }), [members, room, hostName, busyBotId, since, online]);
   const readJobs = useCallback((): GroupJobsInput => {
-    const open = needsYou(group.messages);
+    const open = needsYou(group);
     return {
       ...readMembers(),
       lines: hostJobLines(group.messages, hostName),

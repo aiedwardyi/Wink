@@ -124,7 +124,7 @@ function GroupListItem({
     .map((id) => state.bots.find((b) => b.id === id))
     .filter((b): b is Bot => Boolean(b));
   const last = group.messages.filter(isShownMessage).at(-1);
-  const question = chatNeedsYou(group.messages);
+  const question = chatNeedsYou(group);
   const asking = question || routineRinging(state.routineRuns, group.threadId, group.tasks);
   const unreadCount = useMemo(() => unread ?? unreadReplyCount(group.unread, group.readAt, group.messages), [unread, group.unread, group.readAt, group.messages]);
   const lastAt = at ?? last?.at;
@@ -331,7 +331,7 @@ function BotListItem({
     () => turnElsewhere(bot, state.groups, state.routineRuns, joinedRooms),
     [bot, state.groups, state.routineRuns, joinedRooms],
   );
-  const question = chatNeedsYou(bot.messages);
+  const question = chatNeedsYou(bot);
   const asking = question || routineRinging(state.routineRuns, bot.threadId, bot.tasks);
   const unreadCount = useMemo(() => unreadReplyCount(bot.unread, bot.readAt, visible), [bot.unread, bot.readAt, visible]);
   const keepGoing = keepGoingMarkState(bot);

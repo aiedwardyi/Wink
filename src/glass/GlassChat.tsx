@@ -159,7 +159,7 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
   const reply = list[shown];
   const live = Boolean(reply?.live);
   // the phone's pinned question, under the newest reply only
-  const question = older === null && shown === list.length - 1 ? pinnedQuestion(bot.messages, visibleMessages(bot)) : null;
+  const question = older === null && shown === list.length - 1 ? pinnedQuestion(bot, visibleMessages(bot)) : null;
   const card = question?.card;
 
   const measure = () => setAbove(scroller.current ? linesAbove(scroller.current.scrollTop, LINE) : 0);

@@ -324,7 +324,8 @@ export function reducer(state: AppState, action: Action): AppState {
         landed = true;
         const held = new Set(conversation.messages.map((message) => message.id));
         const older = action.messages.filter((message) => !held.has(message.id)).map((message) => patches[message.id] ?? message);
-        return { ...conversation, messages: [...older, ...conversation.messages], hasMore: action.hasMore };
+        const pageHead = conversation.pageHead && held.has(conversation.pageHead) ? conversation.pageHead : action.before;
+        return { ...conversation, messages: [...older, ...conversation.messages], hasMore: action.hasMore, pageHead };
       };
       const bots = state.bots.map(prepend);
       const groups = state.groups.map(prepend);

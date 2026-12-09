@@ -110,7 +110,7 @@ describe("AskUserRecord", () => {
       card: { title: "Approval needed", subtitle: "rm -rf build", options: ["Allow", "Deny"], requestId: "r1", tool: "Bash" },
     };
     const transcript = [question, approval];
-    const markup = render(question, transcript, pinnedQuestion(transcript)?.id === question.id);
+    const markup = render(question, transcript, pinnedQuestion({ messages: transcript })?.id === question.id);
     expect(markup).toContain("Ada asks");
     expect(markup).toContain("Prod or staging?");
   });

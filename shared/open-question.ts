@@ -56,18 +56,21 @@ export function answerText(messages: readonly Row[], card: Row, answer: string):
   return index >= 0 && messages.slice(index + 1).some(isAskUserCard) ? `${answerPrefix(card)}${answer}` : answer;
 }
 
+const QUOTED = /^Re: “[^\n]*”\n/;
+
 /** What a card answer shows the person: the question it names stays in the text for the bot. */
 export function shownAnswer(message: Row): string {
   const text = message.text ?? "";
-  return message.answersCard ? text.replace(/^Re: “[^\n]*”\n/, "") : text;
+  return message.answersCard ? text.replace(QUOTED, "") : text;
 }
 
 const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.botId;
 
 /** Every ask_user card's state. A staysOpen card waits until answered, dismissed or asked again word for word;
  * an older card closes as the person types past it or a newer card arrives. */
-/** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path. */
-export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T): Map<T, AskState> {
+/** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path.
+ * `cut`: rows above `messages` were not loaded, so a quote naming none of these cards answers one of those. */
+export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState> {
   const states = new Map<T, AskState>();
   const asked: T[] = [];
   let open: T[] = [];
@@ -101,6 +104,8 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
+    // an answer to a card above these rows answers nothing here
+    if (message.answersCard ? !asked.some((card) => card.id === message.answersCard) : cut && QUOTED.test(text)) continue;
     // a tapped choice can arrive before its answered patch
     const latest = asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {

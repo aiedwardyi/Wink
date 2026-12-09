@@ -18,28 +18,37 @@ export interface NeedsYou {
   request: boolean;
 }
 
+/** A chat as it opened: question cards scrolled in above `pageHead` never pin or glow, however far back the person reads. */
+export interface OpenedChat {
+  messages: readonly Message[];
+  pageHead?: string;
+  hasMore?: boolean;
+}
+
 const NONE: NeedsYou = { question: null, questions: [], request: false };
-const cache = new WeakMap<readonly Message[], NeedsYou>();
+const cache = new WeakMap<readonly Message[], { head?: string; more: boolean; result: NeedsYou }>();
 
 /** What in this chat is waiting on the person, memoized per message array. */
-export function needsYou(messages: readonly Message[]): NeedsYou {
+export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): NeedsYou {
   if (!messages.length) return NONE;
   const cached = cache.get(messages);
-  if (cached) return cached;
-  const questions = [...askStates(messages)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
+  if (cached && cached.head === pageHead && cached.more === hasMore) return cached.result;
+  const head = pageHead ? messages.findIndex((message) => message.id === pageHead) : -1;
+  const rows = head > 0 ? messages.slice(head) : messages;
+  const questions = [...askStates(rows, rows.length, undefined, head > 0 || hasMore)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
   const question = questions.at(-1) ?? null;
   const request = messages.some(isOpenRequest);
   const result = question || request ? { question, questions, request } : NONE;
-  cache.set(messages, result);
+  cache.set(messages, { head: pageHead, more: hasMore, result });
   return result;
 }
 
-export function openQuestion(messages: readonly Message[]): Message | null {
-  return needsYou(messages).question;
+export function openQuestion(chat: OpenedChat): Message | null {
+  return needsYou(chat).question;
 }
 
-export function openQuestions(messages: readonly Message[]): readonly Message[] {
-  return needsYou(messages).questions;
+export function openQuestions(chat: OpenedChat): readonly Message[] {
+  return needsYou(chat).questions;
 }
 
 /** An open permission ask: it takes the composer over, so it hides the pin. */
@@ -49,8 +58,8 @@ function isOpenApproval(message: Message): boolean {
 
 /** The question pinned above the composer. `visible` is the shown branch,
  * where an approval waits; the question comes from the whole chat. */
-export function pinnedQuestion(messages: readonly Message[], visible: readonly Message[] = messages): Message | null {
-  return visible.some(isOpenApproval) ? null : openQuestion(messages);
+export function pinnedQuestion(chat: OpenedChat, visible: readonly Message[] = chat.messages): Message | null {
+  return visible.some(isOpenApproval) ? null : openQuestion(chat);
 }
 
 /** The chat moved on from `question`: the person sent a message after it (a queued line landing by itself is not one), or its asker replied. */
@@ -73,8 +82,8 @@ export function questionJumpId(messages: readonly Message[], question: Message, 
 }
 
 /** True when a sidebar row for this chat should glow. */
-export function chatNeedsYou(messages: readonly Message[]): boolean {
-  const state = needsYou(messages);
+export function chatNeedsYou(chat: OpenedChat): boolean {
+  const state = needsYou(chat);
   return Boolean(state.question) || state.request;
 }
 
@@ -99,11 +108,11 @@ export function canAnswerCard(messages: readonly Message[], messageId: string): 
 /** For the control hiding the rows (drawer button, collapsed sidebar or
  * section): does any chat other than the open one need the person? */
 export function anyChatNeedsYou(
-  chats: Iterable<{ id: string; hidden?: boolean; messages: readonly Message[] }>,
+  chats: Iterable<OpenedChat & { id: string; hidden?: boolean }>,
   exceptId?: string,
 ): boolean {
   for (const chat of chats) {
-    if (chat.id !== exceptId && !chat.hidden && chatNeedsYou(chat.messages)) return true;
+    if (chat.id !== exceptId && !chat.hidden && chatNeedsYou(chat)) return true;
   }
   return false;
 }

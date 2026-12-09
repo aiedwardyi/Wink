@@ -837,7 +837,7 @@ const MessagesList = memo(function MessagesList({
                 return <ApprovalCard bot={bot} message={m} />;
               }
               if (m.card && isAskUserCard(m)) {
-                const pinned = pinnedQuestion(bot.messages, visibleMessages(bot))?.id === m.id;
+                const pinned = pinnedQuestion(bot, visibleMessages(bot))?.id === m.id;
                 return (
                   <AskUserRecord
                     message={m}

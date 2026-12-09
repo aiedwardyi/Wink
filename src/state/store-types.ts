@@ -230,6 +230,8 @@ export interface Group {
   messages: Message[];
   /** The server holds older messages than `messages` starts with. */
   hasMore?: boolean;
+  /** First row of the page the chat opened with; rows paged in above it never pin a question. */
+  pageHead?: string;
   /** A team room this PC hosts; `room` is its live roster. */
   hosted?: { roomId: string };
   room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
@@ -398,6 +400,8 @@ export interface Bot {
   messages: Message[];
   /** The server holds older messages than `messages` starts with. */
   hasMore?: boolean;
+  /** First row of the page the chat opened with; rows paged in above it never pin a question. */
+  pageHead?: string;
   /** leaf of the visible conversation branch (see visibleMessages) */
   activeLeafId?: string | null;
 }
