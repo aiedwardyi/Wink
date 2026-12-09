@@ -6618,15 +6618,16 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         workerTurns.capture(bot.id, threadId, live);
         // Sends during the setup awaits had no provider turn to steer, so they queued; they join here.
         const late: string[] = [];
-        const foldLate = () => {
-          const queued = foldPeerQueuedSends(store, bot.id, threadId, claimMark, live.adapter.capabilities.queueing === true);
-          if (!queued.length) return;
+        const foldLate = (steering = live.adapter.capabilities.queueing === true) => {
+          const queued = foldPeerQueuedSends(store, bot.id, threadId, claimMark, steering);
+          if (!queued.length) return 0;
           for (const message of store.pathTail(threadId, queued.length)) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
           late.push(...queued);
           clearUnattended(bot.id);
           resumePaneWakes(bot.id);
           // the user joined this turn, so its finish alerts
           paneNoteTurnThreads.delete(threadId);
+          return queued.length;
         };
         foldLate();
         const notesPath = opensHostFiles(privateWorkspace) ? bot.projectNotes : undefined;
@@ -6634,7 +6635,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const memoryNotice = privateWorkspace && memoryNotesEnabled(cfg, bot) ? memoryHealthCheck.take(bot.id, threadId, resume ? task.resumeCursors[instanceId] : undefined) : "";
         const unlandedNotice = turnStartedByUser(opts) ? unlandedWork.take(threadId) : "";
         // an engine that takes no line mid-turn hears queue pressure only as a queued line starts its turn
-        const pressureNotice = turnStartedByUser(opts) && integrations.terminal && live.adapter.capabilities.queueing !== true ? await queuePressure.drained(bot.id, threadId) : "";
+        const pressureNotice = turnStartedByUser(opts) && integrations.terminal && live.adapter.capabilities.queueing !== true ? await queuePressure.drained(bot.id, threadId, () => foldLate(true)) : "";
         const withLate = (base: string) =>
           [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(pressureNotice ? [pressureNotice] : [])].join("\n\n");
         const approval = bot.autoApprove && !readOnly ? "auto" : "ask";

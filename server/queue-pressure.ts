@@ -15,7 +15,7 @@ export function queuePressure(asks: ReadonlyArray<WaitingAsk>, now: number): boo
   return open.length >= 2 || open.some((ask) => now - (ask.at ?? now) >= QUEUE_PRESSURE_WAIT_MS);
 }
 
-const visibleReply = (message: Message) => message.role === "bot" && message.kind === "text" && Boolean(message.text?.trim()) && !message.quick && !message.roomEcho;
+const visibleReply = (message: Message) => message.role === "bot" && message.kind === "text" && Boolean(message.text?.trim()) && !message.quick && !message.roomEcho && !message.summarized;
 
 /** The owner's own lines since the bot's last visible reply and since `since`, then the sends still queued. */
 export function waitingAsks(path: ReadonlyArray<Message>, waiting: ReadonlyArray<WaitingAsk>, since: number): WaitingAsk[] {
@@ -63,11 +63,12 @@ export function createQueuePressure(deps: QueuePressureDeps) {
         },
       };
     },
-    /** A queued line starting a turn on an engine that takes no line mid-turn, with more still waiting behind it. */
-    async drained(botId: string, threadId: string): Promise<string> {
+    /** A queued line starting a turn on an engine that takes no line mid-turn, with more still waiting behind it; `fold` brings the rest into this turn so the bot can read what it hands off. */
+    async drained(botId: string, threadId: string, fold: () => number): Promise<string> {
       if (deps.room(threadId) || !deps.workerReady()) return "";
       const waiting = deps.waiting(threadId);
       if (!waiting.length || !queuePressure(waitingAsks(deps.messages(threadId), waiting, 0), now())) return "";
+      if (!fold()) return "";
       return noteFor(await deps.livePanes(botId).catch(() => null));
     },
   };

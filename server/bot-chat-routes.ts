@@ -201,8 +201,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // Reactions count only once the model took them in; an engine
       // that cannot tell leaves them to the next turn's prompt.
       const consumable = adapter.capabilities.steerConsumed === true;
-      // a line already saved as an ask row or a queued send counts itself
-      const pressure = await queuePressure?.note(bot.id, threadId, ask || queueId ? undefined : { text, at: Date.now() }) ?? null;
+      // a queued send counts itself; a quick ask row still reads as asked here
+      const pressure = await queuePressure?.note(bot.id, threadId, queueId ? undefined : { text, at: ask?.at ?? Date.now() }) ?? null;
+      // a model switch held or a task left during that await keeps this line off the old engine
+      const latest = store.bot(bot.id);
+      const moved = !latest || latest.threadId !== threadId || switchHeld(latest);
       const prompt = [
         ...closedAskNotes(turnOpts.messages, text, ask?.id),
         ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
@@ -212,7 +215,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       ].join("\n\n");
       peerInput = beginPeerUserReply(bot.id, threadId, prompt);
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
-      steered = await adapter
+      steered = !moved && await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
           pressure?.settle(taken);
           if (taken) store.addReactionsDelivered(bot.id, threadId, reactions);

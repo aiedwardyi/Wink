@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createQueuePressure, QUEUE_PRESSURE_NOTE, QUEUE_PRESSURE_WAIT_MS, QUEUE_PRESSURE_WORKER_NOTE, queuePressure, waitingAsks, type QueuePressureDeps, type WaitingAsk } from "./queue-pressure.ts";
-import { _resetSteerQueue, drainSteeredMessages, queueSteeredMessage, waitingSends } from "./steer-queue.ts";
+import { _resetSteerQueue, drainSteeredMessages, foldQueuedSends, queueMark, queueSteeredMessage, waitingSends } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 
 const SEC = 1_000;
@@ -49,6 +49,24 @@ describe("queue pressure rule", () => {
 
   it("still counts an ask behind the filler", () => {
     expect(queuePressure([{ text: "ok also swap the footer icon", at: START }], START + QUEUE_PRESSURE_WAIT_MS)).toBe(true);
+  });
+
+  it.each(["yes, also add a footer", "no, make the header red", "instead use Inter for the font", "네, 푸터도 추가해줘", "빨간색 말고 파란색으로 해줘"])("counts an ask behind a steer word: %s", (text) => {
+    expect(queuePressure([{ text, at: START }], START + QUEUE_PRESSURE_WAIT_MS)).toBe(true);
+  });
+
+  it.each(["no thanks", "yes please", "sure, go ahead", "yes, ship it", "네", "아니요", "그거 하지 마"])("never counts a bare steer: %s", (text) => {
+    expect(queuePressure([{ text, at: START }], START + 10 * 60 * SEC)).toBe(false);
+  });
+
+  it("keeps the window open past a hidden summary row", () => {
+    const path = [
+      user("build the landing page", START),
+      user("swap the logo", START + 10 * SEC, { steered: true }),
+      reply("Checking the header styles first.", START + 20 * SEC, { summarized: true }),
+      user("and the icons", START + 30 * SEC, { steered: true }),
+    ];
+    expect(waitingAsks(path, [], START).map((ask) => ask.text)).toEqual(["swap the logo", "and the icons"]);
   });
 
   it("counts the owner's lines since the last visible reply, after the turn started, plus queued sends", () => {
@@ -221,6 +239,13 @@ describe("queue pressure on a drained turn (Gemini, Muse)", () => {
     const prompts: string[] = [];
     // SAFETY: the drain of one idle bot's 1:1 lines touches only these four store methods.
     drainSteeredMessages(store as never, (_bot, _thread, prompt) => { prompts.push(prompt); bot.busy = true; });
+    const claim = queueMark();
+    const late: string[] = [];
+    const fold = () => {
+      const folded = foldQueuedSends(store, bot.id, bot.threadId, claim, undefined, true);
+      late.push(...folded);
+      return folded.length;
+    };
     const pressure = createQueuePressure({
       turn: () => undefined,
       startedAt: () => undefined,
@@ -232,14 +257,16 @@ describe("queue pressure on a drained turn (Gemini, Muse)", () => {
       now: () => START + 70 * SEC,
       ...over,
     });
-    return { prompts, drained: () => pressure.drained(bot.id, bot.threadId) };
+    return { prompts, late, drained: () => pressure.drained(bot.id, bot.threadId, fold) };
   };
 
-  it("puts the note on the drained turn when more lines wait behind it", async () => {
+  it("puts the note and the lines waiting behind it on the drained turn", async () => {
     const run = drainOnce(["replace the logo", "move the avatar", "swap the icons"]);
     expect(run.prompts).toEqual(["replace the logo"]);
     expect(waitingSends().thread?.map((item) => item.text)).toEqual(["move the avatar", "swap the icons"]);
     expect(await run.drained()).toBe(QUEUE_PRESSURE_NOTE);
+    expect(run.late).toEqual(["move the avatar", "swap the icons"]);
+    expect(waitingSends().thread).toBeUndefined();
   });
 
   it("stays quiet when nothing waits behind it, or only a stop", async () => {
