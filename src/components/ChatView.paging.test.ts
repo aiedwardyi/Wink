@@ -539,6 +539,44 @@ describe("paged transcripts", () => {
     expect(calls).toContain("/api/threads/thread-g/messages?limit=200&before=m200");
   });
 
+  const asking = (id: string, subtitle: string): Message => ({
+    id, at: 1, role: "bot", kind: "options", from: { botId: "a", name: "A", color: "blue" },
+    card: { title: "A question", subtitle, options: ["Yes", "No"], askUser: true, staysOpen: true },
+  });
+  const pinCount = (host: HTMLElement) => host.querySelector("[data-pending-question]")?.textContent?.match(/(\d+)\/(\d+)/)?.[0] ?? null;
+  const record = (host: HTMLElement, subtitle: string) =>
+    [...host.querySelectorAll<HTMLElement>("[data-ask-user-record]")].find((el) => el.textContent?.includes(subtitle));
+
+  it.each(["chat", "room"] as const)("keeps the %s question pin to the chat as it opened while older waiting cards page in", async (view) => {
+    const old = [asking("old1", "Old question 1?"), asking("old2", "Old question 2?"), asking("old3", "Old question 3?")];
+    const thread = [...old, ...rows(0, 300), asking("new1", "Newer question?"), asking("new2", "Newest question?"), ...rows(300, 398)];
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    const opened = thread.slice(-100);
+    pagedServer(threadId, thread, view === "chat" ? { bots: [bot(opened, true)], groups: [] } : { bots: [], groups: [room(opened, true)] });
+    const host = await mount(view);
+    await vi.waitFor(() => expect(host.querySelector("[data-pending-question]")?.getAttribute("data-pending-question")).toBe("new2"));
+    expect(pinCount(host)).toBe("2/2");
+
+    const loaded = () => (view === "chat" ? store.state.bots[0]! : store.state.groups[0]!).messages.length;
+    for (let i = 0; i < 4 && loaded() < thread.length; i++) {
+      await act(async () => button(host, "Show earlier messages")!.click());
+      await act(async () => { await Promise.resolve(); });
+    }
+    await vi.waitFor(() => expect(loaded()).toBe(thread.length));
+    await vi.waitFor(() => expect(host.textContent).toContain("Old question 1?"));
+    expect(host.querySelector("[data-pending-question]")?.getAttribute("data-pending-question")).toBe("new2");
+    expect(pinCount(host)).toBe("2/2");
+
+    const oldCard = record(host, "Old question 1?")!;
+    expect(oldCard.getAttribute("data-ask-user-record")).toBe("waiting");
+    await act(async () => [...oldCard.querySelectorAll("button")].find((b) => b.textContent === "Yes")!.click());
+    expect(record(host, "Old question 1?")!.getAttribute("data-ask-user-record")).toBe("answered");
+    expect(pinCount(host)).toBe("2/2");
+
+    await arrive(threadId, asking("late", "Asked after opening?"));
+    await vi.waitFor(() => expect(pinCount(host)).toBe("3/3"));
+  });
+
   const chained = (i: number): Message => ({ ...row(i), parentId: i ? `m${i - 1}` : null });
 
   it("does not render unchanged chat bubbles when a user row arrives", async () => {

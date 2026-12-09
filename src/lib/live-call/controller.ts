@@ -1442,9 +1442,9 @@ export class LiveCall {
         this.reported.add(back.id);
         void this.report(back.text!, []);
       }
-      if (this.ran) this.stopped(input.messages, openQuestion(input.messages)?.at, Boolean(input.needs && !this.toldNeeds.has(input.needs.id)));
+      if (this.ran) this.stopped(input.messages, openQuestion({ messages: input.messages })?.at, Boolean(input.needs && !this.toldNeeds.has(input.needs.id)));
     }
-    this.question = openQuestion(input.messages);
+    this.question = openQuestion({ messages: input.messages });
     this.offerCard();
     if (input.needs && !this.toldNeeds.has(input.needs.id)) {
       this.toldNeeds.add(input.needs.id);
