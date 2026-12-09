@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { createPlaybookGate } from "../harness-playbook.ts";
+import { PLAYBOOK_HOLD, createPlaybookGate } from "../harness-playbook.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { STATIC_GROK_MODELS } from "./acp/grok.ts";
 import { STATIC_CLAUDE_MODELS } from "./claude.ts";
@@ -13,11 +13,19 @@ import { STATIC_ANTIGRAVITY_MODELS } from "./antigravity.ts";
 import { MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS } from "./msp/muse.ts";
 import { TOOLS, WORKER_LAUNCH_TEXT, WORKER_GEMINI_EFFORTS, WORKER_GEMINI_FAMILIES, callTool, claudeState, readTerminalSnapshot, terminalReadGrant, terminalSnapshotText, workerModelsText, workerReportText } from "./terminal-proxy.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { createTerminalScreen } from "../../electron/terminal-screen.mjs";
 
 const CONFIG = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
 const BUSY = "● Working on it\n✽ Undulating… (3s · ↓ 75 tokens · thought for 2s)\n────────────────────\n❯\n────────────────────";
 const IDLE = "● pong\n✻ Sautéed for 5s · done 11:34 PM\n──⏸─manual─mode─on──────────\n❯\n────────────────────";
 const IDLE_BACKGROUND = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/claude/idle-background-shell.json", import.meta.url), "utf8")).reply.screen.join("\n");
+const AGY_FIXTURE = JSON.parse(readFileSync(new URL("../../electron/terminal-host.agy-trust.fixture.json", import.meta.url), "utf8"));
+const AGY_SCREEN = (() => {
+  const screen = createTerminalScreen({ cols: AGY_FIXTURE.cols, rows: AGY_FIXTURE.rows });
+  for (const { data } of AGY_FIXTURE.redraw) screen.consume(data);
+  return screen.snapshot().screenText;
+})();
+const AGY_WORKING = "> Fix the failing test\n\n⣷ Editing server/a.ts\n\n◆ Gemini 3.8 Flash │ w2\n▰▰▰▱▱ 60%";
 const CODEX_MENU = "Select Model and Effort\n› 1. GPT-6.1-Sol (current)\n  2. GPT-6-Astra\n\n  enter select · esc back";
 
 type FetchMock = Mock<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>;
@@ -303,6 +311,89 @@ describe("terminal proxy", () => {
     expect(TOOLS[2].description).not.toContain(workerModelsText());
     expect(TOOLS.map((tool) => tool.description).join("\n")).not.toContain("muse-ember-1.0");
     expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
+  });
+
+  it("holds a launch line sent into a bare pane until the playbook is read, and leaves shell text alone", async () => {
+    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
+      if (path.endsWith("/spawn-usage")) {
+        const { fromBotId, command } = JSON.parse(String(init?.body));
+        return Response.json({ hold: await gate.hold(fromBotId, command) });
+      }
+      return Response.json({ sessionId: "p1", generation: 1, screenText: "PS> " });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const typed = async (text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, config, { text, sessionId: "p1", generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const sentLines = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/terminal/send")).map(([, init]) => JSON.parse(String(init?.body)).text).filter((text) => text !== "\r");
+    const checked = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/spawn-usage")).length;
+
+    expect(await callTool("terminal_spawn", fetchImpl, config, { label: "EVAL-V4 | OPUS | MAX" })).toMatchObject({ content: [{ text: expect.stringContaining("Opened pane") }] });
+    for (const launch of ["claude --model claude-opus-5-5 --effort max 'Read D:/cards/EVAL-V4.md and do it.'\n", "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy -i 'go'\n", "& 'C:\\tools\\codex.exe' 'go'"]) {
+      expect(await typed(launch)).toBe(PLAYBOOK_HOLD);
+    }
+    expect(sentLines()).toEqual([]);
+
+    for (const shell of ["git log --grep claude\n", "echo ok\n", "y\n"]) await typed(shell);
+    expect(checked()).toBe(3);
+    expect(sentLines()).toEqual(["git log --grep claude", "echo ok", "y"]);
+
+    await callTool("terminal_playbook", fetchImpl, config);
+    expect(await typed("claude --model claude-opus-5-5 'Read D:/cards/EVAL-V4.md and do it.'\n")).toContain("Terminal session");
+    expect(sentLines()).toHaveLength(4);
+  });
+
+  it("holds a launch only in a bare pane, and sends shell lines and worker follow-ups that name an engine", async () => {
+    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+    const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "g1", generation: 1, label: "gemini" }, { sessionId: "g2", generation: 1, label: "gemini" }, { sessionId: "p1", generation: 1, label: "bare" }];
+    const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["g1", { screenText: AGY_SCREEN, cwd: "D:/wt/g1" }], ["g2", { screenText: AGY_WORKING, cwd: "D:/wt/g2" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
+    screens.set("py", { screenText: "Python 3.13.0\n>>> ", cwd: "D:/wt/py" });
+    const usage: unknown[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/spawn-usage")) {
+        const body = JSON.parse(String(init?.body));
+        usage.push(body);
+        return Response.json({ hold: await gate.hold(body.fromBotId, body.command, body.cwd) });
+      }
+      const sessionId = init?.method === "POST" ? JSON.parse(String(init.body)).sessionId : new URL(path).searchParams.get("sessionId");
+      return Response.json({ sessionId, generation: 1, panes, ...screens.get(sessionId) });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const typed = async (sessionId: string, text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, config, { text, sessionId, generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    for (const line of ["claude --version\n", 'rg "claude|codex" server/\n', 'git commit -m "fix claude; codex"\n', "claude --model x 'go'\n"]) {
+      expect(await typed("main", line)).toContain("Terminal session: main");
+    }
+    expect(await typed("w1", "claude failed on test 3; fix it\n")).toContain("Terminal session: w1");
+    expect(AGY_SCREEN.trimEnd().split("\n").at(-1)).toBe("▰▰▰▰▰ 100%");
+    expect(await typed("g1", "claude failed on test 3; fix it\n")).toContain("Terminal session: g1");
+    expect(await typed("g2", "claude failed on test 3; fix it\n")).toContain("Terminal session: g2");
+    expect(await typed("py", "claude = 1\n")).toContain("Terminal session: py");
+    expect(await typed("p1", "claude --version\n")).toContain("Terminal session: p1");
+    expect(usage).toEqual([]);
+
+    expect(await typed("p1", "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n")).toBe(PLAYBOOK_HOLD);
+    expect(usage).toEqual([expect.objectContaining({ command: "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n", cwd: "D:/wt/p1" })]);
   });
 
   it("publishes the same card rules the launch gate enforces", async () => {

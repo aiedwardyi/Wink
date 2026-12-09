@@ -115,7 +115,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
       pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),
-      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), readOnly: false,
+      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
     const cursor = sendTurn.mock.calls.at(-1)![0].resumeCursor ?? "new-provider-session";

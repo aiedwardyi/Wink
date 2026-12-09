@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { quoteWindows } from "../../electron/worker-session.mjs";
+import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
 import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
 import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
@@ -420,15 +420,20 @@ async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, s
 // Best effort too: no answer means no usage line and no hold.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>): Promise<{ hold?: string; line?: string }> {
-  const harness = config.harness ?? HARNESS;
-  const token = config.commsToken ?? COMMS_TOKEN;
   const { label, command, cwd } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
-  if (!harness || !token || typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
+  if (typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
+  return launchCheck(fetchImpl, config, { label, command, cwd });
+}
+
+async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }): Promise<{ hold?: string; line?: string }> {
+  const harness = config.harness ?? HARNESS;
+  const token = config.commsToken ?? COMMS_TOKEN;
+  if (!harness || !token) return {};
   const response = await fetchImpl(`${harness}/api/internal/spawn-usage`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, label, command, cwd }),
+    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, ...launch }),
     signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
   }).catch(() => undefined);
   const payload: unknown = response?.ok ? await response.json().catch(() => undefined) : undefined;
@@ -457,6 +462,25 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
 }
 
 const TOOL_NAMES = new Set<string>(TOOLS.map((tool) => tool.name));
+const ENGINE = /(?:^|[\\/])(?:claude|codex|grok|muse|agy)(?:\.(?:exe|cmd|ps1))?$/i;
+// A zsh "%" prompt, not an engine footer's "100%".
+const SHELL_PROMPT = /[$#>]$|(?<!\d)%$/;
+
+// An engine in command position, so a launch typed into a bare pane meets terminal_spawn's hold; quoted text and --version do not.
+function launchLine(text: string): boolean {
+  for (const command of text.match(/(?:'[^']*'|"[^"]*"|[^;&|\r\n'"])+/g) ?? []) {
+    const [first, ...rest] = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+    if (first && ENGINE.test(first.replace(/^(['"])(.*)\1$/, "$2")) && !(rest.length && rest.every((arg) => /^(?:-v|-h|--version|--help)$/.test(arg)))) return true;
+  }
+  return false;
+}
+
+// A shell waiting at its prompt: not the main terminal, and no worker running in it yet.
+function barePane(pane: Snapshot): boolean {
+  if (pane.state === "no-terminal" || sentToMain(pane) || pane.exited || claudeState(pane.screenText) || MUSE_SCREEN_RE.test(pane.screenText ?? "")) return false;
+  const last = (pane.screenText ?? "").trimEnd().split("\n").pop()?.trim() ?? "";
+  return !last || (last !== ">>>" && !engineStatusLine(last) && SHELL_PROMPT.test(last));
+}
 
 export async function callTool(
   name: string,
@@ -484,6 +508,12 @@ export async function callTool(
       return { content: [{ type: "text", text }] };
     }
     if (name === "terminal_send") {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
+      if (typeof args.text === "string" && typeof args.sessionId === "string" && args.sessionId.trim() && launchLine(args.text)) {
+        const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId);
+        const { hold } = barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
+        if (hold) return { content: [{ type: "text", text: hold }] };
+      }
       const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {
         if (lineSubmitted(args) && before.sessionId && !sentToMain(before)) void postLaunchNote(fetchImpl, config, before.sessionId, true, submittedAgo);
       });

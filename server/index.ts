@@ -214,7 +214,7 @@ import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedA
 import { replyActivity } from "./reply-activity.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { createHeldSpawns } from "./held-spawns.ts";
-import { createQuietTurns } from "./quiet-turn.ts";
+import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../shared/reactions.ts";
 import { CommsCallers } from "./comms-caller.ts";
 import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
@@ -3903,6 +3903,7 @@ bus.subscribe((event: RuntimeEvent) => {
 // without touching the bot, which is busy on another thread.
 const disownedTurnIds = new Set<string>();
 const runningTurnIdByThread = new Map<string, string>();
+const wordlessReply = createWordlessReplies((threadId) => store.messagesFor(threadId));
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed" && runningTurnIdByThread.get(event.threadId) === event.turnId) runningTurnIdByThread.delete(event.threadId);
   if (event.type !== "turn.started") return;
@@ -3922,6 +3923,7 @@ bus.subscribe((event: RuntimeEvent) => {
       watchdog.watch(threadId, botId);
       // a continuation is not the note turn
       paneNoteTurnThreads.delete(threadId);
+      wordlessReply.dispatched(threadId, false);
     },
     disown: (turnId) => disownedTurnIds.add(turnId),
   });
@@ -4180,6 +4182,9 @@ bus.subscribe((event: RuntimeEvent) => {
     return;
   }
   if (quietTurnText(event)) return;
+  const worded = wordlessReply(event);
+  if (!worded) return;
+  event = worded;
   event = stripStrayUserTags(event);
   // saved before the completion frame goes out, so the window swaps its stream for the row without a gap
   stoppedReply.observe(event, () => stoppedTurnEnd(event));
@@ -6806,6 +6811,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         trace?.assembled(system, input.text);
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
+        wordlessReply.dispatched(threadId, turnStartedByUser(opts) || folded.length > 0 || late.length > 0);
         return live.adapter.sendTurn(input);
       });
       bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);
@@ -7923,6 +7929,7 @@ async function runClaimedGroupMemberTurn(
       pendingInterruptThreads.started(threadId, turnKey, epoch);
       if (cwd) turnCwdByThread.set(threadId, cwd);
       else turnCwdByThread.delete(threadId);
+      wordlessReply.dispatched(threadId, typed);
       return live.adapter.sendTurn(guestTurnInput({
         threadId,
         text: [accountNote.text, topics, text, detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE].filter(Boolean).join("\n\n"),

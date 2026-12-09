@@ -3,7 +3,8 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
-import { createQuietTurns } from "./quiet-turn.ts";
+import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
+import { stoppedReplies } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -11,12 +12,15 @@ const start = source.indexOf("  // a stopped, disowned or settled turn's late ou
 const gate = source.slice(start, source.indexOf("\n  event = stripStrayUserTags(event);", start));
 const shownByIndex = new Function(ts.transpileModule(`return function run(scope) { with (scope) { ${gate}\n return true; } }`, {
   compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-}).outputText)() as (scope: object) => boolean | undefined;
+}).outputText)() as (scope: { event: RuntimeEvent }) => boolean | undefined;
+const dispatchLine = /^\s*(wordlessReply\.dispatched\(threadId, turnStartedByUser\(opts\)[^\n]*);\n\s*return live\.adapter\.sendTurn\(input\);/m.exec(source)?.[1] ?? "";
+const dispatchedByIndex = new Function("scope", `with (scope) { ${dispatchLine}; }`) as (scope: { threadId: string; opts: { automationSource: string }; folded: readonly string[]; late: readonly string[]; turnStartedByUser: () => boolean; wordlessReply: ReturnType<typeof createWordlessReplies> }) => void;
 
 describe("quiet turns", () => {
   let store: Store;
   let threadId: string;
   let quietTurnText: ReturnType<typeof createQuietTurns>;
+  let wordlessReply: ReturnType<typeof createWordlessReplies>;
   let chat: string[];
 
   beforeEach(() => {
@@ -24,6 +28,7 @@ describe("quiet turns", () => {
     store = new Store(() => ({ instanceId: "fake", model: "fake" }));
     threadId = store.createBot().threadId;
     quietTurnText = createQuietTurns((id) => store.messagesFor(id));
+    wordlessReply = createWordlessReplies((id) => store.messagesFor(id));
     chat = [];
   });
   afterEach(() => {
@@ -32,10 +37,12 @@ describe("quiet turns", () => {
 
   const publish = (patch: Record<string, unknown>, turnId = "t1") => {
     vi.advanceTimersByTime(1);
-    const event = { provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId, turnId, ...patch } as RuntimeEvent;
-    if (!shownByIndex({ event, staleTurnEvent: () => false, quietTurnText })) return;
+    const scope = { event: { provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId, turnId, ...patch } as RuntimeEvent, staleTurnEvent: () => false, quietTurnText, wordlessReply };
+    if (!shownByIndex(scope)) return;
+    const { event } = scope;
     if (event.type === "content.delta") chat.push(`delta:${event.delta}`);
     if (event.type === "item.completed" && event.itemType === "assistant_text") chat.push(event.text);
+    return event;
   };
   const tool = (title: string, turnId?: string) => publish({ type: "item.started", itemType: "tool", itemId: crypto.randomUUID(), title }, turnId);
   const text = (value: string, turnId?: string) => {
@@ -44,6 +51,7 @@ describe("quiet turns", () => {
   };
   const wake = () => {
     store.appendMessage(threadId, { role: "bot", kind: "note", text: "Live Verify checked SIDE-PANEL.md: 1 problem." });
+    wordlessReply.dispatched(threadId, false);
     publish({ type: "turn.started" });
   };
 
@@ -98,5 +106,114 @@ describe("quiet turns", () => {
     tool("agents/no_reply_needed");
     text("Slip.");
     expect(chat).toEqual(["delta:Found it.", "Found it."]);
+  });
+
+  it("posts no wordless reply on a woken turn", () => {
+    for (const slip of ["∅", ".", "⏳", "…", "k", "ø"]) {
+      wake();
+      text(slip);
+      publish({ type: "turn.completed", ok: true });
+    }
+    expect(chat).toEqual([]);
+  });
+
+  it("keeps a wordless reply to a send folded into a woken turn before it started", () => {
+    for (const [folded, late, reply] of [[["thumbs up?"], [], "👍"], [[], ["still there?"], "."], [["ok?"], [], "k"]] as const) {
+      store.appendMessage(threadId, { role: "bot", kind: "note", text: "Live Verify checked SIDE-PANEL.md: 1 problem." });
+      store.appendMessage(threadId, { role: "user", kind: "text", text: [...folded, ...late].join("") });
+      dispatchedByIndex({ threadId, opts: { automationSource: "pane-note" }, folded, late, turnStartedByUser: () => false, wordlessReply });
+      publish({ type: "turn.started" });
+      text(reply);
+      publish({ type: "turn.completed", ok: true });
+    }
+    expect(chat).toEqual(["delta:👍", "👍", "delta:.", ".", "delta:k", "k"]);
+  });
+
+  it("keeps short worded reports on a woken turn", () => {
+    wake();
+    text("CI red.");
+    text("3/3");
+    text("OK");
+    expect(chat).toEqual(["delta:CI red.", "CI red.", "delta:3/3", "3/3", "delta:OK", "OK"]);
+  });
+
+  it("keeps one-character words and digits on a woken turn", () => {
+    const words = ["네", "예", "응", "끝", "好", "是", "完", "は", "ア", "0", "5"];
+    for (const word of words) {
+      wake();
+      text(word);
+      publish({ type: "turn.completed", ok: true });
+    }
+    expect(chat).toEqual(words.flatMap((word) => [`delta:${word}`, word]));
+  });
+
+  it("keeps each room responder's wordless reply to a typed message", () => {
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "@BotA @BotB thumbs up if ready" });
+    wordlessReply.dispatched(threadId, true);
+    publish({ type: "turn.started" }, "a");
+    text("Ready.", "a");
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: "Ready.", from: { botId: "bot-a", name: "BotA", color: "blue" } });
+    publish({ type: "turn.completed", ok: true }, "a");
+    wordlessReply.dispatched(threadId, true);
+    publish({ type: "turn.started" }, "b");
+    text("👍", "b");
+    publish({ type: "turn.completed", ok: true }, "b");
+    wake();
+    text("∅");
+    expect(chat).toEqual(["delta:Ready.", "Ready.", "delta:👍", "👍"]);
+  });
+
+  it("keeps a held prefix when an earlier turn's late end arrives", () => {
+    wake();
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "**" });
+    publish({ type: "turn.completed", ok: true }, "t0");
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "Build" });
+    expect(chat).toEqual(["delta:**Build"]);
+  });
+
+  it("streams held symbols with the first word", () => {
+    wake();
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "**" });
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "Build" });
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: " failed**" });
+    publish({ type: "item.completed", itemType: "assistant_text", text: "**Build failed**" });
+    expect(chat).toEqual(["delta:**Build", "delta: failed**", "**Build failed**"]);
+  });
+
+  it.each([
+    ["Result: **OK", "**", "failed"],
+    ["Choice: ", "A", "cancelled"],
+  ] as const)("saves %s%s intact when the turn ends early (%s)", (prefix, suffix, cut) => {
+    const saved: string[] = [];
+    const stoppedReply = stoppedReplies((_threadId, row) => saved.push(row.text ?? ""));
+    wake();
+    for (const delta of [prefix, suffix]) {
+      const event = publish({ type: "content.delta", streamKind: "assistant_text", delta });
+      if (event) stoppedReply.observe(event, () => cut);
+    }
+    const end = publish({ type: "turn.completed", ok: false });
+    if (end) stoppedReply.observe(end, () => cut);
+    expect(saved).toEqual([prefix + suffix]);
+    expect(chat).toEqual([`delta:${prefix}`, `delta:${suffix}`]);
+  });
+
+  it("keeps the end of a streamed reply across a tool start and filters a later wordless item", () => {
+    wake();
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "Choice: " });
+    tool("Bash");
+    publish({ type: "content.delta", streamKind: "assistant_text", delta: "A" });
+    publish({ type: "item.completed", itemType: "assistant_text", text: "Choice: A" });
+    text(".");
+    expect(chat).toEqual(["delta:Choice: ", "delta:A", "Choice: A"]);
+  });
+
+  it("keeps a wordless reply on a typed turn", () => {
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "thumbs up if green" });
+    publish({ type: "turn.started" });
+    text("👍");
+    wake();
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "still there?", steered: true });
+    text(".");
+    expect(chat).toEqual(["delta:👍", "👍", "delta:.", "."]);
   });
 });

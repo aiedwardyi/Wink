@@ -17,6 +17,7 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Store } from "./store.ts";
 import { callTool, workerReportText } from "./drivers/terminal-proxy.ts";
 import { foldContinuationStart } from "./continuation-turn.ts";
+import { createWordlessReplies } from "./quiet-turn.ts";
 import { RESUME_NUDGE } from "./worker-resume.ts";
 
 const workers = await import("./worker-launch.ts").catch(() => null);
@@ -389,7 +390,7 @@ describe("trusted worker accounts", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
-  it("captures the emitting account when adopting a continuation", async () => {
+  it("captures the emitting account and drops a stray symbol when adopting a continuation", async () => {
     const f = await fixture();
     f.turns.settled("thread");
     const live = { instanceId: f.third.id, driverKind: "codex", account: f.third };
@@ -401,8 +402,10 @@ describe("trusted worker accounts", () => {
     };
     visit(source);
     const noop = () => {};
+    const event = { type: "turn.started", threadId: "thread", turnId: "continued", providerInstanceId: f.third.id, provider: "claudeAgent", eventId: "start", createdAt: new Date().toISOString() } as const;
+    const wordlessReply = createWordlessReplies(() => []);
     runInNewContext(ts.transpile(statement, { target: ts.ScriptTarget.ES2022 }), {
-      event: { type: "turn.started", threadId: "thread", turnId: "continued", providerInstanceId: f.third.id }, foldContinuationStart,
+      event, foldContinuationStart, wordlessReply,
       store: { botByThread: () => ({ id: "bot" }), setActivity: noop }, turnStartClaims: new Set(),
       registry: { get: (id: string) => id === f.third.id ? live : null }, providerReload: { started: (_thread: string, id: string) => id === f.third.id ? live : null },
       workerTurns: f.turns, turnRegistry: { start: noop }, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
@@ -410,6 +413,9 @@ describe("trusted worker accounts", () => {
       paneNoteTurnThreads: new Set(), disownedTurnIds: new Set(),
     });
     expect(await f.prepare(f.input)).toMatchObject({ kind: "managed", account: { id: f.third.id, generation: f.third.generation } });
+    wordlessReply(event);
+    expect(wordlessReply({ ...event, type: "content.delta", streamKind: "assistant_text", delta: "." })).toBeUndefined();
+    expect(wordlessReply({ ...event, type: "item.completed", itemType: "assistant_text", text: "." })).toBeUndefined();
   });
 
   it("survives a rejected worker-account startup handshake", async () => {
