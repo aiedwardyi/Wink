@@ -258,6 +258,10 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
   };
 }
 
+function freshMessagePage(messages: Message[], hasMore?: boolean) {
+  return { messages, hasMore, pageHead: undefined };
+}
+
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "hydrate": {
@@ -275,8 +279,8 @@ export function reducer(state: AppState, action: Action): AppState {
       const hydrated = reconcileSnapshotQueues(
         {
           ...state,
-          bots: action.bots.map((b) => (b.messages ? { ...b, messages: keepNewestScreenFrames(b.messages) } : b)),
-          groups: action.groups,
+          bots: action.bots.map((b) => (b.messages ? { ...b, ...freshMessagePage(keepNewestScreenFrames(b.messages), b.hasMore) } : b)),
+          groups: action.groups.map((g) => ({ ...g, ...freshMessagePage(g.messages, g.hasMore) })),
           olderPatches: {},
           pendingQueued,
           snapshots: state.snapshots + 1,
@@ -359,15 +363,12 @@ export function reducer(state: AppState, action: Action): AppState {
         ? { ...state, routineRuns: state.routineRuns.map((run) => (run.id === action.runId && !run.seenAt ? { ...run, seenAt: action.seenAt } : run)) }
         : state;
     case "groupPatched": {
-      const before = state.groups.find((g) => g.id === action.group.id);
+      const { messages, hasMore, pageHead: _pageHead, ...patch } = action.group;
+      const before = state.groups.find((g) => g.id === patch.id);
       const groups = before
-        ? state.groups.map((g) =>
-            g.id === action.group.id
-              ? { ...g, ...action.group, messages: action.group.messages ?? g.messages, hasMore: action.group.messages ? action.group.hasMore : g.hasMore }
-              : g,
-          )
-        : [{ ...(action.group as Group), messages: action.group.messages ?? [] }, ...state.groups];
-      const patchedGroup = groups.find((group) => group.id === action.group.id);
+        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...patch, ...(messages && freshMessagePage(messages, hasMore)) } : g)
+        : [{ ...(patch as Group), ...freshMessagePage(messages ?? [], hasMore) }, ...state.groups];
+      const patchedGroup = groups.find((group) => group.id === patch.id);
       if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
       // a turn that fails before any member starts ends without a busyBotId frame
       const settled = Boolean(before?.working) && patchedGroup?.working === false;
@@ -444,7 +445,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         // An HTTP create/import response and its SSE broadcast can race. Fold
         // both paths without ever showing the same bot twice.
-        bots: [action.bot, ...state.bots.filter((bot) => bot.id !== action.bot.id)],
+        bots: [{ ...action.bot, ...freshMessagePage(action.bot.messages, action.bot.hasMore) }, ...state.bots.filter((bot) => bot.id !== action.bot.id)],
         selectedId: activate ? action.bot.id : state.selectedId,
         createBotOpen: false,
         composerFocusBotId: activate && action.focusComposer ? action.bot.id : state.composerFocusBotId,
@@ -513,7 +514,8 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, terminalPanes };
     }
     case "botPatched": {
-      const before = state.bots.find((b) => b.id === action.bot.id);
+      const { messages, hasMore, pageHead: _pageHead, ...patch } = action.bot;
+      const before = state.bots.find((b) => b.id === patch.id);
       // Bot frames are complete except for their transcript. An unknown one
       // was created by another client (the phone, another app window, or a
       // team import), so add it now; the following message frames will fill
@@ -521,7 +523,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!before) {
         const added = {
           ...state,
-          bots: [{ ...action.bot, messages: action.bot.messages ?? [] }, ...state.bots],
+          bots: [{ ...patch, ...freshMessagePage(messages ?? [], hasMore) }, ...state.bots],
         };
         return reconcileSnapshotQueues(added, [action.bot]);
       }
@@ -548,23 +550,10 @@ export function reducer(state: AppState, action: Action): AppState {
             ),
           }
         : animated;
-      const patched = updateBot(next, action.bot.id, (b) => ({
-        ...b,
-        ...action.bot,
-        // Ordinary bot patches omit messages and must preserve the current
-        // transcript. A task switch is different: its full bot event carries
-        // the new transcript, which must replace the previous task before the
-        // the task's streamed messages begin arriving.
-        messages:
-          switchedThread && Array.isArray(action.bot.messages)
-            ? action.bot.messages
-            : b.messages,
-        hasMore: switchedThread && Array.isArray(action.bot.messages) ? action.bot.hasMore : b.hasMore,
-      }));
-      const reconciled =
-        switchedThread && Array.isArray(action.bot.messages)
-          ? reconcileSnapshotQueues(patched, [action.bot])
-          : patched;
+      // Only a thread switch can replace the bot's transcript before its streamed messages arrive.
+      const page = switchedThread && Array.isArray(messages) ? freshMessagePage(messages, hasMore) : undefined;
+      const patched = updateBot(next, patch.id, (b) => ({ ...b, ...patch, ...page }));
+      const reconciled = page ? reconcileSnapshotQueues(patched, [action.bot]) : patched;
       const patchedThread =
         typeof action.bot.threadId === "string" ? action.bot.threadId : before.threadId;
       let acceptedSends = reconciled.acceptedSends;
@@ -1037,7 +1026,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const switched = updateBot(state, action.bot.id, (bot) => {
         const snapshot = action.bot.messages ?? [];
         if (bot.threadId !== action.bot.threadId) {
-          return { ...bot, ...action.bot, messages: snapshot, hasMore: action.bot.hasMore };
+          return { ...bot, ...action.bot, ...freshMessagePage(snapshot, action.bot.hasMore) };
         }
         // SSE frames for this thread may have landed while the request was
         // in flight; the snapshot must not drop them or move the leaf back.
@@ -1062,9 +1051,8 @@ export function reducer(state: AppState, action: Action): AppState {
         return {
           ...bot,
           ...action.bot,
-          messages,
+          ...freshMessagePage(messages, action.bot.hasMore),
           activeLeafId: keepLiveLeaf ? bot.activeLeafId : action.bot.activeLeafId,
-          hasMore: action.bot.hasMore,
         };
       });
       return reconcileSnapshotQueues(switched, [action.bot]);

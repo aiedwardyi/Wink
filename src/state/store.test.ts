@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { isTaskRecoveryVisible } from "@/lib/task-recovery";
+import { pinnedQuestion } from "@/lib/open-question";
 import { turnPresenceWaiting } from "@/lib/send-accept";
 import {
   autoSpeaks,
@@ -19,6 +20,7 @@ import {
   shouldClearSelectedUnread,
   visibleNotificationThread,
   visibleMessages,
+  type Action,
   type AppState,
   type Bot,
   type Group,
@@ -1982,6 +1984,31 @@ describe("paged transcripts", () => {
     const { hasMore: _hasMore, ...full } = bot(rows(0, 2), false);
     const switched = reducer(state, { type: "botPatched", bot: { ...full, threadId: "thread-b" } });
     expect(switched.bots[0]!.hasMore).toBeFalsy();
+  });
+
+  it.each([
+    ["botPatched", "thread-b"],
+    ["taskSwitched", "thread-b"],
+    ["taskSwitched", "thread-a"],
+    ["groupPatched", "thread-b"],
+  ] as const)("pins a waiting card after %s replaces the page for %s", (type, nextThread) => {
+    const opened = bot(rows(271, 301), true);
+    const group: Group = { id: "g", threadId: "thread-a", name: "Room", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, messages: opened.messages, hasMore: true, createdAt: 1 };
+    const list = type === "groupPatched" ? "groups" : "bots";
+    const state = { ...initialState, bots: list === "bots" ? [opened] : [], groups: list === "groups" ? [group] : [] };
+    const scrolled = reducer(state, { type: "olderMessages", threadId: "thread-a", before: "m271", messages: rows(201, 271), hasMore: true });
+    expect(scrolled[list][0]!.pageHead).toBe("m271");
+
+    const replace = (threadId: string, messages: Message[]): Action => type === "groupPatched"
+      ? { type, group: { id: group.id, threadId, messages, hasMore: true } }
+      : { type, bot: { ...opened, threadId, messages } };
+    const switched = nextThread === "thread-a" ? scrolled : reducer(scrolled, replace(nextThread, rows(1, 3)));
+    if (nextThread !== "thread-a") expect.soft(switched[list][0]!.pageHead).toBeUndefined();
+
+    const question: Message = { ...row(200), role: "bot", kind: "options", card: { title: "Question", subtitle: "Pick one", options: ["Yes", "No"], askUser: true, staysOpen: true } };
+    const returned = reducer(switched, replace("thread-a", [...rows(101, 200), question, ...rows(201, 301)]));
+    expect.soft(pinnedQuestion(returned[list][0]!)).toBe(question);
+    expect(returned[list][0]!.pageHead).toBeUndefined();
   });
 });
 
