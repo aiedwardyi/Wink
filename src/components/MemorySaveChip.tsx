@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Brain, ChevronDown, Loader2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { useStore, type Message } from "@/state/store";
+import { useStoreDispatch, type Message } from "@/state/store";
 import { memorySaveTarget } from "@/lib/memory-recent";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -26,7 +26,7 @@ function useSaved(at: number): boolean {
 const ROW = "flex min-w-0 max-w-full items-center gap-2 border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary";
 
 export function MemorySaveChip({ summary, at, lines, room = false }: { summary: string; at: number; lines?: string[]; room?: boolean }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const Tag = room ? "div" : "button";
   const { t } = useI18n();
   const saved = useSaved(at);

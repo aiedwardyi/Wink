@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { isImportPrompt } from "@/lib/import-links";
 import { useI18n } from "@/lib/i18n";
 import { trackFeature } from "@/lib/usage-stats";
-import { api, useStore } from "@/state/store";
+import { api, useStoreDispatch } from "@/state/store";
 import { ImportPromptBox, SkippedLines } from "./AboutYouCard";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { StepMark } from "./DeviceSetupParts";
@@ -71,7 +71,7 @@ function Step({ step, title, children }: { step: number; title: string; children
 /** Before a chat's first message: bring what another AI knows about the user, for every bot or only this one. */
 export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: () => void }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState(false);
   const [text, setText] = useState("");

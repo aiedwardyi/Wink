@@ -11,7 +11,7 @@
 // under ~/.orbit (server/harness/bus.ts, server/drivers/native.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bug, ChevronDown, RefreshCw, X } from "lucide-react";
-import { useStore, type Bot } from "@/state/store";
+import { useStoreDispatch, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { formatTime, toRows, type InspectorEntry, type InspectorPage, type InspectorRow } from "@/lib/inspector";
 import { openLiveEvents } from "@/lib/live-events";
@@ -22,7 +22,7 @@ import { Fold } from "./Fold";
 type Lens = "events" | "raw";
 
 export function InspectorPanel({ bot, closing = false }: { bot: Bot; closing?: boolean }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const threadId = bot.threadId;
   const [lens, setLens] = useState<Lens>("events");
   const [page, setPage] = useState<InspectorPage | null>(null);

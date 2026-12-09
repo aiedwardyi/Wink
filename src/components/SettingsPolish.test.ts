@@ -79,6 +79,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return {
     ...actual,
     api: (path: string, init?: RequestInit) => path === "/api/accounts" ? Promise.resolve({ accounts: [] }) : mockApi(path, init),
+    useStoreDispatch: () => () => undefined,
     useStore: () => ({
       state: mockState,
       dispatch: () => undefined,

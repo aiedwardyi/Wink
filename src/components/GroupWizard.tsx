@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-import { api, useStore, type Bot } from "@/state/store";
+import { api, useStore, useStoreDispatch, type Bot } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { pickerInstances } from "@/lib/cross-model-picker";
 import { createTeamRoom } from "@/lib/team-rooms";
@@ -258,7 +258,7 @@ export function NewBotRow({
   focus?: NameFocus;
 }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const nameRef = useRef<HTMLInputElement>(null);
   const [nameInvalid, setNameInvalid] = useState(false);
   const preferKinds = preferKindsAt(preferIndex);

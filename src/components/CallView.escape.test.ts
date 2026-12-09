@@ -15,6 +15,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   return {
     ...actual,
+    useStoreDispatch: () => (action: Action) => { mock.dispatched.push(action); },
     useStore: () => ({
       state: {
         appSettingsOpen: mock.settingsOpen,

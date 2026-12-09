@@ -12,7 +12,7 @@ import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { Presence } from "@/lib/use-presence";
-import { api, useStore, type Group } from "@/state/store";
+import { api, useStore, useStoreDispatch, type Group } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
 import { trackFeature } from "@/lib/usage-stats";
@@ -42,7 +42,7 @@ const ITEM = `flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] t
 
 export function TeamRoomSidebarActions({ group, onClose }: { group: Group; onClose: () => void }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const rooms = useJoinedRooms();
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [busy, setBusy] = useState(false);

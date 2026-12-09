@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
-import { api, terminalAttentionForBot, useStore, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
+import { api, terminalAttentionForBot, useStore, useStoreDispatch, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
@@ -603,7 +603,7 @@ function ArchivedBotsPanel({
   onRestored: (message: string) => void;
 }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [restoringAll, setRestoringAll] = useState(false);
@@ -750,7 +750,7 @@ function RecentlyDeletedPanel({
   onRestored: (message: string) => void;
 }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);

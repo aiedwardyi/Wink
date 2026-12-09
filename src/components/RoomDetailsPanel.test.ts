@@ -19,6 +19,7 @@ const mock = vi.hoisted(() => ({
 }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
+  useStoreDispatch: () => (action: Action) => mock.dispatched.push(action),
   useStore: () => ({ state: mock.state, dispatch: (action: Action) => mock.dispatched.push(action), refreshInstances: () => Promise.resolve() }),
 }));
 vi.mock("@/lib/joined-rooms", async (original) => ({

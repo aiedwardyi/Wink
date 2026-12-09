@@ -11,6 +11,7 @@ const mock = vi.hoisted(() => ({
 }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
+  useStoreDispatch: () => (action: Action) => mock.dispatched.push(action),
   useStore: () => ({ state: { config: { tts: { configured: true, voice: "workspace" } } }, dispatch: (action: Action) => mock.dispatched.push(action) }),
   api: () => Promise.resolve({ voices: mock.voices }),
 }));

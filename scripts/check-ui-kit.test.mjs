@@ -37,6 +37,8 @@ describe("ui kit gate", () => {
     ["keys", "export const A = () => <kbd>Option T</kbd>;", tsx],
     ["keys", "export const A = () => <kbd>Alt\n  X</kbd>;", tsx],
     ["keys", 'export const A = ({ key }) => <kbd>{`Alt+${key}`}</kbd>;', tsx],
+    ["dispatch", "export const A = () => { const { dispatch } = useStore(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
+    ["dispatch", "export const A = () => <button onClick={() => useStore().dispatch({ type: \"x\" })} />;", tsx],
   ])("rejects a hand-rolled %s: %s", (rule, source, file) => {
     expect(uiKitHits(file, source).map((hit) => hit.rule)).toEqual([rule]);
   });
@@ -69,6 +71,8 @@ describe("ui kit gate", () => {
     ['export const A = ({ on }) => <button aria-keyshortcuts={on ? "Alt+U" : undefined} />;', tsx],
     ['export const A = ({ on }) => <button aria-keyshortcuts={on && "Ctrl+Enter"} />;', tsx],
     ['export const A = () => <button {...{ "aria-keyshortcuts": "Alt+U" }} />;', tsx],
+    ["export const A = () => { const dispatch = useStoreDispatch(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
+    ["export const A = () => { const { state, dispatch } = useStore(); return <button disabled={state.busy} onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });

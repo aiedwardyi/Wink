@@ -14,6 +14,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   return {
     ...actual,
+    useStoreDispatch: () => mockDispatch,
     useStore: () => ({
       state: { instances: [], bots: [], routines: [], config: {}, mascotMotion: null },
       dispatch: mockDispatch,

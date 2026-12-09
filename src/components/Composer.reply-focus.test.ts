@@ -13,6 +13,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return {
     ...actual,
     api: vi.fn(async () => ({})),
+    useStoreDispatch: () => focusState.dispatch,
     useStore: () => ({
       state: {
         acceptedSends: {},

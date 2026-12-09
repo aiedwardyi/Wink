@@ -9,6 +9,7 @@ const { api, dispatch } = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn() })
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
   api,
+  useStoreDispatch: () => dispatch,
   useStore: () => ({ state: {}, dispatch }),
 }));
 

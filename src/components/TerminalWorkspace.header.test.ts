@@ -9,6 +9,7 @@ import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Header checks do not need the live store.
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
+  useStoreDispatch: () => vi.fn(),
   useStore: () => ({ state: {}, dispatch: vi.fn() }),
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- The DOM harness has no canvas.

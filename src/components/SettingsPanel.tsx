@@ -1,6 +1,6 @@
 import { FolderOpen, Settings, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, useStore, type Bot } from "@/state/store";
+import { api, useStore, useStoreDispatch, type Bot } from "@/state/store";
 import { stateForBot } from "@/lib/mascot";
 import { WorkingFolderField } from "./WorkingFolderField";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -176,7 +176,7 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
 
 function WorkingFolder({ bot }: { bot: Bot }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const { capabilities } = useDesktopCapabilities();
   const home = capabilities.host.homeDir;
   const [draft, setDraft] = useState<string | null>(null);

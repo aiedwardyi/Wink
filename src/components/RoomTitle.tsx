@@ -4,11 +4,11 @@ import { ChevronRight } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
 import { openRoomDetails } from "@/lib/room-details";
-import { useStore } from "@/state/store";
+import { useStoreDispatch } from "@/state/store";
 
 export function RoomTitle({ name, picture, disabled = false }: { name: string; picture?: ReactNode; disabled?: boolean }) {
   const { t } = useI18n();
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   return (
     <button
       type="button"

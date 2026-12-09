@@ -9,7 +9,7 @@ import type { Bot } from "@/state/store";
 import { landFold, spyReveal } from "./Fold.test-land";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- the panel reads only dispatch from the shared store.
-vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), useStore: () => ({ state: {}, dispatch: vi.fn() }) }));
+vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), useStoreDispatch: () => vi.fn(), useStore: () => ({ state: {}, dispatch: vi.fn() }) }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- the live stream needs a server.
 vi.mock("@/lib/live-events", () => ({ openLiveEvents: () => () => undefined }));
 import { InspectorPanel } from "./InspectorPanel";

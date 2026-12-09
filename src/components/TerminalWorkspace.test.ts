@@ -121,6 +121,7 @@ vi.mock("@/state/store", async () => {
   const actual = await vi.importActual<typeof import("@/state/store")>("@/state/store");
   return {
     ...actual,
+    useStoreDispatch: () => vi.fn(),
     useStore: () => ({ state: {}, dispatch: vi.fn() }),
     api: vi.fn(),
   };

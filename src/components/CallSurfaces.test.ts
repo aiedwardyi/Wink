@@ -11,6 +11,7 @@ vi.mock("@/lib/usage-auto-refresh", async (importOriginal) => ({
 }));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
+  useStoreDispatch: () => () => {},
   useStore: () => ({ state: { bots: [], config: {} }, dispatch: () => {} }),
 }));
 
