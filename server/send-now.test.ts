@@ -17,6 +17,7 @@ import type { RuntimeEvent } from "./contracts.ts";
 import * as queue from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
+import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
 // a Windows checkout has CRLF, and the end marker spans two lines
@@ -58,7 +59,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
-    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]", ACK_OWED: "[owed]",
+    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]", ACK_OWED: "[owed]", queuePressure: undefined,
     userTurnReactionKeys: () => [], hasPeerWatch, holdForReply, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
@@ -125,6 +126,34 @@ describe("queued send through the message POST", () => {
       expect(h.drainRun).toHaveBeenCalledOnce();
       expect(h.messages.map((message) => message.text)).toEqual(["User question"]);
     } finally { end(); }
+  });
+
+  it.each([false, true])("steers the queue-pressure line once a turn, again after a dropped steer (engine tells: %s)", async (consumable) => {
+    const taken = [true, false, true, true];
+    const steer = vi.fn(async (...args: unknown[]) => {
+      const ok = taken[steer.mock.calls.length - 1]!;
+      // SAFETY: deliverBusy passes the engine's taken callback third.
+      const consumed = args[2] as (taken: boolean) => void;
+      if (consumable) consumed(ok);
+      return consumable || ok;
+    });
+    const adapter = { capabilities: { queueing: true, steerConsumed: consumable }, steer, interruptTurn: vi.fn() };
+    let rows: Message[] = [];
+    const queuePressure = createQueuePressure({
+      turn: () => ({ turnId: "t1", botId: "bot", helperHint: true }),
+      startedAt: () => -1,
+      room: () => false,
+      workerReady: () => true,
+      livePanes: async () => 0,
+      messages: () => rows,
+      waiting: (threadId) => queue.waitingSends()[threadId] ?? [],
+      now: () => 0,
+    });
+    const h = harness(steer, true, { queuePressure, instanceForBot: () => ({ adapter }) });
+    rows = h.messages;
+    for (const text of ["replace the logo", "move the avatar", "swap the icons", "and the banner"]) await h.post({ text });
+    const prompts = steer.mock.calls.map((call) => call[1]);
+    expect(prompts).toEqual(["replace the logo", `${QUEUE_PRESSURE_NOTE}\n\nmove the avatar`, `${QUEUE_PRESSURE_NOTE}\n\nswap the icons`, "and the banner"]);
   });
 
   it("uses the same live steer as Enter and consumes only the selected queue receipt", async () => {

@@ -76,6 +76,15 @@ export function isOrder(raw: string): boolean {
     });
 }
 
+/** Only approves, refuses or pauses: every sentence steers the running work and asks for nothing new. */
+export function onlySteers(raw: string): boolean {
+  const sentences = raw
+    .split(SENTENCE)
+    .map((sentence) => sentence.trim().replace(LEAD, "").replace(KO_LEAD, "").trim())
+    .filter(Boolean);
+  return sentences.length > 0 && sentences.every((sentence) => (STEER.test(sentence) && !DO_Q.test(sentence)) || KO_STEER.test(sentence) || KO_STOP.test(sentence));
+}
+
 /** "quick": the helper tries it first, then confirms or hands off. "ack": the bot takes it now and the helper adds one short reply. "main": the bot alone. */
 export function nominate(raw: string): "quick" | "ack" | "main" {
   const whole = raw.trim();

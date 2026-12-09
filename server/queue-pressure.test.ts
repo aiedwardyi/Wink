@@ -1,0 +1,197 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import { createQueuePressure, QUEUE_PRESSURE_NOTE, QUEUE_PRESSURE_WAIT_MS, QUEUE_PRESSURE_WORKER_NOTE, queuePressure, waitingAsks, type QueuePressureDeps, type WaitingAsk } from "./queue-pressure.ts";
+import { _resetSteerQueue, drainSteeredMessages, queueSteeredMessage, waitingSends } from "./steer-queue.ts";
+import type { BotRecord, Message } from "./store.ts";
+
+const SEC = 1_000;
+const START = Date.parse("2026-12-09T16:40:40Z");
+let rows = 0;
+const user = (text: string, at: number, extra: Partial<Message> = {}): Message => ({ id: `u${rows++}`, role: "user", kind: "text", text, at, ...extra });
+const reply = (text: string, at: number, extra: Partial<Message> = {}): Message => ({ id: `b${rows++}`, role: "bot", kind: "text", text, at, ...extra });
+
+function gate(over: Partial<QueuePressureDeps> = {}) {
+  const messages: Message[] = [user("build the landing page", START)];
+  const waiting: WaitingAsk[] = [];
+  let now = START;
+  const deps: QueuePressureDeps = {
+    turn: () => ({ turnId: "t1", botId: "nbs", helperHint: true }),
+    startedAt: () => START,
+    room: () => false,
+    workerReady: () => true,
+    livePanes: async () => 0,
+    messages: () => messages,
+    waiting: () => waiting,
+    now: () => now,
+    ...over,
+  };
+  return { pressure: createQueuePressure(deps), messages, waiting, at: (ms: number) => (now = START + ms) };
+}
+
+afterEach(() => _resetSteerQueue());
+
+describe("queue pressure rule", () => {
+  it("fires on two waiting asks or one waiting a minute", () => {
+    expect(queuePressure([{ text: "swap the logo", at: START }], START + 59 * SEC)).toBe(false);
+    expect(queuePressure([{ text: "swap the logo", at: START }], START + QUEUE_PRESSURE_WAIT_MS)).toBe(true);
+    expect(queuePressure([{ text: "swap the logo", at: START }, { text: "move the avatar", at: START }], START)).toBe(true);
+  });
+
+  it("never counts a yes, no or stop alone", () => {
+    const steers = ["stop", "yes", "no", "ok go ahead", "멈춰", "응"].map((text) => ({ text, at: START }));
+    expect(queuePressure(steers, START + 10 * 60 * SEC)).toBe(false);
+    expect(queuePressure([...steers, { text: "swap the icons too", at: START }], START + 30 * SEC)).toBe(false);
+  });
+
+  it("counts the owner's lines since the last visible reply, after the turn started, plus queued sends", () => {
+    const asked = user("fix the header", START + 10 * SEC, { quick: { state: "handoff" }, queueId: "q1" });
+    const path = [
+      user("build it", START),
+      reply("On it.", START + 5 * SEC),
+      user("old line", START + 6 * SEC),
+      reply("One moment while I finish this step, then I'll do it.", START + 7 * SEC, { quick: { state: "answer", receipt: true } }),
+      user("teammate", START + 8 * SEC, { from: { botId: "x", name: "X", color: "c" } }),
+      asked,
+    ];
+    const asks = waitingAsks(path, [{ queueId: "q1", text: "fix the header" }, { queueId: "q2", text: "and the footer", at: START + 11 * SEC }], START + 9 * SEC);
+    expect(asks.map((ask) => ask.text)).toEqual(["fix the header", "and the footer"]);
+    expect(waitingAsks([...path, reply("Done, both fixed.", START + 12 * SEC)], [], 0)).toEqual([]);
+  });
+});
+
+describe("queue pressure latch", () => {
+  it("sends one note on today's shape, at the first check it holds", async () => {
+    const g = gate();
+    const asks = new Map([[180, "replace the logo with the new one"], [330, "move the avatar to the top left"], [360, "swap the icons too"]]);
+    const sent: number[] = [];
+    let first: number | undefined;
+    for (let second = 0; second <= 480; second += 10) {
+      g.at(second * SEC);
+      const text = asks.get(second);
+      const arriving = text ? { text, at: START + second * SEC } : undefined;
+      const open = waitingAsks(g.messages, g.waiting, START);
+      if (first === undefined && queuePressure(arriving ? [...open, arriving] : open, START + second * SEC)) first = second;
+      const note = await g.pressure.note("nbs", "thread", arriving);
+      note?.settle(true);
+      if (note) sent.push(second);
+      if (text) g.messages.push(user(text, START + second * SEC, { steered: true }));
+    }
+    expect(first).toBe(240);
+    expect(sent).toEqual([240]);
+  });
+
+  it("fires for a lone ask once it has waited a minute", async () => {
+    const g = gate();
+    g.messages.push(user("change the avatar", START + 10 * SEC, { steered: true }));
+    g.at(69 * SEC);
+    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    g.at(70 * SEC);
+    expect((await g.pressure.note("nbs", "thread"))?.text).toBe(QUEUE_PRESSURE_NOTE);
+  });
+
+  it("never fires for a yes or a stop alone", async () => {
+    const g = gate();
+    g.messages.push(user("stop", START + 10 * SEC, { steered: true }), user("yes", START + 20 * SEC, { steered: true }));
+    for (let second = 30; second <= 600; second += 30) {
+      g.at(second * SEC);
+      expect(await g.pressure.note("nbs", "thread", second === 300 ? { text: "no", at: START + second * SEC } : undefined)).toBeNull();
+    }
+  });
+
+  it("keeps the note for a later check when the engine dropped it", async () => {
+    const g = gate();
+    g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
+    g.at(30 * SEC);
+    const dropped = await g.pressure.note("nbs", "thread");
+    expect(dropped).not.toBeNull();
+    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    dropped!.settle(false);
+    const taken = await g.pressure.note("nbs", "thread");
+    expect(taken).not.toBeNull();
+    taken!.settle(true);
+    dropped!.settle(false);
+    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+  });
+
+  it("asks a bot with a live pane to send it to its worker", async () => {
+    const g = gate({ livePanes: async () => 2 });
+    g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
+    expect((await g.pressure.note("nbs", "thread"))?.text).toBe(QUEUE_PRESSURE_WORKER_NOTE);
+  });
+
+  it.each([
+    ["a room turn", { room: () => true }],
+    ["no worker engine", { workerReady: () => false }],
+    ["a turn nobody typed", { turn: () => ({ turnId: "t1", botId: "nbs" }) }],
+    ["another bot's turn", { turn: () => ({ turnId: "t1", botId: "other", helperHint: true }) }],
+  ] as const)("stays quiet for %s", async (_name, over) => {
+    const g = gate(over);
+    g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
+    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+  });
+
+  it("starts fresh on the next turn", async () => {
+    let turnId = "t1";
+    const g = gate({ turn: () => ({ turnId, botId: "nbs", helperHint: true }) });
+    g.messages.push(user("swap the logo", START + 10 * SEC), user("and the icons", START + 20 * SEC));
+    (await g.pressure.note("nbs", "thread"))!.settle(true);
+    expect(await g.pressure.note("nbs", "thread")).toBeNull();
+    turnId = "t2";
+    expect(await g.pressure.note("nbs", "thread")).not.toBeNull();
+  });
+
+  it("stays about 25 tokens", () => {
+    for (const note of [QUEUE_PRESSURE_NOTE, QUEUE_PRESSURE_WORKER_NOTE]) expect(Math.ceil(note.length / 4)).toBeLessThan(25);
+  });
+});
+
+describe("queue pressure on a drained turn (Gemini, Muse)", () => {
+  const drainOnce = (texts: string[], over: Partial<QueuePressureDeps> = {}) => {
+    // SAFETY: the drain reads only a bot's id, thread and busy flag.
+    const bot = { id: "gem", threadId: "thread", busy: false } as BotRecord;
+    const messages: Message[] = [reply("Done.", START)];
+    const store = {
+      bot: () => bot,
+      messagesFor: () => messages,
+      patchMessage: () => null,
+      appendMessage: (_thread: string, row: Omit<Message, "id" | "at">) => {
+        const saved: Message = { ...row, id: `d${messages.length}`, at: START + 70 * SEC };
+        messages.push(saved);
+        return saved;
+      },
+    };
+    texts.forEach((text, index) => queueSteeredMessage(bot.id, bot.threadId, text, { actedAt: START + (index + 1) * SEC }));
+    const prompts: string[] = [];
+    // SAFETY: the drain of one idle bot's 1:1 lines touches only these four store methods.
+    drainSteeredMessages(store as never, (_bot, _thread, prompt) => { prompts.push(prompt); bot.busy = true; });
+    const pressure = createQueuePressure({
+      turn: () => undefined,
+      startedAt: () => undefined,
+      room: () => false,
+      workerReady: () => true,
+      livePanes: async () => 0,
+      messages: () => messages,
+      waiting: (threadId) => waitingSends()[threadId] ?? [],
+      now: () => START + 70 * SEC,
+      ...over,
+    });
+    return { prompts, drained: () => pressure.drained(bot.id, bot.threadId) };
+  };
+
+  it("puts the note on the drained turn when more lines wait behind it", async () => {
+    const run = drainOnce(["replace the logo", "move the avatar", "swap the icons"]);
+    expect(run.prompts).toEqual(["replace the logo"]);
+    expect(waitingSends().thread?.map((item) => item.text)).toEqual(["move the avatar", "swap the icons"]);
+    expect(await run.drained()).toBe(QUEUE_PRESSURE_NOTE);
+  });
+
+  it("stays quiet when nothing waits behind it, or only a stop", async () => {
+    expect(await drainOnce(["replace the logo"]).drained()).toBe("");
+    _resetSteerQueue();
+    expect(await drainOnce(["stop", "yes"]).drained()).toBe("");
+  });
+
+  it.each([["a room", { room: () => true }], ["no worker engine", { workerReady: () => false }]] as const)("stays quiet in %s", async (_name, over) => {
+    expect(await drainOnce(["replace the logo", "move the avatar"], over).drained()).toBe("");
+  });
+});

@@ -20,6 +20,7 @@ import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
+import type { QueuePressure } from "./queue-pressure.ts";
 import { ackQuick, answerQuick, askStopped, cancelQuickAsks, coveredBy, holdForReply, pending, queueAsk, quickAskRecovery, repliedUnder, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { composeUserTurnPrompt, promptWithReply, replyExcerpt, userTurnReactionKeys } from "./replies.ts";
@@ -43,7 +44,7 @@ const ACK_COVERED =
   "[Wink note, automated, not from the person. A fast reply in your voice answers the message below beside your work, so write no line of your own for it; continue, and put anything new in your final reply.]";
 // An order's reply is the fixed holding line, a receipt that answers nothing.
 const ACK_OWED =
-  "[Wink note, automated, not from the person. The person got only a holding line in your voice for the message below, saying you will do it after this step, so write no acknowledgement of your own. That line answered nothing: the message is still owed, so act on it or answer it in your next visible reply.]";
+  "[Wink note, automated, not from the person. The person got only a holding line in your voice for the message below, so write no acknowledgement of your own. That line answered nothing: the message is still owed, so act on it or hand it to a worker, and answer it in your next visible reply.]";
 // Only the bot can tell whether its own reply under the send already answered it; built at each use, since that reply can land between steer and queue.
 // A steered note joins the user's own turn, where no_reply_needed neither ends nor hides anything and its "stop" could cost the work's reply.
 const ackMissed = (path: Message[], sent: Message, steered: boolean) =>
@@ -96,6 +97,7 @@ type BotChatRouteDeps = {
   secretMessage: (botId: string, threadId: string, messageId: string) => Message | null;
   resumeSecretCard: (botId: string, threadId: string, messageId: string, outcome: "provided" | "dismissed") => void;
   quick?: QuickRouting;
+  queuePressure?: Pick<QueuePressure, "note">;
 };
 
 type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: string) => boolean; usage?: QuickDeps["usage"] };
@@ -153,6 +155,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     resumeSecretCard,
     cancelUsageWait,
     quick,
+    queuePressure,
   } = deps;
   const threadReleased = async (bot: BotRecord) => {
     const deadline = Date.now() + STOP_RELEASE_MS;
@@ -198,16 +201,20 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // Reactions count only once the model took them in; an engine
       // that cannot tell leaves them to the next turn's prompt.
       const consumable = adapter.capabilities.steerConsumed === true;
+      // a line already saved as an ask row or a queued send counts itself
+      const pressure = await queuePressure?.note(bot.id, threadId, ask || queueId ? undefined : { text, at: Date.now() }) ?? null;
       const prompt = [
         ...closedAskNotes(turnOpts.messages, text, ask?.id),
         ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
         ...(covered ? [isOrder(text) ? ACK_OWED : ACK_COVERED] : []),
+        ...(pressure ? [pressure.text] : []),
         consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),
       ].join("\n\n");
       peerInput = beginPeerUserReply(bot.id, threadId, prompt);
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
       steered = await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
+          pressure?.settle(taken);
           if (taken) store.addReactionsDelivered(bot.id, threadId, reactions);
           // a drop after the ask was recorded as delivered goes once down the queue
           else if (ask && recorded) requeueDroppedAsk(store, bot.id, threadId, ask, drainQueuedSends);
@@ -215,6 +222,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           else dropped = true;
         }, { fromUser: true, peerTurn: hasPeerWatch(threadId) })
         .catch(() => false);
+      // an engine that cannot tell took the note with the line
+      if (!steered || !consumable) pressure?.settle(steered);
       // an ask, call or promised order the engine already dropped goes once down the idle or queue path
       if ((ask || requeues) && dropped) steered = false;
       if (!steered) peerInput?.cancel();

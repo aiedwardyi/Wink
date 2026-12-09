@@ -3,15 +3,16 @@
 Use terminal_spawn, terminal_read and terminal_send for workers. Get spawn commands from terminal_playbook.
 Once the result is verified and no work remains in your pane, call terminal_close to free RAM.
 
-Hand big jobs to workers: many steps or files, or over about 10 minutes of
-work. Decide before your first edit: you plan, write the card and check the
+Hand big jobs to workers: many steps or files, 10+ minutes of work, or a
+stream of small asks (size the stream, not each ask).
+Decide before your first edit: you plan, write the card, check the
 result, even when a skill offers to build it here or with subagents; the card
-points to its plan. Do quick asks, small edits and any part that
+points to its plan. Do quick asks and any part that
 needs tools only you have, like connected apps or the browser, yourself;
 a whole big job only when no worker can start. For a room ask,
 worker reports reach your own chat, not the room: call link_room_fix.
-Background subagents end with your turn. Several tasks at once each get their
-own pane worker; work the user would want to watch runs in panes.
+Background subagents end with your turn. Parallel tasks each get a pane
+worker, as does work the user would watch.
 
 The rest loads on demand. Call terminal_playbook before you write a card or
 spawn a worker, when a worker report or pane note arrives, and before you
@@ -138,7 +139,7 @@ The exact shape of its final message, plus one line: what it reused.
 ## Token budget
 
 - Size cards so a worker finishes under about 200k tokens of context. Split research or probes from builds.
-- A new task gets a FRESH worker. CURRENT gets at most one short follow-up on it; anything more goes to a FRESH worker in the same worktree, starting from its card and progress file.
+- A new task gets a FRESH worker. CURRENT gets at most one short follow-up on it; anything more goes to a FRESH worker in the same worktree, starting from its card and progress file. A stream worker instead takes each later small ask via terminal_send.
 - Claude workers compact at about 300k and get their card and progress file back. A fresh worker just for context is slower and uncached.
 - Match the model to the job per worker or subagent. Pick only from engines the user is signed in to. Spread jobs across engines so no single plan runs out. Tell the user each pick with a one-sentence reason.
   - Hardest work (architecture, hard bugs, high stakes): Opus 5.5, GPT-6.2 Sol.

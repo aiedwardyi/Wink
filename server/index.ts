@@ -242,7 +242,7 @@ import {
 } from "./steer-queue.ts";
 import { startedTurn } from "./send-receipt.ts";
 import { serverClockSample } from "./send-clock.ts";
-import "./send-deliver.ts";
+import { steersSend } from "./send-deliver.ts";
 import {
   SendSequencer,
 } from "./send-idempotency.ts";
@@ -318,7 +318,7 @@ import {
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
 import { foldContinuationStart, joinRunningTurn } from "./continuation-turn.ts";
-import "./pending-model.ts";
+import { switchHeld } from "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
@@ -514,6 +514,7 @@ import { createTeamRoutes } from "./team-routes.ts";
 import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes, roomSetupPending } from "./group-routes.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
+import { createQueuePressure } from "./queue-pressure.ts";
 import { createVerifySite, verifyBridgeClient, verifyDecisionRunId } from "./verify-site.ts";
 import { createVerifyAuto } from "./verify-auto.ts";
 import { createWebReader, webReadRoute } from "./web-read.ts";
@@ -3203,6 +3204,26 @@ function queueTaskPacket(packet: TaskResumePacket): void {
 let turnClock = 0;
 const turnDispatchedAt = new Map<string, number>();
 const turnStartedAtMs = new Map<string, number>();
+const queuePressure = createQueuePressure({
+  turn: (threadId) => turnRegistry.current(threadId),
+  startedAt: (threadId) => turnStartedAtMs.get(threadId),
+  room: (threadId) => sharedTurn(store, joinedRoomThreads)(threadId),
+  workerReady: workerEngineSignedIn,
+  livePanes: botLivePanes,
+  messages: (threadId) => store.activePath(threadId),
+  waiting: (threadId) => waitingSends()[threadId] ?? [],
+});
+// A lone ask's minute can pass with no line arriving, so each finished tool step checks again.
+async function steerQueuePressure(threadId: string) {
+  const bot = store.botByThread(threadId);
+  if (!bot || bot.threadId !== threadId || switchHeld(bot)) return;
+  const adapter = botAccounts.instance(bot, threadId)?.adapter;
+  if (!steersSend(adapter, bot.busy, false)) return;
+  const note = await queuePressure.note(bot.id, threadId);
+  if (!note) return;
+  const written = await adapter.steer(threadId, note.text, note.settle).catch(() => false);
+  if (!written || adapter.capabilities.steerConsumed !== true) note.settle(written);
+}
 // A routine fired in a chat is not the user's task: it neither resumes nor settles that record.
 const routineTurnThreads = new Set<string>();
 // Threads whose running turn a pane note woke: its finish stays quiet.
@@ -3870,6 +3891,7 @@ bus.subscribe((event: RuntimeEvent) => {
       watchdog.toolStarted(event.threadId, event.itemId);
     } else if (event.type === "item.completed" && event.itemType === "tool" && event.itemId) {
       watchdog.toolCompleted(event.threadId, event.itemId);
+      void steerQueuePressure(event.threadId);
     }
     watchdog.touch(event.threadId);
   }
@@ -5408,7 +5430,7 @@ function unnamedRootStart(): never {
 }
 
 const SHOW_IMAGE_GUIDANCE =
-  "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. For a schedule, timeline, comparison, table, diagram or demo, also save a self-contained offline HTML page in your folder and link it as a side tab. Start it <html class=\"wink\"> so Wink themes it: use classes card, grid, tag, fill (solid label) and c1-c8 (or var(--c1)); write CSS for layout only, fluid down to a 500 px tab; put schedules on an hour grid drawn to scale. Keep the key point in chat; not for plain answers. To create a new image, call generate_image.";
+  "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. For a schedule, timeline, comparison, table, diagram or demo, also save a self-contained offline HTML page in your folder and link it as a side tab. Start it <html class=\"wink\"> so Wink themes it: use classes card, grid, tag, fill (solid label) and c1-c8 (or var(--c1)); write CSS for layout only, fluid down to a 500 px tab; put schedules on an hour grid drawn to scale. Keep the key point in chat; not for plain answers. To create an image or logo, call generate_image first.";
 
 const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =
   " When reporting after time away, in a summary or wrap-up, or after helpers finish, list every finished deliverable and every item waiting on the user, each with its picture or clickable link. If any part of what the user asked was skipped, cut, left for them to do by hand, or failed, say so in plain words at the top of that reply. Keep it short and drop nothing." +
@@ -6609,8 +6631,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const notesNotice = notesPath ? projectNotesCheck.take(bot.id, threadId, resume ? task.resumeCursors[instanceId] : undefined) : "";
         const memoryNotice = privateWorkspace && memoryNotesEnabled(cfg, bot) ? memoryHealthCheck.take(bot.id, threadId, resume ? task.resumeCursors[instanceId] : undefined) : "";
         const unlandedNotice = turnStartedByUser(opts) ? unlandedWork.take(threadId) : "";
+        // an engine that takes no line mid-turn hears queue pressure only as a queued line starts its turn
+        const pressureNotice = turnStartedByUser(opts) && integrations.terminal && live.adapter.capabilities.queueing !== true ? await queuePressure.drained(bot.id, threadId) : "";
         const withLate = (base: string) =>
-          [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : [])].join("\n\n");
+          [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(pressureNotice ? [pressureNotice] : [])].join("\n\n");
         const approval = bot.autoApprove && !readOnly ? "auto" : "ask";
         const system =
           persona +
@@ -8850,6 +8874,7 @@ const botChatRoutes = createBotChatRoutes({
   maybeResumeConnectors,
   secretMessage,
   resumeSecretCard,
+  queuePressure,
   quick: {
     ask: quickAsk,
     accountReady: (bot, threadId) => {
