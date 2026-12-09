@@ -178,13 +178,13 @@ export async function actions(ctx, timed, { reps = 1 } = {}) {
       await timed("pane:open", () => paneOpen(page, true), 900);
       await timed("pane:close", () => paneOpen(page, false), 700);
     }
-    await paneOpen(page, true);
+    await timed("pane:open", () => paneOpen(page, true), 0);
     for (const key of ["workers", "map", "timeline", "media", "terminal", "map", "workers", "timeline", "media", "map"]) {
       const target = tab(page, key);
       if (!(await target.count())) { log("no tab", key); continue; }
       await timed(`tab:${key}`, () => target.click(), key === "map" ? 1500 : 900);
     }
-    await paneOpen(page, false);
+    await timed("pane:close", () => paneOpen(page, false), 0);
     // the long chat's worker rows: open one, then close it
     const rows = page.locator("[data-worker-run] button[aria-expanded]:visible");
     for (let n = 0; n < 5; n++) {
@@ -221,6 +221,10 @@ export function timer(ctx, order) {
     const started = Date.now();
     let error = null;
     await act().catch((caught) => { error = caught.message.split("\n")[0]; });
+    // End mark closes the action window: the analyzer only attributes
+    // interactions that start before it, so settle sleep and later actions
+    // never fold into this action's row.
+    await ctx.page.evaluate((name) => window.__jank.mark(name), `${label}:end`).catch(() => {});
     order.push({ label, wallMs: Date.now() - started, error });
     await sleep(settle);
   };

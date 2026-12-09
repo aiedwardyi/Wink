@@ -37,6 +37,7 @@ export async function analyzeRun(dir, { ui, root }) {
   const taskKinds = {};
   const add = (into, from) => { for (const [key, ms] of from) into.set(key, (into.get(key) ?? 0) + ms); };
   const mainProfile = existsSync(join(dir, "main.cpuprofile")) ? withParents(profileOf(readJson(join(dir, "main.cpuprofile")))) : null;
+  const unmarked = [];
   for (const name of ["trace-a.json", "trace-b.json"]) {
     const file = join(dir, name);
     if (!existsSync(file)) continue;
@@ -44,12 +45,33 @@ export async function analyzeRun(dir, { ui, root }) {
     const marks = trace.marks;
     const ours = trace.profiles.filter((candidate) => candidate.pid === trace.renderer.pid);
     const profile = withParents(ours.find((candidate) => candidate.tid === trace.renderer.tid) ?? ours.sort((a, b) => b.samples.length - a.samples.length)[0]);
-    const windowOf = (ts) => { let found = null; for (const mark of marks) { if (mark.ts <= ts) found = mark; else break; } return found?.label ?? "(before marks)"; };
+    const isEnd = (label) => label.endsWith(":end");
+    const isSkipped = (label) => /^(idle|untimed)/.test(label) || isEnd(label);
+    // Action spans run from each mark to its end mark, so interactions that
+    // start after the action (settle gaps, a trailing pane close) never fold
+    // into it. Traces without end marks fall back to the next mark.
+    const spans = [];
     marks.forEach((mark, n) => {
-      const to = marks[n + 1]?.ts ?? Infinity;
-      if (/^(idle|untimed)/.test(mark.label)) return;
-      for (const group of interactions(trace.timings, mark.ts, to)) samples.push({ action: mark.label, kind: kindOf(mark.label), ms: Math.round(group.ms * 10) / 10, types: [...new Set(group.types)].join(",") });
+      if (isSkipped(mark.label)) return;
+      const next = marks[n + 1];
+      spans.push({ mark, from: mark.ts, to: next && next.label === `${mark.label}:end` ? next.ts : (next?.ts ?? Infinity) });
     });
+    const starts = marks.filter((mark) => !isEnd(mark.label));
+    const windowOf = (ts) => { let found = null; for (const mark of starts) { if (mark.ts <= ts) found = mark; else break; } return found?.label ?? "(before marks)"; };
+    for (const span of spans) {
+      for (const group of interactions(trace.timings, span.from, span.to)) samples.push({ action: span.mark.label, kind: kindOf(span.mark.label), ms: Math.round(group.ms * 10) / 10, types: [...new Set(group.types)].join(",") });
+    }
+    // Anything outside every action span is listed with its time, not attributed.
+    const idleSpans = [];
+    marks.forEach((mark, n) => {
+      if (isEnd(mark.label) || !/^(idle|untimed)/.test(mark.label)) return;
+      idleSpans.push({ from: mark.ts, to: marks[n + 1]?.ts ?? Infinity });
+    });
+    const inSpans = (list, ts) => list.some((span) => ts >= span.from && ts < span.to);
+    for (const group of interactions(trace.timings, -Infinity, Infinity)) {
+      if (inSpans(spans, group.start) || inSpans(idleSpans, group.start)) continue;
+      unmarked.push({ trace: name, at: Math.round((group.start - (marks[0]?.ts ?? group.start)) / 1000), ms: Math.round(group.ms * 10) / 10, types: [...new Set(group.types)].join(",") });
+    }
     for (const task of trace.tasks) {
       if (task.dur < LONG) continue;
       const where = { trace: name, at: Math.round((task.ts - (marks[0]?.ts ?? task.ts)) / 1000), ms: Math.round(task.dur / 1000), phase: windowOf(task.ts) };
@@ -91,6 +113,7 @@ export async function analyzeRun(dir, { ui, root }) {
     t1ByAction: Object.fromEntries([...new Set((fallback ?? samples).map((sample) => sample.action))].map((action) => [action, stats((fallback ?? samples).filter((sample) => sample.action === action).map((sample) => sample.ms))])),
     t2: { count: longTasks.length, maxMs: longTasks.length ? Math.max(...longTasks.map((task) => task.ms)) : 0, totalMs: longTasks.reduce((sum, task) => sum + task.ms, 0), idleCount: longTasks.filter((task) => task.phase.startsWith("idle")).length, idleMaxMs: Math.max(0, ...longTasks.filter((task) => task.phase.startsWith("idle")).map((task) => task.ms)) },
     t3: stats(byKind["T3 typing (per key)"] ?? []),
+    unmarked,
     browserMain: { count: browserTasks.length, maxMs: browserTasks.length ? Math.max(...browserTasks.map((task) => task.ms)) : 0, totalMs: browserTasks.reduce((sum, task) => sum + task.ms, 0) },
     blockedByAppFrame: top(appBlocked, 25),
     blockedByLib: top(libBlocked, 10),
@@ -155,7 +178,7 @@ function probeSamples(page) {
   const out = [];
   marks.forEach((mark, n) => {
     const to = marks[n + 1]?.t ?? Infinity;
-    if (/^(idle|untimed)/.test(mark.label)) return;
+    if (/^(idle|untimed)/.test(mark.label) || mark.label.endsWith(":end")) return;
     for (const row of page.probe.filter((probe) => probe.ts >= mark.t && probe.ts < to && probe.frame)) {
       const et = page.et.filter((entry) => Math.abs(entry.start - row.ts) < 2 && INPUT.has(entry.name)).reduce((max, entry) => Math.max(max, entry.dur), 0);
       out.push({ action: mark.label, kind: kindOf(mark.label), ms: Math.round(Math.max(et, row.frame - row.ts) * 10) / 10, types: row.type });
