@@ -157,6 +157,9 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   return [...now, ...[...active, ...finished].map(({ line: _line, ...each }) => each)];
 }
 
+/** The Workers tab's rows: workers on now, as a 1:1 chat lists them. A finished job is history, so older pages paging in never add a row. */
+export const workerJobs = (input: GroupJobsInput): GroupJob[] => groupJobs(input).filter((job) => !ENDED.has(job.state));
+
 /** A joined PC's log lines: a bot entry answers the line it replies to. */
 export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
   entries.map((entry) => {

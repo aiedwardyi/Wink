@@ -1074,7 +1074,45 @@ describe("Group Workers tab", () => {
     seen.mockRestore();
   }
 
-  it("opens on a joined PC from the header: a live row names bot, PC and status; a finished one who asked, and jumps to its answer", async () => {
+  describe("lists the workers on now, like a 1:1 chat", () => {
+    const jj = { kind: "person" as const, id: "p-jj", name: "JJ" };
+    const asks = (from: number, to: number): Message[] => Array.from({ length: to - from + 1 }, (_, i) => from + i).flatMap((n) => [
+      { ...line(`a${n}`, jj, `@Nova task ${n}`), at: minute + n * 60_000 },
+      { id: `r${n}`, role: "bot", kind: "text", text: `Done ${n}`, at: minute + n * 60_000 + 30_000, from: { botId: "nova", name: "Nova", color: "blue" }, replyToId: `a${n}`, roomEntryId: `e-r${n}` },
+    ]);
+    const crew = (messages: Message[]): Group => ({ ...teamRoom([{ id: "p-jj", name: "JJ" }], messages), memberIds: ["nova"], busyBotId: "nova", hasMore: true });
+    const rows = () => [...$("[data-group-jobs]")!.querySelectorAll<HTMLElement>("[data-group-job]")];
+
+    it("never lists a finished ask as a worker", async () => {
+      await boot({ groups: [crew(asks(10, 12))] });
+      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
+      expect(shown(await openWorkers())).toEqual([["Nova", "On your PC", "Working"]]);
+    });
+
+    it("adds no rows when older asks page in, as a jump to the top of a short tail does", async () => {
+      await boot({ groups: [crew(asks(10, 12))] });
+      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
+      const before = shown(await openWorkers());
+      await act(async () => store.dispatch!({ type: "olderMessages", threadId: "g1-thread", before: "a10", messages: asks(0, 9), hasMore: false }));
+      await vi.waitFor(() => expect($("[data-mid=r9]")).not.toBeNull());
+      expect(shown(rows())).toEqual(before);
+    });
+
+    it("tells an idle group no bot is working now, not that none ever worked", async () => {
+      await boot({ groups: [{ ...crew(asks(10, 12)), busyBotId: undefined }] });
+      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
+      await click(await found(() => $("main [data-show-pane-button]")));
+      await vi.waitFor(() => expect($("[data-side-panel]")?.textContent).toContain("No bots working in Design team right now."), { timeout: 5_000 });
+      expect($("[data-group-jobs] [data-group-job]")).toBeNull();
+    });
+  });
+
+  it("opens on a joined PC from the header: a live row names bot, PC and status; a finished ask is not a row", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
       state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
@@ -1094,15 +1132,13 @@ describe("Group Workers tab", () => {
     await vi.waitFor(() => expect($("[data-mid=j3]")).not.toBeNull());
     expect($("[data-group-jobs]")).toBeNull();
     const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Mochi", "On your PC", "Working"], ["Pixel", "for Ada · On Ada's PC", "Done"]]);
+    expect(shown(rows)).toEqual([["Mochi", "On your PC", "Working"]]);
     expect(rows[0]!.tagName).toBe("DIV");
-    expect(rows[1]!.querySelector("[data-job-meta]")!.textContent).toBe("for Ada · On Ada's PC · 1m 0s");
     expect($("[data-side-panel]")!.textContent).not.toMatch(/token|\$/i);
     expect($("[data-pane-tool=media]")).toBeNull();
-    await jumpsTo(rows[1]!, "j2");
   });
 
-  it("shows a joined PC the host bot waiting on a person, as the host sees it", async () => {
+  it("shows a joined PC the host bot waiting on a person, as the host sees it, and jumps to the ask", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
       state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [] },
@@ -1119,7 +1155,9 @@ describe("Group Workers tab", () => {
     } });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
     await vi.waitFor(() => expect($("[data-mid=j1]")).not.toBeNull());
-    expect(shown(await openWorkers())).toEqual([["Pixel", "for you · On Ada's PC", "Needs someone"]]);
+    const rows = await openWorkers();
+    expect(shown(rows)).toEqual([["Pixel", "for you · On Ada's PC", "Needs someone"]]);
+    await jumpsTo(rows[0]!, "j1");
   });
 
   it("opens on the host with a teammate's bot, for whom and on whose PC", async () => {
@@ -1131,8 +1169,7 @@ describe("Group Workers tab", () => {
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await vi.waitFor(() => expect($("[data-mid=m3]")).not.toBeNull());
     const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Mochi", "On Ada's PC", "Working"], ["Mochi", "for you · On Ada's PC", "Done"]]);
-    await jumpsTo(rows[1]!, "m2");
+    expect(shown(rows)).toEqual([["Mochi", "On Ada's PC", "Working"]]);
   });
   // what a host bot is doing and how an ask ended, from a teammate's seat
   let rooms = 0;
@@ -1173,7 +1210,7 @@ describe("Group Workers tab", () => {
     expect(shown(await openWorkers())).toEqual([["Scout", "On Ada's PC", "Working"]]);
   });
 
-  it("names who stopped an ask and why one failed, on its line and its Workers row; an older host's line stands", async () => {
+  it("names who stopped an ask and why one failed, on its line; an older host's line stands", async () => {
     const end = (id: string, seq: number, ask: string, text: string, askEnd: string, askWhy?: string) => ({ seq, id, at: minute + seq * 1_000, author: scout, text, replyToId: ask, askEnd, ...(askWhy ? { askWhy } : {}) });
     await joinedFeedback(feedbackView([]), [
       { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout open a PR that restores the pool size" },
@@ -1197,14 +1234,6 @@ describe("Group Workers tab", () => {
     expect(said("j10")).toContain("Cancelled.");
     expect(said("j12")).toContain("Scout couldn't finish this.");
     expect($("main")!.textContent).not.toMatch(/plan\.md|undefined/);
-    expect(shown(await openWorkers())).toEqual([
-      ["Scout", "for you · On Ada's PC", "Couldn't finish"],
-      ["Scout", "for Mina · On Ada's PC", "Cancelled"],
-      ["Scout", "for Mina · On Ada's PC · Mina stopped this.", "Cancelled"],
-      ["Scout", "for you · On Ada's PC · You stopped this.", "Cancelled"],
-      ["Scout", "for Mina · On Ada's PC · Ada stopped this.", "Cancelled"],
-      ["Scout", "for you · On Ada's PC · it stopped responding", "Couldn't finish"],
-    ]);
   });
 
   it("words the new lines in Korean", async () => {
