@@ -262,6 +262,9 @@ if (process.platform === "linux") {
   app.setDesktopName("com.orbit.agentdesk.desktop");
 }
 
+// The GPU's VP9 decoder fails full-range clips (ffmpeg's default from screenshots) with a decode error; software VP9 plays them.
+app.commandLine.appendSwitch("disable_accelerated_vp9_decode");
+
 // Windows toasts are silent without an AppUserModelID that matches the
 // Start Menu shortcut electron-builder writes (appId). Set it before any
 // window exists — after ready is too late. Dev runs take a separate ID so
