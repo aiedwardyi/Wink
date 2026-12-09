@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { quoteWindows } from "../../electron/worker-session.mjs";
+import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
 import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
 import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
@@ -463,7 +463,8 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
 
 const TOOL_NAMES = new Set<string>(TOOLS.map((tool) => tool.name));
 const ENGINE = /(?:^|[\\/])(?:claude|codex|grok|muse|agy)(?:\.(?:exe|cmd|ps1))?$/i;
-const SHELL_PROMPT = /[$#%>]$/;
+// A zsh "%" prompt, not an engine footer's "100%".
+const SHELL_PROMPT = /[$#>]$|(?<!\d)%$/;
 
 // An engine in command position, so a launch typed into a bare pane meets terminal_spawn's hold; quoted text and --version do not.
 function launchLine(text: string): boolean {
@@ -476,9 +477,9 @@ function launchLine(text: string): boolean {
 
 // A shell waiting at its prompt: not the main terminal, and no worker running in it yet.
 function barePane(pane: Snapshot): boolean {
-  if (sentToMain(pane) || pane.exited || claudeState(pane.screenText) || MUSE_SCREEN_RE.test(pane.screenText ?? "")) return false;
+  if (pane.state === "no-terminal" || sentToMain(pane) || pane.exited || claudeState(pane.screenText) || MUSE_SCREEN_RE.test(pane.screenText ?? "")) return false;
   const last = (pane.screenText ?? "").trimEnd().split("\n").pop()?.trim() ?? "";
-  return !last || SHELL_PROMPT.test(last);
+  return !last || (!engineStatusLine(last) && SHELL_PROMPT.test(last));
 }
 
 export async function callTool(
@@ -508,7 +509,7 @@ export async function callTool(
     }
     if (name === "terminal_send") {
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
-      if (typeof args.text === "string" && typeof args.sessionId === "string" && launchLine(args.text)) {
+      if (typeof args.text === "string" && typeof args.sessionId === "string" && args.sessionId.trim() && launchLine(args.text)) {
         const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId);
         const { hold } = barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
         if (hold) return { content: [{ type: "text", text: hold }] };

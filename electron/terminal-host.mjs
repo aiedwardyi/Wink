@@ -9,7 +9,7 @@ import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { remoteSlot, startingPanes } from "./terminal-remote.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
 import { managedWorkerCommand, unroutedWorkerCommand } from "./terminal-worker.mjs";
-import { createWorkerSession, captureWorkerSession } from "./worker-session.mjs";
+import { createWorkerSession, captureWorkerSession, engineStatusLine } from "./worker-session.mjs";
 import { workerResumeStatus } from "./worker-resume.mjs";
 import { watchCodexPromo } from "./codex-promo.mjs";
 import { nudgeApiBlip } from "./pane-blip.mjs";
@@ -349,7 +349,7 @@ function folderTrustKeys(screenText, engine) {
   const lines = screenText.split("\n").map((line) => line.trim()).filter(Boolean);
   if (engine === "agy") {
     const footer = lines.findLastIndex((line) => line === "↑/↓ Navigate · enter Confirm");
-    if (footer < 5 || !lines.slice(footer + 1).every((line) => line.startsWith("◆ ") || line.startsWith("▰"))) return null;
+    if (footer < 5 || !lines.slice(footer + 1).every(engineStatusLine)) return null;
     const title = lines.lastIndexOf("Accessing workspace:", footer - 5);
     const [question, permission, yes, no] = lines.slice(footer - 4, footer);
     if (title < 0 || question !== "Do you trust the contents of this project?"

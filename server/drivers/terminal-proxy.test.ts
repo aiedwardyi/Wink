@@ -13,11 +13,19 @@ import { STATIC_ANTIGRAVITY_MODELS } from "./antigravity.ts";
 import { MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS } from "./msp/muse.ts";
 import { TOOLS, WORKER_LAUNCH_TEXT, WORKER_GEMINI_EFFORTS, WORKER_GEMINI_FAMILIES, callTool, claudeState, readTerminalSnapshot, terminalReadGrant, terminalSnapshotText, workerModelsText, workerReportText } from "./terminal-proxy.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { createTerminalScreen } from "../../electron/terminal-screen.mjs";
 
 const CONFIG = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
 const BUSY = "● Working on it\n✽ Undulating… (3s · ↓ 75 tokens · thought for 2s)\n────────────────────\n❯\n────────────────────";
 const IDLE = "● pong\n✻ Sautéed for 5s · done 11:34 PM\n──⏸─manual─mode─on──────────\n❯\n────────────────────";
 const IDLE_BACKGROUND = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/claude/idle-background-shell.json", import.meta.url), "utf8")).reply.screen.join("\n");
+const AGY_FIXTURE = JSON.parse(readFileSync(new URL("../../electron/terminal-host.agy-trust.fixture.json", import.meta.url), "utf8"));
+const AGY_SCREEN = (() => {
+  const screen = createTerminalScreen({ cols: AGY_FIXTURE.cols, rows: AGY_FIXTURE.rows });
+  for (const { data } of AGY_FIXTURE.redraw) screen.consume(data);
+  return screen.snapshot().screenText;
+})();
+const AGY_WORKING = "> Fix the failing test\n\n⣷ Editing server/a.ts\n\n◆ Gemini 3.8 Flash │ w2\n▰▰▰▱▱ 60%";
 const CODEX_MENU = "Select Model and Effort\n› 1. GPT-6.1-Sol (current)\n  2. GPT-6-Astra\n\n  enter select · esc back";
 
 type FetchMock = Mock<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>;
@@ -347,8 +355,8 @@ describe("terminal proxy", () => {
 
   it("holds a launch only in a bare pane, and sends shell lines and worker follow-ups that name an engine", async () => {
     const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
-    const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "p1", generation: 1, label: "bare" }];
-    const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
+    const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "g1", generation: 1, label: "gemini" }, { sessionId: "g2", generation: 1, label: "gemini" }, { sessionId: "p1", generation: 1, label: "bare" }];
+    const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["g1", { screenText: AGY_SCREEN, cwd: "D:/wt/g1" }], ["g2", { screenText: AGY_WORKING, cwd: "D:/wt/g2" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
     const usage: unknown[] = [];
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const path = String(url);
@@ -376,6 +384,9 @@ describe("terminal proxy", () => {
       expect(await typed("main", line)).toContain("Terminal session: main");
     }
     expect(await typed("w1", "claude failed on test 3; fix it\n")).toContain("Terminal session: w1");
+    expect(AGY_SCREEN.trimEnd().split("\n").at(-1)).toBe("▰▰▰▰▰ 100%");
+    expect(await typed("g1", "claude failed on test 3; fix it\n")).toContain("Terminal session: g1");
+    expect(await typed("g2", "claude failed on test 3; fix it\n")).toContain("Terminal session: g2");
     expect(await typed("p1", "claude --version\n")).toContain("Terminal session: p1");
     expect(usage).toEqual([]);
 

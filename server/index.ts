@@ -6783,7 +6783,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         trace?.assembled(system, input.text);
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
-        wordlessReply.dispatched(threadId, turnStartedByUser(opts));
+        wordlessReply.dispatched(threadId, turnStartedByUser(opts) || folded.length > 0 || late.length > 0);
         return live.adapter.sendTurn(input);
       });
       bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);

@@ -31,6 +31,9 @@ exit 0
 // PowerShell reads each of these as a single quote, and a pair of them inside a single-quoted string as the second one.
 export const isWindowsQuote = (mark) => mark?.length === 1 && "'\u2018\u2019\u201a\u201b".includes(mark);
 
+// An engine's status footer: Antigravity's own, and the Claude worker status line.
+export const engineStatusLine = (line) => line.startsWith("◆ ") || line.startsWith("▰");
+
 export const quoteWindows = (value) => `'${value.replace(/./gsu, (mark) => isWindowsQuote(mark) ? mark + mark : mark)}'`;
 
 /** Claude's startup and resume hook; Codex builds its own in codexSessionArgs. */

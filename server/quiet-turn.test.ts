@@ -12,6 +12,8 @@ const gate = source.slice(start, source.indexOf("\n  event = stripStrayUserTags(
 const shownByIndex = new Function(ts.transpileModule(`return function run(scope) { with (scope) { ${gate}\n return true; } }`, {
   compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
 }).outputText)() as (scope: { event: RuntimeEvent }) => boolean | undefined;
+const dispatchLine = /^\s*(wordlessReply\.dispatched\(threadId, turnStartedByUser\(opts\)[^\n]*);\n\s*return live\.adapter\.sendTurn\(input\);/m.exec(source)?.[1] ?? "";
+const dispatchedByIndex = new Function("scope", `with (scope) { ${dispatchLine}; }`) as (scope: { threadId: string; opts: { automationSource: string }; folded: readonly string[]; late: readonly string[]; turnStartedByUser: () => boolean; wordlessReply: ReturnType<typeof createWordlessReplies> }) => void;
 
 describe("quiet turns", () => {
   let store: Store;
@@ -111,6 +113,18 @@ describe("quiet turns", () => {
       publish({ type: "turn.completed", ok: true });
     }
     expect(chat).toEqual([]);
+  });
+
+  it("keeps a wordless reply to a send folded into a woken turn before it started", () => {
+    for (const [folded, late, reply] of [[["thumbs up?"], [], "👍"], [[], ["still there?"], "."], [["ok?"], [], "k"]] as const) {
+      store.appendMessage(threadId, { role: "bot", kind: "note", text: "Live Verify checked SIDE-PANEL.md: 1 problem." });
+      store.appendMessage(threadId, { role: "user", kind: "text", text: [...folded, ...late].join("") });
+      dispatchedByIndex({ threadId, opts: { automationSource: "pane-note" }, folded, late, turnStartedByUser: () => false, wordlessReply });
+      publish({ type: "turn.started" });
+      text(reply);
+      publish({ type: "turn.completed", ok: true });
+    }
+    expect(chat).toEqual(["delta:👍", "👍", "delta:.", ".", "delta:k", "k"]);
   });
 
   it("keeps short worded reports on a woken turn", () => {
