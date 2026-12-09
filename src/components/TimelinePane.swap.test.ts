@@ -84,4 +84,56 @@ describe("TimelinePane demo to first pick", () => {
     expect(layout).toHaveBeenCalledTimes(2);
     expect(ink.getAttribute("height")).toBe("200");
   });
+
+  it.each([
+    { signal: "data-skin", value: "graphite", kept: false },
+    { signal: "data-shape", value: "boxy", kept: true },
+    { signal: "loadingdone", value: "", kept: false },
+    { signal: "loadingdone", value: "", kept: true },
+  ])("redraws a changed strike on $signal (kept: $kept) at the same sheet size", async ({ signal, value, kept }) => {
+    const html = document.documentElement;
+    const previous = html.getAttribute(signal);
+    const previousFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+    const fonts = new EventTarget();
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+    const render = (kept?: boolean) => act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(TimelinePane, { botId: "bot-1", threadId: "t1", maximized: false, closing: false, kept })));
+    });
+    try {
+      landed = true;
+      await render();
+      const sheet = host.querySelector<HTMLElement>(".timeline-sheet")!;
+      const option = sheet.querySelector<HTMLElement>("[data-timeline-out] > .timeline-pic")!;
+      const strike = () => sheet.querySelector("[data-ink=strike]")!.getAttribute("d");
+      Object.defineProperty(sheet, "offsetWidth", { value: 685 });
+      Object.defineProperty(sheet, "offsetHeight", { value: 698 });
+      let height = 56;
+      Object.defineProperty(option, "offsetHeight", { get: () => height });
+      callbacks.at(-1)!();
+      const before = strike();
+      const layout = vi.spyOn(sheet, "querySelectorAll");
+      if (kept) await render(true);
+
+      height = 69;
+      if (signal === "loadingdone") fonts.dispatchEvent(new Event(signal));
+      else await new Promise<void>((resolve) => {
+        const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
+        observer.observe(html, { attributeFilter: [signal] });
+        html.setAttribute(signal, value);
+      });
+
+      if (kept) {
+        expect(layout).toHaveBeenCalledTimes(0);
+        expect(strike()).toBe(before);
+        await render();
+      }
+      expect(strike()).not.toBe(before);
+      expect(layout).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === null) html.removeAttribute(signal);
+      else html.setAttribute(signal, previous);
+      if (previousFonts) Object.defineProperty(document, "fonts", previousFonts);
+      else Reflect.deleteProperty(document, "fonts");
+    }
+  });
 });

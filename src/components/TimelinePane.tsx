@@ -561,6 +561,17 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept }: { days: {
     show(next, true);
   }, [closing, drawn, kept, locale, needle, open, redraw, show, stopGlide, t, you]);
 
+  useLayoutEffect(() => {
+    const appearance = new MutationObserver(invalidateInk);
+    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["data-skin", "data-shape"] });
+    const fonts = document.fonts;
+    fonts?.addEventListener("loadingdone", invalidateInk);
+    return () => {
+      appearance.disconnect();
+      fonts?.removeEventListener("loadingdone", invalidateInk);
+    };
+  }, [invalidateInk]);
+
   useEffect(() => {
     const box = frame.current!;
     // a pane resize while the view sits on the newest pick keeps it there
