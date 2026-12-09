@@ -9,7 +9,7 @@
 import { answerPrompt, movedBlocks, parseQuestions, quizPrompt, scoreQuiz, type Block } from "../dream-check.ts";
 import { noteGroups } from "../../server/memory-clean.ts";
 import { loadedMemory } from "../../server/workspace.ts";
-import { askAll, dropLookup, recallRows, type Arm, type Question } from "./answer.ts";
+import { askAll, dropLookup, recallRows, type Arm, type AskPlan, type Question } from "./answer.ts";
 import { addUsage, ask, jsonOf, type Usage, zero } from "./cli.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -93,6 +93,14 @@ export function ruleQuestions(bot: string, before: Files, show: (text: string) =
   ruleQuizzes.set(key, made);
   return made;
 }
+/** The misses a night caused: one the same reader also gives on the unchanged notes is not the night's (the bank admits under Haiku, gates may read with Sonnet). */
+export async function nightLost(beforeArm: Arm, missed: readonly Question[], plan: AskPlan, usage: Usage): Promise<Question[]> {
+  if (!missed.length) return [];
+  const was = await askAll(beforeArm, missed, plan);
+  addUsage(usage, was.usage);
+  return missed.filter((q) => was.verdicts.get(q.id)?.verdict === "pass");
+}
+
 /** most copies the rules gate's halving search may ask about in one night before it holds every change still in question */
 export const RULE_TESTS = 16;
 
@@ -256,9 +264,10 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
       }
     }
     if (gate === "owner") {
-      const { verdicts, usage: used } = await askAll(o.arm, o.owner, { first: (q) => (touchedBy(q, live) ? 3 : 1), kind: "dream-gate", strict: (q) => touchedBy(q, live), reader: o.v.gateReader });
+      const plan: AskPlan = { first: (q) => (touchedBy(q, live) ? 3 : 1), kind: "dream-gate", strict: (q) => touchedBy(q, live), reader: o.v.gateReader };
+      const { verdicts, usage: used } = await askAll(o.arm, o.owner, plan);
       addUsage(usage, used);
-      const lost = o.owner.filter((q) => verdicts.get(q.id)?.verdict === "fail");
+      const lost = await nightLost(o.beforeArm, o.owner.filter((q) => verdicts.get(q.id)?.verdict === "fail"), plan, usage);
       for (const q of lost) {
         const on = live.filter((change) => touchedBy(q, [change]));
         // a loss no change explains holds the night: the gate cannot tell which edit did it

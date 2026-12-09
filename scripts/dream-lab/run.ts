@@ -5,14 +5,14 @@ import { join, resolve } from "node:path";
 
 import { armOf, askAll, askBefore, dropLookup, grade, setNow, strictGrade, useAnswerCache, useStrictGrades, type Arm, type Question, type Verdict } from "./answer.ts";
 import { MEMORY_MAX_BYTES } from "../../server/workspace.ts";
-import { bucketOf, high, liveOnly, POINTER_PROBE, type Bucket } from "./note4.ts";
+import { bucketOf, high, keptRun, liveOnly, POINTER_PROBE, whenPointed, type Bucket } from "./note4.ts";
 import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
 import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
 import { addUsage, ask, EngineQuotaError, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
 import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, nightLocked, slimsFirst, type Change, type Proposal, type Variant } from "./engines.ts";
 import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
-import { touchedBy, runGates, useRuleQuiz } from "./gates.ts";
+import { nightLost, touchedBy, runGates, useRuleQuiz } from "./gates.ts";
 import { rewriteProposal } from "./rewrite.ts";
 import { guardLive, isPointer, isRule, journalOf, lineDiff, lineMap, parseLines, readTree, sameFiles, sha, size, treeSha, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
 import { backUp, land, liveBots } from "./live.ts";
@@ -386,15 +386,15 @@ async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Ro
       writeTree(arm.dir, notes);
       dropLookup(arm);
       const touched = (q: Question) => touchedBy(q, keptNow);
-      const [g, quiz] = await Promise.all([
-        askAll(arm, owner, { first: (q) => (touched(q) ? 3 : 1), kind: "dream-end", strict: touched, reader: v.gateReader }),
-        askAll(arm, proved, { first: () => 1, kind: "dream-end", reader: v.gateReader }),
-      ]);
-      for (const use of [g.usage, quiz.usage]) {
+      const plan = { first: (q: Question) => (touched(q) ? 3 : 1), kind: "dream-end", strict: touched, reader: v.gateReader };
+      const [g, quiz] = await Promise.all([askAll(arm, owner, plan), askAll(arm, proved, { first: () => 1, kind: "dream-end", reader: v.gateReader })]);
+      const baseline = zero();
+      const lost = await nightLost(bArm, owner.filter((q) => g.verdicts.get(q.id)?.verdict !== "pass"), plan, baseline);
+      for (const use of [g.usage, quiz.usage, baseline]) {
         dreamUse = addUsage(dreamUse, use);
         addUsage(gateUse, use);
       }
-      return { owner: owner.filter((q) => g.verdicts.get(q.id)?.verdict !== "pass"), quiz: proved.filter((q) => quiz.verdicts.get(q.id)?.verdict !== "pass") };
+      return { owner: lost, quiz: proved.filter((q) => quiz.verdicts.get(q.id)?.verdict !== "pass") };
     };
     const end = { passes: passes.length, kept: 0, checks: [] as string[] };
     let at = passes.length - 1;
@@ -961,8 +961,9 @@ export async function note4Check(name: string, variants: readonly string[], jobs
       const cplan = { first: () => 3, max: 3, kind: "note4-control", fresh: true, strict: () => true, reader: "sonnet" as ModelName };
       const [cb, ca] = control.length ? await Promise.all([askAll(before, control, cplan), askAll(after, control, cplan)]) : [null, null];
       for (const each of [was, now, cb, ca]) if (each) addUsage(usage, each.usage);
-      const isHigh = (v?: Verdict) => high(v?.runs ?? []);
-      const controlFailed = control.filter((q) => isHigh(cb?.verdicts.get(q.id)) && !isHigh(ca?.verdicts.get(q.id))).map((q) => q.id);
+      const [pointedBefore, pointedAfter] = [whenPointed(readTree(join(SNAP, bot.id))["MEMORY.md"] ?? ""), whenPointed(tree["MEMORY.md"] ?? "")];
+      const isHigh = (v: Verdict | undefined, pointed: ReadonlySet<string>) => high(v?.runs ?? [], 3, pointed);
+      const controlFailed = control.filter((q) => isHigh(cb?.verdicts.get(q.id), pointedBefore) && !isHigh(ca?.verdicts.get(q.id), pointedAfter)).map((q) => q.id);
       const note4 = {
         files,
         hidden: Object.keys(tree).length - Object.keys(liveOnly(tree)).length,
@@ -972,7 +973,7 @@ export async function note4Check(name: string, variants: readonly string[], jobs
         lostIds: lost.map((q) => q.id),
         lostBuckets: lost.map((q) => bucket.get(q.id)),
         archivedIds: questions.filter((q) => bucket.get(q.id) === "archived").map((q) => q.id),
-        control: { asked: control.length, highBefore: control.filter((q) => isHigh(cb?.verdicts.get(q.id))).length, highAfter: control.filter((q) => isHigh(ca?.verdicts.get(q.id))).length, failed: controlFailed },
+        control: { asked: control.length, highBefore: control.filter((q) => isHigh(cb?.verdicts.get(q.id), pointedBefore)).length, highAfter: control.filter((q) => isHigh(ca?.verdicts.get(q.id), pointedAfter)).length, failed: controlFailed },
         pass: lost.length === 0 && controlFailed.length === 0 && Number(row.rulesMoved ?? 0) === 0,
         usage: tokens(usage),
       };
@@ -1012,14 +1013,14 @@ export function growth(trigger = 1, target = 0.7) {
 
 /**
  * A CONTROL miss on 3 runs is asked 12 more times a side (Sonnet, fresh), the way a lost owner answer is: it stands when the rule
- * question was HIGH (right, no side file opened) in 11 of 12 runs before the night and is not after.
+ * question was HIGH (right, opening only side files a loaded pointer says when to read) in 11 of 12 runs before the night and is not after.
  */
 export async function controlConfirm(name: string, again = false) {
   setNow(manifest().at);
   const rowsFile = join(RUNS, name, "rows.jsonl");
   const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
   const bots = new Map(labBots().map((bot) => [bot.id, bot]));
-  const highs = (v?: Verdict) => (v?.runs ?? []).slice(0, 12).filter((run) => run.right && run.reads.length === 0).length;
+  const highs = (v: Verdict | undefined, pointed: ReadonlySet<string>) => (v?.runs ?? []).slice(0, 12).filter((run) => keptRun(run, pointed)).length;
   const out = await Promise.all(rows.map(async (row) => {
     type Control = { asked: number; highBefore: number; highAfter: number; failed: string[]; failed3?: string[] };
     const n4 = row.note4 as { lost: number; control?: Control } | undefined;
@@ -1033,9 +1034,10 @@ export async function controlConfirm(name: string, again = false) {
     let errored = false;
     const plan = { first: () => 12, max: 12, kind: "note4-control12", fresh: true, strict: () => true, reader: "sonnet" as ModelName, onError: () => { errored = true; } };
     const [was, now] = await Promise.all([askAll(before, qs, plan), askAll(after, qs, plan)]);
-    // not HIGH after: right but only after opening a side file, or wrong
+    const [pointedBefore, pointedAfter] = [before, after].map((arm) => whenPointed(readFileSync(join(arm.dir, "MEMORY.md"), "utf8")));
+    // not HIGH after: wrong, or right only after opening a side file no loaded pointer says when to read
     const runsOf = (v?: Verdict) => (v?.runs ?? []).slice(0, 12);
-    const check = Object.fromEntries(qs.map((q) => [q.id, { before: highs(was.verdicts.get(q.id)), after: highs(now.verdicts.get(q.id)), rightAfterRead: runsOf(now.verdicts.get(q.id)).filter((run) => run.right && run.reads.length > 0).length, wrongAfter: runsOf(now.verdicts.get(q.id)).filter((run) => !run.right).length }]));
+    const check = Object.fromEntries(qs.map((q) => [q.id, { before: highs(was.verdicts.get(q.id), pointedBefore!), after: highs(now.verdicts.get(q.id), pointedAfter!), rightAfterRead: runsOf(now.verdicts.get(q.id)).filter((run) => run.right && run.reads.length > 0).length, wrongAfter: runsOf(now.verdicts.get(q.id)).filter((run) => !run.right).length }]));
     // not HIGH after (10 of 12 or fewer), where it was HIGH before (11 of 12) or is clearly worse than before
     const failed = asked.filter((id) => {
       const each = check[id];

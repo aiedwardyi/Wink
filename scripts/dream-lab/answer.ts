@@ -85,8 +85,10 @@ const RULES = [
 ].join(" ");
 
 const READ_CAP = 16_000;
+/** A READ target as the notes name it (MEMORY.md or memory/<name>.md), whatever quotes or home prefix the reply gave it. */
+export const sidePath = (path: string) => path.replace(/^[`"']+|[`"'.,]+$/g, "").replaceAll("\\", "/").replace(/^~\/\.orbit\/workspaces\/[^/]+\//, "").replace(/^\.\//, "");
 function readable(arm: Arm, path: string, seen: string): string | null {
-  const name = path.replace(/^[`"']+|[`"'.,]+$/g, "").replaceAll("\\", "/").replace(/^~\/\.orbit\/workspaces\/[^/]+\//, "").replace(/^\.\//, "");
+  const name = sidePath(path);
   if (name !== "MEMORY.md" && !(name.startsWith("memory/") && !name.includes("..") && seen.replaceAll("\\", "/").includes(name))) return null;
   const full = join(arm.dir, ...name.split("/"));
   if (!existsSync(full)) return null;

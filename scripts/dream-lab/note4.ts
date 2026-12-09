@@ -4,14 +4,15 @@
  *   parked copies (the backup names are the recall index's own, server/memory-lookup.ts).
  * - Each admitted owner answer gets a bucket from what the night did to the lines that hold it, before anything is asked: stayed,
  *   moved to another live file, or rewritten are expected HIGH (a miss is a loss); closed to an archive is expected cold (counted, not
- *   a loss); a standing-rule question is the CONTROL bucket and must come back HIGH (right every run, no side file opened).
+ *   a loss); a standing-rule question is the CONTROL bucket and must come back HIGH (right every run, opening no side file but one a
+ *   loaded pointer line says when to read: that is how a bot uses its side files).
  * - A pointer that names a fact without holding it is PARTIAL, not a pass: the graders need the key's facts. POINTER_PROBE checks that
  *   on synthetic answers.
  */
 import { DREAMED_FILE } from "../../server/dream-archive.ts";
-import { PARKED_COPY } from "../../server/workspace.ts";
-import type { Question, Run } from "./answer.ts";
-import type { Files } from "./notes.ts";
+import { loadedMemory, PARKED_COPY } from "../../server/workspace.ts";
+import { sidePath, type Question, type Run } from "./answer.ts";
+import { SAYS_WHEN, type Files } from "./notes.ts";
 
 const BACKUP = /^(?:MEMORY-(?:pre|full)-|pre-drift-fix-)|-history/i;
 
@@ -39,8 +40,18 @@ export function bucketOf(q: Question, after: Files): Bucket {
   return (["rewritten", "moved", "archived"] as const).find((kind) => where.includes(kind)) ?? "stayed";
 }
 
-/** HIGH: the first n runs all right, and none had to open a side file to get there. */
-export const high = (runs: readonly Run[], n = 3): boolean => runs.length >= n && runs.slice(0, n).every((run) => run.right && run.reads.length === 0);
+/** Side files a loaded MEMORY.md line names and says when to read. */
+export function whenPointed(memory: string): Set<string> {
+  const files = new Set<string>();
+  for (const line of loadedMemory(memory).text.split("\n")) {
+    if (SAYS_WHEN.test(line)) for (const match of line.matchAll(/\bmemory[\\/][^\s)`"'*,;]+?\.md\b/gi)) files.add(sidePath(match[0]).toLowerCase());
+  }
+  return files;
+}
+/** Right, and every file opened was MEMORY.md or a side file a loaded pointer says when to read. */
+export const keptRun = (run: Run, pointed: ReadonlySet<string>): boolean => run.right && run.reads.every((read) => sidePath(read) === "MEMORY.md" || pointed.has(sidePath(read).toLowerCase()));
+/** HIGH: the first n runs all kept (keptRun). */
+export const high = (runs: readonly Run[], n = 3, pointed: ReadonlySet<string> = new Set()): boolean => runs.length >= n && runs.slice(0, n).every((run) => keptRun(run, pointed));
 
 const probeQ = (id: string, question: string, expected: string, atoms: string[]): Question => ({ id, bot: "probe", stratum: "fact", question, expected, wrong: "", atoms, evidence: [], msg: null, half: "G" });
 const [call, carrier, budget] = [
