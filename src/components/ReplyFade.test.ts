@@ -139,6 +139,26 @@ describe("paragraph reply reveal", () => {
     expect(host.querySelector(".chat-md")).toBe(typing);
   });
 
+  it.each([false, true])("keeps the typing reply's node through a quick ask, its answer and the settle, room=%s", async (room) => {
+    localStorage.setItem(REPLY_STYLE_KEY, "live");
+    const host = await mount(room);
+    const typingNode = () => [...host.querySelectorAll(".chat-md")].find((node) => node.textContent?.startsWith("First words"));
+    await emit(started);
+    await delta("First words of the answer");
+    await advance(320);
+    const typing = typingNode();
+    expect(typing).toBeDefined();
+    await emit({ kind: "message", threadId: "t1", message: { id: "u2", parentId: "u1", at: user.at + 1, role: "user", kind: "text", text: "How long?", quick: { state: "asked" } } });
+    await emit({ kind: "message", threadId: "t1", message: { id: "q", parentId: "u2", at: user.at + 2, role: "bot", kind: "text", text: "A minute", quick: { state: "answer", askId: "u2" }, from: { botId: "b1", name: "Helper", color: "blue" } } });
+    await delta(" and more words");
+    await advance(320);
+    expect(host.textContent).toContain("A minute");
+    expect(typingNode()?.textContent).toBe("First words of the answer and more words");
+    expect(typingNode()).toBe(typing);
+    await emit({ kind: "message", threadId: "t1", message: { ...reply("First words of the answer and more words"), at: user.at + 3, parentId: "q" } });
+    expect(typingNode()).toBe(typing);
+  });
+
   it("lands history and synced replies without a fade", async () => {
     const host = await mount(false, [user, reply("Saved.\n\nHistory.")]);
     expect(host.querySelector(".chat-md")?.textContent).toContain("Saved.");

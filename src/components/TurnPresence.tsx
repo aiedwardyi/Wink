@@ -62,8 +62,15 @@ export function replySlot(threadId: string, message: Message, transcript: Messag
 export function useReplyKeys(liveSlot: string | null) {
   const [keys, setKeys] = useState<{ live: string | null; key: string; moved: Map<string, string> }>({ live: null, key: "", moved: new Map() });
   if (liveSlot !== keys.live) {
-    const key = liveSlot && keys.live ? keys.key : liveSlot ?? "";
-    setKeys({ live: liveSlot, key, moved: liveSlot && keys.live ? new Map(keys.moved).set(liveSlot, key) : keys.moved });
+    const carried = liveSlot && keys.live;
+    const key = carried ? keys.key : liveSlot ?? "";
+    const moved = carried ? new Map(keys.moved) : keys.moved;
+    if (carried) {
+      // the slot it leaves goes to the row landing there (a quick answer), which must not take the carried key
+      if (moved.get(keys.live!) === key) moved.delete(keys.live!);
+      moved.set(liveSlot, key);
+    }
+    setKeys({ live: liveSlot, key, moved });
   }
   return (slot: string, taken: Set<string>) => [keys.moved.get(slot), slot].find((key) => key !== undefined && !taken.has(key));
 }
