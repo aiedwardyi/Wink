@@ -783,3 +783,29 @@ describe("a card pick's whole question", () => {
     expect(line(filed("New default theme", at(8, 15, 37)), at(8, 16))).toBe("- New default theme (11-08): Build it (my pick)");
   });
 });
+
+describe("a card pick's whole question within a budget", () => {
+  const cut = "New default theme: name it..., light version made to match?";
+  const when = at(8, 15, 37);
+  // SAFETY: applyPicks reads only these binding fields; a verified one is minted by validatePickBinding.
+  const card = (asked?: string) =>
+    pick(cut, "Yes", "Yes", when, { tapped: true, asked, binding: { at: when, messageId: "a1", questionId: "q1", thread: "t1", files: [], overPictures: [], named: true } as never });
+  const older = Array.from({ length: 10 }, (_, i) => pick(`question ${i + 1}`, `answer ${i + 1}`, "yes", at(1, 8, i)));
+
+  it("never lets a long question overflow the cap or push out older picks", () => {
+    for (const asked of ["a".repeat(2_000), "가".repeat(2_000)]) {
+      const block = picksBlock(applyPicks("", [...older, card(asked)])!.text, PICKS_PROMPT_TOKENS, at(8, 16));
+      expect(promptTokens(block)).toBeLessThanOrEqual(PICKS_PROMPT_TOKENS);
+      expect(block).toContain(`- ${cut} (11-08): Yes`);
+      expect(block).toMatch(/question 10/);
+    }
+  });
+
+  it("keeps the question through a merge with an older build's copy", () => {
+    const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+    const plain = applyPicks("", [pick("Which database?", "Postgres", "postgres", at(7, 9)), card()])!.text;
+    const full = applyPicks("", [card(asked)])!.text;
+    expect(plain < full).toBe(true);
+    for (const merged of [mergeTimelines(plain, full)!, mergeTimelines(full, plain)!]) expect(currentPicks(merged).find(({ key }) => key === cut)?.asked).toBe(asked);
+  });
+});

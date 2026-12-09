@@ -484,7 +484,8 @@ export function mergeTimelines(a: string, b: string): string | null {
       if (bound.messageId || bound.binding === "unbound") {
         // the same option tapped again on one PC renewed the answer's time
         const at = bound.at !== undefined && !typed && before.at !== undefined && entry.at !== undefined ? Math.max(before.at, entry.at) : bound.at;
-        merged.set(key, { ...bound, at, source: key, replacedBy: undefined, tweaks: said(before.tweaks, entry.tweaks), extra: union(before.extra, entry.extra) });
+        const asked = bound.asked ?? (!typed || before.questionId === entry.questionId ? before.asked ?? entry.asked : undefined);
+        merged.set(key, { ...bound, at, asked, source: key, replacedBy: undefined, tweaks: said(before.tweaks, entry.tweaks), extra: union(before.extra, entry.extra) });
         continue;
       }
       const both: PickEntry = {
@@ -702,10 +703,11 @@ export function picksBlock(text: string | null | undefined, max = Infinity, now 
     ahead -= key(entry);
     const count = listed.length + live.length - index - 1;
     const rest = count ? units(KEYS_LEAD) + listedUnits + ahead + (count - 1) * join : 0;
-    const line = [pickLine(entry), shortLine(entry)].find((option) => used + units(`\n${option}`) + rest <= fits);
+    const bare = shortLine({ ...entry, asked: undefined });
+    const line = [pickLine(entry), shortLine(entry), bare].find((option) => used + units(`\n${option}`) + rest <= fits);
     // the newest pick always shows, its words if not its picture and tweaks
     if (line || !index) {
-      const shown = `\n${line ?? shortLine(entry)}`;
+      const shown = `\n${line ?? bare}`;
       out += shown;
       used += units(shown);
     } else {
