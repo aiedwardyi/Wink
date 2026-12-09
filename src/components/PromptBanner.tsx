@@ -16,15 +16,21 @@ const STROKE_TOP = 5.5;
 const STROKE_BOTTOM = 25;
 const STROKE_COLS = 26;
 const MIN_CELL = 6;
+const openedTranscripts = new Set<string>();
 
-export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop = false }: {
+export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, intro, backdrop = false }: {
+  transcriptKey: string;
   cell: number;
   intro: HTMLDivElement | null;
   backdrop?: boolean;
 }) {
   const [openedWithMessages] = useState(backdrop);
+  const [pulseOnOpen] = useState(() => backdrop && !openedTranscripts.has(transcriptKey));
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    openedTranscripts.add(transcriptKey);
+  }, [transcriptKey]);
   useLayoutEffect(() => {
     const clip = clipRef.current;
     const svg = svgRef.current;
@@ -88,7 +94,7 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop =
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
-    <div ref={clipRef} aria-hidden data-prompt-banner data-prompt-banner-open={openedWithMessages || undefined} className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
+    <div ref={clipRef} aria-hidden data-prompt-banner data-prompt-banner-open={pulseOnOpen || undefined} className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
       <svg
         ref={svgRef}
         width={w}
