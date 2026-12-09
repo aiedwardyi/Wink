@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { quoteWindows } from "../../electron/worker-session.mjs";
+import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
 import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
@@ -49,8 +50,6 @@ const MUSE_SCREEN_RE = /^\s*Muse Code\b|^── Voice input \(Alt\+V to start\) 
 const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(/\\/g, "/");
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
 const CLAUDE_WORKER_SETTINGS = join(homedir(), ".orbit", "bin", "claude-worker.json").replace(/\\/g, "/");
-// shell_environment_policy inherit="core" strips these from Codex's shell; set them back from the pane.
-const ORBIT_PANE_VARS = ["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH", "ORBIT_WEB_AUTH"];
 
 // orbit-msg is installed on Windows only, so elsewhere no report arrives on its own.
 export function workerReportText(platform: NodeJS.Platform, claudeSettings = existsSync(CLAUDE_WORKER_SETTINGS)) {
@@ -58,7 +57,8 @@ export function workerReportText(platform: NodeJS.Platform, claudeSettings = exi
     ? {
         claude: claudeSettings ? `--settings ${quoteWindows(CLAUDE_WORKER_SETTINGS)} ` : "",
         agy: "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; ",
-        env: ORBIT_PANE_VARS.map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""),
+        // A shared daemon would start shells with its own environment.
+        env: `--no-daemon ${CODEX_PANE_ENV.map((setting) => `-c "${setting}" `).join("")}`,
         // Windows PowerShell 5.1 strips double quotes from native arguments, so the TOML uses only single quotes.
         notify: `-c ${quoteWindows(`notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','''${ORBIT_MSG_PS1}''','--notify','last-assistant-message']`)} `,
         read: "Do not poll it for a worker's final report: that arrives on its own as a pane note in this thread.",

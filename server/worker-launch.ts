@@ -7,6 +7,7 @@ import { accountLaunch, canonicalAccountHome, type AccountContext } from "./acco
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
 import { CODEX_CREDIT_ENV, CODEX_CREDIT_NAME, isCodexCredit, withCodexCredit, type CodexCredit } from "./codex-credit.ts";
+import { CODEX_PANE_ENV, codexConfigArg } from "../electron/codex-pane-env.mjs";
 import type { InstanceConfigMap } from "./contracts.ts";
 import type { createSpawnUsage } from "./spawn-usage.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
@@ -236,11 +237,18 @@ export function createWorkerLaunch(options: {
     if (args.includes("--")) throw new Error("Conflicting worker account selector");
     let workerSettings = false;
     if (command.driver === "claudeAgent") ({ args, workerSettings } = withoutWorkerSettings(args));
-    for (let i = 0; command.driver === "codex" && !resume?.unrouted && i < args.length; i++) {
-      const value = /^(?:--config|-c)$/.test(args[i]) ? args[++i] : /^(?:--config=|-c=?)(.+)$/.exec(args[i])?.[1];
-      const key = value?.split("=", 1)[0].trim();
-      if (key && !/^shell_environment_policy\.set\.ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH|WEB_AUTH)$/.test(key)
-        && /(?:home|auth|login|provider|profile|^shell_environment_policy(?:\.|$))/i.test(key)) throw new Error("Conflicting worker account selector");
+    if (command.driver === "codex" && !resume?.unrouted) {
+      const paneSettings = new Set<string>();
+      for (let i = 0; i < args.length; i++) {
+        const config = codexConfigArg(args[i], args[i + 1]);
+        if (!config?.value) continue;
+        i += config.count - 1;
+        const { value } = config;
+        const key = value.split("=", 1)[0].trim();
+        if (CODEX_PANE_ENV.includes(value) && !paneSettings.has(value)) paneSettings.add(value);
+        else if (/(?:home|auth|login|provider|profile|^shell_environment_policy(?:\.|$))/i.test(key)) throw new Error("Conflicting worker account selector");
+      }
+      if (paneSettings.size && paneSettings.size !== CODEX_PANE_ENV.length) throw new Error("Conflicting worker account selector");
     }
     const source = { ...input.environment, ...base.environment, ...command.environment };
     const template = resume?.template ?? { executable: command.executable, args: [...command.args] };
