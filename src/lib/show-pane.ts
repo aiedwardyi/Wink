@@ -236,9 +236,9 @@ function openItem(next: ShowItem): boolean {
 }
 
 /** A click on the file already showing pulses the pane, so it reads as "this is it". */
-export function showItem(next: ShowItem) {
+export function showItem(next: ShowItem, pulse = true) {
   pick(next.threadId, next);
-  if (openItem(next) || prefersReducedMotion()) return;
+  if (openItem(next) || !pulse || prefersReducedMotion()) return;
   pulses++;
   emit();
 }

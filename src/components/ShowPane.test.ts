@@ -798,6 +798,19 @@ it("pulses the pane once when its file is clicked again, and not when a click on
   expect(lit()).toBe(false);
 });
 
+it.each([false, true])("never pulses the pane from its own tabs, active or not, phone %s", async (phone) => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: phone && query.includes("max-width"), addEventListener() {}, removeEventListener() {} }));
+  const shown = item("C:\\w\\a.png", "image");
+  await act(async () => { showItem(shown); showMedia("t1"); });
+  await render({ item: shown, source, botId: "b1", hidden: false });
+  expect(Boolean(host.querySelector(".pane-rail"))).toBe(!phone);
+  const fileTab = () => [...document.querySelectorAll<HTMLElement>("[data-pane-tab]")].find((each) => each.dataset.paneTab === tabKey(shown))!.querySelector<HTMLButtonElement>("[role=tab]")!;
+  await act(async () => fileTab().click());
+  expect(fileTab().getAttribute("aria-selected")).toBe("true");
+  await act(async () => fileTab().click());
+  expect(document.querySelector(".show-pane")!.classList.contains("arrival-glow")).toBe(false);
+});
+
 const timeline = readFileSync("test/fixtures/decision-timeline/decisions.md", "utf8");
 const picks = (reply: () => Response | Promise<Response>) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).endsWith("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
 // each test names its own bot: a replaced pick's fold and the search are kept for the session, per bot
