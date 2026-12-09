@@ -258,8 +258,8 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
   };
 }
 
-function freshMessagePage(messages: Message[], hasMore?: boolean) {
-  return { messages, hasMore, pageHead: undefined };
+function freshMessagePage(messages: Message[], hasMore?: boolean, pageHead?: string) {
+  return { messages, hasMore, pageHead };
 }
 
 export function reducer(state: AppState, action: Action): AppState {
@@ -365,9 +365,13 @@ export function reducer(state: AppState, action: Action): AppState {
     case "groupPatched": {
       const { messages, hasMore, pageHead: _pageHead, ...patch } = action.group;
       const before = state.groups.find((g) => g.id === patch.id);
+      const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
+      const pageHead = before?.pageHead;
+      const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
+      const page = messages && freshMessagePage(messages, hasMore, keepHead ? pageHead : undefined);
       const groups = before
-        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...patch, ...(messages && freshMessagePage(messages, hasMore)) } : g)
-        : [{ ...(patch as Group), ...freshMessagePage(messages ?? [], hasMore) }, ...state.groups];
+        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...patch, ...page } : g)
+        : [{ ...(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }, ...state.groups];
       const patchedGroup = groups.find((group) => group.id === patch.id);
       if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
       // a turn that fails before any member starts ends without a busyBotId frame
@@ -1048,10 +1052,12 @@ export function reducer(state: AppState, action: Action): AppState {
             (!messageIsAncestor(messages, snapshotLeaf.id, liveLeaf.id) && liveLeaf.at >= snapshotLeaf.at)
           ),
         );
+        // A slim SSE frame can switch the thread ID before this snapshot arrives.
+        const pageHead = bot.pageHead && snapshotIds.has(bot.pageHead) ? bot.pageHead : undefined;
         return {
           ...bot,
           ...action.bot,
-          ...freshMessagePage(messages, action.bot.hasMore),
+          ...freshMessagePage(messages, action.bot.hasMore, pageHead),
           activeLeafId: keepLiveLeaf ? bot.activeLeafId : action.bot.activeLeafId,
         };
       });
@@ -1259,7 +1265,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupPatchGeneration = useRef(new Map<string, number>());
   const groupPatchSettledGeneration = useRef(new Map<string, number>());
   const groupBulletinGeneration = useRef(new Map<string, number>());
-  const groupPatchFallback = useRef(new Map<string, Group>());
+  const groupPatchFallback = useRef(new Map<string, Omit<Group, "messages" | "hasMore" | "pageHead">>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
   // per bot: the newest pick, picks still saving, the newest pick that failed and the newest selection the server took
   const modelPicks = useRef(new Map<string, { latest: number; saving: number; failed?: number; taken?: { generation: number; selection: ModelSelection } }>());
@@ -2063,7 +2069,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           {
             const previous = stateRef.current.groups.find((group) => group.id === action.groupId);
             if (previous && !groupPatchFallback.current.has(action.groupId)) {
-              groupPatchFallback.current.set(action.groupId, previous);
+              const { messages: _messages, hasMore: _hasMore, pageHead: _pageHead, ...fallback } = previous;
+              groupPatchFallback.current.set(action.groupId, fallback);
             }
             const generation = (groupPatchGeneration.current.get(action.groupId) ?? 0) + 1;
             groupPatchGeneration.current.set(action.groupId, generation);
