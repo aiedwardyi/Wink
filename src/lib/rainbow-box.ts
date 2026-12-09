@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { trackSetting } from "./usage-stats";
 
 export type RainbowBox = "off" | "rainbow" | "theme";
-export const RAINBOW_BOX_KEY = "omb-rainbow-box";
+const RAINBOW_BOX_KEY = "omb-rainbow-box";
 const watchers = new Set<() => void>();
 
 // "on" is the stored value from when the box was a rainbow-only switch.

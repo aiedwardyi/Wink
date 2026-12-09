@@ -10,7 +10,7 @@ import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { DETAILS_ROW } from "./BotDetailsRows";
 import { Fold } from "./Fold";
 
-export const SUB_LIST = "mt-1 pl-[34px]";
+const SUB_LIST = "mt-1 pl-[34px]";
 export const SUB_ROW = "flex items-center gap-2.5 py-1.5";
 const FACES = 4;
 

@@ -15,7 +15,7 @@ export const COMPANION_ACCOUNT_USER_ID_FIELD = "companionAccountUserId";
 export const COMPANION_ACCOUNT_EMAIL_FIELD = "companionAccountEmail";
 export const COMPANION_INSTALLATION_ID_FIELD = "companionInstallationId";
 export const COMPANION_INSTALLATION_CREDENTIAL_FIELD = "companionInstallationCredential";
-export const COMPANION_INSTALLATION_EXPIRY_FIELD = "companionInstallationCredentialExpiresAt";
+const COMPANION_INSTALLATION_EXPIRY_FIELD = "companionInstallationCredentialExpiresAt";
 export const COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD = "companionAccountCleanupPending";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -143,7 +143,7 @@ const FRIENDLY_MESSAGES = Object.freeze({
   request_failed: "The secure connection request could not be completed. Local pairing still works; try again.",
 });
 
-export function friendlyCompanionAccountError(error) {
+function friendlyCompanionAccountError(error) {
   const code = error instanceof ControlPlaneError ? error.code : "";
   const message = FRIENDLY_MESSAGES[code] ?? FRIENDLY_MESSAGES.request_failed;
   const reference = error instanceof ControlPlaneError && error.requestId

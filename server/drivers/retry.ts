@@ -37,7 +37,7 @@ export function retryAttempts(reason: string): number {
   return BLIP_REASONS.has(reason) ? BLIP_BACKOFF_MS.length + 1 : RETRY_MAX_ATTEMPTS;
 }
 
-export type TransientReason =
+type TransientReason =
   | "rate_limited"
   | "edge_error"
   | "overloaded"
@@ -45,7 +45,7 @@ export type TransientReason =
   | "connection_reset"
   | "timeout";
 
-export type TerminalReason =
+type TerminalReason =
   | "auth"
   | "quota"
   | "unknown_model"

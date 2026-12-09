@@ -12,6 +12,7 @@ export function alreadyInLanguage(text: string, lang: LocaleId): boolean {
   return lang === "en" ? hangul === 0 : hangul >= letters.length / 2;
 }
 
+/** @public */
 export function translateLine(base: string, entryId: string, lang: LocaleId): Promise<{ text: string }> {
   return request(`${base}/entries/${entryId}/translate`, { method: "POST", body: JSON.stringify({ lang }) });
 }

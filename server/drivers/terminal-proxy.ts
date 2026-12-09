@@ -306,7 +306,7 @@ export function readTerminalSnapshot(fetchImpl: typeof fetch = fetch, config: Te
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-export function spawnTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}): Promise<{ sessionId: string; generation: number; hold?: string; line?: string }> {
+function spawnTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}): Promise<{ sessionId: string; generation: number; hold?: string; line?: string }> {
   const { label, cwd, command, host } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || (cwd !== undefined && typeof cwd !== "string") || (command !== undefined && typeof command !== "string") || (host !== undefined && typeof host !== "string")) {
@@ -316,7 +316,7 @@ export function spawnTerminalPane(args: Record<string, unknown>, fetchImpl: type
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-export function closeTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}): Promise<{ closed: boolean; alreadyClosed?: boolean }> {
+function closeTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}): Promise<{ closed: boolean; alreadyClosed?: boolean }> {
   const { sessionId } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof sessionId !== "string" || !sessionId) return Promise.reject(new Error("terminal_close needs a sessionId from terminal_read or terminal_spawn"));
@@ -338,7 +338,7 @@ function onePaneSend<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-export async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, onWritten?: (before: Snapshot, submittedAgo: number) => void): Promise<Snapshot> {
+async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, onWritten?: (before: Snapshot, submittedAgo: number) => void): Promise<Snapshot> {
   const { text, key, sessionId, generation } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- key is checked as an own TERMINAL_KEYS name before the lookup.
   const keyText = typeof key === "string" && Object.hasOwn(TERMINAL_KEYS, key) ? TERMINAL_KEYS[key as TerminalKey] : undefined;

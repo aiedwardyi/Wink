@@ -23,7 +23,7 @@ export interface GridLayout {
 }
 
 /** Three columns on a narrow pane, then as many ~140px cells as fit. */
-export function gridLayout(months: readonly MediaMonth[], width: number): GridLayout {
+function gridLayout(months: readonly MediaMonth[], width: number): GridLayout {
   const columns = width < 420 ? 3 : Math.max(4, Math.floor(width / 140));
   const cell = (width - GAP * (columns - 1)) / columns;
   let top = 0;

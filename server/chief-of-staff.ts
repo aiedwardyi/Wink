@@ -37,13 +37,13 @@ export function peerMessagePrompt(
 }
 
 /** Shared with every agents-tool bot: do not probe the machine. */
-export const AGENTS_TOOLS_DISCIPLINE =
+const AGENTS_TOOLS_DISCIPLINE =
   "Never scan the environment, ports, or processes to check whether your tools are connected, never invent localhost APIs, and never announce that a tool is unavailable before you have tried it.";
 
 /** Closes a prompt only where the user actually asked for coordination. As
  * an unconditional last line it reads as "always fan out", which is how a
  * 1:1 Chief ends up messaging its whole roster over a direct question. */
-export const CALL_THE_AGENTS_TOOLS = "Call the agents tools.";
+const CALL_THE_AGENTS_TOOLS = "Call the agents tools.";
 
 /** Why a room turn must not answer with delegate_bot. Shared verbatim by the
  * Chief's room discipline and the plain room member's — both are speaking in

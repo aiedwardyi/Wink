@@ -139,7 +139,7 @@ function wslExePath(): string {
  * than the inherited GUI one. Sync because the support shape is
  * sync-invoked and the snapshot path already awaits it; the 10s bound caps
  * a cold WSL boot. */
-export function probeWslMuseAuth(env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() }): boolean {
+function probeWslMuseAuth(env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() }): boolean {
   // A passive probe must not boot WSL just to read a file inside it.
   if (!wslProbeAllowed()) return false;
   try {

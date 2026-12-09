@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import type { BotRecord } from "./store.ts";
 
-export const AVATAR_DIRECTION_MAX_CHARS = 400;
+const AVATAR_DIRECTION_MAX_CHARS = 400;
 export const AVATAR_IMAGE_TIMEOUT_MS = 120_000;
 const MAX_UPSTREAM_RESPONSE_BYTES = 15 * 1024 * 1024;
 

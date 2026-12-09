@@ -2,7 +2,7 @@
 import { roomHostSeats, roomPeople, roomRemoved, roomTeamBots, type JoinedView } from "@/lib/team-rooms";
 import type { Group } from "@/state/store-types";
 
-export type RosterKind = "you" | "host" | "person" | "removed";
+type RosterKind = "you" | "host" | "person" | "removed";
 export type RosterHead = { id: string; name: string; kind: RosterKind; seats?: readonly string[] };
 
 const RANK = { you: 0, host: 1, person: 2, removed: 3 } satisfies Record<RosterKind, number>;

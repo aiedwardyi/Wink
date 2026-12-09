@@ -4,7 +4,7 @@ export const RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
 export const SYSTEM_ENV = ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SYSTEMDRIVE"];
 export const CHILD_PATHS = ["appData", "userData", "sessionData", "temp", "logs", "crashDumps"];
 const CHECKERS = ["TEXT_A", "TEXT_B", "HEADINGS", "LINKS", "FONT", "CONTRAST", "BUTTONS", "NAV", "CLICK", "FORM", "FIT", "PAGE_ERRORS"];
-export const ERROR_CODES = ["needs-approval", "denied", "desktop-required", "outside-folders", "not-a-site", "busy", "page-failed", "timeout", "cancelled", "site-changed", "resource-limit", "isolation-failed", "internal"];
+const ERROR_CODES = ["needs-approval", "denied", "desktop-required", "outside-folders", "not-a-site", "busy", "page-failed", "timeout", "cancelled", "site-changed", "resource-limit", "isolation-failed", "internal"];
 
 const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v, max = 4096) => typeof v === "string" && v.length <= max && !v.includes("\0");
@@ -42,7 +42,7 @@ export function validResult(v) {
   }) && v.issueTotal >= v.issues.length && v.issueTotal <= v.counts.failed && (v.problemTotal ?? 0) <= v.issueTotal;
 }
 
-export function validProbe(q) {
+function validProbe(q) {
   if (typeof q === "string") return ["metrics", "counts", "layout", "lookups"].includes(q);
   return shape(q, { name: (n) => n === "resize", width: (v) => integer(v) && v >= 960 && v <= 4096, height: (v) => integer(v) && v >= 540 && v <= 4096 })
     || shape(q, { name: (n) => n === "stall", ms: (v) => integer(v) && v <= 35000 });

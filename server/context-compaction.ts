@@ -20,7 +20,7 @@ import type { RoutineRunCardData } from "../shared/routine-run.ts";
 
 export const MODEL_CONTEXT_FALLBACK = 128_000;
 // A local host can load a model with an 8k window and not report it.
-export const LOCAL_MODEL_CONTEXT_FALLBACK = 16_384;
+const LOCAL_MODEL_CONTEXT_FALLBACK = 16_384;
 
 const CONTEXT_BUDGET_SHARE = 0.5;
 // Claude Code's own point on a 1M window; CLAUDE_CODE_AUTO_COMPACT_WINDOW moves the window within 100k..window.

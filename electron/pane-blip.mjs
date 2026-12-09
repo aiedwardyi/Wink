@@ -1,4 +1,4 @@
-export const BLIP_NUDGE = "Continue from where you were.";
+const BLIP_NUDGE = "Continue from where you were.";
 const NUDGE_AFTER_MS = [30_000, 60_000, 120_000];
 const ENTER_AFTER_MS = 1_000;
 const BORDER_RE = /^[─━]+$/u;
@@ -7,7 +7,7 @@ const BLIP_RE = /\b5\d\d\b|\bcloudflare\b|\battention required!|\bjust a moment\
 const NOT_BLIP_RE = /\blimit\b|\bquota\b|\bbilling\b|\bcredits?\b/i;
 
 /** Claude Code's latest output is a provider blip's API error, above an empty prompt. */
-export function claudeApiBlip(screenText) {
+function claudeApiBlip(screenText) {
   const lines = screenText.split("\n").map((line) => line.trimEnd());
   const prompt = lines.findLastIndex((line) => /^\s*[>❯]\s*$/u.test(line));
   if (prompt < 1 || !BORDER_RE.test(lines[prompt - 1].trim())) return false;

@@ -46,7 +46,7 @@ export const BOT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SHA8 = /^[0-9a-f]{8}$/;
 const CLEAN_FILE = /^(?:MEMORY\.md|memory\/[^\s/\\]+\.md)$/;
 export const HISTORY_DIR = "memory/cleaner-history";
-export const HISTORY_OPS = ["move", "merge", "replace", "retire", "putback"] as const;
+const HISTORY_OPS = ["move", "merge", "replace", "retire", "putback"] as const;
 const count = z.number().int().nonnegative();
 const cleanFile = z.string().regex(CLEAN_FILE);
 export const historyTarget = (target: string) => CLEAN_FILE.test(target);
@@ -64,7 +64,7 @@ const historyHeader = z.object({
   replaced: count,
   moved: count,
 }).strict();
-export type HistoryNote = { op: (typeof HISTORY_OPS)[number]; sha8: string; bytes: number; target: string };
+type HistoryNote = { op: (typeof HISTORY_OPS)[number]; sha8: string; bytes: number; target: string };
 export type HistoryRun = z.infer<typeof historyHeader> & { notes: HistoryNote[] };
 const NOTE_LINE = new RegExp(`^- (${HISTORY_OPS.join("|")}) ([0-9a-f]{8}) (\\d+) (\\S+)$`);
 
@@ -102,7 +102,7 @@ export function parseHistory(text: string): HistoryRun[] {
   return runs;
 }
 
-export const ERROR_CODES = ["cap", "rate-limit", "engine", "parse", "io", "other"] as const;
+const ERROR_CODES = ["cap", "rate-limit", "engine", "parse", "io", "other"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /** A failure as a code; its text stays in dream-practice and only its sha8 reaches the results folder. */
@@ -152,5 +152,4 @@ export const nightSummarySchema = z.object({
     filingTokens: count,
   }).strict()),
 }).strict();
-export type NightSummary = z.infer<typeof nightSummarySchema>;
 export const tidyResult = (result: string) => TIDY_RESULTS.find((each) => each === result) ?? "no-log";

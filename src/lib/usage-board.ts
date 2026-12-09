@@ -25,7 +25,7 @@ export type UsageBoardEvent = {
 
 export type UsageBoardRun = { botId: string; bot: string; paneId: string; label: string; state: "busy" | "idle" | "limit" | "starting" };
 
-export type UsageBoardBot = { botId: string; bot: string; busy: boolean };
+type UsageBoardBot = { botId: string; bot: string; busy: boolean };
 
 export type UsageBoardAccount = {
   id: string;

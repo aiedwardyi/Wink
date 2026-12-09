@@ -122,7 +122,7 @@ export function mirrorExchange(
 }
 
 /** The chip in `target`'s own chat that names who the next peer message is from. */
-export function noteMessageFrom(bus: CommsBus, from: BotRecord, target: BotRecord, channel: GroupRecord | undefined): void {
+function noteMessageFrom(bus: CommsBus, from: BotRecord, target: BotRecord, channel: GroupRecord | undefined): void {
   bus.store.appendMessage(target.threadId, {
     role: "bot",
     kind: "activity",

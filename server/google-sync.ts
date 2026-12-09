@@ -21,11 +21,11 @@ import { THREAD_SYNC_V2_CUTOVER_FILE } from "./thread-sync-v2-gate.ts";
 export const GOOGLE_BINDING_FILE = "google-binding.json";
 export const GOOGLE_MIRROR_DIR = "google-drive";
 export const GOOGLE_TABLE_FILE = "google-drive-table.json";
-export const GOOGLE_KINDS_FILE = "google-drive-kinds.json";
+const GOOGLE_KINDS_FILE = "google-drive-kinds.json";
 // Written once the engines republished into the mirror; a ready PC without it (1.0.170) republishes on resume.
 export const GOOGLE_REPUBLISHED_FILE = "google-drive-republished.json";
 // The folder a Move copied from; never a binding or profile-sync.json field, which 1.0.170 reads strictly.
-export const GOOGLE_MOVE_FILE = "google-move.json";
+const GOOGLE_MOVE_FILE = "google-move.json";
 const OTHER_WORKSPACE = "This Google account syncs other Wink data.";
 const ISSUER = "https://accounts.google.com";
 const PASS_MS = 30_000;
@@ -34,7 +34,7 @@ const FULL_MS = 5 * 60_000;
 const FULL_MAX_MS = 30 * 60_000;
 const OPERATION_FILE = /^changes\/\d+-(.+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.section-created-\d+(?=\.json$))?\.(?:json|notes|paths|pin|style|trash|archive|room)$/;
 
-export type GoogleSyncState = "unavailable" | "signed-out" | "ready" | "joining" | "syncing" | "up-to-date" | "offline" | "drive-full" | "needs-sign-in" | "blocked" | "other-account" | "folder" | "error";
+type GoogleSyncState = "unavailable" | "signed-out" | "ready" | "joining" | "syncing" | "up-to-date" | "offline" | "drive-full" | "needs-sign-in" | "blocked" | "other-account" | "folder" | "error";
 export interface GoogleSyncStatus {
   state: GoogleSyncState;
   email: string | null;
@@ -62,7 +62,7 @@ const bindingSchema = z.object({
 export type GoogleBinding = z.infer<typeof bindingSchema>;
 type BindingRead = { kind: "none" } | { kind: "ok"; binding: GoogleBinding } | { kind: "corrupt" };
 
-export interface GoogleSyncAccount {
+interface GoogleSyncAccount {
   status(): GoogleAccountStatus;
   owner(): { sub: string; email: string } | null;
   getAccessToken(): Promise<string>;

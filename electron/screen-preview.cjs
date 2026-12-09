@@ -87,8 +87,6 @@ function invokeDisplayMediaCallback(callback, response) {
 
 module.exports = {
   createDisplayMediaGuard,
-  frameKey,
   invokeDisplayMediaCallback,
-  originOf,
   selectCaptureSource,
 };

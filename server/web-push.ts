@@ -11,7 +11,7 @@ import { redactSecretsInText } from "./redact.ts";
 
 export const WEB_PUSH_KEYS_FILE = "web-push-vapid.json";
 export const WEB_PUSH_SUBS_FILE = "web-push-subscriptions.json";
-export const WEB_PUSH_TIMEOUT_MS = 5_000;
+const WEB_PUSH_TIMEOUT_MS = 5_000;
 const WEB_PUSH_TTL_S = 24 * 60 * 60;
 const VAPID_EXP_S = 12 * 60 * 60;
 const RECORD_SIZE = 4096;

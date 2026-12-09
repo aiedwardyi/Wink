@@ -36,7 +36,7 @@ export function historyColumn(account: UsageBoardAccount, window: UsageBoardWind
   return window === session ? 1 : window === week ? 2 : null;
 }
 
-export function pointsOf(samples: UsageBoardSample[], column: 1 | 2): Point[] {
+function pointsOf(samples: UsageBoardSample[], column: 1 | 2): Point[] {
   return samples.flatMap((sample) => sample[column] === null ? [] : [{ at: sample[0] * MIN, used: sample[column]! }]);
 }
 

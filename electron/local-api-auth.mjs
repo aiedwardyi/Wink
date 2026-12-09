@@ -1,4 +1,4 @@
-export function readAppToken(message) {
+function readAppToken(message) {
   return message?.type === "orbit:api-token" && /^[a-f0-9]{48}$/.test(message.token)
     ? message.token
     : null;

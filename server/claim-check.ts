@@ -5,9 +5,9 @@ import { dirname, join } from "node:path";
 import type { Message } from "./store.ts";
 
 /** state: a named thing's live state; amount: memory or disk; errand: the user sent to do something to a named thing; others: "all works" in text other people read; absence: "found no X", "I don't know X" */
-export type ClaimKind = "state" | "amount" | "errand" | "others" | "absence";
+type ClaimKind = "state" | "amount" | "errand" | "others" | "absence";
 /** what a claim is about, the only part of its target the log keeps */
-export type TargetClass = "app" | "site" | "pr" | "version" | "pc" | "memory" | "disk" | "feature" | "name" | "code";
+type TargetClass = "app" | "site" | "pr" | "version" | "pc" | "memory" | "disk" | "feature" | "name" | "code";
 /** unknown, never counted unbacked: "silent", every row that named the target read nothing back past the bot's own words; "cold", a fixed fact the reply did not read, its chat not in memory */
 export interface Claim { kind: ClaimKind; line: string; targets: string[]; on: TargetClass[]; backed: boolean; unknown?: "silent" | "cold" }
 
@@ -84,7 +84,7 @@ const split = (text: string): Line[] => text.split("\n").flatMap((row, at) => {
 }).filter(({ line }) => line.length > 3);
 
 /** The reply's own lines, and the lines it hands on: a prose block or quote is copy for someone else. */
-export function replyLines(text: string): { own: Line[]; handed: Line[] } {
+function replyLines(text: string): { own: Line[]; handed: Line[] } {
   const handed: string[] = [];
   const body = text.replace(FENCE, (_match, lead: string, _fence, lang: string, inner: string) => {
     if (!lang.trim() && inner.trim() && !CODEY.test(inner)) handed.push(inner);
@@ -122,7 +122,7 @@ function readBack(typed: string, output: string): string {
 }
 
 /** One tool row, lowercased, its encoded PowerShell read as text: all it shows, and what it read back; undefined when it is no look. */
-export function lookOf(row: Message): Look | undefined {
+function lookOf(row: Message): Look | undefined {
   const tool = row.kind === "activity" ? row.tool : undefined;
   if (!tool || tool.approval || NOT_LOOK.test(tool.name)) return;
   if (tool.ok === false || FAILED.test((tool.detail?.output ?? []).join("\n"))) return;

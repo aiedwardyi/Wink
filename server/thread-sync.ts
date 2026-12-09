@@ -7,8 +7,8 @@ import { publishThreadPictures } from "./picture-sync.ts";
 import type { Message } from "./store.ts";
 
 export const THREAD_SYNC_FORMAT = "orbit.thread-sync" as const;
-export const THREAD_SYNC_VERSION = 1 as const;
-export const THREAD_SYNC_DIR = "threads";
+const THREAD_SYNC_VERSION = 1 as const;
+const THREAD_SYNC_DIR = "threads";
 const LEDGER_FILE = "thread-sync.json";
 const ROWS_DIR = "thread-sync-rows";
 
@@ -81,7 +81,7 @@ export interface SyncedThreadFile {
   stamps?: Record<string, string>;
 }
 
-export interface ThreadSyncEntry {
+interface ThreadSyncEntry {
   syncedRevision: number;
   /** Writer of the copy this PC last wrote or imported; equal revisions from another writer diverged. */
   syncedWriter?: string;
@@ -423,7 +423,7 @@ export function deleteSyncedThread(host: ThreadSyncHost, botSyncId: string, thre
 }
 
 /** Deletes the local copy of a tombstoned thread once no turn runs on it; work the deleting PC never saw is parked as a conflict file first. */
-export function applyTombstone(host: ThreadSyncHost, botId: string, botSyncId: string, threadId: string): ThreadSyncResult {
+function applyTombstone(host: ThreadSyncHost, botId: string, botSyncId: string, threadId: string): ThreadSyncResult {
   if (!THREAD_ID.safeParse(threadId).success) return "skipped";
   const local = host.local(threadId);
   if (!local) return "current";

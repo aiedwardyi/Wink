@@ -12,15 +12,15 @@ import { MAX_BODY_BYTES, nodeTransport, refusedTarget, type Hop, type Transport 
 import { parseRobots, robotsAllows, type RobotsRule } from "./web-read-robots.ts";
 import { bodyText, capText, challengeReason, htmlToText, pageView, partAsk, pdfToText, TEXT_CAP, type PartAsk } from "./web-read-text.ts";
 
-export const BROWSER_HEADERS: Readonly<Record<string, string>> = {
+const BROWSER_HEADERS: Readonly<Record<string, string>> = {
   "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
   accept: "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,application/pdf;q=0.8,*/*;q=0.5",
   "accept-language": "en-US,en;q=0.9",
   "accept-encoding": "gzip, deflate, br",
 };
-export const CACHE_MS = 15 * 60_000;
+const CACHE_MS = 15 * 60_000;
 export const SITE_BUDGET = 3;
-export const SITE_WINDOW_MS = 60_000;
+const SITE_WINDOW_MS = 60_000;
 export const PAUSE_429_MS = 10 * 60_000;
 const HOP_MS = 10_000;
 /** One deadline for all of Wink's own requests in a read: robots.txt, YouTube, the page and every redirect. */
@@ -40,7 +40,7 @@ const PART_TOKENS = TEXT_CAP;
 /** The longest first read the tool path sends: its label and the longest capped read a request body can carry (1 MB). */
 const FIRST_READ_MAX = WEB_READ_FIRST_MARK.length + capText("x".repeat(1_000_000)).length;
 // Provider-side readers that got through where Wink's own fetch could not (RESULT.md: Grok 6/6, Codex 5/6).
-export const READER_ENGINES: readonly string[] = ["grokAgent", "codex"];
+const READER_ENGINES: readonly string[] = ["grokAgent", "codex"];
 /** The only routes the tool path remembers: `reader:<engine>` or `search:<engine>`. */
 const REMEMBER_ROUTE = new RegExp(`^(reader|search):(${READER_ENGINES.join("|")})$`);
 
@@ -56,7 +56,7 @@ export function siteKey(hostname: string): string {
 const isLinkedIn = (hostname: string) => siteKey(hostname) === "linkedin.com" || siteKey(hostname) === "lnkd.in";
 
 /** Per-site politeness: at most SITE_BUDGET requests a minute, and a 429 pauses the site for 10 minutes. */
-export class SiteGate {
+class SiteGate {
   private hits = new Map<string, number[]>();
   private paused = new Map<string, number>();
   private now: () => number;

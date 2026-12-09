@@ -54,7 +54,7 @@ function toneOf(window: UsageBoardWindow | undefined, verdict: Verdict | undefin
 function sameDay(a: number, b: number) {
   return new Date(a).toDateString() === new Date(b).toDateString();
 }
-export function clockText(at: number, { locale, now }: Clock) {
+function clockText(at: number, { locale, now }: Clock) {
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(at);
   return sameDay(at, now) ? time : `${new Intl.DateTimeFormat(locale, { weekday: "short" }).format(at)} ${time}`;
 }
@@ -448,7 +448,7 @@ function EngineSection({ engine, board, state, stacked, terminal, clock, label, 
 }
 
 /** One engine label per board group: the instance's own name when two groups share a driver. */
-export function engineLabel(board: UsageBoard, engine: UsageBoardEngine, instances: { instanceId: string; displayName?: string }[]) {
+function engineLabel(board: UsageBoard, engine: UsageBoardEngine, instances: { instanceId: string; displayName?: string }[]) {
   const twin = board.engines.some((other) => other !== engine && other.engine === engine.engine);
   return (twin && instances.find((each) => each.instanceId === engine.base)?.displayName) || engineName(engine.engine);
 }

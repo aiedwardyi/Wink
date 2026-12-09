@@ -4,7 +4,7 @@ import { trackOpen } from "./usage-stats";
 // Where a phone page's open spends its time, from a notification tap or a plain launch.
 export const COLD_OPEN_PATH = "/api/diag/cold-open";
 export const COLD_OPEN_TIMEOUT_MS = 30_000;
-export const COLD_OPEN_HEADER = "x-cold-open";
+const COLD_OPEN_HEADER = "x-cold-open";
 export const COLD_OPEN_QUERY = "coldOpen";
 const USER_AGENT_MAX = 512;
 
@@ -45,7 +45,7 @@ export interface ColdOpenBots extends ColdOpenRequest {
 
 export type ColdOpenSseEvent = "created" | "open" | "error";
 
-export interface ColdOpenSse {
+interface ColdOpenSse {
   created: number;
   open?: number;
   errors: number;
@@ -53,7 +53,7 @@ export interface ColdOpenSse {
 }
 
 /** A terminal opened on the page: marks count from page load, like the resource times in `read`. */
-export interface ColdOpenTerminal {
+interface ColdOpenTerminal {
   tap: number;
   fetchStart?: number;
   read?: ColdOpenBots;

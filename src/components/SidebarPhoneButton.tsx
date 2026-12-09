@@ -14,7 +14,7 @@ type SidebarPhoneSnapshot = Pick<
   "enabled" | "devices" | "connectedDeviceIds" | "error"
 >;
 
-export type SidebarPhoneStatusKind =
+type SidebarPhoneStatusKind =
   | "checking"
   | "unavailable"
   | "unpaired"

@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { hapticTick, lockAxis, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "./phone-swipe";
 
-export const PULL_RESIST = 0.5;
+const PULL_RESIST = 0.5;
 export const PULL_THRESHOLD = 64;
-export const PULL_MAX = 112;
-export const PULL_HOLD = 56;
+const PULL_MAX = 112;
+const PULL_HOLD = 56;
 // a fast local answer would otherwise flash the spinner
 export const PULL_MIN_MS = 450;
 const BADGE = 36;

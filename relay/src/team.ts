@@ -15,13 +15,13 @@ const JOURNAL = "team-sessions";
 const CHECKPOINT = "team-open";
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const TEAM_KEEP_MS = 90 * DAY_MS;
-export const TEAM_DAYS = 14;
-export const CHECKPOINT_MS = 60_000;
+const TEAM_DAYS = 14;
+const CHECKPOINT_MS = 60_000;
 /** Phone joins closer than this count as one phone session. */
-export const PHONE_GAP_MS = 2 * 60_000;
+const PHONE_GAP_MS = 2 * 60_000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_SPANS = 500_000;
-export const ACTIVE_SLOT_MS = 5 * 60_000;
+const ACTIVE_SLOT_MS = 5 * 60_000;
 const SPAN_RE = /^(pc|phone) ([a-z2-7]{16}) (\d{1,15}) (\d{1,15})$/;
 const NAME_RE = /^name ([a-z2-7]{16}) ([A-Za-z0-9_-]{0,400})$/;
 const ACCT_RE = /^acct ([a-z2-7]{16}) ([A-Za-z0-9_-]{43})$/;
@@ -59,7 +59,7 @@ export interface TeamPc {
   phone: { count: number; minutes: number }[];
 }
 
-export interface TeamPersonPc {
+interface TeamPersonPc {
   label: string;
   name: string;
   online: boolean;

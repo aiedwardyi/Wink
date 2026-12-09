@@ -14,7 +14,7 @@
 // transcripts, and keeping it in one place is the same reasoning as the
 // server-computed approval key.
 
-export type SpeechStatus = "idle" | "preparing" | "speaking";
+type SpeechStatus = "idle" | "preparing" | "speaking";
 
 export interface SpeechSnapshot {
   status: SpeechStatus;

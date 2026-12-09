@@ -10,9 +10,9 @@ import { httpsRequest, type HttpsDeps } from "./https.ts";
 import { relayHostFor } from "./mode.ts";
 import { accountProblem, type Identity } from "./store.ts";
 
-export const ACCOUNT_CONTEXT = "wink-relay-account/1";
+const ACCOUNT_CONTEXT = "wink-relay-account/1";
 export const ACCOUNT_TIMEOUT_MS = 15_000;
-export const ACCOUNT_MAX_BYTES = 16 * 1024;
+const ACCOUNT_MAX_BYTES = 16 * 1024;
 /** The relay refuses a Desktop ID token older than this. */
 export const ACCOUNT_TOKEN_MAX_AGE_MS = 10 * 60_000;
 

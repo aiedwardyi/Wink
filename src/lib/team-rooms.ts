@@ -29,7 +29,7 @@ export interface RoomLine {
   mascotStyle?: string;
 }
 
-export type ReactionMark = NonNullable<Message["reactions"]>[number];
+type ReactionMark = NonNullable<Message["reactions"]>[number];
 
 export type TeamRoom = Group & { hosted: { roomId: string } };
 
@@ -80,7 +80,7 @@ export const hostLines = (messages: readonly Message[], bots: readonly TeamBot[]
       : [];
   });
 
-export type JoinedLink = "connecting" | "live" | "offline";
+type JoinedLink = "connecting" | "live" | "offline";
 
 export interface JoinedPerson {
   id: string;
@@ -147,7 +147,7 @@ export function workingLine(name: string, asker: string | null | undefined, step
 }
 
 /** An ask's end line in this reader's words: who stopped it, or why it failed. An older host sends neither, and its line stands. */
-export function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t): string {
+function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t): string {
   if (!end) return text;
   const { stoppedBy, failReason } = askEndWhy(end, why, names);
   if (failReason) return translate("askEnd.failedWhy", { name: bot, reason: translate(`askEnd.reason.${failReason}`) });
@@ -219,7 +219,7 @@ export const joinedRoomBase = (roomId: string) => `/api/joined/rooms/${roomId}`;
 
 export const ROOM_IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const ROOM_DOCUMENT_MAX_BYTES = 1024 ** 3;
-export const MAX_ROOM_FILES = 50;
+const MAX_ROOM_FILES = 50;
 
 export function createTeamRoom(name: string): Promise<{ group: Group }> {
   return request("/api/groups", { method: "POST", body: JSON.stringify({ name, hosted: true, peopleOnly: true, memberIds: [] }) });

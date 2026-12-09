@@ -75,7 +75,7 @@ export function lowerBound(values: ArrayLike<number>, p: number): number {
 }
 
 /** Index of the value nearest `p`. */
-export function nearestIndex(values: ArrayLike<number>, p: number): number {
+function nearestIndex(values: ArrayLike<number>, p: number): number {
   const i = lowerBound(values, p);
   if (i <= 0) return 0;
   if (i >= values.length) return values.length - 1;

@@ -7,7 +7,7 @@ import {
 import type { TaskResumePacket } from "./task-state.ts";
 import { lineWords } from "./replies.ts";
 
-export const RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
+const RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
 
 export type RecoveryFlushReason = (typeof RECOVERY_FLUSH_REASONS)[number];
 

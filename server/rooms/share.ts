@@ -72,7 +72,7 @@ function authorOf(message: Message, hostName: string): RoomAuthor | null {
 }
 
 /** Settled, shown chat text on the visible branch, tags for local files removed whole. */
-export function sharedHistory(path: readonly Message[], hostName: string): Array<{ message: Message; author: RoomAuthor; text: string }> {
+function sharedHistory(path: readonly Message[], hostName: string): Array<{ message: Message; author: RoomAuthor; text: string }> {
   const lines: Array<{ message: Message; author: RoomAuthor; text: string }> = [];
   for (const message of path) {
     if (message.kind !== "text" || (message.role === "bot" && message.summarized) || message.queued || message.quick || message.comm) continue;

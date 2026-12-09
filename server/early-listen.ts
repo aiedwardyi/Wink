@@ -9,7 +9,7 @@ import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { missingStaticResponse } from "./static-fallback.ts";
 import { startupTiming } from "./startup-timing.ts";
 
-export const EARLY_LISTEN_SLOT = Symbol.for("orbit.earlyListen");
+const EARLY_LISTEN_SLOT = Symbol.for("orbit.earlyListen");
 
 /** Outlive Tailscale Serve's 90 s idle timeout so its proxy never reuses a socket we are closing. */
 export const SERVER_TIMEOUTS = { keepAliveTimeout: 95_000, headersTimeout: 100_000 };
@@ -47,7 +47,7 @@ export function isEarlyPublicPath(method: string, pathname: string): boolean {
   return !pathname.startsWith("/api/");
 }
 
-export function healthBody(staticDir: string | null) {
+function healthBody(staticDir: string | null) {
   return { app: "openmausbot", pid: process.pid, static: Boolean(staticDir) };
 }
 

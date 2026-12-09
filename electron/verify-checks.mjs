@@ -1,6 +1,6 @@
 
-export const DESK = { width: 1280, height: 720 };
-export const PHONE = { width: 392, height: 800 };
+const DESK = { width: 1280, height: 720 };
+const PHONE = { width: 392, height: 800 };
 const J = JSON.stringify;
 const SCROLL = "Math.round(visualViewport.pageTop)";
 const hex = (rgb) => "#" + (String(rgb).match(/\d+/g) || []).slice(0, 3).map((v) => (+v).toString(16).padStart(2, "0")).join("");
@@ -277,4 +277,4 @@ export function checks(log, onPlan = () => {}) {
   return { prep, readers, fit, live, scrollTo };
 }
 
-export { SCROLL, wait };
+export { SCROLL };

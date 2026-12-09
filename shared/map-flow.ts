@@ -1,4 +1,4 @@
-export type MapCheckState = "pass" | "fail" | "pending" | "skip";
+type MapCheckState = "pass" | "fail" | "pending" | "skip";
 
 export interface MapCheck {
   name: string;
@@ -24,7 +24,7 @@ export interface MapPr {
   mergedAt?: number;
 }
 
-export interface MapCommit {
+interface MapCommit {
   sha: string;
   subject: string;
   /** Commit time in ms; rows cached before it was read have none. */
@@ -40,8 +40,8 @@ export interface MapFlow {
   pr: MapPr | null;
 }
 
-export type MapStageKey = "commit" | "push" | "pr" | "checks" | "review" | "merge";
-export type MapTone = "ok" | "bad" | "run" | MapPr["state"];
+type MapStageKey = "commit" | "push" | "pr" | "checks" | "review" | "merge";
+type MapTone = "ok" | "bad" | "run" | MapPr["state"];
 
 export interface MapStage {
   key: MapStageKey;

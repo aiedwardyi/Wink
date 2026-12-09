@@ -28,7 +28,7 @@ import {
   type TicketClaims,
 } from "../../shared/relay-protocol.ts";
 
-export const RELAY_DIR_NAME = "phone-relay";
+const RELAY_DIR_NAME = "phone-relay";
 const IDENTITY_FILE = "identity.pem";
 const TICKET_FILE = "ticket.json";
 const ACCOUNT_FILE = "account.json";
@@ -256,7 +256,7 @@ export function spkiFingerprint(key: KeyObject): string {
 
 const keyHistorySchema = z.object({ spki: z.array(z.string()) });
 
-export function loadKeyHistory(dataDir: string): Loaded<string[]> {
+function loadKeyHistory(dataDir: string): Loaded<string[]> {
   const text = readText(join(relayDir(dataDir), KEY_HISTORY_FILE));
   if (text.kind !== "ok") return text;
   const parsed = keyHistorySchema.safeParse(parseJsonText(text.value));

@@ -7,8 +7,8 @@ import { isMemoryTopicName, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_
 
 /** Filing starts this full, the share of the load budget that brings the trim notice. */
 const FILE_FROM_SHARE = 0.8;
-export const FILE_TO_BYTES = 16_000;
-export const FILE_TO_LINES = 140;
+const FILE_TO_BYTES = 16_000;
+const FILE_TO_LINES = 140;
 export const FILE_NIGHT_BYTES = 4_000;
 export const TOPICS_MAX = 3;
 const PROMPT_NOTES_MAX = 32_000;
@@ -82,7 +82,7 @@ export function fileableNotes(raw: string): FileNote[] {
 }
 
 /** The side files filing may add to: named by a loaded line that says when to read them, never a "never act on" line. */
-export const openFiles = (files: readonly SideFile[]) => files.filter(({ line }) => OPENS.test(line) && !/\bnever\b/i.test(line));
+const openFiles = (files: readonly SideFile[]) => files.filter(({ line }) => OPENS.test(line) && !/\bnever\b/i.test(line));
 
 export function filingPrompt(notes: readonly FileNote[], bytes: number, files: readonly SideFile[] = [], topics = TOPICS_MAX): string {
   let used = 0;

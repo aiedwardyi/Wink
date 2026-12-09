@@ -3,7 +3,7 @@ import { z } from "zod";
 import { latestTaskAsks } from "../../shared/task-ask-list";
 import type { Bot } from "@/state/store";
 
-export const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "declined"] as const;
+const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "declined"] as const;
 export type AskStatus = (typeof ASK_STATUSES)[number];
 
 // the tool's shape may still name these ask/when or underscore a status

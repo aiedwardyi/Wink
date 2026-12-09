@@ -2,7 +2,7 @@ import type { CredentialId } from "../../shared/credential-request";
 import type { Translate } from "@/lib/i18n";
 import { api, type ConfigStatus } from "@/state/store";
 
-export const CREDENTIAL_ERROR_KEY = {
+const CREDENTIAL_ERROR_KEY = {
   "desktop-unavailable": "secret.desktopUnavailable",
   "credential-rejected": "secret.credentialRejected",
   "credential-save-timeout": "secret.saveTimeout",

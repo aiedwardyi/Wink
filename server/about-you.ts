@@ -94,7 +94,7 @@ function chunks(part: string): string[] {
   return out;
 }
 
-export function sourceOf(paste: string): string {
+function sourceOf(paste: string): string {
   const raw = paste.split("\n").findLast((line) => !SKIP.test(line.trimStart()) && SOURCE.test(clean(line)));
   const named = clean(SOURCE.exec(clean(raw ?? ""))?.[1] ?? "").replace(/[(),]/g, " ").replace(/\s+/g, " ").trim();
   // the label is saved on every line, so a secret-looking one is never kept
@@ -235,7 +235,7 @@ export function addToBotMemory(botId: string, paste: ImportRequest | string, dat
 }
 
 /** The bot holds an "Only this bot" import: a line one saved in its import file. */
-export function botImported(botId: string): boolean {
+function botImported(botId: string): boolean {
   return savedLines(readOrEmpty(botImportFile(botId))).some((line) => TAG.test(line));
 }
 

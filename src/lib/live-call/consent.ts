@@ -16,7 +16,7 @@ const NO_EN = /^(no(?! problem| worries)|nope|don'?t|do not|stop|deny|denied|can
 // 됐어 and 괜찮아 can mean either, and 잠깐 is a hold, so they keep waiting.
 // 어 is a yes only with a yes after it, or alone: "어..." trails off.
 export const YES_KO = ["응", "응응", "네", "넵", "예", "그래", "좋아", "맞아", "해", "해줘", "보내", "보내줘", "고고", "ㅇㅇ", "네네", "오케이", "해봐", "진행해", "진행해줘", "부탁해", "부탁드려", "부탁드립니다"];
-export const NO_KO = ["아니", "아냐", "하지마", "취소"];
+const NO_KO = ["아니", "아냐", "하지마", "취소"];
 // Short 응 often transcribes as 은 or 음, so these count as the second word too.
 const STRONG_YES_KO = ["보내", "보내줘", "해줘", "고고"];
 

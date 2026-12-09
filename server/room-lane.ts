@@ -4,7 +4,7 @@
 import type { Message } from "./store.ts";
 
 /** Room lanes running at once across all bots: each is one more CLI process. */
-export const MAX_ROOM_LANES = 2;
+const MAX_ROOM_LANES = 2;
 
 export const laneKey = (botId: string) => `${botId}\0room`;
 

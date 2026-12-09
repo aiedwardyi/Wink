@@ -81,7 +81,7 @@ export type MausColor =
  * string rather than a union: bots saved under the app's earlier ten-face
  * vocabulary still carry those names, and the client resolves both on read.
  */
-export type MausExpression = string;
+type MausExpression = string;
 
 export interface OptionCardData {
   title: string;
@@ -117,7 +117,7 @@ export interface OptionCardData {
   routineRequest?: RoutineRequestCardData;
 }
 
-export interface ConnectorCardData {
+interface ConnectorCardData {
   /** Composio toolkit slug. It is validated server-side before every action. */
   slug: string;
   label: string;
@@ -557,7 +557,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
  * the caller's business. */
 export type BotActivity = "working" | "waiting-on-you" | "idle" | "no-signal" | "dead";
 /** The states in which the bot cannot take a new message. */
-export const ACTIVITY_BUSY: ReadonlySet<BotActivity> = new Set(["working", "waiting-on-you", "no-signal"]);
+const ACTIVITY_BUSY: ReadonlySet<BotActivity> = new Set(["working", "waiting-on-you", "no-signal"]);
 
 /** Store.rowMark: a loaded thread's row count, or an unloaded one's newest stored rowid. */
 export type RowMark = { count: number } | { after: number };
@@ -715,7 +715,7 @@ export interface InstalledPlaybook {
   instructions: string;
 }
 
-export interface InstalledPackageMetadata {
+interface InstalledPackageMetadata {
   id: string;
   name: string;
   release: string;

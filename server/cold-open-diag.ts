@@ -57,7 +57,7 @@ const nav = z
   .partial()
   .strict();
 
-export const coldOpenRecordSchema = z
+const coldOpenRecordSchema = z
   .object({
     desktop: z.literal(true).optional(),
     openId: z.string().regex(OPEN_ID).optional(),

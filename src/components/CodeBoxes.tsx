@@ -1,7 +1,7 @@
 // A short room code typed as eight boxes, like a sign-up verify code.
 import { useEffect, useRef } from "react";
 
-export const SHORT_CODE_LENGTH = 8;
+const SHORT_CODE_LENGTH = 8;
 /** Codes minted before 8 characters still work until they expire: a paste or Enter sends one. */
 const OLD_LENGTH = 6;
 const KEEP = /[^2-9A-HJ-NP-Z]/g;
@@ -27,7 +27,7 @@ export const sendableShortCode = (text: string, whole: boolean): string | null =
   return /^[2-9A-HJ-NP-Z]{8}$/.test(code) || (whole && /^[2-9A-HJ-NP-Z]{6}$/.test(code)) ? code : null;
 };
 
-export const BOX = "h-11 min-w-0 flex-1 rounded-lg border border-hairline/60 bg-inset text-center font-mono text-[18px] font-semibold text-ink";
+const BOX = "h-11 min-w-0 flex-1 rounded-lg border border-hairline/60 bg-inset text-center font-mono text-[18px] font-semibold text-ink";
 
 export function CodeBoxes({ value, onChange, onDone, onOther, label, disabled }: {
   value: string;

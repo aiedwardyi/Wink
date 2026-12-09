@@ -110,7 +110,7 @@ function persistAndNotify(next) {
   return connection;
 }
 
-export function resolveDriverBinary() {
+function resolveDriverBinary() {
   if (process.env.CUA_DRIVER_PATH) return process.env.CUA_DRIVER_PATH;
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, "cua-driver");
@@ -257,7 +257,7 @@ export async function startCua() {
   return persistAndNotify(nextConnection);
 }
 
-export function cuaPermissionsStatus() {
+function cuaPermissionsStatus() {
   const binary = resolveDriverBinary();
   if (!binary) return { available: false };
   const out = spawnSync(binary, ["permissions", "status", "--json"], {

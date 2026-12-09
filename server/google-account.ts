@@ -15,12 +15,12 @@ const PICTURE_HOST = /(^|\.)googleusercontent\.com$/;
 const EXPIRY_MARGIN_MS = 60_000;
 const BACKOFF_MS = [5_000, 15_000, 60_000, 5 * 60_000];
 
-export const GOOGLE_CLIENT_ID_ENV = "WINK_GOOGLE_CLIENT_ID";
-export const GOOGLE_CLIENT_SECRET_ENV = "WINK_GOOGLE_CLIENT_SECRET";
+const GOOGLE_CLIENT_ID_ENV = "WINK_GOOGLE_CLIENT_ID";
+const GOOGLE_CLIENT_SECRET_ENV = "WINK_GOOGLE_CLIENT_SECRET";
 export const GOOGLE_ACCOUNT_ENV = "OMB_GOOGLE_ACCOUNT_TOKEN";
-export const GOOGLE_WEB_CLIENT_ID_ENV = "WINK_GOOGLE_WEB_CLIENT_ID";
-export const TEAM_RELAY_ENV = "WINK_TEAM_RELAY";
-export const TEAM_OWNER_ENV = "WINK_TEAM_OWNER";
+const GOOGLE_WEB_CLIENT_ID_ENV = "WINK_GOOGLE_WEB_CLIENT_ID";
+const TEAM_RELAY_ENV = "WINK_TEAM_RELAY";
+const TEAM_OWNER_ENV = "WINK_TEAM_OWNER";
 const idTokenSchema = z.string().min(1).max(8192);
 /** The ID token a fresh desktop sign-in pushes beside the session. */
 const pushedIdTokenSchema = z.object({ idToken: idTokenSchema });
@@ -43,7 +43,7 @@ export class GoogleAccountError extends Error {
   }
 }
 
-export function parseGoogleSession(value: unknown): GoogleSession | null {
+function parseGoogleSession(value: unknown): GoogleSession | null {
   if (!value || typeof value !== "object") return null;
   const { refreshToken, sub, email } = value as Record<string, unknown>;
   if (typeof refreshToken !== "string" || !refreshToken || typeof sub !== "string" || !sub || typeof email !== "string") return null;
@@ -72,7 +72,7 @@ export async function googleAccountRoute(method: "PUT" | "DELETE", hasParentPort
 }
 
 /** Name and picture from the signed-in account's ID token; a token from before the profile scope has neither. */
-export function googleProfileClaims(idToken: string, sub: string): { name?: string; picture?: string } {
+function googleProfileClaims(idToken: string, sub: string): { name?: string; picture?: string } {
   let claims: unknown;
   try {
     claims = JSON.parse(Buffer.from(idToken.split(".")[1] ?? "", "base64url").toString("utf8"));

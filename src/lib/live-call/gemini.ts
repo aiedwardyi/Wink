@@ -2,13 +2,13 @@
 import { liveGeneration } from "../../../shared/live-call";
 import type { LiveEngine, LiveEvents, LiveSession } from "./engine";
 
-export function toBase64(bytes: Uint8Array): string {
+function toBase64(bytes: Uint8Array): string {
   let text = "";
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(text);
 }
 
-export function fromBase64(data: string): Int16Array {
+function fromBase64(data: string): Int16Array {
   const raw = atob(data);
   const bytes = new Uint8Array(raw.length & ~1);
   for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);

@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef } from "react";
 export type SlotPanel = "show" | "details" | "inspector";
 
 /** Every open panel but the one that just opened. */
-export function slotEvictions(was: readonly SlotPanel[], now: readonly SlotPanel[]): SlotPanel[] {
+function slotEvictions(was: readonly SlotPanel[], now: readonly SlotPanel[]): SlotPanel[] {
   const fresh = now.find((panel) => !was.includes(panel));
   return fresh ? now.filter((panel) => panel !== fresh) : [];
 }

@@ -25,10 +25,9 @@ export const SIDEBAR_EXTRA_SECTIONS_KEY = "openmausbot.sidebarExtraSections.v1";
 export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 480;
 export const SIDEBAR_DEFAULT_WIDTH = 320;
-export const SIDEBAR_ICONS_WIDTH = 80;
 export const SIDEBAR_COLLAPSED_WIDTH = 64;
 export const SIDEBAR_SNAP_DISTANCE = 24;
-export const SIDEBAR_WIDTH_STEP = 10;
+const SIDEBAR_WIDTH_STEP = 10;
 /** Below this the sidebar is a drawer over the chat, so its width never squeezes the column. */
 export const SIDEBAR_INLINE_BREAKPOINT = 768;
 export const CHAT_MIN_WIDTH = 420;

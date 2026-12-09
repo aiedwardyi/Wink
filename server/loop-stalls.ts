@@ -2,7 +2,7 @@
 // names the ones an open sat behind, so a slow open with a fast handler can be told apart.
 import { performance } from "node:perf_hooks";
 
-export const LOOP_STALL_MIN_MS = 1_000;
+const LOOP_STALL_MIN_MS = 1_000;
 const TICK_MS = 1_000;
 const KEEP = 64;
 // A gap of minutes is the PC waking from sleep, not a stall.

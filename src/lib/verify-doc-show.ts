@@ -3,7 +3,7 @@ import type { VerifyReplayMark } from "./verify-replay";
 import { CURSOR_MS, CURSOR_REST_MS } from "./verify-watch-show";
 
 export const DOC_SHOW_MIN_MS = 3_600;
-export const DOC_SHOW_MAX_MS = 5_000;
+const DOC_SHOW_MAX_MS = 5_000;
 const LINE_MS = 20;
 // Run ms: a chunk opened this early was open when the numbering rules ran, and a longer wait after the last chunk is the names comparison.
 const EARLY_MS = 250;

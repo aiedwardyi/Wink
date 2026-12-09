@@ -62,7 +62,7 @@ const capsuleSchema = z.object({
 
 const jsonObjectSchema = z.record(z.string(), z.custom<JsonValue>());
 
-export const OPENMAUS_STATUS_CACHE_PATH = join(
+const OPENMAUS_STATUS_CACHE_PATH = join(
   homedir(),
   ".local/state/aos-session-bridge/openmausbot/latest.json",
 );

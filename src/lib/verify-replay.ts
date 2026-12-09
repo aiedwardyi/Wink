@@ -38,7 +38,7 @@ function json(bytes: Uint8Array): unknown {
   try { return JSON.parse(utf8.decode(bytes)); } catch { return undefined; }
 }
 
-export function parseChunk(kind: number, payload: Uint8Array): VerifyReplayChunk | null {
+function parseChunk(kind: number, payload: Uint8Array): VerifyReplayChunk | null {
   if (kind === 1) {
     if (payload.length < 6 || payload[0]! > 1) return null;
     const ms = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(1, true);

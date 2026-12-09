@@ -14,7 +14,7 @@ interface CompanionPairingLinkOptions {
   endpoints?: CompanionEndpoint[];
 }
 
-export type CompanionEndpointKind = "hosted" | "tailnet" | "lan" | "bonjour";
+type CompanionEndpointKind = "hosted" | "tailnet" | "lan" | "bonjour";
 
 export interface CompanionEndpoint {
   url: string;

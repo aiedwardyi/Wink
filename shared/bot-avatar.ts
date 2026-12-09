@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** The mascot is a first-class avatar choice; the other values crop an image.
  *  `circle` here is a photo crop, not MASCOT_STYLES.circle. Distinct namespaces. */
-export const BOT_AVATAR_CROPS = ["mascot", "circle", "rounded", "square"] as const;
+const BOT_AVATAR_CROPS = ["mascot", "circle", "rounded", "square"] as const;
 export const botAvatarCropSchema = z.enum(BOT_AVATAR_CROPS);
 export type BotAvatarCrop = z.infer<typeof botAvatarCropSchema>;
 
@@ -83,7 +83,7 @@ export const BOT_AVATAR_IDS = [
   "icon-57",
   "icon-58",
 ] as const;
-export const botAvatarIdSchema = z.enum(BOT_AVATAR_IDS);
+const botAvatarIdSchema = z.enum(BOT_AVATAR_IDS);
 export type BotAvatarId = z.infer<typeof botAvatarIdSchema>;
 export type BotAvatarChoice = MascotStyle | BotAvatarId;
 export const botAvatarChoiceSchema = z.union([mascotStyleSchema, botAvatarIdSchema]);

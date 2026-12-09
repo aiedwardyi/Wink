@@ -23,7 +23,7 @@ const KEEP_MS = 3 * 24 * 60 * 60_000;
 const REPEAT_MS = 60 * 60_000;
 
 /** One spooled report before scrubbing. `key` is the pane or bot it repeats on. */
-export const spooledSnagSchema = z.object({
+const spooledSnagSchema = z.object({
   id: z.string().regex(SNAG_ID_RE),
   at: z.int().nonnegative(),
   event: z.enum(SNAG_EVENTS),

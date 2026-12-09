@@ -30,7 +30,7 @@ const quorumStatsSchema = z.object({
   tracking: z.object({ costSince: date.nullable(), visitorsSince: date.nullable() }),
 });
 
-export type QuorumStats = z.output<typeof quorumStatsSchema>;
+type QuorumStats = z.output<typeof quorumStatsSchema>;
 
 export type QuorumReply =
   | { state: "off" | "notEnabled" | "denied" }

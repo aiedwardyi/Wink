@@ -81,7 +81,7 @@ const COVER_ROWS = 4;
 const COVER_CHARS = 500;
 
 /** Typed lines before `ask` in its busy turn that no fast reply covers yet, oldest first: a send that waited and then joined the turn, an ask handed to the bot. Automated rows, card taps and call lines never count. */
-export function unansweredBefore(path: Message[], ask: Message): Message[] {
+function unansweredBefore(path: Message[], ask: Message): Message[] {
   const at = path.findIndex((row) => row.id === ask.id);
   const replied = new Set(path.flatMap((row) => (row.role === "bot" && row.quick?.state === "answer" ? [row.quick.askId, ...(row.quick.covers ?? [])] : [])));
   const found: Message[] = [];
@@ -97,7 +97,7 @@ export function unansweredBefore(path: Message[], ask: Message): Message[] {
 
 /** A steered send whose own fast reply is about to start, or one left to the bot: no other fast reply covers it. */
 export const holdForReply = (id: string) => void covering.add(id);
-export const releaseReply = (id: string) => void covering.delete(id);
+const releaseReply = (id: string) => void covering.delete(id);
 
 /** The earlier lines this helper run replies to as well, held with the ask until it ends. */
 function claimEarlier(store: Pick<Store, "activePath">, threadId: string, ask: Message): { earlier: Message[]; release: () => void } {

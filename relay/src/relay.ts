@@ -39,9 +39,9 @@ import { reportOwnerHash } from "../../shared/team-report.ts";
 import { TeamLog } from "./team.ts";
 
 /** ALPN ids served on relay.<base>, besides acme-tls/1. */
-export const RELAY_ALPNS: readonly string[] = [ALPN_CONTROL, ALPN_DATA, "http/1.1"];
+const RELAY_ALPNS: readonly string[] = [ALPN_CONTROL, ALPN_DATA, "http/1.1"];
 /** Explicit phone ALPN offers must include one of these. */
-export const PHONE_ALPNS: readonly string[] = ["http/1.1", ALPN_ACME];
+const PHONE_ALPNS: readonly string[] = ["http/1.1", ALPN_ACME];
 
 export interface RelayOptions {
   /** Base domain, e.g. from config. Never hardcoded. */

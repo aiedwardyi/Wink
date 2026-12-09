@@ -7,9 +7,9 @@ import { schemaIssue, type JsonValue } from "./schema.ts";
 import type { MausColor } from "./store.ts";
 import type { TeamManifestMember } from "./team-manifest.ts";
 
-export const BOT_PACKAGE_FORMAT = "openmaus.package" as const;
-export const BOT_PACKAGE_VERSION = 1 as const;
-export const BOTMRR_MARKDOWN_VERSION = 1 as const;
+const BOT_PACKAGE_FORMAT = "openmaus.package" as const;
+const BOT_PACKAGE_VERSION = 1 as const;
+const BOTMRR_MARKDOWN_VERSION = 1 as const;
 
 const COLORS = [
   "green",

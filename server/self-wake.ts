@@ -1,7 +1,7 @@
 import type { Routine, RoutineManager, RoutineRun } from "./routines.ts";
 
 export const WAKE_MAX_PENDING = 10;
-export const WAKE_NOTE_MAX = 500;
+const WAKE_NOTE_MAX = 500;
 export const WAKE_LATE_MS = 2 * 60_000;
 const MIN_AHEAD_MS = 60_000;
 const MAX_AHEAD_MS = 7 * 24 * 60 * 60_000;
@@ -15,7 +15,7 @@ function localTime(at: number): string {
   return `${stamp} (${zone})`;
 }
 
-export function pendingWakes(routines: RoutineManager, botId: string): Routine[] {
+function pendingWakes(routines: RoutineManager, botId: string): Routine[] {
   return routines.listRoutines().filter((routine) => routine.wake && routine.botId === botId && routine.nextRunAt !== null);
 }
 

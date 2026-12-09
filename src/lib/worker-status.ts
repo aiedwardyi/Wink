@@ -4,7 +4,7 @@ import { parseWorkerLabel, workerRuns, type WorkerShownState } from "./worker-ru
 /** Every open worker, whatever its state; the sidebar line and the side pane badge both say this number. */
 export const openWorkerCount = (runs: readonly unknown[]): number => runs.length;
 
-export function workerStatusText(runs: readonly { state: WorkerShownState }[], t: Translate): string {
+function workerStatusText(runs: readonly { state: WorkerShownState }[], t: Translate): string {
   if (!runs.some(({ state }) => state === "working" || state === "waiting")) return "";
   const count = openWorkerCount(runs);
   return t(count === 1 ? "workers.countOne" : "workers.countMany", { count });

@@ -430,7 +430,7 @@ async function syncDir(dir: string): Promise<void> {
 }
 
 /** Pictures preview inline; media keeps its type for playback. */
-export function fileHeaders(file: RoomFile, preview: boolean): Record<string, string> {
+function fileHeaders(file: RoomFile, preview: boolean): Record<string, string> {
   const image = file.type.startsWith("image/");
   const media = /^(video|audio)\//.test(file.type);
   const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, "_");

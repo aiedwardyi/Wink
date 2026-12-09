@@ -69,7 +69,7 @@ export interface MyRoomBot {
 }
 
 /** `removed` and `left` rooms are read-only. */
-export type JoinedStatus = "joined" | "removed" | "left";
+type JoinedStatus = "joined" | "removed" | "left";
 
 export interface JoinedRoom {
   roomId: string;

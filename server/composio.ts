@@ -50,7 +50,7 @@ const authConfigsPageSchema = z.object({
 type AuthConfigMap = Record<string, string>;
 const MAX_AUTH_CONFIG_PAGES = 20;
 
-export interface ConnectedAccountSummary {
+interface ConnectedAccountSummary {
   id: string;
   alias?: string;
   status: string;
@@ -320,7 +320,7 @@ async function getProjectSession(apiKey: string, sessionId: string): Promise<Ses
  *  toolkit has several, the most recently updated wins. Ordinary Session
  *  preparation treats a denied list as "none"; an explicit auth retry surfaces
  *  the denial so it cannot replace a usable Session with an incomplete one. */
-export async function listCustomAuthConfigs(apiKey: string): Promise<AuthConfigMap> {
+async function listCustomAuthConfigs(apiKey: string): Promise<AuthConfigMap> {
   const chosen = new Map<string, { id: string; updated: string }>();
   let cursor: string | undefined;
   for (let page = 0; page < MAX_AUTH_CONFIG_PAGES; page++) {

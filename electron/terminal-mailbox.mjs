@@ -587,7 +587,7 @@ const WAITING_NOTE = "WAITING: this worker is stuck on an on-screen prompt (perm
 // permission_prompt also fires for AskUserQuestion; idle_prompt would repeat after every finished turn.
 // A plain note, not --hook: the report dedup can swallow an auto note.
 // Compacts at about 267k (window minus 33k), well before the 1M default.
-export const CLAUDE_COMPACT_WINDOW = 300_000;
+const CLAUDE_COMPACT_WINDOW = 300_000;
 
 function claudeWorkerSettings(dir) {
   const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-msg.ps1").replace(/\\/g, "/")}" "${WAITING_NOTE}"`;

@@ -14,7 +14,7 @@ import { writeFileAtomic } from "./atomic.ts";
 export const DEVICE_DIR = "devices";
 export const DEVICE_HEARTBEAT_MS = 5 * 60_000;
 export const DEVICE_STALE_MS = 15 * 60_000;
-export const DEVICE_NAME_FILE = "device-name.json";
+const DEVICE_NAME_FILE = "device-name.json";
 const MAX_DEVICE_FILES = 64;
 const LEGACY_MACHINE_KEY_LENGTH = 16;
 

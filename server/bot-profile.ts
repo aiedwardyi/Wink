@@ -46,7 +46,7 @@ const profilePatchSchema = z.object({
 
 export type BotProfilePatchInput = z.input<typeof profilePatchSchema>;
 
-export type BotProfilePatch = Partial<
+type BotProfilePatch = Partial<
   Pick<
     BotRecord,
     "name" | "title" | "description" | "notifications" | "avatarUrl" | "avatarCrop" | "voice" | "speakReplies" | "call"

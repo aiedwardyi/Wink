@@ -81,7 +81,7 @@ export function companionEnabledAtRest() {
   return companionSettings().enabled;
 }
 
-export function companionKeepAwakeAtRest() {
+function companionKeepAwakeAtRest() {
   return companionSettings().keepAwake;
 }
 

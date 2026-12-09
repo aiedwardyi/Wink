@@ -12,7 +12,7 @@ import type { MausColor } from "./store.ts";
 
 /** What the scout can recognize a project needing. One role becomes one
  * suggested team member; the lead is always added on top. */
-export type ScoutRole =
+type ScoutRole =
   | "frontend"
   | "backend"
   | "mobile"
@@ -21,7 +21,7 @@ export type ScoutRole =
   | "infra"
   | "docs";
 
-export interface ProjectSignal {
+interface ProjectSignal {
   role: ScoutRole;
   /** the files and dependencies that argued for this role: shown to the
    * human reviewing the suggestion, and quoted in the suggested member's

@@ -131,7 +131,7 @@ function currentRange(wrapper: Element, query: string, ranges: readonly Range[],
   return range;
 }
 
-export function clearChatFindHighlight(): void {
+function clearChatFindHighlight(): void {
   highlightHost().CSS?.highlights?.delete(FIND_HIGHLIGHT);
   highlightHost().CSS?.highlights?.delete(CURRENT_HIGHLIGHT);
 }

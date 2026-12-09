@@ -170,7 +170,6 @@ function connectionEnabled(platform, connection) {
 }
 
 module.exports = {
-  connectionEnabled,
   desktopCapabilities,
   linuxLocalControlSupport,
   linuxSession,

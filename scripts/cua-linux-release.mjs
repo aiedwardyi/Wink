@@ -29,7 +29,7 @@ export const LICENSE_FILES = Object.freeze([
   "SBOM.cdx.json",
 ]);
 
-export const LINUX_CUA_RELEASE = Object.freeze({
+const LINUX_CUA_RELEASE = Object.freeze({
   version: "0.19.3",
   archiveName: "cua-driver-rs-0.19.3-linux-x86_64-binary.tar.gz",
   archiveSize: 27_248_614,

@@ -31,7 +31,7 @@ import type { RevocationList } from "./revocation.ts";
 import type { RoomCodeStore } from "./room-codes.ts";
 import type { SnagStore } from "./snags.ts";
 
-export const POOL = Object.freeze({ min: 3, max: 8 });
+const POOL = Object.freeze({ min: 3, max: 8 });
 
 export interface ChannelContext {
   hub: Hub;
@@ -54,7 +54,7 @@ type Check =
   | { ok: false; reason: string; notice?: NoticeCode };
 
 /** Checks an `auth` frame against the hello nonce. Pure apart from the clock. */
-export function checkAuth(ctx: ChannelContext, msg: AuthMessage, nonce: string): Check {
+function checkAuth(ctx: ChannelContext, msg: AuthMessage, nonce: string): Check {
   const now = ctx.now();
   const ticket = verifyTicket(msg.ticket, ctx.operatorPublicKey, { now });
   if (!ticket.ok) {

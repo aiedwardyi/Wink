@@ -92,7 +92,7 @@ export interface KeepGoingDeps {
   now?(): number;
 }
 
-export function normalizeStep(step: string): string {
+function normalizeStep(step: string): string {
   return step.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
@@ -120,7 +120,7 @@ const seoulDay = (now: number) => {
   return `${parts.year}-${parts.month}-${parts.day}`;
 };
 
-export function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
+function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
   if (!report || report.windows.length === 0) return "usage-unknown";
   const observed = Date.parse(report.observedAt);
   if (!Number.isFinite(observed) || now - observed > KEEP_GOING_USAGE_FRESH_MS) return "usage-stale";

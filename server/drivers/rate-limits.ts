@@ -12,7 +12,7 @@ const SEVEN_DAYS = 7 * MINUTES_PER_DAY;
  * they draw from: a spent window lets notes run on only while this pool has room. */
 export const AGY_TEXT_MODEL_FALLBACKS = ["gemini-4-hydrogen-low", "gemini-4-neon-low"] as const;
 export const AGY_TEXT_MODEL = AGY_TEXT_MODEL_FALLBACKS[0];
-export const AGY_TEXT_POOL = "Gemini Models";
+const AGY_TEXT_POOL = "Gemini Models";
 
 export function isAgyTextModel(model: string | undefined): boolean {
   return model === undefined || /^gemini-.+-low$/.test(model);
@@ -271,10 +271,6 @@ export function museUsageReport(payload: unknown): MuseUsageReport | null {
   };
 }
 
-export function museRateLimitWindows(payload: unknown): RateLimitWindow[] {
-  return museUsageReport(payload)?.windows ?? [];
-}
-
 // Unambiguous exhaustion: the account is out, whoever the provider is.
 // Every branch needs a spent-ness word — a bare "quota" also appears in
 // "quota configuration is unavailable", which is an outage. "limit" is not
@@ -305,7 +301,7 @@ function protocolErrorCode(code: number | string | undefined): boolean {
 /** What a provider may say about when a spent window comes back: an
  * absolute time, or an offset. Every field is optional — the provider
  * decides how much it tells us, and several tell us nothing. */
-export interface RejectionDetail {
+interface RejectionDetail {
   error?: { type?: string };
   resetsAt?: number;
   resets_at?: number;

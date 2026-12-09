@@ -26,7 +26,7 @@ import { createClaudeUsageProbe, readClaudeUsage } from "./claude-usage-probe.ts
 import { runsOnGeminiKey } from "./gemini-key-mode.ts";
 
 type Report = RateLimitsReport;
-export type UsageRefreshStatus =
+type UsageRefreshStatus =
   | "fresh"
   | "retained"
   | "no_observation"
@@ -170,7 +170,7 @@ export class AgyVerifyRequired extends Error {
 /** Google's link from a refusal to run the account until it is verified: `validation_url` of a 403
  * VALIDATION_REQUIRED body (agy's log prints it), or the link agy prints under "Please verify your account in your
  * browser to continue:" (agy 1.5.25 stderr). Only an https link on a google.com host; null for anything else. */
-export function agyVerifyLink(text: string): string | null {
+function agyVerifyLink(text: string): string | null {
   const body = /"reason"\s*:\s*"VALIDATION_REQUIRED"/.test(text) ? /"validation_url"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text) : null;
   let link = /verify your account in your browser to continue:\s*(https:\/\/\S+)/i.exec(text)?.[1];
   try {
@@ -184,7 +184,7 @@ export function agyVerifyLink(text: string): string | null {
 
 /** agy answered without plan quota. `said`: the answer is about the login (exit 2 on a Gemini API key, a login agy cannot
  * authenticate, empty quota groups); an error event or ERROR result alone ("Service temporarily unavailable") is not. */
-export class AgyNoPlan extends Error {
+class AgyNoPlan extends Error {
   readonly said: boolean;
 
   constructor(said: boolean) {

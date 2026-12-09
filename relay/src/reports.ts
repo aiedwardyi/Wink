@@ -11,7 +11,7 @@ import { safeImageMetadata } from "../../shared/image-metadata.ts";
 import { TodayCount } from "./today.ts";
 
 const envelopeSchema = z.strictObject({ auth: accountRequestSchema, signature: z.string().length(86).regex(/^[A-Za-z0-9_-]+$/), report: teamReportSchema });
-export const heldReportSchema = z.strictObject({
+const heldReportSchema = z.strictObject({
   report: teamReportSchema, label: z.string().regex(LABEL_RE), subHash: z.string().max(64),
   received: z.int().nonnegative(), filed: z.boolean(),
 });

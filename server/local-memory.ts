@@ -23,7 +23,7 @@ const CREDENTIAL = /auth|cred|key|passw|secret|token/i;
 
 // stamp: the file's path, change time and size, so a note edited since it was imported reads as new without opening it
 type Note = { source: string; path: string; mtimeMs: number; dev: bigint; ino: bigint; stamp: string };
-export type LocalNotesGroup = { source: string; facts: string[] };
+type LocalNotesGroup = { source: string; facts: string[] };
 /** The row's line before the tap: which tools left notes not yet imported, and how many files. */
 export type LocalNotesFound = { sources: string[]; notes: number };
 /** What the tap brings for review: found counts every fact read, hidden what the password filter held back,

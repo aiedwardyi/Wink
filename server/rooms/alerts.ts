@@ -4,7 +4,7 @@ import type { Notification } from "../notify.ts";
 import type { PhonePing } from "../phone-ping.ts";
 import { redactSecretsInText } from "../redact.ts";
 
-export const ROOM_ALERT_MS = 3_000;
+const ROOM_ALERT_MS = 3_000;
 
 /** `chat` is the group id of a hosted room or `joined:<roomId>`; it doubles as the alert's tag. */
 export type RoomAlert = { chat: string; threadId: string; room: string; name: string; text: string };
