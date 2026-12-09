@@ -1810,6 +1810,18 @@ it("lights the open rail item on its outer edge, as the top tab is lit on top, s
   expect(face).toContain("box-shadow: inset -1px 0 0 var(--tray-hi);");
 });
 
+it("draws the open rail item's cut lines as borders on the card border's pixels, mirrored top and bottom", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const rule = (selector: string) => Object.fromEntries(css.match(new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`, "m"))![1]!.split(";").map((d) => d.trim().split(/:\s*/)).filter(([k]) => k));
+  const item = ".show-pane .pane-rail-item[data-selected]";
+  const fill = rule(`${item}::after`);
+  expect(fill.background).not.toContain("var(--tray-edge)");
+  const line = rule(`${item} > [role="tab"]::before, ${item} > [role="tab"]::after`);
+  const [top, bottom] = [rule(`${item} > [role="tab"]::before`), rule(`${item} > [role="tab"]::after`)];
+  expect([line["--l"], line.right, line["box-sizing"], line.width, line.border, line["border-left-width"]]).toEqual([fill["--l"], "calc(100% - var(--l))", "content-box", "var(--l)", "0 solid var(--tray-edge)", "1px"]);
+  expect([top.top, top["border-bottom-width"], top["border-bottom-left-radius"]]).toEqual([bottom.bottom, bottom["border-top-width"], bottom["border-top-left-radius"]]);
+});
+
 it.each<[string, boolean, boolean, WorkerSource]>([
   ["a group's chat", true, false, crew({ readRoster: readCrew })],
   ["a bot-to-bot channel", false, false, crew()],
