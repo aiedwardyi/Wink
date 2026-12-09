@@ -71,10 +71,15 @@ describe("resume argv", () => {
       : ["resume", ID, "--model=fixture", "-c", "model_reasoning_effort=high", RESUME_NUDGE]);
   });
 
-  it("replaces a previous exact selector and preserves grant placeholders", () => {
+  it("replaces a previous exact selector and moves legacy pane grants off argv", () => {
     const args = resumeArgs({ engine: "codex", nativeId: ID, accountId: "codex", accountGeneration: 0,
       template: { executable: "codex", args: ["resume", "old-id", "-c", "shell_environment_policy.set.ORBIT_MSG_AUTH='\u0000ORBIT_MSG_AUTH\u0000'", "old nudge"] } });
-    expect(args).toEqual(["resume", ID, "-c", "shell_environment_policy.set.ORBIT_MSG_AUTH='\u0000ORBIT_MSG_AUTH\u0000'", RESUME_NUDGE]);
+    expect(args.slice(0, 4)).toEqual(["resume", ID, "-c", "shell_environment_policy.inherit='all'"]);
+    expect(args[4]).toBe("--no-daemon");
+    expect(args).toContain("--no-daemon");
+    expect(args.at(-1)).toBe(RESUME_NUDGE);
+    expect(args.join(" ")).not.toContain("\u0000");
+    expect(args.join(" ")).not.toContain("shell_environment_policy.set");
   });
 
   it("tells a worker resumed while BLOCKED to wait instead of continuing the card", async () => {
