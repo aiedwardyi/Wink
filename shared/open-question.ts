@@ -101,6 +101,8 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
+    // an answer to a card above these rows answers nothing here
+    if (text.startsWith("Re: “") || (message.answersCard && !asked.some((card) => card.id === message.answersCard))) continue;
     // a tapped choice can arrive before its answered patch
     const latest = asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {

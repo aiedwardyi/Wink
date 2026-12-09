@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { anyChatNeedsYou, askUserStatus, chatMovedOn, chatNeedsYou, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
 import { initialState, reducer, type AppState, type Message } from "@/state/store";
 import { offscreenLimit } from "../../server/chat-tail";
+import { answerText } from "../../shared/open-question";
 
 let at = 0;
 const ask = (id: string, card: Partial<NonNullable<Message["card"]>> = {}): Message => ({
@@ -253,5 +254,36 @@ describe("a chat switched to after it opened offscreen", () => {
     expect(openQuestion(state[list][0]!)).toBe(thread[390]);
     state = reducer(state, { type: "olderMessages", threadId: "t", before: tail[0]!.id, messages: thread.slice(200, 400 - tail.length), hasMore: true });
     expect(needsYou(state[list][0]!).questions).toEqual([thread[340], thread[390]]);
+  });
+});
+
+describe("an answer to a card above the rows a chat pins from", () => {
+  const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, k) => botText(`m${from + k}`));
+  const answer = (messages: readonly Message[], card: Message, choice: string, id: string): Message[] => [
+    ...messages.map((m) => (m === card ? { ...m, card: { ...m.card!, answered: choice } } : m)),
+    { ...typed(id, answerText(messages, card, choice)), answersCard: card.id },
+  ];
+  const scrolled = (tail: Message[], older: Message[]) => {
+    // SAFETY: olderMessages reads only a chat's id, thread, rows and hasMore
+    const state = { ...initialState, bots: [{ id: "a", threadId: "t", messages: tail, hasMore: true }] } as AppState;
+    return reducer(state, { type: "olderMessages", threadId: "t", before: tail[0]!.id, messages: older, hasMore: true }).bots[0]!;
+  };
+
+  it("keeps the newest free-text question pinned when an older card is answered inline after reading back", () => {
+    const thread = [...rows(0, 100), ask("m100", { staysOpen: true }), ...rows(101, 390), ask("m390", { staysOpen: true, options: [] }), ...rows(391, 400)];
+    const chat = scrolled(thread.slice(200), thread.slice(0, 200));
+    expect(chat.pageHead).toBe("m200");
+    const messages = answer(chat.messages, chat.messages.find((m) => m.id === "m100")!, "No", "m400");
+    expect(messages.at(-1)!.text).toBe("Re: “question m100”\nNo");
+    expect(needsYou({ ...chat, messages }).questions).toEqual([thread[390]]);
+  });
+
+  it("keeps a free-text question a quoted answer to an older card follows in a chat switched to", () => {
+    const asked = [...rows(0, 250), ask("m250", { staysOpen: true }), ...rows(251, 300), ask("m300", { staysOpen: true, options: [] }), ...rows(301, 350)];
+    const thread = [...answer(asked, asked[250]!, "No", "m350"), ...rows(351, 400)];
+    // SAFETY: these rows carry every field offscreenLimit reads from a server row
+    const tail = thread.slice(-offscreenLimit(thread as never, 200, {}));
+    expect(tail[0]!.id).toBe("m300");
+    expect(needsYou(scrolled(tail, thread.slice(-tail.length - 200, -tail.length))).questions).toEqual([thread[300]]);
   });
 });
