@@ -58,6 +58,16 @@ const REPORTED = /^(switched|done)\b/i;
 const ENDS_Q = /\?[\s!?.)]*((lol|lmao|haha)\s*)?\W*$/i;
 const TAG_Q = /\b(right|correct|or not|or no)[\s.!]*$/i;
 
+const sentencesOf = (text: string) =>
+  text
+    .split(SENTENCE)
+    .map((sentence) => sentence.trim().replace(LEAD, "").replace(KO_LEAD, "").trim())
+    .filter(Boolean);
+const asks = (sentences: string[]) => {
+  const last = sentences.at(-1);
+  return last !== undefined && (sentences.some((sentence) => ENDS_Q.test(sentence)) || QUESTION_START.test(last) || KO_QUESTION.test(last) || TAG_Q.test(last));
+};
+
 /** An order or a decision for the bot, whose meaning only the bot may read. */
 export function isOrder(raw: string): boolean {
   return raw
@@ -101,14 +111,12 @@ export function nominate(raw: string): "quick" | "ack" | "main" {
   // the rest decides; nothing left means it only greets or pings
   const text = HELLO.test(whole) ? whole.split(SENTENCE).filter((sentence) => !CASUAL.test(sentence.trim())).join("\n") : whole;
   if (!text.trim()) return "quick";
-  const sentences = text
-    .split(SENTENCE)
-    .map((sentence) => sentence.trim().replace(LEAD, "").replace(KO_LEAD, "").trim())
-    .filter(Boolean);
+  const sentences = sentencesOf(text);
   if (!sentences.length || KO_STOP.test(text) || sentences.some((sentence) => (STEER.test(sentence) && !DO_Q.test(sentence)) || KO_STEER.test(sentence))) return "main";
   if (whole.length > MAX_CHARS || ATTACH_OR_LINK.test(whole) || REQUEST.test(text) || REPORT.test(text) || KO_REQUEST.test(text) || KO_REPORT.test(text)) return "ack";
   if (sentences.some((sentence) => COMMAND.test(sentence) && !QUESTION_START.test(sentence))) return "ack";
-  const last = sentences.at(-1)!;
-  const asks = sentences.some((sentence) => ENDS_Q.test(sentence)) || QUESTION_START.test(last) || KO_QUESTION.test(last) || TAG_Q.test(last);
-  return asks ? "quick" : "ack";
+  return asks(sentences) ? "quick" : "ack";
 }
+
+/** Asks something and orders nothing: the only kind of line the helper may answer beside the bot. */
+export const asksQuestion = (raw: string) => !isOrder(raw) && asks(sentencesOf(raw));
