@@ -18,7 +18,7 @@ export interface NeedsYou {
   request: boolean;
 }
 
-/** A chat as it opened: rows scrolled in above `pageHead` never pin or glow, however far back the person reads. */
+/** A chat as it opened: question cards scrolled in above `pageHead` never pin or glow, however far back the person reads. */
 export interface OpenedChat {
   messages: readonly Message[];
   pageHead?: string;
@@ -37,7 +37,7 @@ export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): N
   const rows = head > 0 ? messages.slice(head) : messages;
   const questions = [...askStates(rows, rows.length, undefined, head > 0 || hasMore)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
   const question = questions.at(-1) ?? null;
-  const request = rows.some(isOpenRequest);
+  const request = messages.some(isOpenRequest);
   const result = question || request ? { question, questions, request } : NONE;
   cache.set(messages, { head: pageHead, more: hasMore, result });
   return result;

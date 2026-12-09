@@ -178,6 +178,11 @@ describe("a chat read back past the page it opened with", () => {
   it("reads every row once the page head is gone", () => {
     expect(chatNeedsYou({ messages: [ask("q-old", { staysOpen: true }), typed("u0")], pageHead: "replaced" })).toBe(true);
   });
+
+  it("still glows for an approval or engine question above the opened page", () => {
+    expect(needsYou({ messages: [approval(), typed("u0"), botText("b1")], pageHead: "u0" })).toMatchObject({ question: null, request: true });
+    expect(needsYou({ messages: [ask("q1", { requestId: "native-1", askUser: undefined }), typed("u0")], hasMore: true, pageHead: "u0" })).toMatchObject({ question: null, request: true });
+  });
 });
 
 describe("the chat moving on from a question", () => {
