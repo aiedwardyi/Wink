@@ -51,13 +51,17 @@ export const PromptBanner = memo(function PromptBanner({ cell, intro, backdrop =
       svg.style.width = `${COLS * pitch}px`;
       svg.style.height = `${ROWS * pitch}px`;
     };
-    fit();
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      fit();
+      return;
+    }
+    // The first resize notification sizes a populated backdrop without forcing layout on open.
+    if (!openedWithMessages) fit();
     const observer = new ResizeObserver(fit);
     observer.observe(transcript);
     if (intro) observer.observe(intro);
     return () => observer.disconnect();
-  }, [cell, intro]);
+  }, [cell, intro, openedWithMessages]);
 
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const size = cell * 0.56;

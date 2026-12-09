@@ -112,7 +112,10 @@ describe("Arcade chat background", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
     vi.stubGlobal("ResizeObserver", class {
-      observe() {}
+      constructor(private readonly callback: () => void) {}
+      observe(target: HTMLElement) {
+        if (target.hasAttribute("data-orbit-transcript")) queueMicrotask(this.callback);
+      }
       unobserve() {}
       disconnect() {}
     });
