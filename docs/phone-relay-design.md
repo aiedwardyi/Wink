@@ -112,7 +112,7 @@ The relay ingress `http.Server` marks every socket it accepts (`markRelaySocket`
 | `server/index.ts:6403-6410` `/remote?key=` | Long-lived key in URL | 404 via relay. |
 | `server/index.ts:6414-6430` `/api/internal/*` | Bearer or remote cookie (only terminal-bridge is bearer-only, `server/remote-access.ts:120`) | 404 via relay for the whole prefix. |
 | `server/index.ts:6425` terminal bridge URL | Loopback URL check | Unreachable via relay (row above). |
-| `server/index.ts:7360` `/api/remote-link` | Any authorized caller gets the long-lived tailnet key | Loopback only. Same for new `/api/phone/pairing`, `/api/phone/devices*`, `/api/phone-relay/*`. |
+| `server/index.ts:7360` `/api/remote-link` | Any authorized caller gets the long-lived tailnet key | Loopback only. A relay browser signed in with this PC's Google account may use relay status, the code, `/api/phone/pairing` (POST/DELETE), the device list and DELETE device; the rest of `/api/phone-relay/*` stays loopback only. |
 | `server/config.ts:199` custom key error | `x-openmausbot-companion` header or tailnet Host | Treat `isRelayRequest` as phone. |
 | `server/index.ts:10087` VPS join | Client-sent `x-openmausbot-companion` header | Refuse when `isRelayRequest`, regardless of headers. |
 | `server/linked-files.ts:247` linked files | Bearer or remote cookie | Pass `bearerOk=false` and the device check via relay. |
