@@ -23,6 +23,7 @@ const require = createRequire(import.meta.url);
 const OUTPUT_LIMIT = 256 * 1024;
 // Short writes are grouped into blocks; one string per progress line costs more than the text itself.
 const OUTPUT_BLOCK = 4 * 1024;
+const OUTPUT_TAIL_PIECES = 32;
 function createOutputHistory() {
   let blocks = [];
   let first = 0;
@@ -52,6 +53,7 @@ function createOutputHistory() {
         tail.push(chunk);
         tailLength += chunk.length;
         if (tailLength >= OUTPUT_BLOCK) seal();
+        else if (tail.length >= OUTPUT_TAIL_PIECES) tail = [tail.join("")];
       }
       while (first < blocks.length && length - blocks[first].length >= OUTPUT_LIMIT) {
         length -= blocks[first].length;

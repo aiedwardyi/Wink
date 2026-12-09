@@ -398,7 +398,7 @@ test("replay reads leave no extra history behind", async (t) => {
   assert.ok(kept < 512 * 1024, `reads kept ${kept} bytes across ${panes} panes`);
 });
 
-for (const [name, big] of [["short progress writes", 0], ["a large write followed by short ones", 250 * 1024]]) {
+for (const [name, big, spinner] of [["short progress writes", 0, 0], ["a large write followed by short ones", 250 * 1024, 0], ["a spinner paused mid-block", 0, 2047]]) {
   test(`${name} keep history near its byte limit`, async (t) => {
     const f = fixture();
     t.after(() => f.host.dispose());
@@ -414,6 +414,7 @@ for (const [name, big] of [["short progress writes", 0], ["a large write followe
       for (let step = 0; step < limit / 64; step += 1) f.children[i].data(`\rProcessed ${step}`.padEnd(64));
       if (big) f.children[i].data(`big ${i}`.padEnd(big, "z"));
       for (let step = 0; step < limit / 128; step += 1) f.children[i].data(`\rTick ${step}`.padEnd(64));
+      for (let step = 0; step < spinner; step += 1) f.children[i].data(`\r${"|/-\\"[step % 4]}`);
     }
     const kept = heap() - before;
     assert.ok(kept < panes * limit * 1.25, `history kept ${kept} bytes across ${panes} panes`);
