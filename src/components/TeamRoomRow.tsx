@@ -389,7 +389,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
       {notice?.entryId && <RoomNotice base={base} line={lines.find((line) => (line.entryId ?? line.id) === notice.entryId)} text={notice.text} onJump={jump} />}
       {shownMenu?.kind === "selection" && <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} {...shownMenu} closing={menuClosing} onClose={() => setMenu(null)} />}
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
-      {arcadeBanner && <PromptBanner key={base} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={arcadeBackdrop ? null : emptyIntro} />}
+      {arcadeBanner && <PromptBanner key={base} cell={phone ? 12 : 14} intro={arcadeBackdrop ? null : emptyIntro} />}
       <div
         ref={scrollRef}
         data-team-room-transcript

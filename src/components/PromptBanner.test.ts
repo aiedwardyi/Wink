@@ -1,12 +1,12 @@
 import "./ProfileFields.test-dom.ts";
-import { createElement, createRef } from "react";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { PromptBanner } from "./PromptBanner";
 
 it("staggers individual chevron and cursor marks from left to right", () => {
   const host = document.createElement("div");
-  host.innerHTML = renderToStaticMarkup(createElement(PromptBanner, { cell: 14, transcriptRef: createRef<HTMLDivElement>(), intro: null }));
+  host.innerHTML = renderToStaticMarkup(createElement(PromptBanner, { cell: 14, intro: null }));
 
   for (const selector of ['[fill="var(--prompt-chevron)"] > .prompt-banner-stroke', '[fill="var(--prompt-cursor)"].prompt-banner-stroke']) {
     const marks = [...host.querySelectorAll<SVGTextElement>(`${selector} > text`)];

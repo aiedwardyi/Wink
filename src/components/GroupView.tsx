@@ -1497,7 +1497,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       <ReconnectingCue />
 
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
-      {arcadeBanner && <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={arcadeBackdrop ? null : emptyIntro} />}
+      {arcadeBanner && <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} intro={arcadeBackdrop ? null : emptyIntro} />}
       <div
         ref={scrollRef}
         data-orbit-transcript

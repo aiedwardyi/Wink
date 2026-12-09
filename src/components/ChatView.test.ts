@@ -116,11 +116,15 @@ describe("Arcade chat background", () => {
       unobserve() {}
       disconnect() {}
     });
+    const bounds = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-orbit-transcript") ? new DOMRect(0, 0, 900, 600) : bounds.call(this);
+    });
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    const render = (messages: Message[]) => act(async () => {
+    const render = (messages: Message[], key?: string) => act(async () => {
       const group: Group = { id: "g", threadId: "thread-g", name: "Room", memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages };
-      const chat = kind === "group" ? createElement(GroupView, { group }) : createElement(ChatView, { bot: { ...botA, busy: false, messages } });
+      const chat = kind === "group" ? createElement(GroupView, { key, group }) : createElement(ChatView, { key, bot: { ...botA, busy: false, messages } });
       root.render(createElement(StoreProvider, null, chat));
     });
     try {
@@ -133,6 +137,12 @@ describe("Arcade chat background", () => {
       expect(host.querySelector("[data-prompt-banner]")).toBe(banner);
       expect(banner?.nextElementSibling).toBe(transcript);
       expect(host.querySelectorAll("[data-prompt-banner]")).toHaveLength(1);
+
+      await render(botA.messages, "reopen");
+      const reopened = host.querySelector<HTMLElement>("[data-prompt-banner]");
+      expect(reopened).not.toBe(banner);
+      expect(reopened?.style.visibility).toBe("");
+      expect(reopened?.style.height).toBe("600px");
     } finally {
       await act(async () => root.unmount());
       host.remove();

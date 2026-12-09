@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef, type RefObject } from "react";
+import { memo, useId, useLayoutEffect, useRef } from "react";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -17,17 +17,17 @@ const STROKE_BOTTOM = 25;
 const STROKE_COLS = 26;
 const MIN_CELL = 6;
 
-export const PromptBanner = memo(function PromptBanner({ cell, transcriptRef, intro }: {
+export const PromptBanner = memo(function PromptBanner({ cell, intro }: {
   cell: number;
-  transcriptRef: RefObject<HTMLDivElement | null>;
   intro: HTMLDivElement | null;
 }) {
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
-    const transcript = transcriptRef.current;
     const clip = clipRef.current;
     const svg = svgRef.current;
+    // The sibling is in the DOM before React attaches its ref.
+    const transcript = clip?.parentElement?.querySelector<HTMLElement>(":scope > [data-orbit-transcript]");
     if (!transcript || !clip || !svg) return;
 
     const fit = () => {
@@ -54,7 +54,7 @@ export const PromptBanner = memo(function PromptBanner({ cell, transcriptRef, in
     observer.observe(transcript);
     if (intro) observer.observe(intro);
     return () => observer.disconnect();
-  }, [cell, intro, transcriptRef]);
+  }, [cell, intro]);
 
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const size = cell * 0.56;
