@@ -8,7 +8,6 @@ import type { ProviderInstance } from "../contracts.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { buildResumeFallback, buildTurnContext, replayMessageText } from "../turn-context.ts";
 import { BoxAgentDriver } from "./boxagent.ts";
-import { currentModel } from "../../shared/replaced-models.ts";
 
 const BOX = "box-1";
 const PROMPT = "p1";
@@ -152,7 +151,7 @@ describe("BoxAgentDriver turns (fake API)", () => {
   it.each([
     [undefined, "claudeAgent", "codex", "Codex", "claude-code"],
     ["sonnet", "claudeAgent", "codex", "Codex", "claude-code"],
-    ["gpt-6.2-sol", "codex", "claudeAgent", "Claude", "codex"],
+    ["gpt-5.4", "codex", "claudeAgent", "Claude", "codex"],
   ])("replays only real engine switches on cloud model %s", async (model, engine, otherEngine, otherName, provider) => {
     const promptBodies: string[] = [];
     restoreFetch = installFakeBox([{ events: [], status: { promptRun: { status: "finished", result: "done" } } }], promptBodies);
@@ -272,11 +271,5 @@ describe("BoxAgentDriver turns (fake API)", () => {
       .filter((e) => e.type === "item.completed" && (e as { itemType: string }).itemType === "assistant_text")
       .map((e) => (e as { text: string }).text);
     expect(texts).toEqual(["half"]);
-  });
-});
-
-describe("box models", () => {
-  it("runs a saved retired Codex pick as a model the box offers", () => {
-    expect(BoxAgentDriver.models.options.map((option) => option.id)).toContain(currentModel("boxAgent", "gpt-5.4"));
   });
 });

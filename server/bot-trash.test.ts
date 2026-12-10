@@ -155,6 +155,22 @@ describe("bot trash", () => {
     expect(reloaded.store.bot(local.id)?.modelSelection.model).toBe("omlx::gpt-5.4");
   });
 
+  it("migrates saved Box picks at startup, including bots in trash", () => {
+    const { store, trash } = open();
+    const saved = { instanceId: "computer", model: "gpt-5.4", mode: "pinned" } as const;
+    const live = store.createBot({ modelSelection: { ...saved } }, { seedMessages: false });
+    const deleted = store.createBot({ modelSelection: { ...saved } }, { seedMessages: false });
+    trash.trash(deleted.id);
+
+    const startup = open();
+    for (const { from, to, resetSession } of replacedModelMoves("boxAgent")) startup.store.renameModel(["computer"], from, to, resetSession ? { resetSession } : {});
+
+    const reloaded = open();
+    const migrated = { ...saved, model: "gpt-6.2-sol" };
+    expect(reloaded.store.bot(live.id)?.modelSelection).toEqual(migrated);
+    expect(reloaded.trash.restore(deleted.id).modelSelection).toEqual(migrated);
+  });
+
   it("moves the record and the folder and leaves the chats", () => {
     const { store, trash } = open();
     const bot = stockedBot(store);
