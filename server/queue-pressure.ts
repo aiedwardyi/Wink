@@ -3,8 +3,8 @@ import { onlySteers } from "./quick-route.ts";
 import type { Message } from "./store.ts";
 
 export const QUEUE_PRESSURE_WAIT_MS = 60_000;
-export const QUEUE_PRESSURE_NOTE = "[Wink note: asks queued. Give the rest to one worker (terminal_playbook), reply, end your turn.]";
-export const QUEUE_PRESSURE_WORKER_NOTE = "[Wink note: asks queued. Send them to your worker, reply, end your turn.]";
+export const QUEUE_PRESSURE_NOTE = "[Wink note: unanswered asks. Give the rest to one worker (terminal_playbook), reply, end turn.]";
+export const QUEUE_PRESSURE_WORKER_NOTE = "[Wink note: unanswered asks. Send them to your worker, reply, end your turn.]";
 
 export type WaitingAsk = { text?: string; at?: number; queueId?: string };
 export type PressureNote = { text: string; settle: (taken: boolean) => void };
