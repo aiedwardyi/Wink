@@ -81,6 +81,10 @@ describe("STATIC_CODEX_MODELS", () => {
     expect(STATIC_CODEX_MODELS.options.some((option) => option.id === "gpt-5.6-terra")).toBe(false);
   });
 
+  it("offers only the models Codex still serves with ChatGPT sign-in", () => {
+    expect(STATIC_CODEX_MODELS.options.map((option) => option.id)).toEqual(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+  });
+
   it("includes GPT-6.2 Astra in the suggested official rows", () => {
     expect(STATIC_CODEX_MODELS.options[0]).toEqual({ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" });
     expect(STATIC_CODEX_MODELS.default).toBe("gpt-6.2-sol");

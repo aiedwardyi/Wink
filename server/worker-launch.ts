@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { currentModel } from "../shared/replaced-models.ts";
+import { OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
@@ -72,9 +73,23 @@ function engineToken(token: string) {
   return token.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|ps1)$/i, "").toLowerCase() ?? "";
 }
 
-/** A pane typed with an id Wink replaced starts on its replacement. */
+function usesOpenAI(args: string[], end: number): boolean {
+  let provider: string | undefined;
+  for (let i = 0; i < end; i++) {
+    const arg = args[i];
+    if (arg === "--oss" || arg === "--local-provider" || arg.startsWith("--local-provider=")) return false;
+    const config = codexConfigArg(arg, args[i + 1]);
+    if (!config || i + config.count > end) continue;
+    provider = /^\s*model_provider\s*=\s*["']?([^"']+)["']?\s*$/.exec(config.value ?? "")?.[1]?.trim() ?? provider;
+    i += config.count - 1;
+  }
+  return provider === undefined || provider === OFFICIAL_CODEX_PROVIDER;
+}
+
+/** A pane typed with an id Wink replaced starts on its replacement; another Codex provider keeps its own model names. */
 function withCurrentModel(driver: string, args: string[]): string[] {
   const stop = args.findIndex((arg) => arg === "--" || arg === "--%");
+  if (driver === "codex" && !usesOpenAI(args, stop === -1 ? args.length : stop)) return args;
   return args.map((arg, index) => {
     if (stop !== -1 && index >= stop) return arg;
     if (/^(?:--model|-m)$/.test(args[index - 1] ?? "")) return currentModel(driver, arg);
