@@ -8,7 +8,7 @@ const REVIEW_NOUNS = ["audit", "gate", "review", "vote", "triage", "take", "chec
 // Loose on purpose: a build card held by mistake costs one line under ## Undo first.
 const FIX_CARD = new RegExp(String.raw`\b(?:${FIX_WORDS.join("|")})\b`, "i");
 // Apostrophes inside words or at the end of possessives do not open a quote.
-const QUOTED_SPANS = /"(?:\\[\s\S]|[^"\\])*"|“[^”]*”|(?<![\p{L}\p{N}_])'(?!\s)(?:\\[\s\S]|[^'\\]|'(?=[\p{L}\p{N}_]))*'(?![\p{L}\p{N}_])|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
+const QUOTED_SPANS = /"(?:\\[\s\S]|[^"\\])*"|“[^”]*”|(?<![\p{L}\p{N}_])‘(?:[^’]|’(?=[\p{L}\p{N}_]))*’(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])'(?!\s)(?:\\[\s\S]|[^'\\]|'(?=[\p{L}\p{N}_]))*'(?![\p{L}\p{N}_])|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
 export const REVIEW_ONLY = new RegExp(String.raw`\b(?:${REVIEW_OPENINGS.join("|")})\b`, "i");
 export const REVIEW_PURPOSE = new RegExp(String.raw`^(?:${REVIEW_OPENINGS.join("|")})\b[^.!?\n]*?\b(?:${REVIEW_NOUNS.join("|")})s?\b`, "i");
 

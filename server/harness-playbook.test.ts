@@ -160,6 +160,7 @@ describe("harness playbook", () => {
     ["straight double quotes", 'Design the follow-up for "perplexity looks like a bug".'],
     ["curly double quotes", "Design the follow-up for “perplexity looks like a bug”."],
     ["straight single quotes", "Design the follow-up for 'it doesn't look like a bug'."],
+    ["curly single quotes", "Design the follow-up for ‘it doesn’t look like a bug’."],
     ["backticks", "Design the follow-up for `looks like a bug`."],
     ["multiple backticks", "Design the follow-up for ``show `details` for a bug``."],
   ])("launches a design card with a fix word inside %s", async (_, purpose) => {
