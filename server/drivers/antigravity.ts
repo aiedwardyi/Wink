@@ -184,18 +184,22 @@ function agyOptionRank(id: string): [number, number] {
 export function parseAgyModelsOutput(stdout: string): ModelCatalog | null {
   const seen = new Set<string>();
   const parsed: Array<{ option: ModelOption; index: number }> = [];
+  let listed = false;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     const tab = line.indexOf("\t");
     if (tab === -1) continue;
     const id = line.slice(0, tab).trim();
-    if (!AGY_MODEL_ID.test(id) || AGY_ORCHESTRATOR_ID.test(id) || seen.has(id) || currentModel(DRIVER_KIND, id) !== id) continue;
+    if (!AGY_MODEL_ID.test(id) || AGY_ORCHESTRATOR_ID.test(id) || seen.has(id)) continue;
     seen.add(id);
+    listed = true;
+    if (currentModel(DRIVER_KIND, id) !== id) continue;
     const label = line.slice(tab + 1).trim() || id;
     const contextWindow = id.startsWith("gemini-") ? 1_048_576 : id.startsWith("claude-") ? 1_000_000 : undefined;
     parsed.push({ option: contextWindow ? { id, label, contextWindow } : { id, label }, index: parsed.length });
   }
-  if (!parsed.length) return null;
+  // a listing of only retired ids is still an answer: nothing on it runs
+  if (!parsed.length) return listed ? { default: "", options: [] } : null;
   parsed.sort((a, b) => {
     const [af, at] = agyOptionRank(a.option.id);
     const [bf, bt] = agyOptionRank(b.option.id);
@@ -840,7 +844,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const applyCatalog = async (base: ModelCatalog) => {
       const catalogEnv: Record<string, string | undefined> = env();
       const resolved = await mergeLocalInject(readAntigravityModelCatalog(catalogEnv, base), catalogEnv);
-      if (!disposed && resolved.options.length) models = catalog(resolved);
+      if (!disposed) models = catalog(resolved);
     };
     try {
       await applyCatalog(STATIC_ANTIGRAVITY_MODELS);

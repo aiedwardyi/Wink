@@ -51,7 +51,7 @@ export function createResumeAccount(registry: {
   };
 }
 
-const VALUES = new Set(["--model", "-m", "--effort", "--settings", "--setting-sources", "--permission-mode", "--allowedTools", "--allowed-tools",
+export const VALUES = new Set(["--model", "-m", "--effort", "--settings", "--setting-sources", "--permission-mode", "--allowedTools", "--allowed-tools",
   "--disallowedTools", "--disallowed-tools", "--tools", "--add-dir", "--mcp-config", "--system-prompt", "--append-system-prompt", "--agent", "--agents",
   "--betas", "--fallback-model", "--max-budget-usd", "--output-format", "--input-format", "--config", "--sandbox", "-s", "--ask-for-approval", "-a",
   "--enable", "--disable", "--image", "-i", "--cd", "-C"]);

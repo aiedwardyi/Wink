@@ -68,6 +68,21 @@ describe("replaced models", () => {
     }
   });
 
+  it.each([
+    "agy --model gemini-4-carbon-high -i '--model=claude-sonnet-4-6'",
+    "agy -i --model claude-opus-4-6-thinking",
+    "agy --print '--model=gpt-oss-120b-medium' --model gemini-4-carbon-high",
+    "codex --model gpt-6.2-sol -i '--model=gpt-6-sol'",
+  ])("leaves another option's value as typed: %s", (command) => {
+    const launch = workerCommand(command);
+    expect(launch.kind === "managed" && launch.rewritten).toBeUndefined();
+  });
+
+  it("still rewrites a model flag after another option's value", () => {
+    const launch = workerCommand("agy -i 'go' --model=claude-sonnet-4-6");
+    expect(launch.kind === "managed" && launch.args).toEqual(["-i", "go", "--model=gemini-4-neon-high"]);
+  });
+
   it("replaces Grok 4.6, which the grok CLI no longer serves, with Grok 4.7", () => {
     expect(currentModel("grokAgent", "grok-4.6")).toBe("grok-4.7");
     expect(replacedModelLine("grokAgent", "grok-4.6")).toBe("Grok 4.6 was replaced by Grok 4.7");

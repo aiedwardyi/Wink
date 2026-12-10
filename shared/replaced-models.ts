@@ -76,6 +76,13 @@ export function currentModel(engine: string, model: string): string {
   return id;
 }
 
+/** The model a saved id runs as on this catalog: a replacement an older CLI doesn't list yet runs as the default, the saved pick kept for after the update. */
+export function offeredModel(engine: string, catalog: { default: string; options: readonly { id: string }[] }, model: string): string {
+  const id = currentModel(engine, model);
+  const listed = id === catalog.default || catalog.options.some((option) => option.id === id);
+  return listed || !catalog.default || !REPLACED_MODELS.some((row) => row.engine === engine && row.to === id) ? id : catalog.default;
+}
+
 /** Older ids of a model, nearest first: the names an older catalog may still list it under. */
 export function earlierModels(engine: string, model: string): string[] {
   return REPLACED_MODELS.filter((row) => row.engine === engine && currentModel(engine, row.from) === model).map((row) => row.from).reverse();

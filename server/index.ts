@@ -20,7 +20,7 @@ import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
@@ -1797,7 +1797,7 @@ function publishProfileChanges(): number {
 function instanceOffersModel(instanceId: string, model: string): boolean {
   if (accounts.get(instanceId)) return false;
   const instance = registry.get(instanceId);
-  if (instance) model = currentModel(instance.driverKind, model);
+  if (instance) model = offeredModel(instance.driverKind, instance.models, model);
   return Boolean(instance && (model === instance.models.default || instance.models.options.some((option) => option.id === model)));
 }
 
