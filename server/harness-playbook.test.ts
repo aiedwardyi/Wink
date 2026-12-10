@@ -137,7 +137,7 @@ describe("harness playbook", () => {
   it("holds a fix card until its Undo first section names the change it undoes", async () => {
     const card = (purpose: string, undo?: string) => `# CARD | opus | high | FRESH\n## Purpose\n${purpose}\n## Already built\n- none found (searched: header)\n${undo === undefined ? "" : `## Undo first\n${undo}\n`}## Files\n- a.ts\n`;
     const cards = new Map([
-      [String.raw`C:\cards\NONE.md`, card("Fix the header that broke on phone.")],
+      [String.raw`C:\cards\NONE.md`, card('The user said "it looks wrong". Fix the header.')],
       [String.raw`C:\cards\BLANK.md`, card("Bug: the header overlaps the list.", "")],
       [String.raw`C:\cards\VAGUE.md`, card("A regression in the send button.", "- revert the header change")],
       [String.raw`C:\cards\NOTERMS.md`, card("Fixes the broken chat list.", "- no earlier change caused this")],
@@ -154,6 +154,18 @@ describe("harness playbook", () => {
       expect(await gate.hold("s1", launch(name)), name).toBe(`Held: C:\\cards\\${name}.md is a fix card that names no change to undo. Fill ## Undo first: 'revert <sha or PR>' for the change that caused it, else 'no earlier change caused this (searched: <terms>)', or 'new code: "<user's words>" (<date>)' when the user asked for new code. Then send the spawn again.`);
     }
     for (const name of ["SHA", "PR", "SEARCHED", "NEW", "BUILD"]) expect(await gate.hold("s1", launch(name)), name).toBeUndefined();
+  });
+
+  it.each([
+    ["straight double quotes", 'Design the follow-up for "perplexity looks like a bug".'],
+    ["curly double quotes", "Design the follow-up for “perplexity looks like a bug”."],
+    ["straight single quotes", "Design the follow-up for 'it doesn't look like a bug'."],
+    ["backticks", "Design the follow-up for `looks like a bug`."],
+    ["multiple backticks", "Design the follow-up for ``show `details` for a bug``."],
+  ])("launches a design card with a fix word inside %s", async (_, purpose) => {
+    const gate = createPlaybookGate("BODY", () => `# DESIGN | FRESH\n## Purpose\n${purpose}\n## Already built\n- none found (searched: perplexity)\n`);
+    gate.read("s1");
+    expect(await gate.hold("s1", "codex 'Read C:\\cards\\DESIGN.md and do it.'")).toBeUndefined();
   });
 
   it("spawns a read-only review card whose Purpose names fixes and still holds a fix card", async () => {
