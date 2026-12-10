@@ -12,9 +12,10 @@ const FOLLOW_MS = 10 * 60_000;
 const NICK_RE = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 const KEEP_RE = /^(?:rel-|nm-)|^(?:relay-deploy|release-gate)$/i;
 const BACKUP_RE = /^\.pane-cleanup-/i;
+const BACKUP_NAME_RE = /^\.pane-cleanup-[a-z0-9]{6}(-discard)?$/i;
 const MODULES = "node_modules";
 const MARK = ".wink-scratch";
-const RECHECK = new Set(["dirty", "unpushed", "ignored"]);
+const RECHECK = new Set(["dirty", "unpushed", "ignored", "remove error"]);
 // Ignored output a build makes again; any other ignored file may be the only copy of user data.
 const REBUILT_RE = /^(?:node_modules|dist(?:-[\w-]+)?|build|coverage|\.next|\.nuxt|\.vite|\.turbo|\.cache|\.parcel-cache|test-results|playwright-report|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|next-env\.d\.ts|.*\.tsbuildinfo)$/;
 const SETTLE_MS = 50;
@@ -101,7 +102,9 @@ async function runGit(cwd, args, setPriority) {
 
 async function directory(root) {
   const stat = await fsp.lstat(root);
-  return stat.isDirectory() && !stat.isSymbolicLink() && canonical(await fsp.realpath(root)) === await normalizeAsync(root);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+  const real = canonical(await fsp.realpath(root));
+  return real === await normalizeAsync(root) ? real : null;
 }
 
 function resolveTempRoot(root) {
@@ -237,12 +240,13 @@ async function freeable(root) {
   return bytes;
 }
 
-async function linkTree(root, copy) {
+async function linkTree(root, copy, skip = () => false) {
   await fsp.mkdir(copy, { recursive: true });
   if (!await directory(copy)) throw new Error("linked cleanup backup destination");
   const real = canonical(await fsp.realpath(copy));
   await walk(root, async (file, stat) => {
     const relative = path.relative(root, file);
+    if (skip(relative)) return false;
     const destination = path.join(copy, relative);
     if (stat.isDirectory()) {
       await fsp.mkdir(destination, { recursive: true });
@@ -250,21 +254,25 @@ async function linkTree(root, copy) {
       if (!made.isDirectory() || made.isSymbolicLink() || canonical(await fsp.realpath(destination)) !== canonical(path.join(real, relative))) throw new Error("linked cleanup backup destination");
     } else {
       try {
-        if (stat.isFile()) await fsp.link(file, destination);
-        else throw new Error("unsupported cleanup backup entry");
+        if (!stat.isFile()) throw new Error("unsupported cleanup backup entry");
+        // An already shared file may be at the filesystem's hardlink limit.
+        if (stat.nlink <= 1 && !relative.split(path.sep).some((name) => canonical(name) === MODULES)) {
+          try { await fsp.link(file, destination); return; } catch (error) { if (!["EMLINK", "UNKNOWN"].includes(error.code)) throw error; }
+        }
+        await fsp.copyFile(file, destination, fs.constants.COPYFILE_EXCL);
       } catch (error) { if (error.code !== "EEXIST") throw error; }
     }
   });
 }
 
-async function removeWithBackup(target, gitdir, remove, warn) {
+async function removeWithBackup(target, gitdir, skip, remove, warn) {
   const backup = await fsp.mkdtemp(path.join(path.dirname(target), ".pane-cleanup-"));
   const tree = path.join(backup, "tree");
   const metadata = path.join(backup, "git");
   let retain = false;
   try {
     // Git also deletes registration metadata after a partial filesystem failure.
-    await linkTree(target, tree);
+    await linkTree(target, tree, skip);
     await fsp.cp(gitdir, metadata, { recursive: true });
     retain = true;
     let result;
@@ -277,8 +285,29 @@ async function removeWithBackup(target, gitdir, remove, warn) {
     retain = false;
     return result;
   } finally {
-    if (!retain) await fsp.rm(backup, { recursive: true }).catch(warn);
+    if (!retain) {
+      let discard = backup;
+      try { await fsp.rename(backup, `${backup}-discard`); discard = `${backup}-discard`; } catch (error) { warn(error); }
+      await fsp.rm(discard, { recursive: true }).catch(warn);
+    }
   }
+}
+
+async function landedDiff(git, base, head) {
+  const fork = await git(["merge-base", "--all", base, head]);
+  if (!fork || fork.includes("\n")) return false;
+  const raw = ["--raw", "-r", "-z", "--no-abbrev", "--no-renames"];
+  const diff = await git(["diff-tree", ...raw, fork, head]);
+  if (!diff || diff.includes("\ufffd")) return false;
+  const [change, file] = diff.split("\0");
+  const [, , before, after] = change.split(" ");
+  const find = before === after ? [] : [`--find-object=${/^0+$/.test(before) ? after : before}`];
+  const commits = await git(["--literal-pathspecs", "log", "--first-parent", "--format=%H", "--max-count=32", ...find, `${fork}..${base}`, "--", file]);
+  for (const commit of commits.split("\n").filter(Boolean)) {
+    // Full paths, modes and blob IDs also distinguish binary and whitespace-only changes.
+    if (await git(["diff-tree", ...raw, `${commit}^`, commit]) === diff) return true;
+  }
+  return false;
 }
 
 export async function readCleanupPins(dataDir) {
@@ -314,6 +343,16 @@ export async function readCleanupPins(dataDir) {
 
 export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot = path.join(home, "orbit-wt"), pinned = [], now = Date.now, retryMs = 60_000, schedule = setTimeout, cancel = clearTimeout, setPriority = os.setPriority, instance = process.defaultApp ? process.env.OMB_USER_DATA || "dev" : "app", budget = SWEEP_BUDGET, peakFile = null, cpu = () => 0, warn = () => {} }) {
   tempRoot = resolveTempRoot(tempRoot);
+  const worktreeRoots = [...new Set([worktreeRoot, path.join(home, "orbit-wt")].map((root) => path.resolve(root)))];
+  const rootFor = async (file, norm) => {
+    let root = null;
+    for (const folder of worktreeRoots) {
+      const name = await norm(folder);
+      if (name === file) return null;
+      if (contains(name, file) && (!root || name.length > root.name.length)) root = { folder, name };
+    }
+    return root;
+  };
   const git = (cwd, args) => runGit(cwd, args, setPriority);
   const file = path.join(home, ".orbit", "pane-ledger.json");
   const log = path.join(home, ".orbit", "cleanup.log");
@@ -381,9 +420,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const kept = async (entry, target, reason, detail = {}, kind = "kept") => {
     why.set(target, reason);
+    if (kind === "kept") entry.kept = reason;
     const said = JSON.stringify([kind, reason, detail]);
     if (entry.said === said) return;
-    if (kind === "kept") entry.kept = reason;
     entry.said = said;
     await record(kind, target, { ...detail, reason });
   };
@@ -548,10 +587,15 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const linkRoots = async () => {
     const roots = [];
-    try {
-      if (!await directory(worktreeRoot)) return null;
-      roots.push({ file: worktreeRoot, temp: false });
-    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    for (const root of worktreeRoots) {
+      try {
+        const name = await directory(root);
+        if (!name) return root;
+        if (roots.some((other) => contains(other.name, name))) continue;
+        for (const other of roots.slice()) if (contains(name, other.name)) roots.splice(roots.indexOf(other), 1);
+        roots.push({ file: root, temp: false, name });
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
     for (const root of new Set([tempRoot, ...entries.map((entry) => entry.tempRoot)])) {
       try {
         if (!await directory(root)) throw new Error("linked TEMP root");
@@ -684,12 +728,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       for (const link of group) link.real = real;
     }));
   };
-  const linkedInto = async (target, context, final = false) => {
+  const linkedInto = async (target, context, final = false, worktree = false) => {
     const started = performance.now();
     try {
       const normalized = await normalizeAsync(target);
       const roots = await linkRoots();
-      if (!roots) return { reason: "linked", link: worktreeRoot };
+      if (!Array.isArray(roots)) return { reason: "linked", link: roots };
       const key = roots.map(({ file, temp }) => `${temp}:${file}`).join("\0");
       if (context.index?.key !== key) context.close();
       if (context.index?.doubt) return { reason: "doubt", cause: context.index.doubt };
@@ -711,7 +755,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         context.index.sections.delete(normalized);
         context.index.skip = { file: target, name: normalized, seen: true };
       }
-      for (const [name, link] of context.index.links) if (into(normalized, name, link)) return { reason: "linked", link: link.file };
+      for (const [name, link] of context.index.links) {
+        if (into(normalized, name, link) && (!worktree || !await dependencyJunction(normalized, name, link, context, final))) return { reason: "linked", link: link.file };
+      }
       return null;
     } catch (error) {
       // A walk cut short leaves an index that misses links.
@@ -721,6 +767,50 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       context.stats.calls++;
       context.stats.ms += performance.now() - started;
     }
+  };
+  const protections = (base, context) => {
+    const { norm } = context;
+    const resolved = (file, fresh) => {
+      if (fresh) return resolvePin(file).then(canonical);
+      if (!context.resolved.has(file)) context.resolved.set(file, resolvePin(file).then(canonical));
+      return context.resolved.get(file);
+    };
+    const matches = async (file, fresh, covers) => covers(await norm(file)) || covers(await resolved(file, fresh));
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Accept fixed pins or a loader that refreshes them.
+    const loadPins = async () => typeof pinned === "function" ? await pinned() : pinned;
+    return {
+      async isPinned(fresh = true) {
+        const pins = fresh ? await loadPins() : await (context.pins ??= loadPins());
+        for (const pin of pins) if (await matches(pin, fresh, (file) => contains(base, file) || contains(file, base))) return true;
+        return false;
+      },
+      async recent(fresh = true) {
+        for (const other of entries) {
+          if (other.closedAt && now() - other.closedAt >= DAY_MS) continue;
+          if (await matches(other.cwd, fresh, (file) => contains(base, file))) return true;
+        }
+        return false;
+      },
+      async busy(fresh = true) {
+        for (const pane of await panes()) if (await matches(pane.cwd, fresh, (file) => contains(base, file))) return true;
+        return false;
+      },
+    };
+  };
+  const dependencyJunction = async (target, name, link, context, fresh) => {
+    if (path.basename(name) !== MODULES) return false;
+    const modules = path.join(target, MODULES);
+    if ([link.destination, link.real].some((file) => file && contains(target, file) && file !== modules)) return false;
+    const source = path.dirname(link.file);
+    const base = path.dirname(name);
+    if (!await rootFor(base, context.norm) || !await directory(source)) return false;
+    try {
+      if (!(await fsp.lstat(path.join(source, ".git"))).isFile()) return false;
+      await git(source, ["check-ignore", "-q", "--", MODULES]);
+      if (await git(source, ["ls-files", "-z", "--", MODULES])) return false;
+    } catch { return false; }
+    const { isPinned, recent, busy } = protections(base, context);
+    return !await isPinned(fresh) && !await recent(fresh) && !await busy(fresh);
   };
   const resume = async (entry) => {
     const { target, id } = entry.deleting;
@@ -737,9 +827,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const removeWorktree = async (entry, context, retained) => {
     if (entry.worktreeDone) return;
-    if (entry.deleting) {
-      if (!await resume(entry)) return;
-    } else if (RECHECK.has(entry.kept) && now() - (entry.checkedAt ?? 0) < DAY_MS) return;
+    if ((!entry.deleting || entry.kept === "remove error") && RECHECK.has(entry.kept) && now() - (entry.checkedAt ?? 0) < DAY_MS) return;
+    if (entry.deleting && !await resume(entry)) return;
     const { norm } = context;
     if (retained.size) {
       const cwd = await norm(entry.cwd);
@@ -749,9 +838,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         return;
       }
     }
-    const root = await norm(worktreeRoot);
     const cwd = await norm(entry.cwd);
-    if (!contains(root, cwd) || cwd === root) { entry.worktreeDone = true; return; }
+    const root = await rootFor(cwd, norm);
+    if (!root) { entry.worktreeDone = true; return; }
     try { await fsp.lstat(entry.cwd); } catch (error) {
       if (error.code !== "ENOENT") throw error;
       entry.worktreeDone = true;
@@ -764,7 +853,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return;
     }
     const base = await norm(target);
-    if (!contains(root, base) || base === root || !await directory(target)) return;
+    if (!contains(root.name, base) || base === root.name || !await directory(target)) return;
     const hold = (reason) => {
       retained.set(base, "");
       return kept(entry, target, reason, {}, "hold");
@@ -774,40 +863,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (RECHECK.has(reason)) entry.checkedAt = now();
       return kept(entry, target, reason, detail);
     };
-    const covers = (file) => contains(base, file) || contains(file, base);
     // Early gates may share one lookup per sweep; the checks right before a delete stay fresh.
-    const resolved = (file, fresh) => {
-      if (fresh) return resolvePin(file).then(canonical);
-      if (!context.resolved.has(file)) context.resolved.set(file, resolvePin(file).then(canonical));
-      return context.resolved.get(file);
-    };
-    const pins = (fresh) => {
-      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Accept fixed pins or a loader that refreshes them.
-      const load = async () => typeof pinned === "function" ? await pinned() : pinned;
-      if (fresh) return load();
-      context.pins ??= load();
-      return context.pins;
-    };
-    const isPinned = async (fresh = true) => {
-      for (const pin of await pins(fresh)) {
-        if (covers(await norm(pin)) || covers(await resolved(pin, fresh))) return true;
-      }
-      return false;
-    };
+    const { isPinned, recent, busy } = protections(base, context);
     if (KEEP_RE.test(path.basename(target))) return keep("keep name");
     if (await isPinned(false)) return keep("pinned");
-    const recent = async (fresh = true) => {
-      for (const other of entries) {
-        if (other.closedAt && now() - other.closedAt >= DAY_MS) continue;
-        if (contains(base, await norm(other.cwd)) || contains(base, await resolved(other.cwd, fresh))) return true;
-      }
-      return false;
-    };
     if (await recent(false)) return hold("recent");
-    const busy = async (fresh = true) => {
-      for (const pane of await panes()) if (contains(base, await norm(pane.cwd)) || contains(base, await resolved(pane.cwd, fresh))) return true;
-      return false;
-    };
     const dirty = () => git(target, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
     // A squash merge lands the changes without the commits: merging HEAD into a remote base that holds them leaves its tree as it was.
     // With no upstream the base is a remote's default branch or the remote branch this one was made from, read from git's files to spare spawns.
@@ -834,17 +894,22 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
           if (names.includes(ref.split("/")[2])) bases.add(ref);
         }
       } catch {}
-      for (const base of bases) {
-        if (!base.startsWith("refs/remotes/")) continue;
+      const head = await git(target, ["rev-parse", "HEAD"]);
+      for (const ref of bases) {
+        if (!ref.startsWith("refs/remotes/")) continue;
         try {
-          if (await git(target, ["merge-tree", "--write-tree", "--no-messages", base, "HEAD"]) === await git(target, ["rev-parse", `${base}^{tree}`])) return true;
+          const tip = await git(target, ["rev-parse", "--verify", `${ref}^{commit}`]);
+          try {
+            if (await git(target, ["merge-tree", "--write-tree", "--no-messages", tip, head]) === await git(target, ["rev-parse", `${tip}^{tree}`])) return true;
+          } catch {}
+          if (await landedDiff((args) => git(target, args), tip, head)) return true;
         } catch {}
       }
       return false;
     };
     const unpushed = async () => await git(target, ["rev-list", "HEAD", "--not", "--remotes"]) !== "" && !await landed();
     if (await busy(false)) return hold("busy");
-    if (!await directory(worktreeRoot)) return hold("root");
+    if (!await directory(root.folder)) return hold("root");
     if (await git(target, ["status", "--porcelain"])) return keep("dirty");
     if (await unpushed()) return keep("unpushed");
     const registered = await git(target, ["worktree", "list", "--porcelain"]);
@@ -875,14 +940,14 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const listed = (await git(target, ["ls-files", "-z"])).split("\0").filter(Boolean);
     // A build folder name says nothing about a folder git tracks files in (Wink tracks build/).
     const sources = new Set();
-    for (const file of listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(file.slice(0, at));
-    const rebuilt = (file) => file.split("/").some((part, i, parts) => REBUILT_RE.test(part) && !sources.has(parts.slice(0, i + 1).join("/")));
+    for (const file of listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(canonical(file.slice(0, at)));
+    const rebuilt = (file) => file.split("/").some((part, i, parts) => REBUILT_RE.test(part) && !sources.has(canonical(parts.slice(0, i + 1).join("/"))));
     const ignored = async () => (await git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])).split("\0").find((file) => file && !rebuilt(file));
     const stray = await ignored();
     if (stray) return keep("ignored", { file: stray });
     if (await busy(false)) return hold("busy");
     if (await isPinned(false)) return keep("pinned");
-    const linked = await linkedInto(target, context);
+    const linked = await linkedInto(target, context, false, true);
     if (linked) return keep(linked.reason, linked);
     const tracked = new Set(listed.map((file) => canonical(path.join(base, file))));
     await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned());
@@ -897,9 +962,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (!save()) { release(); return; }
     let held = null;
     const final = async () => {
-      const late = await linkedInto(target, context, true);
+      const late = await linkedInto(target, context, true, true);
       if (late) return late;
-      if (!await directory(target) || !await directory(worktreeRoot)) return "";
+      if (!await directory(target) || !await directory(root.folder)) return "";
       if (await dirty()) return { reason: "dirty" };
       const leftover = await ignored();
       if (leftover) return { reason: "ignored", file: leftover };
@@ -908,7 +973,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return await busy() || await recent() ? "" : null;
     };
     try {
-      const removed = await removeWithBackup(target, gitdir, async () => {
+      const skipModules = (file) => canonical(path.basename(file)) === MODULES && !sources.has(canonical(file.split(path.sep).join("/"))) && !tracked.has(canonical(path.join(base, file)));
+      const removed = await removeWithBackup(target, gitdir, skipModules, async () => {
         held = await final();
         return held === null && git(common, ["worktree", "remove", target]);
       }, warn);
@@ -920,7 +986,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       }
     } catch (error) {
       release();
-      save();
+      retained.set(base, "remove error");
       throw error;
     }
     for (const other of owned) other.worktreeDone = true;
@@ -928,8 +994,48 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     save();
     await record("worktree", target);
   };
-  // A worktree no pane ever opened in has no row; the repos the ledger knows list them.
-  const discover = async ({ norm }) => {
+  const looseReason = async (target) => {
+    const backup = BACKUP_NAME_RE.exec(path.basename(target));
+    if (!backup) {
+      const dir = await fsp.opendir(target);
+      try { return await dir.read() ? null : "empty folder"; } finally { await dir.close(); }
+    }
+    const names = await fsp.readdir(target, { withFileTypes: true });
+    if (!names.length) return "empty folder";
+    // A backup with Git metadata can be the only copy after an interrupted removal.
+    if (names.every((entry) => (entry.name === "tree" || (backup[1] && entry.name === "git")) && entry.isDirectory())) return "old backup";
+    return null;
+  };
+  const cleanLoose = async (target, root, context, measure) => {
+    const reason = await looseReason(target);
+    if (!reason) return { reason: "unsure" };
+    const before = await fsp.lstat(target, { bigint: true });
+    if (now() - Number(before.mtimeMs) < DAY_MS) return { reason: "inUse" };
+    if (!await directory(target)) return { reason: "unsure" };
+    const { isPinned, recent, busy } = protections(await context.norm(target), context);
+    if (await isPinned(false)) return { reason: "pinned" };
+    if (await recent(false) || await busy(false) || await linkedInto(target, context, true)) return { reason: "inUse" };
+    const bytes = measure ? await freeable(target) ?? 0 : 0;
+    const current = async () => await directory(root) && await directory(target) && !await busy() && !await recent() && !await isPinned();
+    if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
+    const after = await fsp.lstat(target, { bigint: true });
+    if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
+    if (reason === "empty folder") {
+      try { await fsp.rmdir(target); } catch (error) {
+        if (["ENOTEMPTY", "EEXIST"].includes(error.code)) return { reason: "unsure" };
+        throw error;
+      }
+    } else {
+      if (!await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
+      if (!await current() || await identity(target) !== `${before.dev}:${before.ino}` || await looseReason(target) !== reason) return { reason: "unsure" };
+      await fsp.rm(target, { recursive: true });
+    }
+    await record("leftover", target, { reason });
+    return { bytes };
+  };
+  // Repositories known to the ledger also find nested worktrees.
+  const discover = async (context, measure = false) => {
+    const { norm } = context;
     // Scratch this Wink made that no row owns waits a day like a closed pane.
     const owned = new Set();
     for (const entry of entries) if (entry.scratch) owned.add(await norm(entry.scratch));
@@ -940,11 +1046,13 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (!owned.has(await norm(scratch)) && await ours(scratch, norm)) entries.push({ id: `scratch:${scratch}`, instance, cwd: scratch, tempRoot, scratch, label: name.slice(5), openedAt: now(), closedAt: now(), keep: false, reported: false, worktreeDone: true, orphan: true });
     }
     const repos = new Set(entries.map((entry) => entry.repo).filter(Boolean));
-    if (!repos.size) return;
-    const root = await norm(worktreeRoot);
     const covered = [];
     for (const entry of entries) if (!entry.worktreeDone) covered.push(await norm(entry.cwd));
-    const uncovered = (name) => name !== root && contains(root, name) && !covered.some((cwd) => contains(name, cwd));
+    const add = (cwd, name, repo) => {
+      covered.push(name);
+      entries.push({ id: `worktree:${name}`, instance, cwd, tempRoot, scratch: null, repo, openedAt: now(), closedAt: now(), keep: false, reported: false, scratchDone: true });
+    };
+    const uncovered = (name) => !covered.some((cwd) => contains(name, cwd));
     for (const repo of repos) {
       let listed;
       try { listed = await git(repo, ["worktree", "list", "--porcelain"]); } catch { continue; }
@@ -954,29 +1062,64 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         if (!line || /^prunable(?: |$)/m.test(block)) continue;
         const cwd = path.resolve(line.slice(9));
         const name = await norm(cwd);
-        if (!uncovered(name)) continue;
-        covered.push(name);
-        entries.push({ id: `worktree:${name}`, instance, cwd, tempRoot, scratch: null, repo, openedAt: now(), closedAt: now(), keep: false, reported: false, scratchDone: true });
+        if (uncovered(name) && await rootFor(name, norm)) add(cwd, name, repo);
       }
     }
+    const loose = new Map();
+    const seen = new Set();
+    for (const root of worktreeRoots) {
+      let base;
+      let children;
+      try {
+        base = await directory(root);
+        if (!base || seen.has(base)) continue;
+        seen.add(base);
+        children = await fsp.readdir(root, { withFileTypes: true });
+      } catch (error) { if (error.code === "ENOENT") continue; throw error; }
+      let kept = 0;
+      for (const child of children) {
+        if (!child.isDirectory() || child.name === ".git") continue;
+        const target = path.join(root, child.name);
+        const name = canonical(path.join(base, child.name));
+        if (!await rootFor(name, norm) || !uncovered(name)) continue;
+        try {
+          if (!await absent(path.join(target, ".git"))) continue;
+          const result = KEEP_RE.test(child.name) ? { reason: "pinned" } : await cleanLoose(target, root, context, measure);
+          if (result.reason) kept++;
+          if (measure) loose.set(name, { name: child.name, ...result });
+        } catch (error) {
+          if (error.code === "ENOENT") continue;
+          warn(error);
+          kept++;
+          if (measure) loose.set(name, { name: child.name, reason: "unsure" });
+        }
+      }
+      if (kept) await record("non-git", root, { kept });
+    }
+    return loose;
   };
   // One closed row through the checks every delete passes; false while the row is not due.
   const visit = async (entry, context, retained) => {
     if (!entry.closedAt || now() - entry.closedAt < DAY_MS || (await panes()).some((pane) => pane.id === entry.id)) return false;
     if (now() - entry.closedAt >= (entry.keep ? 3 : 1) * DAY_MS) await removeScratch(entry, true, context);
-    try { await removeWorktree(entry, context, retained); } catch (error) { if (error.code !== "ENOENT") warn(error); }
+    try { await removeWorktree(entry, context, retained); } catch (error) {
+      entry.checkedAt = now();
+      await kept(entry, entry.cwd, "remove error").catch(warn);
+      save();
+      if (error.code !== "ENOENT") warn(error);
+    }
     return true;
   };
   // The folder removeWorktree deletes: the nearest one up from the pane's folder that holds .git, else the first under the worker root.
-  const topLevel = async (parts) => {
+  const topLevel = async (root, parts) => {
     for (let end = parts.length; end > 1; end--) {
-      const dir = path.join(worktreeRoot, ...parts.slice(0, end));
+      const dir = path.join(root.folder, ...parts.slice(0, end));
       try {
         await fsp.lstat(path.join(dir, ".git"));
         return dir;
       } catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
     }
-    return path.join(worktreeRoot, parts[0]);
+    return path.join(root.folder, parts[0]);
   };
   // What a closed row leaves that the sweep may delete: its scratch and its folder under the worker root.
   const leftovers = async (entry, norm) => {
@@ -985,9 +1128,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const scratch = entry.scratchDone ? null : await scratchFor(entry, norm);
     if (scratch) found.push({ file: scratch, worktree: false });
     if (!entry.worktreeDone) {
-      const root = await norm(worktreeRoot);
       const cwd = await norm(entry.cwd);
-      if (contains(root, cwd) && cwd !== root) found.push({ file: await topLevel(path.relative(root, cwd).split(path.sep)), worktree: true });
+      const root = await rootFor(cwd, norm);
+      if (root) found.push({ file: await topLevel(root, path.relative(root.name, cwd).split(path.sep)), worktree: true });
     }
     return found;
   };
@@ -1022,11 +1165,15 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
   const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
     const { norm } = context;
-    await discover(context).catch(warn);
+    const loose = await discover(context, true).catch(warn) ?? new Map();
     const retained = new Map();
     const stayed = new Map();
     let freed = 0;
     let removed = 0;
+    for (const [key, item] of loose) {
+      if (item.reason) stayed.set(key, item);
+      else { removed++; freed += item.bytes; }
+    }
     for (const entry of entries.slice()) {
       const before = [];
       for (const { file, worktree } of await leftovers(entry, norm)) {
