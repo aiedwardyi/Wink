@@ -130,6 +130,7 @@ type UserTurnOpts = {
   userName?: string;
   replayedTranscript?: readonly { text: string }[];
   delivered?: readonly string[];
+  keepMessageId?: string;
 };
 
 // a turn composes its prompt and records its keys from the same opts: the transcript check reads every reacted line
@@ -146,7 +147,7 @@ function readReactionOpts(opts: UserTurnOpts) {
   const omitMessageIds = opts.replayedTranscript
     ? reactionIdsAlreadyInTranscript(opts.messages, opts.replayedTranscript, userName)
     : undefined;
-  return { omitMessageIds, delivered: opts.delivered && new Set(opts.delivered) };
+  return { omitMessageIds, delivered: opts.delivered && new Set(opts.delivered), keepMessageId: opts.keepMessageId };
 }
 
 /**

@@ -87,6 +87,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markConnectorResumeFailed" },
     { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markSecretResumeFailed" },
     { call: "botId, prompt", kind: "inherit-thread", marker: "onDispatchError: failed" },
+    { call: "botId, REACTION_WAKE_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
   ];
   const named = (text: string) => text.includes("rootStart: paneWakeStart(") ? "scheduled" : /rootStart: \{ kind: "([a-z-]+)"/.exec(text)?.[1];
   const calls = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "startTurn");

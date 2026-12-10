@@ -339,6 +339,7 @@ import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { isWakeNote, paneWakeChats, paneWakeEnabled, paneWakeStart, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
+import { createReactionWake, REACTION_WAKE_PROMPT, wakesOnThumbsDown } from "./reaction-wake.ts";
 import { paneWebReadRoute, paneWebReadServes, writeWebJob } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
@@ -5405,6 +5406,8 @@ type StartTurnOptions = {
    * The prompt is control-plane context: it reaches the provider without
    * masquerading as another message authored by the user. */
   cardContinuation?: boolean;
+  /** The reply whose 👎 woke this turn: its mark stays in the prompt. */
+  reactionTrigger?: string;
   /** A pane note woke this turn; its finish stays quiet. */
   paneNoteWake?: boolean;
   /** Earlier text message this user turn is replying to. */
@@ -5841,7 +5844,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const notesBeforeSummary = instance.adapter.capabilities.transcriptReplay !== true
     ? paneNotesForTurn(messagesBeforeSummary, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, true, modelContextWindow)
     : null;
-  const reactions = { delivered: task.reactionsDelivered };
+  const reactions = { delivered: task.reactionsDelivered, keepMessageId: opts?.reactionTrigger };
   const requestText = composeUserTurnPrompt(text, {
     replyTo: opts?.replyTo, messages: messagesBeforeSummary, userName: cfg.profile?.name?.trim() || "User", ...reactions,
   });
@@ -6230,7 +6233,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     `You are ${bot.name}, a personal bot in Wink.`,
     bot.title && `Role: ${bot.title}.`,
     bot.description && `About: ${bot.description}`,
-    reactionSystemGuidance(),
+    reactionSystemGuidance(wakesOnThumbsDown(bot, threadId, notOwnerChats())),
   ]
     .filter(Boolean)
     .join(" ");
@@ -8920,6 +8923,14 @@ const threadRoutes = createThreadRoutes({
   requestBehavior,
   resolveAndSendRoutine,
   approvalBus,
+  reacted: createReactionWake({
+    store,
+    sideThreads: notOwnerChats,
+    busy: (botId, threadId) => botHasActiveTurn(botId, threadId) || hasQueuedSends(botId) || limitWaits.held(botId),
+    wake: (botId, threadId, messageId) => void startTurn(botId, REACTION_WAKE_PROMPT, { threadId, cardContinuation: true, reactionTrigger: messageId, rootStart: { kind: "inherit-thread" } }).catch((err) => {
+      if (!isBusyRejection(err)) console.warn("reaction wake failed:", err instanceof Error ? err.message : String(err));
+    }),
+  }),
 });
 const terminalLive = createTerminalLive({ access: () => terminalBridgeAccess, botCaller: (header) => Boolean(commsCallers.resolve(header)) });
 const workerMap = createWorkerMap(store, () => terminalBridgeAccess);
