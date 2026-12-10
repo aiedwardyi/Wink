@@ -1,7 +1,7 @@
 import { RETIRED_GEMINI_FLASH_IDS } from "./model-selection.ts";
 
 export interface ReplacedModel {
-  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent";
+  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent" | "museAgent";
   from: string;
   to: string;
   /** Picker names, for the one chat line when an old id still turns up. */
@@ -31,6 +31,7 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", fromLabel: "GPT-6.1 Sol", toLabel: "GPT-6.2 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-astra", to: "gpt-6.2-astra", fromLabel: "GPT-6 Astra", toLabel: "GPT-6.2 Astra", resetSession: true },
   { engine: "grokAgent", from: "grok-4.6", to: "grok-4.7", fromLabel: "Grok 4.6", toLabel: "Grok 4.7" },
+  { engine: "museAgent", from: "muse-ember-1.0", to: "muse-ember-1.1", fromLabel: "Meta Muse Ember", toLabel: "Meta Muse Ember 1.1" },
   ...RETIRED_GEMINI_FLASH_IDS.map(([from, to]) => ({ engine: "antigravityAgent" as const, from, to, fromLabel: geminiFlashLabel(from), toLabel: geminiFlashLabel(to) })),
   ...GEMINI_EFFORTS.map((effort) => ({
     engine: "antigravityAgent" as const,

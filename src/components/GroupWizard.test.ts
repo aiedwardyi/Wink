@@ -263,12 +263,12 @@ describe("GroupWizard members", () => {
     const onAdd = vi.fn();
     try {
       await act(async () => root.render(createElement(NewBotRow, {
-        row: { key: 1, name: "Research", instanceId: "muse", model: "muse-ember-1.0", saving: false, error: null },
+        row: { key: 1, name: "Research", instanceId: "muse", model: "muse-ember-1.1", saving: false, error: null },
         preferIndex: 0, instances: [muse], onPatch: () => undefined, onAdd,
       })));
       const modelTrigger = menuTrigger(host, locale === "en" ? "Change model" : "모델 변경");
-      expect(modelTrigger.textContent).toBe("Meta Muse Ember");
-      const ember = (await menuOptions(modelTrigger)).find((option) => option.textContent === "Meta Muse Ember");
+      expect(modelTrigger.textContent).toBe("Meta Muse Ember 1.1");
+      const ember = (await menuOptions(modelTrigger)).find((option) => option.textContent === "Meta Muse Ember 1.1");
       expect(ember?.getAttribute("aria-checked")).toBe("true");
       await closeMenu();
       await act(async () => button(host, locale === "en" ? "Add bot" : "봇 추가").click());

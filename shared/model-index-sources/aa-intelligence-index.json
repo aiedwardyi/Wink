@@ -795,28 +795,6 @@
       "kind": "independent"
     },
     {
-      "model": "muse-ember-1.0",
-      "effort": "xhigh",
-      "value": 34.1149608609788,
-      "cost_per_task": 0.1162277983030469,
-      "cost_benchmark": "aa-intelligence-index",
-      "cost_source": "https://artificialanalysis.ai/models/muse-ember-xhigh",
-      "source_url": "https://artificialanalysis.ai/models/muse-ember-xhigh",
-      "retrieved_at": "2026-11-21T05:28:10.095Z",
-      "kind": "independent"
-    },
-    {
-      "model": "muse-ember-1.0",
-      "effort": "max",
-      "value": 36.0212987864912,
-      "cost_per_task": 0.1359356168986363,
-      "cost_benchmark": "aa-intelligence-index",
-      "cost_source": "https://artificialanalysis.ai/models/muse-ember",
-      "source_url": "https://artificialanalysis.ai/models/muse-ember",
-      "retrieved_at": "2026-11-21T05:28:10.095Z",
-      "kind": "independent"
-    },
-    {
       "model": "gpt-6.1-terra",
       "effort": "low",
       "value": 29.4169280792131,
