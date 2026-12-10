@@ -37,7 +37,7 @@ const DECISIONS = [
   "Mark everything else 'suggestion, not agreed' and ask before building it.",
   "When the user changes their mind, replace the old note; never keep two that disagree.",
 ];
-const MODEL_PICKS = "Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember just below them.";
+const MODEL_PICKS = "Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.";
 
 const ENGINE_NAMES = ["claude", "codex", "gemini", "grok", "muse"] as const;
 type Engine = (typeof ENGINE_NAMES)[number];

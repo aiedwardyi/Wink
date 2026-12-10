@@ -258,6 +258,47 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
   };
 }
 
+function freshMessagePage(messages: Message[], hasMore?: boolean, pageHead?: string) {
+  return { messages, hasMore, pageHead };
+}
+
+function setPreSwitchMessageIds(state: AppState, botId: string, ids?: ReadonlySet<string>): AppState {
+  if (!ids && !state.preSwitchMessageIds[botId]) return state;
+  const preSwitchMessageIds = { ...state.preSwitchMessageIds };
+  if (ids) preSwitchMessageIds[botId] = ids;
+  else delete preSwitchMessageIds[botId];
+  return { ...state, preSwitchMessageIds };
+}
+
+function mergeTaskPage(
+  bot: Bot, snapshot: Message[], frame: BotAnnouncement,
+  preSwitchIds?: ReadonlySet<string>, choseBranchSince = false,
+) {
+  // Keep rows and edits that landed while the snapshot was in flight.
+  const held = preSwitchIds ? bot.messages.filter((message) => !preSwitchIds.has(message.id)) : bot.messages;
+  const live = new Map(held.map((message) => [message.id, message]));
+  const snapshotIds = new Set(snapshot.map((message) => message.id));
+  const messages = [
+    ...snapshot.map((message) => live.get(message.id) ?? message),
+    ...held.filter((message) => !snapshotIds.has(message.id)),
+  ];
+  const liveLeaf = messages.find((message) => message.id === bot.activeLeafId);
+  const snapshotLeaf = messages.find((message) => message.id === frame.activeLeafId);
+  const keepLiveLeaf = Boolean(
+    liveLeaf && (
+      choseBranchSince ||
+      !snapshotLeaf ||
+      messageIsAncestor(messages, liveLeaf.id, snapshotLeaf.id) ||
+      (!messageIsAncestor(messages, snapshotLeaf.id, liveLeaf.id) && liveLeaf.at >= snapshotLeaf.at)
+    ),
+  );
+  const pageHead = !preSwitchIds && bot.pageHead && snapshotIds.has(bot.pageHead) ? bot.pageHead : undefined;
+  return {
+    ...freshMessagePage(messages, frame.hasMore, pageHead),
+    activeLeafId: keepLiveLeaf ? bot.activeLeafId : frame.activeLeafId,
+  };
+}
+
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "hydrate": {
@@ -275,8 +316,9 @@ export function reducer(state: AppState, action: Action): AppState {
       const hydrated = reconcileSnapshotQueues(
         {
           ...state,
-          bots: action.bots.map((b) => (b.messages ? { ...b, messages: keepNewestScreenFrames(b.messages) } : b)),
-          groups: action.groups,
+          bots: action.bots.map((b) => (b.messages ? { ...b, ...freshMessagePage(keepNewestScreenFrames(b.messages), b.hasMore) } : b)),
+          groups: action.groups.map((g) => ({ ...g, ...freshMessagePage(g.messages, g.hasMore) })),
+          preSwitchMessageIds: {},
           olderPatches: {},
           pendingQueued,
           snapshots: state.snapshots + 1,
@@ -359,15 +401,18 @@ export function reducer(state: AppState, action: Action): AppState {
         ? { ...state, routineRuns: state.routineRuns.map((run) => (run.id === action.runId && !run.seenAt ? { ...run, seenAt: action.seenAt } : run)) }
         : state;
     case "groupPatched": {
-      const before = state.groups.find((g) => g.id === action.group.id);
+      const { messages, hasMore, pageHead: _pageHead, ...patch } = action.group;
+      const before = state.groups.find((g) => g.id === patch.id);
+      // a failed edit's rollback can land after the room was deleted; only a full frame adds one
+      if (!before && !(patch.threadId && patch.memberIds)) return state;
+      const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
+      const pageHead = before?.pageHead;
+      const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
+      const page = messages && freshMessagePage(messages, hasMore, keepHead ? pageHead : undefined);
       const groups = before
-        ? state.groups.map((g) =>
-            g.id === action.group.id
-              ? { ...g, ...action.group, messages: action.group.messages ?? g.messages, hasMore: action.group.messages ? action.group.hasMore : g.hasMore }
-              : g,
-          )
-        : [{ ...(action.group as Group), messages: action.group.messages ?? [] }, ...state.groups];
-      const patchedGroup = groups.find((group) => group.id === action.group.id);
+        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...patch, ...page } : g)
+        : [{ ...(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }, ...state.groups];
+      const patchedGroup = groups.find((group) => group.id === patch.id);
       if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
       // a turn that fails before any member starts ends without a busyBotId frame
       const settled = Boolean(before?.working) && patchedGroup?.working === false;
@@ -441,10 +486,10 @@ export function reducer(state: AppState, action: Action): AppState {
     case "botAdded": {
       const activate = action.activate !== false;
       return withMascotMotion({
-        ...state,
+        ...setPreSwitchMessageIds(state, action.bot.id),
         // An HTTP create/import response and its SSE broadcast can race. Fold
         // both paths without ever showing the same bot twice.
-        bots: [action.bot, ...state.bots.filter((bot) => bot.id !== action.bot.id)],
+        bots: [{ ...action.bot, ...freshMessagePage(action.bot.messages, action.bot.hasMore) }, ...state.bots.filter((bot) => bot.id !== action.bot.id)],
         selectedId: activate ? action.bot.id : state.selectedId,
         createBotOpen: false,
         composerFocusBotId: activate && action.focusComposer ? action.bot.id : state.composerFocusBotId,
@@ -459,7 +504,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const terminalAttention = Object.fromEntries(
         Object.entries(state.terminalAttention).filter(([, attention]) => attention.botId !== action.botId),
       );
-      return { ...state, bots, selectedId, terminalAttention };
+      return { ...setPreSwitchMessageIds(state, action.botId), bots, selectedId, terminalAttention };
     }
     case "reorderBots": {
       const rank = new Map(action.botIds.map((id, index) => [id, index]));
@@ -513,7 +558,8 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, terminalPanes };
     }
     case "botPatched": {
-      const before = state.bots.find((b) => b.id === action.bot.id);
+      const { messages, hasMore, pageHead: _pageHead, ...patch } = action.bot;
+      const before = state.bots.find((b) => b.id === patch.id);
       // Bot frames are complete except for their transcript. An unknown one
       // was created by another client (the phone, another app window, or a
       // team import), so add it now; the following message frames will fill
@@ -521,7 +567,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!before) {
         const added = {
           ...state,
-          bots: [{ ...action.bot, messages: action.bot.messages ?? [] }, ...state.bots],
+          bots: [{ ...patch, ...freshMessagePage(messages ?? [], hasMore) }, ...state.bots],
         };
         return reconcileSnapshotQueues(added, [action.bot]);
       }
@@ -548,23 +594,19 @@ export function reducer(state: AppState, action: Action): AppState {
             ),
           }
         : animated;
-      const patched = updateBot(next, action.bot.id, (b) => ({
-        ...b,
-        ...action.bot,
-        // Ordinary bot patches omit messages and must preserve the current
-        // transcript. A task switch is different: its full bot event carries
-        // the new transcript, which must replace the previous task before the
-        // the task's streamed messages begin arriving.
-        messages:
-          switchedThread && Array.isArray(action.bot.messages)
-            ? action.bot.messages
-            : b.messages,
-        hasMore: switchedThread && Array.isArray(action.bot.messages) ? action.bot.hasMore : b.hasMore,
-      }));
-      const reconciled =
-        switchedThread && Array.isArray(action.bot.messages)
-          ? reconcileSnapshotQueues(patched, [action.bot])
-          : patched;
+      const preSwitchIds = next.preSwitchMessageIds[patch.id];
+      const snapshot = Array.isArray(messages) ? messages : undefined;
+      const page = snapshot && (switchedThread
+        ? freshMessagePage(snapshot, hasMore)
+        : preSwitchIds && mergeTaskPage(before, snapshot, action.bot, preSwitchIds));
+      let tracked = next;
+      if (page) tracked = setPreSwitchMessageIds(next, patch.id);
+      else if (switchedThread) {
+        // Keep the old transcript mounted until the full switch snapshot arrives.
+        tracked = setPreSwitchMessageIds(next, patch.id, new Set(before.messages.map((message) => message.id)));
+      }
+      const patched = updateBot(tracked, patch.id, (b) => ({ ...b, ...patch, ...page }));
+      const reconciled = page ? reconcileSnapshotQueues(patched, [action.bot]) : patched;
       const patchedThread =
         typeof action.bot.threadId === "string" ? action.bot.threadId : before.threadId;
       let acceptedSends = reconciled.acceptedSends;
@@ -1034,38 +1076,14 @@ export function reducer(state: AppState, action: Action): AppState {
       if (action.generation !== undefined && state.taskSwitches[action.bot.id] !== action.generation) return state;
       const before = state.bots.find((bot) => bot.id === action.bot.id);
       if (before && before.threadId !== action.bot.threadId) state = consumeFocus(state, before.threadId);
-      const switched = updateBot(state, action.bot.id, (bot) => {
+      const preSwitchIds = state.preSwitchMessageIds[action.bot.id];
+      const choseBranchSince = action.generation !== undefined && state.branchChoices[action.bot.id] === action.generation;
+      const switched = updateBot(setPreSwitchMessageIds(state, action.bot.id), action.bot.id, (bot) => {
         const snapshot = action.bot.messages ?? [];
-        if (bot.threadId !== action.bot.threadId) {
-          return { ...bot, ...action.bot, messages: snapshot, hasMore: action.bot.hasMore };
-        }
-        // SSE frames for this thread may have landed while the request was
-        // in flight; the snapshot must not drop them or move the leaf back.
-        const live = new Map(bot.messages.map((message) => [message.id, message]));
-        const snapshotIds = new Set(snapshot.map((message) => message.id));
-        const messages = [
-          ...snapshot.map((message) => live.get(message.id) ?? message),
-          ...bot.messages.filter((message) => !snapshotIds.has(message.id)),
-        ];
-        const liveLeaf = messages.find((message) => message.id === bot.activeLeafId);
-        const snapshotLeaf = messages.find((message) => message.id === action.bot.activeLeafId);
-        const choseBranchSince =
-          action.generation !== undefined && state.branchChoices[action.bot.id] === action.generation;
-        const keepLiveLeaf = Boolean(
-          liveLeaf && (
-            choseBranchSince ||
-            !snapshotLeaf ||
-            messageIsAncestor(messages, liveLeaf.id, snapshotLeaf.id) ||
-            (!messageIsAncestor(messages, snapshotLeaf.id, liveLeaf.id) && liveLeaf.at >= snapshotLeaf.at)
-          ),
-        );
-        return {
-          ...bot,
-          ...action.bot,
-          messages,
-          activeLeafId: keepLiveLeaf ? bot.activeLeafId : action.bot.activeLeafId,
-          hasMore: action.bot.hasMore,
-        };
+        const page = bot.threadId === action.bot.threadId
+          ? mergeTaskPage(bot, snapshot, action.bot, preSwitchIds, choseBranchSince)
+          : freshMessagePage(snapshot, action.bot.hasMore);
+        return { ...bot, ...action.bot, ...page };
       });
       return reconcileSnapshotQueues(switched, [action.bot]);
     }
@@ -1150,6 +1168,7 @@ export const initialState: AppState = {
   stoppingBots: {},
   terminalAttention: {},
   terminalPanes: {},
+  preSwitchMessageIds: {},
   taskSwitches: {},
   branchChoices: {},
 };
@@ -1271,7 +1290,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupPatchGeneration = useRef(new Map<string, number>());
   const groupPatchSettledGeneration = useRef(new Map<string, number>());
   const groupBulletinGeneration = useRef(new Map<string, number>());
-  const groupPatchFallback = useRef(new Map<string, Group>());
+  // only the edited fields: a task switch can land before a failed edit rolls back
+  const groupPatchFallback = useRef(new Map<string, Extract<Action, { type: "patchGroup" }>["patch"]>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
   // per bot: the newest pick, picks still saving, the newest pick that failed and the newest selection the server took
   const modelPicks = useRef(new Map<string, { latest: number; saving: number; failed?: number; taken?: { generation: number; selection: ModelSelection } }>());
@@ -2074,8 +2094,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "patchGroup":
           {
             const previous = stateRef.current.groups.find((group) => group.id === action.groupId);
-            if (previous && !groupPatchFallback.current.has(action.groupId)) {
-              groupPatchFallback.current.set(action.groupId, previous);
+            if (previous) {
+              const fallback = groupPatchFallback.current.get(action.groupId) ?? {};
+              for (const key of Object.keys(action.patch) as (keyof typeof fallback)[]) {
+                if (!(key in fallback)) Object.assign(fallback, { [key]: previous[key] });
+              }
+              groupPatchFallback.current.set(action.groupId, fallback);
             }
             const generation = (groupPatchGeneration.current.get(action.groupId) ?? 0) + 1;
             groupPatchGeneration.current.set(action.groupId, generation);
@@ -2104,10 +2128,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 if (lastBulletin()) setSaveStatus(action.groupId, "idle");
                 if (generation !== groupPatchGeneration.current.get(action.groupId)) return;
                 groupPatchSettledGeneration.current.set(action.groupId, generation);
-                const fallback = groupPatchLatestSuccess.current.get(action.groupId) ?? groupPatchFallback.current.get(action.groupId);
+                const fallback = groupPatchFallback.current.get(action.groupId);
+                const latest = groupPatchLatestSuccess.current.get(action.groupId);
                 groupPatchFallback.current.delete(action.groupId);
                 groupPatchLatestSuccess.current.delete(action.groupId);
-                if (fallback) rawDispatch({ type: "groupPatched", group: fallback });
+                if (fallback) {
+                  const saved = latest ? Object.fromEntries(Object.keys(fallback).filter((key) => key in latest).map((key) => [key, latest[key as keyof Group]])) : {};
+                  rawDispatch({ type: "groupPatched", group: { ...fallback, ...saved, id: action.groupId } });
+                }
                 showError(error);
               });
           }

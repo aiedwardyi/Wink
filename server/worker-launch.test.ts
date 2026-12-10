@@ -854,6 +854,24 @@ describe("trusted worker accounts", () => {
     expect(unused).not.toHaveBeenCalled();
   });
 
+  it("preserves a retired slug on an unrouted worker using another Codex provider", async () => {
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const args = ["-m", "gpt-5.4", "-c", "model_reasoning_effort=high", "task"];
+    for (const provider of [
+      ["--oss", "--local-provider", "ollama"], ["--oss"], ["--local-provider=ollama"],
+      ["-c", "model_provider=omlx"], ["--config", "model_provider=omlx"], ["--config=model_provider=omlx"],
+      ["-cmodel_provider=omlx"], ["-c=model_provider=omlx"],
+    ]) {
+      const command = `codex  ${[...provider, ...args].join(" ")}`;
+      const launch = await prepare({ botId: "bot", command, environment: {}, unrouted: true });
+      expect(launch, command).toMatchObject({ kind: "unrouted", command: undefined,
+        session: { model: "gpt-5.4", effort: "high", template: { args: [...provider, ...args] } } });
+    }
+    const official = await prepare({ botId: "bot", command: `codex -cmodel_provider=openai ${args.join(" ")}`, environment: {}, unrouted: true });
+    expect(official).toMatchObject({ kind: "unrouted", session: { model: "gpt-6.2-sol", effort: "high" } });
+  });
+
   it.each(["claude -- 'task'", "codex -c hooks.SessionStart=[] 'task'", "$env:CODEX_HOME='x'; codex 'task'", "claude --settings 'C:/custom.json' 'task'",
     "pwsh -Command \"claude task\"", "claude 'task'; rm x", "pnpm test", "grok 'task'", ""])("leaves a zero-account command it cannot capture alone: %s", async (command) => {
     const unused = vi.fn(() => { throw new Error("unexpected routed work"); });

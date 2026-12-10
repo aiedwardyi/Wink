@@ -2061,27 +2061,34 @@ export class Store {
 
   /** Repoint saved bot selections and task continuity from a retired model id. */
   renameModel(instanceIds: string[], from: string, to: string, options: { resetSession?: boolean } = {}) {
-    let changed = false;
-    for (const b of this.bots) {
-      if (!b.modelSelection || !instanceIds.includes(b.modelSelection.instanceId) || b.modelSelection.model !== from) continue;
-      b.modelSelection.model = to;
-      changed = true;
-    }
-    for (const task of this.bots.flatMap((b) => b.tasks ?? [])) {
-      if (task.lastInstanceId === undefined || !instanceIds.includes(task.lastInstanceId) || task.lastModel !== from) continue;
-      task.lastModel = to;
-      changed = true;
-      if (options.resetSession) {
-        const cursor = task.resumeCursors[task.lastInstanceId];
-        delete task.resumeCursors[task.lastInstanceId];
-        if (task.resumeSeed?.instanceId === task.lastInstanceId && (cursor === undefined || task.resumeSeed.cursor === cursor)) delete task.resumeSeed;
-        delete task.nativePrompt;
-        const bot = this.bots.find((candidate) => candidate.tasks?.includes(task));
-        if (bot?.threadId === task.threadId) delete bot.resumeCursors[task.lastInstanceId];
-        delete task.providerSessionBoundId;
+    // trashed records move too, so a restore never brings back a retired id
+    const trashed = new Set(this.trash.entries.map((entry) => entry.record));
+    const moved = new Set<BotRecord>();
+    for (const b of [...this.bots, ...trashed]) {
+      if (b.modelSelection && instanceIds.includes(b.modelSelection.instanceId) && b.modelSelection.model === from) {
+        b.modelSelection.model = to;
+        moved.add(b);
+      }
+      if (b.pendingModelSelection && instanceIds.includes(b.pendingModelSelection.instanceId) && b.pendingModelSelection.model === from) {
+        b.pendingModelSelection.model = to;
+        moved.add(b);
+      }
+      for (const task of b.tasks ?? []) {
+        if (task.lastInstanceId === undefined || !instanceIds.includes(task.lastInstanceId) || task.lastModel !== from) continue;
+        task.lastModel = to;
+        moved.add(b);
+        if (options.resetSession) {
+          const cursor = task.resumeCursors[task.lastInstanceId];
+          delete task.resumeCursors[task.lastInstanceId];
+          if (task.resumeSeed?.instanceId === task.lastInstanceId && (cursor === undefined || task.resumeSeed.cursor === cursor)) delete task.resumeSeed;
+          delete task.nativePrompt;
+          if (b.threadId === task.threadId) delete b.resumeCursors[task.lastInstanceId];
+          delete task.providerSessionBoundId;
+        }
       }
     }
-    if (changed) this.saveBots();
+    if ([...moved].some((b) => !trashed.has(b))) this.saveBots();
+    if ([...moved].some((b) => trashed.has(b))) this.trash.save();
   }
 
   markPaneNotesDelivered(botId: string, threadId: string, noteId: string | undefined) {

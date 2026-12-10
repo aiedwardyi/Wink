@@ -17,9 +17,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { modelChipText } from "../src/lib/model-chip.ts";
 import { BotTrash, TRASH_FILE, trashedWorkspaceDir, WORKSPACES_TRASH_DIR } from "./bot-trash.ts";
 import { DATA_DIR, EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
+import { STATIC_CODEX_MODELS } from "./drivers/codex-catalog.ts";
 import { scanThreadRows } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
 import { Store, type BotRecord } from "./store.ts";
@@ -120,6 +123,54 @@ afterEach(() => {
 });
 
 describe("bot trash", () => {
+  it("migrates a qualified OpenAI pin at startup, including a bot restored from trash", () => {
+    const { store, trash } = open();
+    const saved = { instanceId: "codex", model: "openai::gpt-5.4", effort: "high", mode: "pinned" } as const;
+    const live = store.createBot({ modelSelection: { ...saved } });
+    const deleted = store.createBot({ modelSelection: { ...saved } });
+    const local = store.createBot({ modelSelection: { ...saved, model: "omlx::gpt-5.4" } });
+    store.appendMessage(deleted.threadId, { role: "user", kind: "text", text: "Continue" });
+    store.markTaskDispatched(deleted.id, deleted.threadId, "codex", saved.model);
+    store.setResumeCursor(deleted.id, "codex", "old-session", deleted.threadId);
+    trash.trash(deleted.id);
+
+    const startup = open();
+    for (const { from, to, resetSession } of replacedModelMoves("codex")) startup.store.renameModel(["codex"], from, to, { resetSession });
+
+    const reloaded = open();
+    const migrated = { ...saved, model: "gpt-6.2-sol" };
+    expect([
+      reloaded.store.bot(live.id)?.modelSelection,
+      reloaded.store.trash.entry(deleted.id)?.record.modelSelection,
+    ]).toEqual([migrated, migrated]);
+    const restored = reloaded.trash.restore(deleted.id);
+    expect(restored.modelSelection).toEqual(migrated);
+    expect(reloaded.store.taskByThread(deleted.id, deleted.threadId)?.lastModel).toBe(migrated.model);
+    expect(reloaded.store.taskByThread(deleted.id, deleted.threadId)?.resumeCursors.codex).toBeUndefined();
+    const instance = { driverKind: "codex", displayName: "Codex", models: STATIC_CODEX_MODELS };
+    expect(modelChipText({ instance, ...restored.modelSelection }, (key) => key)).toBe("GPT-6.2 Sol");
+    const configured = { ...instance, models: { options: [{ id: "openai::gpt-6.2-sol", label: "GPT-6.2 Sol" }] } };
+    expect(modelChipText({ instance: configured, ...restored.modelSelection }, (key) => key)).toBe("GPT-6.2 Sol");
+    expect(replacedModelLine("codex", saved.model)).toBe("GPT-5.4 was replaced by GPT-6.2 Sol");
+    expect(reloaded.store.bot(local.id)?.modelSelection.model).toBe("omlx::gpt-5.4");
+  });
+
+  it("migrates saved Box picks at startup, including bots in trash", () => {
+    const { store, trash } = open();
+    const saved = { instanceId: "computer", model: "gpt-5.4", mode: "pinned" } as const;
+    const live = store.createBot({ modelSelection: { ...saved } }, { seedMessages: false });
+    const deleted = store.createBot({ modelSelection: { ...saved } }, { seedMessages: false });
+    trash.trash(deleted.id);
+
+    const startup = open();
+    for (const { from, to, resetSession } of replacedModelMoves("boxAgent")) startup.store.renameModel(["computer"], from, to, resetSession ? { resetSession } : {});
+
+    const reloaded = open();
+    const migrated = { ...saved, model: "gpt-6.2-sol" };
+    expect(reloaded.store.bot(live.id)?.modelSelection).toEqual(migrated);
+    expect(reloaded.trash.restore(deleted.id).modelSelection).toEqual(migrated);
+  });
+
   it("moves the record and the folder and leaves the chats", () => {
     const { store, trash } = open();
     const bot = stockedBot(store);
@@ -141,6 +192,41 @@ describe("bot trash", () => {
     expect(lstatSync(join(moved, "apps", "web", "node_modules")).isSymbolicLink()).toBe(true);
     expect(statSync(join(moved, "big.bin"), { bigint: true }).ino).toBe(big);
     projectUntouched();
+  });
+
+  it("restores a bot trashed on a replaced model on its replacement, effort kept", () => {
+    const before = open();
+    const bot = before.store.createBot({ modelSelection: { instanceId: "muse", model: "muse-ember-1.0", effort: "high" } }, { seedMessages: false });
+    before.store.markTaskDispatched(bot.id, bot.threadId, "muse", "muse-ember-1.0");
+    before.trash.trash(bot.id);
+
+    const { store } = open();
+    for (const { from, to, resetSession } of replacedModelMoves("museAgent")) store.renameModel(["muse"], from, to, resetSession ? { resetSession } : {});
+
+    const after = open();
+    expect(after.trash.restore(bot.id).modelSelection).toEqual({ instanceId: "muse", model: "muse-ember-1.1", effort: "high" });
+    expect(after.store.taskByThread(bot.id, bot.threadId)?.lastModel).toBe("muse-ember-1.1");
+  });
+
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high"],
+  ])("restores a bot trashed on retired agy model %s on %s, pending pick too", (from, to) => {
+    const before = open();
+    const bot = before.store.createBot({ modelSelection: { instanceId: "antigravity", model: from, effort: "high" } }, { seedMessages: false });
+    before.store.markTaskDispatched(bot.id, bot.threadId, "antigravity", from);
+    before.store.patchBot(bot.id, { pendingModelSelection: { instanceId: "antigravity", model: from, effort: "low" } });
+    before.trash.trash(bot.id);
+
+    const { store } = open();
+    for (const move of replacedModelMoves("antigravityAgent")) store.renameModel(["antigravity"], move.from, move.to, move.resetSession ? { resetSession: true } : {});
+
+    const after = open();
+    const restored = after.trash.restore(bot.id);
+    expect(restored.modelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "high" });
+    expect(restored.pendingModelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "low" });
+    expect(after.store.taskByThread(bot.id, bot.threadId)?.lastModel).toBe(to);
   });
 
   it("restores the same bot to its rooms and routines", () => {

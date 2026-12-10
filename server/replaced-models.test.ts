@@ -11,6 +11,10 @@ describe("replaced models", () => {
     ["gpt-5.6-terra", "gpt-6.1-terra"],
     ["gpt-6.2-sol", "gpt-6.2-sol"],
     ["gpt-6-luna", "gpt-6-luna"],
+    ["gpt-5.5", "gpt-6.2-sol"],
+    ["gpt-5.4", "gpt-6.2-sol"],
+    ["gpt-5.4-mini", "gpt-6-luna"],
+    ["gpt-5.3-codex-spark", "gpt-6.2-sol"],
   ])("resolves %s to %s", (from, to) => {
     expect(currentModel("codex", from)).toBe(to);
   });
@@ -20,13 +24,15 @@ describe("replaced models", () => {
   });
 
   it("names the old ids of a model, nearest first", () => {
-    expect(earlierModels("codex", "gpt-6.2-sol")).toEqual(["gpt-6.1-sol", "gpt-6-sol"]);
+    expect(earlierModels("codex", "gpt-6.2-sol")).toEqual(["gpt-6.1-sol", "gpt-6-sol", "gpt-5.5", "gpt-5.3-codex-spark", "gpt-5.4"]);
   });
 
   it("says plainly what replaced what", () => {
     expect(replacedModelLine("codex", "gpt-6.1-sol")).toBe("GPT-6.1 Sol was replaced by GPT-6.2 Sol");
     expect(replacedModelLine("codex", "gpt-6-astra")).toBe("GPT-6 Astra was replaced by GPT-6.2 Astra");
     expect(replacedModelLine("codex", "gpt-6-sol")).toBe("GPT-6 Sol was replaced by GPT-6.2 Sol");
+    expect(replacedModelLine("codex", "gpt-5.5")).toBe("GPT-5.5 was replaced by GPT-6.2 Sol");
+    expect(replacedModelLine("codex", "gpt-5.4-mini")).toBe("GPT-5.4 Mini was replaced by GPT-6 Luna");
     expect(replacedModelLine("codex", "gpt-6.2-sol")).toBeNull();
   });
 
@@ -49,11 +55,45 @@ describe("replaced models", () => {
     expect(replacedModelLine("antigravityAgent", from)).toBe(line);
   });
 
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high", "Claude Opus 4.6 (Thinking) was replaced by Gemini 4 Neon (High)"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high", "Claude Sonnet 4.6 (Thinking) was replaced by Gemini 4 Neon (High)"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high", "GPT-OSS 120B (Medium) was replaced by Gemini 4 Neon (High)"],
+  ])("replaces retired agy model %s with %s, in a worker launch too", (from, to, line) => {
+    expect(currentModel("antigravityAgent", from)).toBe(to);
+    expect(replacedModelLine("antigravityAgent", from)).toBe(line);
+    for (const [flag, expected] of [[`--model ${from}`, `--model ${to}`], [`-m ${from}`, `-m ${to}`], [`--model=${from}`, `--model=${to}`]]) {
+      const launch = workerCommand(`agy ${flag} --dangerously-skip-permissions -i 'go'`);
+      expect(launch.kind === "managed" && launch.args.join(" ")).toContain(expected);
+    }
+  });
+
+  it.each([
+    "agy --model gemini-4-carbon-high -i '--model=claude-sonnet-4-6'",
+    "agy -i --model claude-opus-4-6-thinking",
+    "agy --print '--model=gpt-oss-120b-medium' --model gemini-4-carbon-high",
+    "codex --model gpt-6.2-sol -i '--model=gpt-6-sol'",
+  ])("leaves another option's value as typed: %s", (command) => {
+    const launch = workerCommand(command);
+    expect(launch.kind === "managed" && launch.rewritten).toBeUndefined();
+  });
+
+  it("still rewrites a model flag after another option's value", () => {
+    const launch = workerCommand("agy -i 'go' --model=claude-sonnet-4-6");
+    expect(launch.kind === "managed" && launch.args).toEqual(["-i", "go", "--model=gemini-4-neon-high"]);
+  });
+
   it("replaces Grok 4.6, which the grok CLI no longer serves, with Grok 4.7", () => {
     expect(currentModel("grokAgent", "grok-4.6")).toBe("grok-4.7");
     expect(replacedModelLine("grokAgent", "grok-4.6")).toBe("Grok 4.6 was replaced by Grok 4.7");
     expect(replacedModelMoves("grokAgent")).toEqual([{ from: "grok-4.6", to: "grok-4.7", resetSession: false }]);
     expect(currentModel("grokAgent", "grok-4.7")).toBe("grok-4.7");
+  });
+
+  it("replaces Muse Ember 1.0 with Ember 1.1 on the same session", () => {
+    expect(currentModel("museAgent", "muse-ember-1.0")).toBe("muse-ember-1.1");
+    expect(replacedModelLine("museAgent", "muse-ember-1.0")).toBe("Meta Muse Ember was replaced by Meta Muse Ember 1.1");
+    expect(replacedModelMoves("museAgent")).toEqual([{ from: "muse-ember-1.0", to: "muse-ember-1.1", resetSession: false }]);
   });
 
   it.each([
@@ -64,6 +104,14 @@ describe("replaced models", () => {
     const launch = workerCommand(command);
     expect(launch.kind).toBe("managed");
     expect(launch.kind === "managed" && launch.args.join(" ")).toContain(expected.join(" "));
+  });
+
+  it("leaves a launch on another Codex provider its own model name", () => {
+    const own = workerCommand("codex -c model_provider=omlx -m gpt-5.4 task");
+    expect(own.kind === "managed" && own.args).toEqual(["-c", "model_provider=omlx", "-m", "gpt-5.4", "task"]);
+    expect(own.kind === "managed" && own.rewritten).toBeUndefined();
+    const official = workerCommand("codex -c model_provider=openai -m gpt-5.4 task");
+    expect(official.kind === "managed" && official.args).toEqual(["-c", "model_provider=openai", "-m", "gpt-6.2-sol", "task"]);
   });
 
   it("a new row also moves a launch, with no other code change", () => {

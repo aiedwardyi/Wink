@@ -1,5 +1,5 @@
 import { isEffortOffered } from "../shared/model-effort.ts";
-import { currentModel } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import type { AutomaticCandidate, AutomaticCapability } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
@@ -30,7 +30,7 @@ export class BotAccounts {
   }
 
   resolve(bot: Pick<BotRecord, "modelSelection">, required: readonly AutomaticCapability[] = []): ModelSelection {
-    const selection = this.current(bot.modelSelection);
+    const selection = this.offered(this.catalogInstanceId(bot.modelSelection), this.current(bot.modelSelection));
     const accountId = this.routedAccount(selection.instanceId);
     if (!accountId) {
       if (this.accounts.drains[selection.instanceId]) throw new AccountError("This account is draining. Use Set as Main on the Usage page");
@@ -89,6 +89,13 @@ export class BotAccounts {
     return model === selection.model ? selection : { ...selection, model };
   }
 
+  private offered(id: string, selection: ModelSelection): ModelSelection {
+    const instance = this.registry.get(id);
+    if (instance?.driverKind !== "antigravityAgent") return selection;
+    const model = offeredModel(instance.driverKind, instance.models, selection.model);
+    return model === selection.model ? selection : { ...selection, model };
+  }
+
   checkSelection(selection: ModelSelection): ModelSelection {
     selection = this.current(selection);
     if (/^acct_[0-9a-f-]{36}$/.test(selection.instanceId)) throw new AccountError("Use Set as Main on the Usage page to choose this engine's account", 400);
@@ -111,7 +118,7 @@ export class BotAccounts {
     if (!account) throw new AccountError("Unknown account", 404);
     if (!this.available(id)) throw new AccountError("This account is unavailable or draining. Sign in again in Settings > Connections", 409, "main-unavailable");
     for (const bot of this.visibleBots()) {
-      for (const selection of this.selections(bot)) if (selection.instanceId === account.of) this.validate(id, selection, bot);
+      for (const selection of this.selections(bot)) if (selection.instanceId === account.of) this.validate(id, this.offered(id, selection), bot);
     }
     return this.accounts.setDefault(account.of, id);
   }
@@ -178,7 +185,7 @@ export class BotAccounts {
     if (!this.available(destinationId)) throw new AccountError("The destination account is unavailable or draining");
     for (const bot of this.visibleBots()) {
       for (const selection of this.selections(bot)) {
-        if ((this.accounts.defaultFor(selection.instanceId) ?? selection.instanceId) === id) this.validate(destinationId, selection);
+        if ((this.accounts.defaultFor(selection.instanceId) ?? selection.instanceId) === id) this.validate(destinationId, this.offered(destinationId, selection));
       }
     }
     return { of: destination.of, accountId: destinationId };

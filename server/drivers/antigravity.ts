@@ -140,15 +140,6 @@ export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
     { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", contextWindow: 1_048_576 },
-    // claude-sonnet-4-6, claude-opus-4-6-thinking, and gpt-oss-120b-medium
-    // below predate the ground-truth rule and do not appear
-    // in a current `agy models` run - see MODEL-AG-STALE. Left in place
-    // pending a follow-up to confirm or remove them; see
-    // ANTIGRAVITY_UNVERIFIED_LEGACY_IDS in antigravity.test.ts.
-    // gpt-oss 128k is the published figure, not confirmed against agy.
-    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 (Thinking)", contextWindow: 1_000_000 },
-    { id: "claude-opus-4-6-thinking", label: "Claude Opus 4.6 (Thinking)", contextWindow: 1_000_000 },
-    { id: "gpt-oss-120b-medium", label: "GPT-OSS 120B (Medium)", contextWindow: 131_072 },
   ],
 };
 
@@ -193,6 +184,7 @@ function agyOptionRank(id: string): [number, number] {
 export function parseAgyModelsOutput(stdout: string): ModelCatalog | null {
   const seen = new Set<string>();
   const parsed: Array<{ option: ModelOption; index: number }> = [];
+  let listed = false;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     const tab = line.indexOf("\t");
@@ -200,11 +192,14 @@ export function parseAgyModelsOutput(stdout: string): ModelCatalog | null {
     const id = line.slice(0, tab).trim();
     if (!AGY_MODEL_ID.test(id) || AGY_ORCHESTRATOR_ID.test(id) || seen.has(id)) continue;
     seen.add(id);
+    listed = true;
+    if (currentModel(DRIVER_KIND, id) !== id) continue;
     const label = line.slice(tab + 1).trim() || id;
     const contextWindow = id.startsWith("gemini-") ? 1_048_576 : id.startsWith("claude-") ? 1_000_000 : undefined;
     parsed.push({ option: contextWindow ? { id, label, contextWindow } : { id, label }, index: parsed.length });
   }
-  if (!parsed.length) return null;
+  // a listing of only retired ids is still an answer: nothing on it runs
+  if (!parsed.length) return listed ? { default: "", options: [] } : null;
   parsed.sort((a, b) => {
     const [af, at] = agyOptionRank(a.option.id);
     const [bf, bt] = agyOptionRank(b.option.id);
@@ -321,7 +316,7 @@ export function readAntigravityModelCatalog(
   const options = base.options.map((option) => ({ ...option }));
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
-    if (seen.has(extra.id)) continue;
+    if (seen.has(extra.id) || currentModel(DRIVER_KIND, extra.id) !== extra.id) continue;
     seen.add(extra.id);
     options.push({ id: extra.id, label: extra.label, custom: true });
   }
@@ -849,7 +844,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const applyCatalog = async (base: ModelCatalog) => {
       const catalogEnv: Record<string, string | undefined> = env();
       const resolved = await mergeLocalInject(readAntigravityModelCatalog(catalogEnv, base), catalogEnv);
-      if (!disposed && resolved.options.length) models = catalog(resolved);
+      if (!disposed) models = catalog(resolved);
     };
     try {
       await applyCatalog(STATIC_ANTIGRAVITY_MODELS);

@@ -285,21 +285,15 @@
       "kind": "vendor"
     },
     {
-      "model": "muse-ember-1.0",
+      "model": "muse-ember-1.1",
       "effort": "all",
       "price": {
-        "input": 0.1,
-        "cachedInput": 0.004,
-        "output": 0.5,
-        "upToTokens": 200000,
-        "above": {
-          "input": 0.3,
-          "cachedInput": 0.012,
-          "output": 1.5
-        }
+        "input": 0.07,
+        "cachedInput": 0.002,
+        "output": 0.35
       },
       "source_url": "https://dev.meta.ai/docs/pricing-rate-limits",
-      "retrieved_at": "2026-11-21T05:28:06.717Z",
+      "retrieved_at": "2026-12-10T01:32:14.187Z",
       "kind": "vendor"
     },
     {

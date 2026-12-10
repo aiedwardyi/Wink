@@ -194,7 +194,7 @@ describe("picker catalogs", () => {
         options: [
           { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-          { id: "muse-ember-1.0", label: "Meta Muse Ember" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
           { id: "other-model", label: "Other" },
         ],
       },
@@ -205,12 +205,12 @@ describe("picker catalogs", () => {
     expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([
       "muse-spark-1.3",
       "muse-spark-1.3-contributor",
-      "muse-ember-1.0",
+      "muse-ember-1.1",
     ]);
     expect(rows[0]!.cells.map((cell) => cell.options[0]!.label)).toEqual([
       "Meta Muse 1.3",
       "Meta Muse 1.3 Contributor",
-      "Meta Muse Ember",
+      "Meta Muse Ember 1.1",
     ]);
   });
 
@@ -513,7 +513,7 @@ describe("picker catalogs", () => {
         options: [
           { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-          { id: "muse-ember-1.0", label: "Meta Muse Ember" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
         ],
       },
       capabilities: { effortLevels: ["minimal", "low", "medium", "high", "xhigh", "max"] },
@@ -523,7 +523,7 @@ describe("picker catalogs", () => {
     for (const cell of row.cells) {
       expect(pickerEfforts(row, cell).map((option) => option.id)).toEqual(["minimal", "low", "medium", "high", "xhigh", "max"]);
     }
-    for (const model of ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.0"] as const) {
+    for (const model of ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"] as const) {
       const current = { instanceId: "muse", model, mode: "pinned" as const, effort: "xhigh" as const };
       expect(movePicker(rows, current, "ArrowRight")).toEqual({ ...current, effort: "max" });
     }

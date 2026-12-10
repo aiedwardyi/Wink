@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { currentModel } from "../shared/replaced-models.ts";
+import { OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
@@ -13,7 +14,7 @@ import type { createSpawnUsage } from "./spawn-usage.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
 import { workerSession } from "./worker-session.ts";
-import { baseAccount, resumeArgs, type WorkerResume } from "./worker-resume.ts";
+import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
 import { isWindowsQuote } from "../electron/worker-session.mjs";
 
@@ -72,15 +73,37 @@ function engineToken(token: string) {
   return token.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|ps1)$/i, "").toLowerCase() ?? "";
 }
 
-/** A pane typed with an id Wink replaced starts on its replacement. */
+function usesOpenAI(args: string[], end: number): boolean {
+  let provider: string | undefined;
+  for (let i = 0; i < end; i++) {
+    const arg = args[i];
+    if (arg === "--oss" || arg === "--local-provider" || arg.startsWith("--local-provider=")) return false;
+    const config = codexConfigArg(arg, args[i + 1]);
+    if (!config || i + config.count > end) continue;
+    provider = /^\s*model_provider\s*=\s*["']?([^"']+)["']?\s*$/.exec(config.value ?? "")?.[1]?.trim() ?? provider;
+    i += config.count - 1;
+  }
+  return provider === undefined || provider === OFFICIAL_CODEX_PROVIDER;
+}
+
+// Options whose next arg is their value, never a flag: agy 1.5.25 --help.
+const AGY_VALUES = new Set(["--add-dir", "--agent", "--conversation", "-r", "--resume", "--effort", "-i", "--prompt-interactive", "--input-format",
+  "--json-schema", "--log-file", "--mode", "--output-format", "-p", "--print", "--prompt", "--print-timeout", "--project", "--settings"]);
+const OPTION_VALUES = new Map([["antigravityAgent", AGY_VALUES], ["claudeAgent", VALUES], ["codex", VALUES]]);
+
+/** A pane typed with an id Wink replaced starts on its replacement; another Codex provider keeps its own model names. */
 function withCurrentModel(driver: string, args: string[]): string[] {
   const stop = args.findIndex((arg) => arg === "--" || arg === "--%");
-  return args.map((arg, index) => {
-    if (stop !== -1 && index >= stop) return arg;
-    if (/^(?:--model|-m)$/.test(args[index - 1] ?? "")) return currentModel(driver, arg);
-    const inline = /^(--model=)(.+)$/.exec(arg);
-    return inline ? `${inline[1]}${currentModel(driver, inline[2])}` : arg;
-  });
+  const end = stop === -1 ? args.length : stop;
+  if (driver === "codex" && !usesOpenAI(args, end)) return args;
+  const out = [...args];
+  for (let index = 0; index < end; index++) {
+    const inline = /^(--model=)(.+)$/.exec(args[index]);
+    if (inline) out[index] = `${inline[1]}${currentModel(driver, inline[2])}`;
+    else if (/^(?:--model|-m)$/.test(args[index])) { if (++index < end) out[index] = currentModel(driver, args[index]); }
+    else if (OPTION_VALUES.get(driver)?.has(args[index])) index++;
+  }
+  return out;
 }
 
 export function workerCommand(command: string, unmanaged = false) {

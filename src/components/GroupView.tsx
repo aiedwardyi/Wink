@@ -1436,7 +1436,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     });
   };
 
-  const arcadeBanner = !preview && isArcadeSkin(skin);
+  const arcadeBanner = !preview && !setupPending && isArcadeSkin(skin);
   const arcadeBackdrop = arcadeBanner && (Boolean(group.hasMore || streamingMessage) || shown.length > 0);
 
   return (

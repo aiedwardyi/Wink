@@ -1214,6 +1214,26 @@ describe("Store", () => {
     expect(bots.map((bot) => reloaded.bot(bot.id)?.modelSelection)).toEqual(saved.map(([, model, effort]) => ({ instanceId: "codex", model, effort })));
   });
 
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high"],
+  ])("moves saved, pending and task picks on retired agy model %s to %s, effort kept", (from, to) => {
+    const store = new Store(selection);
+    const bot = store.createBot({ modelSelection: { instanceId: "antigravity", model: from, effort: "high" } });
+    store.markTaskDispatched(bot.id, bot.threadId, "antigravity", from);
+    store.patchBot(bot.id, { pendingModelSelection: { instanceId: "antigravity", model: from, effort: "low" } });
+
+    moveReplaced(store, "antigravityAgent", "antigravity");
+
+    expect(store.bot(bot.id)?.modelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "high" });
+    expect(store.bot(bot.id)?.pendingModelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "low" });
+    // an idle bot's saved pending pick becomes its pick on the next load
+    const reloaded = new Store(selection);
+    expect(reloaded.bot(bot.id)?.modelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "low" });
+    expect(reloaded.taskByThread(bot.id, bot.threadId)?.lastModel).toBe(to);
+  });
+
   it("moves every bot saved on Grok 4.6 to Grok 4.7 in one save, pinned, Automatic and hidden, on any Grok account", () => {
     const store = new Store(selection);
     const pinned = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "xhigh" } });

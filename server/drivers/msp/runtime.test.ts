@@ -162,7 +162,7 @@ describe("MSP turns (fake host)", () => {
       process.env.FAKE_MSP_VERSION = "Muse Code 1.4.20 (1.4.20-R8619.1)";
     });
 
-    it.each(["muse-ember-1.0", "muse-spark-1.3", "muse-spark-1.3-contributor"])("replies on %s, twice on one thread", async (model) => {
+    it.each(["muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"])("replies on %s, twice on one thread", async (model) => {
       await create();
       expect(await turn("t-contributor", model)).toMatchObject({ ok: true });
       expect(await turn("t-contributor", model)).toMatchObject({ ok: true });
@@ -171,7 +171,7 @@ describe("MSP turns (fake host)", () => {
     it("never hands an Ember turn the prewarmed handshake host", async () => {
       await create();
       await instance.prepare!();
-      expect(await turn("t-contributor-warm", "muse-ember-1.0")).toMatchObject({ ok: true });
+      expect(await turn("t-contributor-warm", "muse-ember-1.1")).toMatchObject({ ok: true });
     });
   });
 

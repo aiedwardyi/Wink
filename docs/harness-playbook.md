@@ -146,7 +146,7 @@ The exact shape of its final message, plus one line: what it reused.
   - Builds: Opus 5.5, then Gemini 4 Neon; routine: Sonnet 5.5, GPT-6.1 Terra, Muse 1.3.
   - Code and security audits: GPT-6.2 Astra, GPT-6.2 Sol, then Gemini 4 Neon; Gemini 4 Carbon; Fable 5.2 at xhigh, code audits only.
   - Design/UI: Opus 5.5 at max; Gemini 4 Neon: own version side by side when looks matter.
-  - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember just below them.
+  - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.
   - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini 4 Hydrogen.
 - Default workers to high effort. Only when the user turns max mode on, use max for hard bugs, QA (Opus 5.5), verification and audits. Fable: code audits only, at xhigh.
 

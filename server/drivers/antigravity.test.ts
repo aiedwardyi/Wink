@@ -224,10 +224,10 @@ describe("readAntigravityModelCatalog", () => {
       expect(option.contextWindow, option.id).toBeGreaterThanOrEqual(128_000);
     }
     expect(ids.some((id) => /^gemini-(?:3\.[15678]-|4-argon-)/.test(id))).toBe(false);
-    expect(ids.indexOf("gemini-4-hydrogen-xhigh")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
+    expect(ids).toHaveLength(11);
   });
 
-  // Ids taken verbatim from `agy models` on a real 1.5.20 install (MODEL-AG-STALE).
+  // Ids taken verbatim from `agy models` on a real 1.5.20 install.
   // Update this list only after re-running `agy models` and pasting the output.
   const AGY_MODELS_OUTPUT_1_5_20 = [
     "gemini-4-carbon-high",
@@ -243,25 +243,9 @@ describe("readAntigravityModelCatalog", () => {
     "gemini-4-hydrogen-xhigh",
   ];
 
-  // Predate the ground-truth rule (from the original driver PR #30) and are
-  // absent from a current `agy models` run. Not proven fake, not reverified -
-  // tracked explicitly so the catalog can't grow a new unverified id by
-  // silently joining this list. Needs its own ticket to confirm or remove.
-  const ANTIGRAVITY_UNVERIFIED_LEGACY_IDS = [
-    "claude-sonnet-4-6",
-    "claude-opus-4-6-thinking",
-    "gpt-oss-120b-medium",
-  ];
-
-  it("has no id outside a real `agy models` run plus the tracked legacy list", () => {
+  it("has no id outside a real `agy models` run", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
-    const legacy = new Set(ANTIGRAVITY_UNVERIFIED_LEGACY_IDS);
-    const verified = ids.filter((id) => !legacy.has(id));
-    const unverified = ids.filter((id) => legacy.has(id));
-    expect(verified.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_5_20.slice().sort());
-    expect(unverified.slice().sort()).toEqual(ANTIGRAVITY_UNVERIFIED_LEGACY_IDS.slice().sort());
-    // the sort above ignores position, so newest-tier-first ordering needs its own check
-    expect(ids.indexOf("gemini-4-hydrogen-xhigh")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
+    expect(ids.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_5_20.slice().sort());
   });
 
   it("returns the official list when settings are missing", () => {
@@ -281,6 +265,22 @@ describe("readAntigravityModelCatalog", () => {
       const catalog = readAntigravityModelCatalog({ HOME: home });
       expect(catalog.options.slice(0, STATIC_ANTIGRAVITY_MODELS.options.length)).toEqual(STATIC_ANTIGRAVITY_MODELS.options);
       expect(catalog.options.at(-1)).toEqual({ id: "local-gemini", label: "Local Gemini", custom: true });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Antigravity settings catalog", () => {
+  it("never offers a retired model a settings pick still names", () => {
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-catalog-"));
+    mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(
+      join(home, ".gemini", "antigravity-cli", "settings.json"),
+      JSON.stringify({ model: "gpt-oss-120b-medium", customModels: ["claude-sonnet-4-6", "claude-opus-4-6-thinking"] }),
+    );
+    try {
+      expect(readAntigravityModelCatalog({ HOME: home }).options.filter((option) => /^(?:claude-|gpt-oss-)/.test(option.id))).toEqual([]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -3884,7 +3884,8 @@ describe("Antigravity on a Gemini API key", () => {
       expect(keyed.adapter.capabilities.rateLimits).toBe(false);
       expect(keyed.models.default).toBe("gemini-4-hydrogen-medium");
       expect(keyed.models.options.filter((option) => /3\.1-pro|^claude-|^gpt-/.test(option.id))).toEqual([]);
-      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-4-carbon-high", "claude-opus-4-6-thinking"]));
+      expect(login.models.default).toBe("gemini-4-carbon-high");
+      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-4-carbon-high", "gemini-4-hydrogen-medium"]));
 
       expect((await login.snapshot()).authenticated).toBe(false);
       expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBeUndefined();

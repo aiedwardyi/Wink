@@ -1,4 +1,5 @@
 import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -25,7 +26,8 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
   backdrop?: boolean;
 }) {
   const [openedWithMessages] = useState(backdrop);
-  const [pulseOnOpen] = useState(() => backdrop && !openedTranscripts.has(transcriptKey));
+  const [firstOpen] = useState(() => !openedTranscripts.has(transcriptKey));
+  const light = LIGHT_SKIN_IDS.has(useSkin());
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
@@ -94,7 +96,7 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
-    <div ref={clipRef} aria-hidden data-prompt-banner data-prompt-banner-open={pulseOnOpen || undefined} className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
+    <div ref={clipRef} aria-hidden data-prompt-banner data-prompt-banner-open={openedWithMessages && firstOpen || undefined} data-prompt-banner-twinkle={!openedWithMessages && firstOpen || undefined} data-prompt-banner-light={light || undefined} className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
       <svg
         ref={svgRef}
         width={w}

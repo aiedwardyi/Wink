@@ -391,7 +391,7 @@ describe("room echo", () => {
 describe("room echo engine provenance", () => {
   it.each([
     ["claude-fable-5", "claudeAgent", "codex", "Codex"],
-    ["gpt-5.4", "codex", "claudeAgent", "Claude"],
+    ["gpt-6.2-sol", "codex", "claudeAgent", "Claude"],
   ])("compares cloud echoes with the engine behind %s", (model, engine, otherEngine, otherName) => {
     const { store, rando } = world();
     const row = store.appendMessage(rando.threadId, { role: "bot", kind: "note", quiet: true, text: 'In "New group"\nYou answered: "Earlier reply"', engine, roomEcho: { groupId: "room" } });

@@ -260,7 +260,6 @@ describe("cost tab", () => {
     for (let i = 0; i < 6; i++) press(window);
     const row = (model: string) => [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes(model))?.textContent;
     expect(row("Claude Haiku 5.5")).toBe("Claude Haiku 5.5$0.10\u00a0/\u00a0$0.50, $0.50\u00a0/\u00a0$2.50 over 100k tokens");
-    expect(row("Muse Ember")).toContain("$0.30\u00a0/\u00a0$1.50 over 200k tokens");
     vi.stubGlobal("localStorage", { getItem: () => "ko" });
     await mount();
     for (let i = 0; i < 6; i++) press(window);
@@ -826,8 +825,8 @@ describe("full screen chart", () => {
     for (let i = 0; i < 6; i++) press(window);
     expect(tab()).toBe("Cost");
     const open = (model: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-mi-row="${model}"]`)!.click());
-    open("muse-ember-1.0");
-    expect(host.querySelector('[data-mi-row="muse-ember-1.0"]')?.textContent).toContain("Blended $0.0728 per 1M (7 cache hit : 2 input : 1 output)");
+    open("muse-ember-1.1");
+    expect(host.querySelector('[data-mi-row="muse-ember-1.1"]')?.textContent).toContain("Blended $0.0504 per 1M (7 cache hit : 2 input : 1 output)");
     open("claude-haiku-5-5");
     expect(host.querySelector('[data-mi-row="claude-haiku-5-5"]')?.textContent).toContain("Blended $0.077 per 1M");
   });
@@ -837,14 +836,14 @@ describe("full screen chart", () => {
     for (let i = 0; i < 6; i++) press(window);
     const row = (model: string) => host.querySelector<HTMLButtonElement>(`[data-mi-row="${model}"]`)!;
     const value = (model: string) => row(model).querySelector("[data-mi-value]")!.textContent;
-    const tier = "$0.30\u00a0/\u00a0$1.50 over 200k tokens";
-    expect(value("muse-ember-1.0")).toBe("$0.10 / $0.50");
-    expect(value("muse-ember-1.0")).not.toContain("over");
-    expect(row("muse-ember-1.0").textContent).not.toContain(tier);
-    act(() => row("muse-ember-1.0").click());
-    expect(value("muse-ember-1.0")).not.toContain("over");
-    expect(row("muse-ember-1.0").querySelector("[data-mi-tier]")?.textContent).toContain(tier);
-    expect(row("muse-ember-1.0").querySelector("[data-mi-tier]")?.textContent).toContain("over 200k tokens");
+    const tier = "$0.50\u00a0/\u00a0$2.50 over 100k tokens";
+    expect(value("claude-haiku-5-5")).toBe("$0.10 / $0.50");
+    expect(value("claude-haiku-5-5")).not.toContain("over");
+    expect(row("claude-haiku-5-5").textContent).not.toContain(tier);
+    act(() => row("claude-haiku-5-5").click());
+    expect(value("claude-haiku-5-5")).not.toContain("over");
+    expect(row("claude-haiku-5-5").querySelector("[data-mi-tier]")?.textContent).toContain(tier);
+    expect(row("claude-haiku-5-5").querySelector("[data-mi-tier]")?.textContent).toContain("over 100k tokens");
   });
 
   it("ignores cancelled and edge swipes", async () => {

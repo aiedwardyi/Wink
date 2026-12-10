@@ -15,9 +15,9 @@ afterAll(() => temps.remove());
 describe("Meta Muse driver catalog", () => {
   it("includes Ember from the recorded CLI model list", () => {
     const { reply } = JSON.parse(readFileSync(new URL("../../../test/fixtures/recorded/muse/model-list.json", import.meta.url), "utf8"));
-    const ember = reply.models.find((model: { modelId: string }) => model.modelId === "muse-ember-1.0");
+    const ember = reply.models.find((model: { modelId: string }) => model.modelId === "muse-ember-1.1");
     expect(ember).toBeDefined();
-    expect(STATIC_MUSE_MODELS.options).toContainEqual({ id: ember.modelId, label: "Meta Muse Ember" });
+    expect(STATIC_MUSE_MODELS.options).toContainEqual({ id: ember.modelId, label: "Meta Muse Ember 1.1" });
   });
   it("rejects empty credentials and honors MUSE_AUTH_PATH", () => {
     const home = temps.make(join(tmpdir(), "omb-muse-auth-shape-"));
@@ -42,7 +42,7 @@ describe("Meta Muse driver catalog", () => {
     expect(STATIC_MUSE_MODELS.options).toEqual([
       { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
       { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-      { id: "muse-ember-1.0", label: "Meta Muse Ember" },
+      { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
     ]);
   });
 

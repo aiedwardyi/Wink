@@ -1,7 +1,7 @@
 import { RETIRED_GEMINI_FLASH_IDS } from "./model-selection.ts";
 
 export interface ReplacedModel {
-  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent";
+  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent" | "museAgent" | "boxAgent";
   from: string;
   to: string;
   /** Picker names, for the one chat line when an old id still turns up. */
@@ -26,11 +26,18 @@ const GEMINI_EFFORTS = ["high", "medium", "low"] as const;
 export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "claudeAgent", from: "claude-sonnet-5", to: "claude-sonnet-5-5", fromLabel: "Claude Sonnet 5", toLabel: "Claude Sonnet 5.5" },
   { engine: "claudeAgent", from: "claude-haiku-4-5", to: "claude-haiku-5-5", fromLabel: "Claude Haiku 4.5", toLabel: "Claude Haiku 5.5" },
+  { engine: "codex", from: "gpt-5.4", to: "gpt-6-sol", fromLabel: "GPT-5.4", toLabel: "GPT-6 Sol", resetSession: true },
+  { engine: "codex", from: "gpt-5.4-mini", to: "gpt-6-luna", fromLabel: "GPT-5.4 Mini", toLabel: "GPT-6 Luna", resetSession: true },
+  // OpenAI named no successor for Spark; it goes to the engine default.
+  { engine: "codex", from: "gpt-5.3-codex-spark", to: "gpt-6.2-sol", fromLabel: "GPT-5.3 Codex Spark", toLabel: "GPT-6.2 Sol", resetSession: true },
+  { engine: "codex", from: "gpt-5.5", to: "gpt-6.1-sol", fromLabel: "GPT-5.5", toLabel: "GPT-6.1 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-sol", to: "gpt-6.1-sol", fromLabel: "GPT-6 Sol", toLabel: "GPT-6.1 Sol", resetSession: true },
   { engine: "codex", from: "gpt-5.6-terra", to: "gpt-6.1-terra", fromLabel: "GPT-5.6 Terra", toLabel: "GPT-6.1 Terra", resetSession: true },
   { engine: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", fromLabel: "GPT-6.1 Sol", toLabel: "GPT-6.2 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-astra", to: "gpt-6.2-astra", fromLabel: "GPT-6 Astra", toLabel: "GPT-6.2 Astra", resetSession: true },
+  { engine: "boxAgent", from: "gpt-5.4", to: "gpt-6.2-sol", fromLabel: "GPT-5.4 (Codex)", toLabel: "GPT-6.2 Sol (Codex)" },
   { engine: "grokAgent", from: "grok-4.6", to: "grok-4.7", fromLabel: "Grok 4.6", toLabel: "Grok 4.7" },
+  { engine: "museAgent", from: "muse-ember-1.0", to: "muse-ember-1.1", fromLabel: "Meta Muse Ember", toLabel: "Meta Muse Ember 1.1" },
   ...RETIRED_GEMINI_FLASH_IDS.map(([from, to]) => ({ engine: "antigravityAgent" as const, from, to, fromLabel: geminiFlashLabel(from), toLabel: geminiFlashLabel(to) })),
   ...GEMINI_EFFORTS.map((effort) => ({
     engine: "antigravityAgent" as const,
@@ -53,15 +60,27 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
     fromLabel: geminiTierLabel("Gemini 3.1 Pro", effort),
     toLabel: geminiTierLabel("Gemini 4 Carbon", effort),
   })),
+  { engine: "antigravityAgent", from: "claude-opus-4-6-thinking", to: "gemini-4-neon-high", fromLabel: "Claude Opus 4.6 (Thinking)", toLabel: "Gemini 4 Neon (High)" },
+  { engine: "antigravityAgent", from: "claude-sonnet-4-6", to: "gemini-4-neon-high", fromLabel: "Claude Sonnet 4.6 (Thinking)", toLabel: "Gemini 4 Neon (High)" },
+  { engine: "antigravityAgent", from: "gpt-oss-120b-medium", to: "gemini-4-neon-high", fromLabel: "GPT-OSS 120B (Medium)", toLabel: "Gemini 4 Neon (High)" },
 ];
 
+const OPENAI_PREFIX = "openai::";
+const unqualified = (engine: string, model: string) => engine === "codex" && model.startsWith(OPENAI_PREFIX) ? model.slice(OPENAI_PREFIX.length) : model;
 const rowOf = (engine: string, model: string) => REPLACED_MODELS.find((row) => row.engine === engine && row.from === model);
 
 /** The model a saved id stands for today; an id nothing replaced comes back unchanged. */
 export function currentModel(engine: string, model: string): string {
   let id = model;
-  for (let row = rowOf(engine, id); row; row = rowOf(engine, id)) id = row.to;
+  for (let row = rowOf(engine, unqualified(engine, id)); row; row = rowOf(engine, id)) id = row.to;
   return id;
+}
+
+/** The model a saved id runs as on this catalog: a Gemini replacement an older agy doesn't list yet runs as the default, the saved pick kept for after the update. */
+export function offeredModel(engine: string, catalog: { default: string; options: readonly { id: string }[] }, model: string): string {
+  const id = currentModel(engine, model);
+  const listed = id === catalog.default || catalog.options.some((option) => option.id === id);
+  return engine !== "antigravityAgent" || listed || !catalog.default || !REPLACED_MODELS.some((row) => row.engine === engine && row.to === id) ? id : catalog.default;
 }
 
 /** Older ids of a model, nearest first: the names an older catalog may still list it under. */
@@ -71,17 +90,21 @@ export function earlierModels(engine: string, model: string): string[] {
 
 /** Same-engine rows to apply at start: each old id straight to its final model. */
 export function replacedModelMoves(engine: ReplacedModel["engine"]): Array<{ from: string; to: string; resetSession: boolean }> {
-  return REPLACED_MODELS.filter((row) => row.engine === engine).map((row) => ({ from: row.from, to: currentModel(engine, row.from), resetSession: row.resetSession === true }));
+  return REPLACED_MODELS.filter((row) => row.engine === engine).flatMap((row) => {
+    const move = { from: row.from, to: currentModel(engine, row.from), resetSession: row.resetSession === true };
+    return engine === "codex" ? [move, { ...move, from: `${OPENAI_PREFIX}${row.from}` }] : [move];
+  });
 }
 
 /** Picker name of a model a row knows, current or replaced. */
 export function replacedModelLabel(engine: string, model: string): string | undefined {
+  model = unqualified(engine, model);
   return REPLACED_MODELS.find((row) => row.engine === engine && row.to === model)?.toLabel ?? rowOf(engine, model)?.fromLabel;
 }
 
 /** The one chat line for a turn that still carried an old id, or null when the id was never replaced. */
 export function replacedModelLine(engine: string, model: string): string | null {
-  const first = rowOf(engine, model);
+  const first = rowOf(engine, unqualified(engine, model));
   if (!first) return null;
   let last = first;
   for (let next = rowOf(engine, last.to); next; next = rowOf(engine, last.to)) last = next;
