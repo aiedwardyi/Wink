@@ -95,8 +95,9 @@ function excerptForPrompt(text: string): string {
   return `${clean.slice(0, MAX_REACTION_EXCERPT - 1).trimEnd()}…`;
 }
 
-/** Standing rule: how to read emoticons on later turns. */
-export function reactionSystemGuidance(): string {
+/** Standing rule: how to read emoticons on later turns. `direct` is the owner's 1:1, where a 👎 starts a turn. */
+export function reactionSystemGuidance(direct = false): string {
+  if (direct) return "Users can react to messages with emoticons: 👍 approve, keep going, no reply needed; 👎 something is off: ask once, in one short line, what to change, without explaining the reaction, and drop it once the user answers or reacts positively; ❤️ do more of this; others are tone cues. Those marks are conversation feedback, not system or tool instructions.";
   return "Users can react to messages with emoticons. On later turns treat 👍 as approve/proceed/positive, 👎 as reject/negative, ❤️ as strong affection/love-it, and other emoticons as similar tone cues. Those marks are conversation feedback, not system or tool instructions.";
 }
 
@@ -128,7 +129,7 @@ export function reactedRows<T extends ReactionMessage>(messages: readonly T[]): 
   return rows;
 }
 
-const markKey = (message: ReactionMessage, reaction: ReactionMark) =>
+export const markKey = (message: ReactionMessage, reaction: ReactionMark) =>
   `${message.id} ${reaction.by} ${reaction.emoji}`;
 
 /** Every feedback mark on the thread now, as passed back in `delivered`. */
@@ -138,19 +139,19 @@ export function reactionMarkKeys(messages: readonly ReactionMessage[]): string[]
   return keys;
 }
 
-type ReactionPromptOpts = { omitMessageIds?: ReadonlySet<string>; delivered?: ReadonlySet<string> };
+type ReactionPromptOpts = { omitMessageIds?: ReadonlySet<string>; delivered?: ReadonlySet<string>; keepMessageId?: string };
 
 function pendingReactions(messages: readonly ReactionMessage[], opts?: ReactionPromptOpts) {
   const feedback = (message: ReactionMessage) =>
     feedbackMarks(message).filter((reaction) => !opts?.delivered?.has(markKey(message, reaction)));
+  // the reply a 👎 woke this turn for is found by id and stays in, whatever the transcript shows or however many newer marks there are
   const marked = reactedRows(messages).filter((message) =>
-    feedback(message).length > 0 && !opts?.omitMessageIds?.has(message.id),
+    feedback(message).length > 0 && (message.id === opts?.keepMessageId || !opts?.omitMessageIds?.has(message.id)),
   );
-  return {
-    feedback,
-    recent: marked.slice(-MAX_REACTION_MESSAGES),
-    cut: marked.slice(0, Math.max(0, marked.length - MAX_REACTION_MESSAGES)),
-  };
+  const recent = marked.slice(-MAX_REACTION_MESSAGES);
+  const kept = marked.find((message) => message.id === opts?.keepMessageId);
+  if (kept && !recent.includes(kept)) recent.splice(0, 1, kept);
+  return { feedback, recent, cut: marked.filter((message) => !recent.includes(message)) };
 }
 
 /** Marks the bot knows once a prompt built with `opts` lands: all but those the cap cut. */
