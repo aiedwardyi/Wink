@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { currentModel } from "../shared/replaced-models.ts";
+import { OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
@@ -72,9 +73,21 @@ function engineToken(token: string) {
   return token.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|ps1)$/i, "").toLowerCase() ?? "";
 }
 
-/** A pane typed with an id Wink replaced starts on its replacement. */
+/** The provider a Codex launch names with -c model_provider=..., when it names one. */
+function codexProvider(args: string[], stop: number): string | undefined {
+  let provider: string | undefined;
+  args.forEach((arg, index) => {
+    if (stop !== -1 && index >= stop) return;
+    const value = /^(?:-c|--config)$/.test(args[index - 1] ?? "") ? arg : /^--config=(.+)$/.exec(arg)?.[1];
+    provider = /^model_provider\s*=\s*["']?([^"']+)["']?$/.exec(value ?? "")?.[1] ?? provider;
+  });
+  return provider;
+}
+
+/** A pane typed with an id Wink replaced starts on its replacement; another Codex provider keeps its own model names. */
 function withCurrentModel(driver: string, args: string[]): string[] {
   const stop = args.findIndex((arg) => arg === "--" || arg === "--%");
+  if (driver === "codex" && (codexProvider(args, stop) ?? OFFICIAL_CODEX_PROVIDER) !== OFFICIAL_CODEX_PROVIDER) return args;
   return args.map((arg, index) => {
     if (stop !== -1 && index >= stop) return arg;
     if (/^(?:--model|-m)$/.test(args[index - 1] ?? "")) return currentModel(driver, arg);

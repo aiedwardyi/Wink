@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { currentModel } from "../shared/replaced-models.ts";
 import { ensureMemorySyncDevice, loadMemorySyncLedger, pinMemoryJobOwner, saveMemorySyncLedger, tidiesHere, type MemorySyncLedger } from "./memory-sync.ts";
 import {
   applySyncOperations,
@@ -852,6 +853,15 @@ describe("automatic bot sync", () => {
     const current = { instanceId: "claude", model: "new-local-model" };
     expect(mergeSyncedModelSelection(current, apply, () => true)).toEqual({ ...current, effort: "high" });
     expect(mergeSyncedModelSelection(current, { model: "unknown" }, (_instance, model) => model !== "unknown")).toBe(current);
+  });
+
+  it("moves a synced openai:: pick to its replacement and keeps another provider's", () => {
+    const current = { instanceId: "codex", model: "gpt-6.1-terra" };
+    const offered = ["gpt-6.2-sol", "gpt-6.1-terra", "omlx::gpt-5.4"];
+    const offers = (_instance: string, model: string) => offered.includes(model);
+    const replacement = (_instance: string, model: string) => currentModel("codex", model);
+    expect(mergeSyncedModelSelection(current, { model: "openai::gpt-5.4" }, offers, replacement)).toEqual({ ...current, model: "gpt-6.2-sol" });
+    expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-5.4" }, offers, replacement)).toEqual({ ...current, model: "omlx::gpt-5.4" });
   });
 
   it("leaves default effort, mode and peer approval out of ops so 1.0.60 can read them", () => {

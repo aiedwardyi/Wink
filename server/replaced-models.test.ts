@@ -11,6 +11,10 @@ describe("replaced models", () => {
     ["gpt-5.6-terra", "gpt-6.1-terra"],
     ["gpt-6.2-sol", "gpt-6.2-sol"],
     ["gpt-6-luna", "gpt-6-luna"],
+    ["gpt-5.5", "gpt-6.2-sol"],
+    ["gpt-5.4", "gpt-6.2-sol"],
+    ["gpt-5.4-mini", "gpt-6-luna"],
+    ["gpt-5.3-codex-spark", "gpt-6.2-sol"],
   ])("resolves %s to %s", (from, to) => {
     expect(currentModel("codex", from)).toBe(to);
   });
@@ -20,13 +24,15 @@ describe("replaced models", () => {
   });
 
   it("names the old ids of a model, nearest first", () => {
-    expect(earlierModels("codex", "gpt-6.2-sol")).toEqual(["gpt-6.1-sol", "gpt-6-sol"]);
+    expect(earlierModels("codex", "gpt-6.2-sol")).toEqual(["gpt-6.1-sol", "gpt-6-sol", "gpt-5.5", "gpt-5.3-codex-spark", "gpt-5.4"]);
   });
 
   it("says plainly what replaced what", () => {
     expect(replacedModelLine("codex", "gpt-6.1-sol")).toBe("GPT-6.1 Sol was replaced by GPT-6.2 Sol");
     expect(replacedModelLine("codex", "gpt-6-astra")).toBe("GPT-6 Astra was replaced by GPT-6.2 Astra");
     expect(replacedModelLine("codex", "gpt-6-sol")).toBe("GPT-6 Sol was replaced by GPT-6.2 Sol");
+    expect(replacedModelLine("codex", "gpt-5.5")).toBe("GPT-5.5 was replaced by GPT-6.2 Sol");
+    expect(replacedModelLine("codex", "gpt-5.4-mini")).toBe("GPT-5.4 Mini was replaced by GPT-6 Luna");
     expect(replacedModelLine("codex", "gpt-6.2-sol")).toBeNull();
   });
 
@@ -70,6 +76,14 @@ describe("replaced models", () => {
     const launch = workerCommand(command);
     expect(launch.kind).toBe("managed");
     expect(launch.kind === "managed" && launch.args.join(" ")).toContain(expected.join(" "));
+  });
+
+  it("leaves a launch on another Codex provider its own model name", () => {
+    const own = workerCommand("codex -c model_provider=omlx -m gpt-5.4 task");
+    expect(own.kind === "managed" && own.args).toEqual(["-c", "model_provider=omlx", "-m", "gpt-5.4", "task"]);
+    expect(own.kind === "managed" && own.rewritten).toBeUndefined();
+    const official = workerCommand("codex -c model_provider=openai -m gpt-5.4 task");
+    expect(official.kind === "managed" && official.args).toEqual(["-c", "model_provider=openai", "-m", "gpt-6.2-sol", "task"]);
   });
 
   it("a new row also moves a launch, with no other code change", () => {

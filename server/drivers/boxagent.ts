@@ -30,7 +30,7 @@ const MODELS = {
   options: [
     { id: "claude-fable-5", label: "Claude Fable 5 · on the box" },
     { id: "sonnet", label: "Claude Sonnet · on the box" },
-    { id: "gpt-5.4", label: "GPT-5.4 (Codex) · on the box" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol (Codex) · on the box" },
   ],
 };
 

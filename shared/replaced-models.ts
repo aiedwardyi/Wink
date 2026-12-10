@@ -1,7 +1,7 @@
 import { RETIRED_GEMINI_FLASH_IDS } from "./model-selection.ts";
 
 export interface ReplacedModel {
-  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent" | "museAgent";
+  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent" | "museAgent" | "boxAgent";
   from: string;
   to: string;
   /** Picker names, for the one chat line when an old id still turns up. */
@@ -26,10 +26,16 @@ const GEMINI_EFFORTS = ["high", "medium", "low"] as const;
 export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "claudeAgent", from: "claude-sonnet-5", to: "claude-sonnet-5-5", fromLabel: "Claude Sonnet 5", toLabel: "Claude Sonnet 5.5" },
   { engine: "claudeAgent", from: "claude-haiku-4-5", to: "claude-haiku-5-5", fromLabel: "Claude Haiku 4.5", toLabel: "Claude Haiku 5.5" },
+  { engine: "codex", from: "gpt-5.4", to: "gpt-6-sol", fromLabel: "GPT-5.4", toLabel: "GPT-6 Sol", resetSession: true },
+  { engine: "codex", from: "gpt-5.4-mini", to: "gpt-6-luna", fromLabel: "GPT-5.4 Mini", toLabel: "GPT-6 Luna", resetSession: true },
+  // OpenAI named no successor for Spark; it goes to the engine default.
+  { engine: "codex", from: "gpt-5.3-codex-spark", to: "gpt-6.2-sol", fromLabel: "GPT-5.3 Codex Spark", toLabel: "GPT-6.2 Sol", resetSession: true },
+  { engine: "codex", from: "gpt-5.5", to: "gpt-6.1-sol", fromLabel: "GPT-5.5", toLabel: "GPT-6.1 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-sol", to: "gpt-6.1-sol", fromLabel: "GPT-6 Sol", toLabel: "GPT-6.1 Sol", resetSession: true },
   { engine: "codex", from: "gpt-5.6-terra", to: "gpt-6.1-terra", fromLabel: "GPT-5.6 Terra", toLabel: "GPT-6.1 Terra", resetSession: true },
   { engine: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", fromLabel: "GPT-6.1 Sol", toLabel: "GPT-6.2 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-astra", to: "gpt-6.2-astra", fromLabel: "GPT-6 Astra", toLabel: "GPT-6.2 Astra", resetSession: true },
+  { engine: "boxAgent", from: "gpt-5.4", to: "gpt-6.2-sol", fromLabel: "GPT-5.4 (Codex)", toLabel: "GPT-6.2 Sol (Codex)" },
   { engine: "grokAgent", from: "grok-4.6", to: "grok-4.7", fromLabel: "Grok 4.6", toLabel: "Grok 4.7" },
   { engine: "museAgent", from: "muse-ember-1.0", to: "muse-ember-1.1", fromLabel: "Meta Muse Ember", toLabel: "Meta Muse Ember 1.1" },
   ...RETIRED_GEMINI_FLASH_IDS.map(([from, to]) => ({ engine: "antigravityAgent" as const, from, to, fromLabel: geminiFlashLabel(from), toLabel: geminiFlashLabel(to) })),
@@ -60,6 +66,12 @@ const rowOf = (engine: string, model: string) => REPLACED_MODELS.find((row) => r
 
 /** The model a saved id stands for today; an id nothing replaced comes back unchanged. */
 export function currentModel(engine: string, model: string): string {
+  // A Codex pick can be saved as openai::<id> (codex-catalog encoding); its replacement is a bare official id.
+  const official = engine === "codex" && model.startsWith("openai::") ? model.slice("openai::".length) : undefined;
+  if (official !== undefined) {
+    const id = currentModel(engine, official);
+    return id === official ? model : id;
+  }
   let id = model;
   for (let row = rowOf(engine, id); row; row = rowOf(engine, id)) id = row.to;
   return id;
