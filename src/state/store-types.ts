@@ -624,6 +624,7 @@ export interface AppState {
   terminalAttention: TerminalAttentionMap;
   /** Labels of each bot's open worker panes, from the desktop terminal host. */
   terminalPanes: Record<string, string[]>;
+  preSwitchMessageIds: Partial<Record<string, ReadonlySet<string>>>;
   /** Latest task switch request per bot; an older response is dropped. */
   taskSwitches: Record<string, number>;
   /** Task switch generation each bot's last branch choice followed; its snapshot keeps that leaf. */
