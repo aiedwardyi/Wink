@@ -224,11 +224,13 @@ export function createUsageStats(options: UsageStatsOptions) {
     await trim(gen);
   });
 
-  const installId = async () => {
+  const installId = async (gen: number) => {
     const saved = (await readFile(idFile, "utf8").catch(() => "")).trim();
     if (/^[a-f0-9]{32}$/.test(saved)) return saved;
+    // Checked and written in one turn: an Off that lands during the read must not leave a new id behind.
+    if (gen !== generation) throw new Error("stats went off");
     const id = randomBytes(16).toString("hex");
-    await writeFile(idFile, id, { mode: 0o600 });
+    writeFileSync(idFile, id, { mode: 0o600 });
     return id;
   };
 
@@ -255,18 +257,23 @@ export function createUsageStats(options: UsageStatsOptions) {
     return lists.statsEventSchema.safeParse({ ...base, ui: ui && { ...ui, skin } }).data ?? lists.statsEventSchema.safeParse(base).data ?? null;
   };
 
-  const envelopeOf = async (batch: string, lost: number) => ({
-    v: 1 as const, id: await installId(), batch, app: options.app,
+  const envelopeOf = async (gen: number, batch: string, lost: number) => ({
+    v: 1 as const, id: await installId(gen), batch, app: options.app,
     channel: options.app.includes("-") ? "dev" as const : "stable" as const, internal: options.internal === true,
     os: process.platform, osBuild: /^\d{1,5}(?:\.\d{1,5}){0,2}/.exec(release())?.[0] ?? "0", arch: process.arch, lang,
     osLang: /^[a-z]{2}/.exec(Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase())?.[0] ?? "other", dropped: lost,
   });
-  const post = (body: Buffer) => {
+  // Off aborts until the answer is read, not only until its headers arrive.
+  const post = async (body: Buffer, read: (response: Response) => Promise<void>) => {
     active = new AbortController();
-    return send(options.url, {
-      method: "POST", redirect: "error", signal: AbortSignal.any([active.signal, AbortSignal.timeout(10_000)]),
-      headers: { "content-type": "application/json", "content-encoding": "gzip" }, body,
-    }).finally(() => { active = undefined; });
+    try {
+      await read(await send(options.url, {
+        method: "POST", redirect: "error", signal: AbortSignal.any([active.signal, AbortSignal.timeout(10_000)]),
+        headers: { "content-type": "application/json", "content-encoding": "gzip" }, body,
+      }));
+    } finally {
+      active = undefined;
+    }
   };
 
   const plan = (ms: number) => {
@@ -305,7 +312,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     let next = UPLOAD_MS - 5 * MIN + Math.random() * 10 * MIN;
     if (count) {
       const state = session.day === today ? null : stateEvent(lists);
-      const envelope = await envelopeOf(retry?.batch ?? randomBytes(16).toString("hex"), Math.min(dropped, 1_000_000));
+      const envelope = await envelopeOf(gen, retry?.batch ?? randomBytes(16).toString("hex"), Math.min(dropped, 1_000_000));
       const pack = async () => {
         const checked = lists.statsBatchSchema.safeParse({ ...envelope, events: [...(state ? [state] : []), ...events.slice(0, count)] });
         return checked.success ? zip(JSON.stringify(checked.data)) : null;
@@ -320,12 +327,13 @@ export function createUsageStats(options: UsageStatsOptions) {
       let wait = 0;
       if (body && gen === generation) {
         try {
-          const response = await post(body);
-          status = response.status;
-          const after = response.headers.get("retry-after") ?? "";
-          if (status === 429 || status === 503) wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
-          if (status === 400) refusal = await response.text();
-          else await response.body?.cancel();
+          await post(body, async (response) => {
+            status = response.status;
+            const after = response.headers.get("retry-after") ?? "";
+            if (status === 429 || status === 503) wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+            if (status === 400) refusal = await response.text();
+            else await response.body?.cancel();
+          });
         } catch {}
       }
       if (gen !== generation) return;
@@ -356,15 +364,15 @@ export function createUsageStats(options: UsageStatsOptions) {
   });
 
   // Leaves session.day unset, so the scheduled upload still sends the day's state with the screen's settings.
-  const announce = () => run(async () => {
-    if (!on || !session) return;
-    const gen = generation;
+  // Takes the generation of the switch that asked: a later Off, or an Off and On, drops it.
+  const announce = (gen: number) => run(async () => {
+    if (gen !== generation) return;
     const lists = await load();
     const state = stateEvent(lists);
-    const checked = lists.statsBatchSchema.safeParse({ ...(await envelopeOf(randomBytes(16).toString("hex"), 0)), events: state ? [state] : [] });
-    if (!checked.success || gen !== generation) return;
-    const response = await post(await zip(JSON.stringify(checked.data))).catch(() => undefined);
-    await response?.body?.cancel();
+    const checked = lists.statsBatchSchema.safeParse({ ...(await envelopeOf(gen, randomBytes(16).toString("hex"), 0)), events: state ? [state] : [] });
+    const body = checked.success ? await zip(JSON.stringify(checked.data)) : null;
+    if (!body || gen !== generation) return;
+    await post(body, async (response) => { await response.body?.cancel(); }).catch(() => {});
   });
 
   const begin = () => {
@@ -448,7 +456,7 @@ export function createUsageStats(options: UsageStatsOptions) {
       on = started ? true : undefined;
       if (!started) return;
       begin();
-      void announce();
+      void announce(generation);
     },
     /** Startup spans, once the first paint and the boot checks are in. */
     launched(values: Record<string, number>) {
