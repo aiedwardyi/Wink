@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { createWorkerPeak } from "./worker-peak.mjs";
+import { ensureWorktreeRootsIgnore, ensureWorktreeRootsIgnoreSync } from "./worktree-ignore.mjs";
 
 const DAY_MS = 24 * 60 * 60_000;
 const SWEEP_MS = 6 * 60 * 60_000;
@@ -371,6 +372,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return false;
     }
   };
+  const guardRoots = () => ensureWorktreeRootsIgnore({ home, worktreeRoot, warn });
+  const guardRootsSync = () => ensureWorktreeRootsIgnoreSync({ home, worktreeRoot, warn });
   const enqueue = (run) => {
     const result = tail.then(run).catch(warn);
     tail = result;
@@ -1021,6 +1024,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   })().finally(() => { measuring = null; }).then(snapshot);
   // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
   const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
+    await guardRoots();
     const { norm } = context;
     await discover(context).catch(warn);
     const retained = new Map();
@@ -1062,6 +1066,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     return measure();
   });
   const sweep = () => enqueue(() => fresh(async (context) => {
+    await guardRoots();
     const cpu = process.threadCpuUsage();
     const begun = performance.now();
     const retained = new Map();
@@ -1105,6 +1110,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const root = resolveTempRoot(session.tempRoot || tempRoot);
       entries.push({ id: session.id, instance, botId: session.botId, label: session.label, cwd: session.cwd, tempRoot: root, scratch: nick(session.label) ? path.resolve(root, `wink-${nick(session.label)}`) : null, openedAt: now(), closedAt: null, keep: false, reported: false });
       save();
+      guardRootsSync();
       peak?.live(entries.filter((entry) => !entry.closedAt && entry.instance === instance).length);
     },
     mark(scratch) {
@@ -1138,6 +1144,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       started = true;
       if (timer) cancel(timer);
       save();
+      guardRootsSync();
       let due = 1_000;
       try {
         const { at, done, rest = FOLLOW_MS } = JSON.parse(fs.readFileSync(stamp, "utf8"));
