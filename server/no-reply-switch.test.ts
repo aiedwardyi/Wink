@@ -7,6 +7,8 @@ import { createBotRoutes } from "./bot-routes.ts";
 import { modelPickPatch } from "./pending-model.ts";
 import { _resetSteerQueue, queueSteeredMessage } from "./steer-queue.ts";
 import { Store } from "./store.ts";
+import { SendSequencer } from "./send-idempotency.ts";
+import { deferred, expectBehavior, fragile } from "./testing/fragile.ts";
 
 const old = { instanceId: "old", model: "old-model", mode: "pinned" as const };
 const next = { instanceId: "next", model: "next-model", mode: "pinned" as const };
@@ -39,7 +41,7 @@ function routes(deps = {}) {
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);
 }
 
-async function request(route: "interrupt" | "edit", body: unknown, messageId = "", deps = {}) {
+async function request(route: "interrupt" | "edit" | "send", body: unknown, messageId = "", deps = {}) {
   const req = Readable.from([JSON.stringify(body)]) as IncomingMessage;
   let status = 0;
   let data: any;
@@ -74,6 +76,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+fragile("B5 Stop cancels a send held in route preparation before it can start", async () => {
+  store.setActivity(bot.id, "idle");
+  store.patchBot(bot.id, { pendingModelSelection: undefined });
+  const preparing = deferred<void>();
+  const resume = deferred<void>();
+  const send = request("send", { text: "Run the report", sendId: "send_fragile_b5_pending" }, "", {
+    pullSyncedThread: () => {
+      preparing.resolve();
+      return resume.promise;
+    },
+    sendSequencer: new SendSequencer(),
+    threadSyncGate: { enabled: true },
+    syncHold: { until: () => undefined },
+    ensureChatLatency: vi.fn(),
+    markChatLatency: vi.fn(),
+    noteTalked: vi.fn(),
+    noteSendLocale: vi.fn(),
+    instanceForBot: () => undefined,
+    botHasActiveTurn: () => false,
+    startTurn,
+  });
+  try {
+    await Promise.race([preparing.promise, send.then(() => { throw new Error("send finished before reaching preparation"); })]);
+    expect((await request("interrupt", {})).status).toBe(200);
+  } finally {
+    resume.resolve();
+  }
+  const result = await send;
+  expect(result.status).toBeLessThan(500);
+  expectBehavior("B5", startTurn.mock.calls.map(([, text]) => text), [], ["Run the report"]);
+});
+
 describe("no reply switch acknowledgement", () => {
   it("keeps an effort-only switch pending instead of applying it to the waiting turn", async () => {
     const selection = { ...old, effort: "high" as const };
@@ -97,6 +131,17 @@ describe("no reply switch acknowledgement", () => {
     expect(interruptTurn).toHaveBeenCalledExactlyOnceWith(bot.threadId);
     expect(bot.modelSelection).toEqual(next);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  fragile("K3 an empty-queue Switch reruns the original prompt once on the new model", async () => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Run the report" });
+    heldUntil = 0;
+    const result = await stopThenRerun(source);
+    expect(result.stop.data).toMatchObject({ stopped: true, returned: [] });
+    expect(interruptTurn).toHaveBeenCalledExactlyOnceWith(bot.threadId);
+    expect(result.rerun?.status).toBe(202);
+    expect(bot.modelSelection).toEqual(next);
+    expect(startTurn).toHaveBeenCalledExactlyOnceWith(bot.id, source.text, expect.objectContaining({ userMessage: expect.objectContaining({ text: source.text }) }));
   });
 
   it("acknowledges the composer's existing routine cancellation path", async () => {
