@@ -7,7 +7,7 @@
   --prompt-grid-opacity: 0.2;
 }
 
-[data-skin="precision-arcade-light"] [data-prompt-banner] {
+[data-prompt-banner-light] {
   --prompt-chevron: #59217e;
   --prompt-cursor: #9a4e00;
   --prompt-strength: 0.96;
@@ -57,7 +57,7 @@
     animation: prompt-banner-open var(--motion-large) var(--ease-standard) backwards;
   }
 
-  .prompt-banner-mark {
+  [data-prompt-banner-twinkle] .prompt-banner-mark {
     transform-box: fill-box;
     transform-origin: center;
     animation: prompt-banner-twinkle calc(var(--motion-large) + var(--motion-moderate)) var(--ease-standard) backwards;

@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -107,7 +110,22 @@ afterEach(() => {
 });
 
 describe("Arcade chat background", () => {
-  it.each(["direct chat", "group chat", "hosted room"] as const)("pulses only on the first populated open in a %s", async (kind) => {
+  const arcadeChat = (kind: "direct chat" | "group chat" | "hosted room" | "joined room", bot: Bot) => {
+    const id = `arcade-${bot.id}`;
+    const threadId = `thread-${id}`;
+    const group: Group = { id, threadId, name: bot.name, memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages: bot.messages };
+    const roomBase = kind === "hosted room" ? hostRoomBase(id) : joinedRoomBase(id);
+    return kind === "direct chat"
+      ? createElement(ChatView, { bot: { ...bot, id, threadId, busy: false } })
+      : kind === "group chat"
+        ? createElement(GroupView, { key: id, group })
+        : createElement(TeamRoomTranscript, {
+          key: roomBase, base: roomBase, label: bot.name, mine: () => false, onReply: () => {},
+          lines: bot.messages.map<RoomLine>((message) => ({ id: message.id, at: message.at, author: { kind: "person", id: bot.id, name: bot.name }, text: message.text ?? "", files: [] })),
+        });
+  };
+
+  it.each(["direct chat", "group chat", "hosted room", "joined room"] as const)("pulses only on the first populated open in a %s", async (kind) => {
     localStorage.setItem("omb-skin", "precision-arcade");
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -118,21 +136,7 @@ describe("Arcade chat background", () => {
     });
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    const render = (bot: Bot) => act(async () => {
-      const id = `arcade-${bot.id}`;
-      const threadId = `thread-${id}`;
-      const group: Group = { id, threadId, name: bot.name, memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages: bot.messages };
-      const roomBase = hostRoomBase(id);
-      const chat = kind === "direct chat"
-        ? createElement(ChatView, { bot: { ...bot, id, threadId, busy: false } })
-        : kind === "group chat"
-          ? createElement(GroupView, { key: id, group })
-          : createElement(TeamRoomTranscript, {
-            key: roomBase, base: roomBase, label: bot.name, mine: () => false, onReply: () => {},
-            lines: bot.messages.map<RoomLine>((message) => ({ id: message.id, at: message.at, author: { kind: "person", id: bot.id, name: bot.name }, text: message.text ?? "", files: [] })),
-          });
-      root.render(createElement(StoreProvider, null, chat));
-    });
+    const render = (bot: Bot) => act(async () => root.render(createElement(StoreProvider, null, arcadeChat(kind, bot))));
     const banner = () => host.querySelector("[data-prompt-banner]");
     try {
       await render(botA);
@@ -149,6 +153,37 @@ describe("Arcade chat background", () => {
       expect(returned?.hasAttribute("data-prompt-banner-open")).toBe(false);
       expect(returned?.querySelector(".prompt-banner-mark")).toBeNull();
       expect(returned?.querySelectorAll("svg text")).toHaveLength(3);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each(["direct chat", "group chat", "hosted room", "joined room"] as const)("twinkles only on the first empty open in a %s", async (kind) => {
+    localStorage.setItem("omb-skin", "precision-arcade");
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const twinkle = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8").match(/([^{}]+)\{[^}]*animation: prompt-banner-twinkle/)![1].trim();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (bot: Bot) => act(async () => root.render(createElement(StoreProvider, null, arcadeChat(kind, { ...bot, id: `empty-${bot.id}`, messages: [] }))));
+    const marks = () => [...host.querySelectorAll(".prompt-banner-mark")];
+    try {
+      await render(botA);
+      expect(marks().length).toBeGreaterThan(0);
+      expect(marks().every((mark) => mark.matches(twinkle))).toBe(true);
+
+      await render(botB);
+      expect(marks().every((mark) => mark.matches(twinkle))).toBe(true);
+
+      await render(botA);
+      expect(marks().length).toBeGreaterThan(0);
+      expect(marks().some((mark) => mark.matches(twinkle))).toBe(false);
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -249,6 +284,8 @@ describe("Arcade chat background", () => {
     ["precision-arcade-light", "direct"],
     ["precision-arcade", "group"],
     ["precision-arcade-light", "group"],
+    ["messenger", "direct"],
+    ["messenger", "group"],
   ] as const)("keeps one %s banner when the first %s message arrives", async (skin, kind) => {
     localStorage.setItem("omb-skin", skin);
     vi.stubGlobal("EventSource", FakeEventSource);
@@ -276,6 +313,7 @@ describe("Arcade chat background", () => {
       await render([]);
       const banner = host.querySelector("[data-prompt-banner]");
       expect(banner).not.toBeNull();
+      expect(banner?.hasAttribute("data-prompt-banner-light")).toBe(skin !== "precision-arcade");
       await render(botA.messages);
       const transcript = host.querySelector("[data-orbit-transcript]");
       expect(transcript?.querySelector("[data-orbit-message]")).not.toBeNull();
