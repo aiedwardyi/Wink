@@ -138,14 +138,14 @@ async function statEntry(file) {
 }
 
 // Status can't see ignored files, so a long run writing under one only shows in mtimes.
-async function writtenSince(file, since, stats, walk) {
+async function writtenSince(file, since, stats, walk, unlinkedParents = null) {
   const stat = await statEntry(file);
   if (!stat) return false;
-  if (stat.mtimeMs > since) return true;
+  if (stat.mtimeMs > since && !(stat.isDirectory() && unlinkedParents?.get(file) === stat.mtimeMs)) return true;
   if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
   stats.dirs++;
   if (--walk.left < 0) return true;
-  for (const name of await fsp.readdir(file)) if (await writtenSince(path.join(file, name), since, stats, walk)) return true;
+  for (const name of await fsp.readdir(file)) if (await writtenSince(path.join(file, name), since, stats, walk, unlinkedParents)) return true;
   return false;
 }
 
@@ -191,7 +191,7 @@ async function walk(root, visit, depth = Infinity, normalized = null) {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function unlinkLinks(root, tracked = new Set(), current = () => true) {
+async function unlinkLinks(root, tracked = new Set(), current = () => true, unlinkedParents = null) {
   let checkedAt = -Infinity;
   let active = true;
   const check = async (fresh) => {
@@ -204,7 +204,13 @@ async function unlinkLinks(root, tracked = new Set(), current = () => true) {
   const owned = (file, stat) => stat.isSymbolicLink() && !tracked.has(file);
   await walk(root, async (file, stat, _depth, normalized) => {
     const link = owned(normalized, stat);
-    if (await check(link) && link) await fsp.unlink(file);
+    if (await check(link) && link) {
+      await fsp.unlink(file);
+      if (unlinkedParents) {
+        const parent = path.dirname(file);
+        unlinkedParents.set(parent, (await fsp.lstat(parent)).mtimeMs);
+      }
+    }
   });
   await walk(root, async (file, stat, _depth, normalized) => {
     const link = owned(normalized, stat);
@@ -896,11 +902,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (await isPinned(false)) return keep("pinned");
     if (await recent(false)) return hold("recent");
     const dirty = () => git(target, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
+    const detachedUnpushed = async (head) => await git(target, ["rev-list", "-1", head, "--not", "--branches", "--tags", "--remotes"]) !== "";
     // A squash merge lands the changes without the commits: merging HEAD into a remote base that holds them leaves its tree as it was.
     // With no upstream the base is a remote's default branch or the remote branch this one was made from, read from git's files to spare spawns.
     const landed = async () => {
       const bases = new Set();
       const [own, shared, head] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "HEAD"])).split(/\r?\n/);
+      const headFile = (await fsp.readFile(path.join(own, "HEAD"), "utf8")).trim();
+      const branch = /^ref: (refs\/heads\/\S+)$/.exec(headFile)?.[1];
+      // A matching tree can't preserve the commits in a detached worktree's reflog.
+      if (!branch && (headFile !== head || await detachedUnpushed(head))) return false;
       for (const cwd of [target, shared]) {
         try { bases.add(await git(cwd, ["rev-parse", "--symbolic-full-name", "@{upstream}"])); } catch {}
       }
@@ -914,7 +925,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         } catch {}
       }
       try {
-        const branch = /^ref: (refs\/heads\/\S+)/.exec(await fsp.readFile(path.join(own, "HEAD"), "utf8"))?.[1];
         const made = branch ? await fsp.readFile(path.join(shared, "logs", ...branch.split("/")), "utf8") : "";
         for (const [, from] of made.matchAll(/\tbranch: Created from (\S+)$/gm)) {
           const ref = from.startsWith("refs/") ? from : `refs/remotes/${from}`;
@@ -1004,6 +1014,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         held = await final();
         if (held !== null) return false;
         if (!await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned()) || !await directory(target)) return false;
+        const head = (await fsp.readFile(path.join(gitdir, "HEAD"), "utf8")).trim();
+        if (!head.startsWith("ref: refs/heads/") && await detachedUnpushed("HEAD")) {
+          held = { reason: "unpushed" };
+          return false;
+        }
         return git(common, ["worktree", "remove", target]);
       }, warn);
       if (removed === false || !await absent(target)) {
@@ -1051,8 +1066,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
     const after = await fsp.lstat(target, { bigint: true });
     if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
-    if (unlink && !await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
+    const freshBackup = (unlinkedParents) => writtenSince(target, now() - DAY_MS, { dirs: 0 }, { left: budget.walk ?? SWEEP_BUDGET.walk }, unlinkedParents);
+    const unlinkedParents = unlink ? new Map() : null;
+    if (unlink && (await freshBackup() || !await unlinkLinks(target, new Set(), current, unlinkedParents))) return { reason: "inUse" };
     if (!unlink && reason !== "empty folder" && await looseReason(target) !== reason) return { reason: "unsure" };
+    if (reason === "old backup" && await freshBackup(unlinkedParents)) return { reason: "inUse" };
     if (await linkedInto(target, context, true) || !await current()) return { reason: "inUse" };
     const latest = await fsp.lstat(target, { bigint: true });
     if (before.dev !== latest.dev || before.ino !== latest.ino || before.mtimeMs !== latest.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
