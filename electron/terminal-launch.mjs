@@ -186,8 +186,5 @@ export async function openInstallTerminal(install, platform = process.platform, 
     if (!opened) rmSync(file, { force: true });
     return opened;
   }
-  if (platform === "darwin") {
-    return openMacTerminal(buildInstallScript(install, platform), run);
-  }
   return false;
 }

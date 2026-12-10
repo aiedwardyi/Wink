@@ -470,3 +470,22 @@ describe("CreateBotSheet restore", () => {
     await act(async () => root.unmount());
   });
 });
+
+describe("CreateBotSheet keyboard", () => {
+  it("keeps a provider link above the form in the Tab and Shift+Tab cycle", async () => {
+    mockApi.override = async () => ({ bots: [] });
+    const { dialog, root } = await renderSheet({ required: true });
+    await flush();
+    const link = document.createElement("a");
+    link.href = "https://example.invalid/device";
+    link.textContent = "Open link";
+    dialog.querySelector("form")!.before(link);
+    const submit = submitButton(dialog);
+    submit.focus();
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(link);
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+    expect(document.activeElement).toBe(submit);
+    await act(async () => root.unmount());
+  });
+});

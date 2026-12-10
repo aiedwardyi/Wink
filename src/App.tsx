@@ -38,6 +38,7 @@ import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
+import { SignInAfterInstall, useInstallsInWink } from "@/components/EngineSetup";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -340,8 +341,13 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // count: that CLI can still host a local model. An empty list means the
   // first /api/instances response has not arrived yet. A first bot also waits
   // for the install window's sign-in, so naming it never covers that sign-in.
+  // The first screen stays while an install started there runs, even once its engine or another one is found.
+  const installing = useInstallsInWink();
+  const empty = isEmptyEngineLaunch(state.instances);
+  const holdFirstScreen = useRef(false);
+  holdFirstScreen.current = installing.size > 0 && (holdFirstScreen.current || state.connected && empty);
   const installSigningIn = useInstallSignIns(state.instances).length > 0;
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || installSigningIn && state.hydrated && state.bots.length === 0);
+  const noEngines = state.connected && (empty || holdFirstScreen.current || installSigningIn && state.hydrated && state.bots.length === 0);
 
   const nativeViewOverlayOpen =
     drawerOpen ||
@@ -1102,6 +1108,7 @@ export default function App() {
             />
           </LazyView>
         )}
+        <SignInAfterInstall />
       </StoreProvider>
       </DesktopCapabilitiesProvider>
     </I18nProvider>

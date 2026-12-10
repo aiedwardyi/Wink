@@ -840,6 +840,21 @@ describe("account lifecycle", () => {
     expect(f.invalidate).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("a refresh reads an account again once its missing CLI is installed (signed in %s)", async (authenticated) => {
+    const f = await fixture();
+    const account = await f.add();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    f.statuses.set(account.id, { state: "unavailable", cliMissing: true });
+    await f.controller.observe(account.id, { state: "unavailable", cliMissing: true });
+    const row = async () => (await f.registry.describe({ refresh: true })).find((entry) => entry.instanceId === account.id)!.snapshot;
+    expect(await row()).toMatchObject({ state: "unavailable", cliMissing: true });
+    expect(f.registry.accountBlocked(account.id)).toBe(true);
+    f.statuses.set(account.id, authenticated ? { state: "available", authenticated, accountIdentity: account.identity } : { state: "available", authenticated });
+    expect(await row()).toMatchObject({ state: "available", authenticated });
+    expect(f.registry.accountBlocked(account.id)).toBe(!authenticated);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("clears a known answer's retry and restarts the next unknown at one second", async () => {
     const f = await fixture();
     const account = await f.add();

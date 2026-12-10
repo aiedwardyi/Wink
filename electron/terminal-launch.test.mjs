@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { translate } from "./i18n.mjs";
+import { macInstallScript } from "./mac-install.mjs";
 import { buildInstallScript, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
 
 const tempDir = mkdtempSync(join(tmpdir(), "wink-install-test-"));
@@ -121,9 +122,10 @@ describe("sign-in right after an install", () => {
     expect(decode((await signedIn(driverKind, "win32")).at(-1))).toBe(`${lines.at(-3)}\n${decode(lines.at(-2).split(" ").at(-1))}`);
   });
 
-  it.each(engines)("finds %s on macOS the way the install window does", async (driverKind) => {
-    const afterInstall = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "darwin").split("\n} && ")[1];
-    expect((await signedIn(driverKind, "darwin")).join("\n")).toContain(`do script ${JSON.stringify(afterInstall)}`);
+  it.each(engines)("finds %s on macOS where Wink's install put it", async (driverKind) => {
+    const installPath = macInstallScript("install").split("\n").find((line) => line.startsWith("export PATH="));
+    expect(installPath).toContain("$HOME/.local/bin:$HOME/.grok/bin:");
+    expect((await signedIn(driverKind, "darwin")).join("\n")).toContain(`do script ${JSON.stringify(`${installPath} && `).slice(0, -1)}`);
   });
 });
 
@@ -200,12 +202,15 @@ describe("blank terminal launcher", () => {
     expect(fake.calls[0].args.join(" ")).toContain('&& AGY_CLI_DISABLE_AUTO_UPDATE=true agy"');
   });
 
-  it.each([
-    ["sign-in", (run) => openSignInTerminal({ driverKind: "antigravityAgent", command: "agy" }, "darwin", run)],
-    ["install", (run) => openInstallTerminal({ command: "curl -fsSL https://antigravity.google/install.sh | bash", signInCommand: "agy", driverKind: "antigravityAgent" }, "darwin", run)],
-  ])("opens the macOS %s Terminal big enough for agy's code box", async (_, open) => {
+  it("never opens Terminal for a macOS install: Wink runs it", async () => {
     const fake = launcher(["spawn"]);
-    expect(await open(fake.run)).toBe(true);
+    expect(await openInstallTerminal({ command: "curl -fsSL https://antigravity.google/install.sh | bash", signInCommand: "agy", driverKind: "antigravityAgent" }, "darwin", fake.run)).toBe(false);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("opens the macOS sign-in Terminal big enough for agy's code box", async () => {
+    const fake = launcher(["spawn"]);
+    expect(await openSignInTerminal({ driverKind: "antigravityAgent", command: "agy" }, "darwin", fake.run)).toBe(true);
     const script = fake.calls[0].args.filter((_, index) => index % 2).join("\n");
     const size = (what) => Number(script.match(new RegExp(`set number of ${what} of (\\w+) to (\\d+)`))?.[2] ?? 0);
     expect(script).toMatch(/set (\w+) to do script "[^\n]*agy/);

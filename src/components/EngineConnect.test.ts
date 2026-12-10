@@ -829,3 +829,98 @@ describe("install tiles", () => {
     expect(tiles()).toBeNull();
   });
 });
+
+describe("install on a Mac", () => {
+  const tiles = () => host.querySelector("[data-install-tiles]");
+  const loaded = () => act(async () => { await vi.dynamicImportSettled(); });
+  const row = (id: string) => host.querySelector(`[data-engine-connect="${id}"]`)!;
+  const signIns = () => fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/sign-in") && init?.method === "POST");
+  let finish: (result: string) => void;
+
+  beforeEach(() => {
+    instances = instances.map((instance) => ({ ...instance, install: { ...instance.install!, command: { darwin: `install-${instance.instanceId}` } } }));
+    Object.assign(window, { ogb: { platform: "darwin", openEngineInstall: vi.fn(() => new Promise((resolve) => { finish = resolve; })), openEngineSignIn: vi.fn(async () => "running") } });
+  });
+
+  const installed = (id: string) => {
+    instances = instances.map((instance) => instance.instanceId === id ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+  };
+
+  it.each(["claude", "codex", "grok", "antigravity", "muse"])("shows %s installing on its row with the tiles, then starts its one sign-in in Wink", async (id) => {
+    await connect();
+    await press(row(id));
+    await loaded();
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith(id);
+    expect(row(id).querySelector("button")!.disabled).toBe(true);
+    // The row keeps the engine's name, with Installing as its one action.
+    expect(row(id).querySelector("button")!.textContent).toContain(`${instances.find((instance) => instance.instanceId === id)!.displayName}Installing…`);
+    expect(row(id).querySelector("[role=status]")!.textContent).toBe("This can take 1-2 minutes.");
+    expect(host.textContent).not.toContain("Finish in the window that opened.");
+    expect(host.textContent).not.toContain("Open Again");
+    expect(row(id).contains(tiles())).toBe(true);
+    // A long, quiet install keeps its progress up.
+    await advance(90000);
+    expect(row(id).querySelector("[role=status]")!.textContent).toBe("This can take 1-2 minutes.");
+    expect(tiles()).not.toBeNull();
+    installed(id);
+    await act(async () => finish("sign-in"));
+    await advance(0);
+    expect(signIns()).toEqual([[`/api/instances/${id}/sign-in`, expect.objectContaining({ method: "POST" })]]);
+    expect(window.ogb!.openEngineSignIn).not.toHaveBeenCalled();
+    await advance(15000);
+    expect(signIns()).toHaveLength(1);
+  });
+
+  it("signs in the Main account copy after the install, not the base", async () => {
+    const mainId = "acct_22222222-2222-2222-2222-222222222222";
+    const base = { ...instances[0]!, accountOf: "claude", accountState: "ready" as const };
+    instances = [base, { ...base, instanceId: mainId, accountMain: true }, ...instances.slice(1)];
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await press(row("claude"));
+    instances = instances.map((instance) => instance.accountOf === "claude" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await act(async () => finish("sign-in"));
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await advance(0);
+    expect(signIns()).toEqual([[`/api/instances/${mainId}/sign-in`, expect.objectContaining({ method: "POST" })]]);
+  });
+
+  it("leaves the sign-in alone when Wink already holds it", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    installed("claude");
+    await act(async () => finish("installed"));
+    await advance(15000);
+    expect(host.textContent).toContain("ClaudeSign In");
+    expect(signIns()).toEqual([]);
+  });
+
+  it("says an install that could not start didn't finish and offers it again", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    await act(async () => finish("copied"));
+    expect(host.textContent).toContain("Didn't finish?");
+    expect(row("claude").querySelector("button")!.textContent).toContain("Try Again");
+    await click("ClaudeTry Again");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(2);
+    await act(async () => finish("copied"));
+  });
+
+  it("says a failed install didn't finish and offers it again", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    await act(async () => finish("failed"));
+    expect(host.textContent).toContain("Didn't finish?");
+    expect(row("claude").querySelector("button")!.textContent).toContain("Try Again");
+    await advance(MOTION_LARGE_MS);
+    expect(tiles()).toBeNull();
+    expect(signIns()).toEqual([]);
+  });
+
+  it("says Wink installs Claude here, not in a window", async () => {
+    await connect();
+    expect(host.textContent).toContain("Wink installs Claude here. Then sign in with a paid Claude account.");
+    expect(host.textContent).not.toContain("A window opens");
+  });
+});

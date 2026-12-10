@@ -186,6 +186,9 @@ export function switchToNotificationThread(
   if (known) dispatch({ type: "switchTask", botId: target.botId, threadId: target.threadId });
 }
 
+/** Fired on window when an engine install inside Wink ends with the engine installed. */
+export const ENGINE_INSTALLED = "wink:engine-installed";
+
 /** A motion is a one-shot beat. Left set, the selected bot's mascot never
  * rests, and its SVG animation repaints the window at display rate. */
 export const MASCOT_MOTION_MS = 8000;
@@ -2965,6 +2968,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
     };
+  }, [refreshInstances]);
+
+  // An install inside Wink (a Mac) never takes the user away, so its end refreshes the engines instead of the return.
+  useEffect(() => {
+    const onInstalled = () => { void refreshInstances("passive"); };
+    window.addEventListener(ENGINE_INSTALLED, onInstalled);
+    return () => window.removeEventListener(ENGINE_INSTALLED, onInstalled);
   }, [refreshInstances]);
 
   // A chat left open on a hidden or unfocused window is not "read" until the

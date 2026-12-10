@@ -1,5 +1,6 @@
 import { useStore } from "@/state/store";
 import { EngineConnect } from "@/components/EngineConnect";
+import { installsInWink } from "@/components/EngineSetup";
 import { OrbitMark } from "@/components/OrbitMark";
 import { useI18n } from "@/lib/i18n";
 import { useEffect } from "react";
@@ -20,7 +21,8 @@ export function NoEngines() {
         <p className="mt-1.5 break-keep text-center text-[13.5px] leading-relaxed text-ink-secondary">
           {phone ? t("noEngines.phoneBody") : t("noEngines.body")}
         </p>
-        {!phone && <div className="mt-7 w-full max-w-[376px]"><EngineConnect instances={state.instances} onRefresh={() => refreshInstances("passive")} /></div>}
+        {/* A Mac installs inside Wink, so its clips play here for the whole wait. */}
+        {!phone && <div className="mt-7 w-full max-w-[376px]"><EngineConnect instances={state.instances} onRefresh={() => refreshInstances("passive")} tiles={installsInWink()} /></div>}
       </div>
     </main>
   );
