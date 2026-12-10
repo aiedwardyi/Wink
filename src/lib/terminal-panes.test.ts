@@ -8,7 +8,7 @@ import type { Action } from "@/state/store";
 import { PANE_COUNT_REFRESH_MS, panesFromPayload, useTerminalPanes } from "./terminal-panes";
 
 function Probe({ dispatch, terminalOpen = false }: { dispatch: (action: Action) => void; terminalOpen?: boolean }) {
-  useTerminalPanes(dispatch, terminalOpen);
+  useTerminalPanes(dispatch, terminalOpen, true);
   return null;
 }
 

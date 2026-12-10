@@ -9,6 +9,7 @@ import { applyLocale } from "@/lib/i18n";
 import { REVEALED_EVENT, STOP_FOLLOW_EVENT } from "@/lib/bottom-follow";
 import { applySkin } from "@/lib/skins";
 import { landOnSearchHit } from "@/lib/focus-message";
+import { deferred, expectBehavior, fragile } from "../../server/testing/fragile.ts";
 
 import { closeShow, useWorkersThread } from "@/lib/show-pane";
 import { ChatView, clearLivePaneCache } from "./ChatView";
@@ -186,6 +187,63 @@ const touch = (el: HTMLElement, type: string, clientY: number) => {
 
 const button = (host: HTMLElement, label: string) =>
   Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
+
+function editFixture() {
+  const answer = (id: string): Message => ({
+    id: `${id}-reply`, parentId: id, at: 2, role: "bot", kind: "text", text: "Here is the answer.",
+  });
+  const a = bot([{ ...row(1), id: "a1" }, answer("a1")], false);
+  const b = { ...bot([{ ...row(2), id: "b1" }, answer("b1")], false), id: "b", threadId: "thread-b", name: "B" };
+  const posts: string[] = [];
+  const held = deferred<Response>();
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/bots?messages=200") return Response.json({ bots: [a, b], groups: [], computerControl: {} });
+    if (init?.method === "POST" && url.endsWith("/edit")) {
+      posts.push(url);
+      return held.promise;
+    }
+    return Response.json({});
+  }));
+  return { posts, acknowledge: () => act(async () => held.resolve(Response.json({ ok: true }))) };
+}
+
+async function submitEdit(host: HTMLElement, id: string) {
+  await act(async () => host.querySelector<HTMLButtonElement>(`[data-mid="${id}"] [aria-label="Edit message"]`)!.click());
+  const editor = host.querySelector<HTMLTextAreaElement>(`[data-mid="${id}"] textarea`)!;
+  expect(editor).not.toBeNull();
+  await act(async () => editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+}
+
+fragile("B1 a pending edit in one chat does not block another chat's edit", async () => {
+  const fixture = editFixture();
+  const host = await mount("chat");
+  try {
+    await submitEdit(host, "a1");
+    expect(fixture.posts).toEqual(["/api/bots/a/messages/a1/edit"]);
+    await act(async () => store.dispatch({ type: "select", id: "b" }));
+    await submitEdit(host, "b1");
+    expectBehavior("B1", fixture.posts.filter((path) => path.includes("/bots/b/")).length, 1, 0);
+  } finally {
+    await fixture.acknowledge();
+  }
+});
+
+fragile("B2 rapid duplicate Regenerate clicks only post one fork", async () => {
+  const fixture = editFixture();
+  const host = await mount("chat");
+  try {
+    const regenerate = host.querySelector<HTMLButtonElement>('[aria-label="Regenerate response"]')!;
+    expect(regenerate).not.toBeNull();
+    await act(async () => {
+      regenerate.click();
+      regenerate.click();
+    });
+    expect(fixture.posts).toEqual(Array.from({ length: fixture.posts.length }, () => "/api/bots/a/messages/a1/edit"));
+    expectBehavior("B2", fixture.posts.length, 1, 2);
+  } finally {
+    await fixture.acknowledge();
+  }
+});
 
 describe("paged transcripts", () => {
   it.each([

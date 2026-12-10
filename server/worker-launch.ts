@@ -2,14 +2,15 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
-import { currentModel } from "../shared/replaced-models.ts";
-import { OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
+import { parse } from "smol-toml";
+import { currentModel, offeredModel } from "../shared/replaced-models.ts";
+import { OFFICIAL_CODEX_PROVIDER, readCodexModelProvider } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
 import { CODEX_CREDIT_ENV, CODEX_CREDIT_NAME, isCodexCredit, withCodexCredit, type CodexCredit } from "./codex-credit.ts";
 import { CODEX_PANE_ENV, codexConfigArg } from "../electron/codex-pane-env.mjs";
-import type { InstanceConfigMap } from "./contracts.ts";
+import type { InstanceConfigMap, ModelCatalog } from "./contracts.ts";
 import type { createSpawnUsage } from "./spawn-usage.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
@@ -73,40 +74,62 @@ function engineToken(token: string) {
   return token.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|ps1)$/i, "").toLowerCase() ?? "";
 }
 
-function usesOpenAI(args: string[], end: number): boolean {
-  let provider: string | undefined;
+const CODEX_VALUES = new Set([...VALUES, "-c", "-p", "--profile"]);
+
+function usesOpenAI(args: string[], end: number, home?: string): boolean {
+  let provider: unknown;
+  let profile: string | undefined;
   for (let i = 0; i < end; i++) {
     const arg = args[i];
     if (arg === "--oss" || arg === "--local-provider" || arg.startsWith("--local-provider=")) return false;
     const config = codexConfigArg(arg, args[i + 1]);
-    if (!config || i + config.count > end) continue;
-    provider = /^\s*model_provider\s*=\s*["']?([^"']+)["']?\s*$/.exec(config.value ?? "")?.[1]?.trim() ?? provider;
-    i += config.count - 1;
+    if (config && i + config.count <= end) {
+      const value = config.value ?? "";
+      const equals = value.indexOf("=");
+      if (equals !== -1 && value.slice(0, equals).trim() === "model_provider") {
+        const raw = value.slice(equals + 1).trim();
+        try {
+          provider = parse(`value = ${raw}`).value;
+        } catch {
+          provider = raw.replace(/^["']+|["']+$/g, "");
+        }
+      }
+      i += config.count - 1;
+    } else if (arg === "--profile" || arg === "-p") {
+      if (i + 1 < end) profile = args[++i];
+    } else {
+      profile = /^(?:--profile=|-p=?)(.+)$/.exec(arg)?.[1] ?? profile;
+      if (CODEX_VALUES.has(arg)) i++;
+    }
   }
-  return provider === undefined || provider === OFFICIAL_CODEX_PROVIDER;
+  return (provider ?? (home ? readCodexModelProvider(home, profile) : undefined) ?? OFFICIAL_CODEX_PROVIDER) === OFFICIAL_CODEX_PROVIDER;
 }
 
 // Options whose next arg is their value, never a flag: agy 1.5.25 --help.
 const AGY_VALUES = new Set(["--add-dir", "--agent", "--conversation", "-r", "--resume", "--effort", "-i", "--prompt-interactive", "--input-format",
   "--json-schema", "--log-file", "--mode", "--output-format", "-p", "--print", "--prompt", "--print-timeout", "--project", "--settings"]);
-const OPTION_VALUES = new Map([["antigravityAgent", AGY_VALUES], ["claudeAgent", VALUES], ["codex", VALUES]]);
+const OPTION_VALUES = new Map([["antigravityAgent", AGY_VALUES], ["claudeAgent", VALUES], ["codex", CODEX_VALUES]]);
 
 /** A pane typed with an id Wink replaced starts on its replacement; another Codex provider keeps its own model names. */
-function withCurrentModel(driver: string, args: string[]): string[] {
+function withCurrentModel(driver: string, args: string[], context?: { codexHome?: string; geminiModels?: ModelCatalog }): string[] {
   const stop = args.findIndex((arg) => arg === "--" || arg === "--%");
   const end = stop === -1 ? args.length : stop;
-  if (driver === "codex" && !usesOpenAI(args, end)) return args;
+  const catalog = context?.geminiModels;
+  const model = (id: string) => catalog ? offeredModel(driver, catalog, id) : currentModel(driver, id);
   const out = [...args];
   for (let index = 0; index < end; index++) {
     const inline = /^(--model=)(.+)$/.exec(args[index]);
-    if (inline) out[index] = `${inline[1]}${currentModel(driver, inline[2])}`;
-    else if (/^(?:--model|-m)$/.test(args[index])) { if (++index < end) out[index] = currentModel(driver, args[index]); }
+    if (inline) out[index] = `${inline[1]}${model(inline[2])}`;
+    else if (/^(?:--model|-m)$/.test(args[index])) { if (++index < end) out[index] = model(args[index]); }
     else if (OPTION_VALUES.get(driver)?.has(args[index])) index++;
   }
+  if (driver === "codex" && out.some((arg, index) => arg !== args[index]) && !usesOpenAI(args, end, context?.codexHome)) return args;
   return out;
 }
 
-export function workerCommand(command: string, unmanaged = false) {
+type GeminiModels = (instanceId: string) => ModelCatalog | undefined;
+
+export function workerCommand(command: string, unmanaged = false, plain?: { environment: NodeJS.ProcessEnv; geminiModels?: GeminiModels }) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(command)) throw new Error("Ambiguous worker launch control input");
   let rest = command.trim();
   const environment: Record<string, string> = {};
@@ -132,7 +155,9 @@ export function workerCommand(command: string, unmanaged = false) {
   const [{ value: executable }, ...argTokens] = tokens(rest);
   if (engineToken(executable) !== first.toLowerCase()) throw new Error("Ambiguous worker executable");
   const original = argTokens.map(({ value }) => value);
-  const args = withCurrentModel(engine.driver, original);
+  const codexHome = engine.driver === "codex" && plain ? home?.value ?? baseAccount(engine.base, engine.driver, plain.environment).home : undefined;
+  const geminiModels = engine.driver === "antigravityAgent" ? plain?.geminiModels?.(engine.base) : undefined;
+  const args = withCurrentModel(engine.driver, original, { codexHome, geminiModels });
   const offset = command.trimEnd().length - rest.length;
   const rewritten = args.reduceRight((text, arg, index) => {
     if (arg === original[index]) return text;
@@ -187,6 +212,7 @@ export function createWorkerLaunch(options: {
   nameOf?(id: string, engine: string): string;
   accounts?(): readonly WorkerAccount[];
   credit?(): CodexCredit | undefined;
+  geminiModels?: GeminiModels;
 }) {
   const deps = withCodexCredit(options);
   const onCredit = (text: string) => {
@@ -204,15 +230,17 @@ export function createWorkerLaunch(options: {
     return false;
   };
   return async (input: { botId: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true }) => {
+    const enabled = deps.enabled();
+    const plain = enabled || input.resume || input.mode === "send" ? undefined : { environment: input.environment, geminiModels: deps.geminiModels };
     let requested: ReturnType<typeof workerCommand> | undefined;
-    try { requested = workerCommand(input.command, input.mode === "send"); } catch {}
-    if (!deps.enabled() && !input.resume && requested?.kind === "managed" && requested.driver === "codex") {
+    try { requested = workerCommand(input.command, input.mode === "send", plain); } catch {}
+    if (!enabled && !input.resume && requested?.kind === "managed" && requested.driver === "codex") {
       const home = requested.home?.value ?? baseAccount("codex", "codex", input.environment).home;
       requireCodexPromoAccount(home);
     }
-    if (input.unrouted) return deps.enabled() ? null : unroutedLaunch(requested);
+    if (input.unrouted) return enabled ? null : unroutedLaunch(requested);
     // Routing is on for the credit alone; every other launch gets the answer an unrouted host gets today.
-    if (!deps.enabled() && !input.resume && (input.mode === "send" || !onCredit(input.command))) return deps.credit && process.platform === "win32" && input.mode !== "send" ? unroutedLaunch(requested) : null;
+    if (!enabled && !input.resume && (input.mode === "send" || !onCredit(input.command))) return deps.credit && process.platform === "win32" && input.mode !== "send" ? unroutedLaunch(requested) : null;
     const resume = input.resume;
     const command = resume ? { ...workerCommand(resume.engine), args: resumeArgs(resume) } : workerCommand(input.command, input.mode === "send");
     if (command.kind !== "managed") return command;
@@ -256,7 +284,9 @@ export function createWorkerLaunch(options: {
     const account = selected ?? (sameEngine && turn.account ? turn.account : main && !mainDown ? main : baseAccount(baseId, command.driver, baseEnvironment));
     if (!deps.available(account.id, account.generation)) throw new Error("Worker account is unavailable");
     if (command.driver === "codex") requireCodexPromoAccount(account.home, account.generation);
-    let args = command.args;
+    const geminiModels = command.driver === "antigravityAgent" ? deps.geminiModels?.(account.id) : undefined;
+    const modelArgs = geminiModels ? withCurrentModel(command.driver, command.args, { geminiModels }) : command.args;
+    let args = modelArgs;
     if (args.includes("--")) throw new Error("Conflicting worker account selector");
     let workerSettings = false;
     if (command.driver === "claudeAgent") ({ args, workerSettings } = withoutWorkerSettings(args));
@@ -274,7 +304,7 @@ export function createWorkerLaunch(options: {
       if (paneSettings.size && paneSettings.size !== CODEX_PANE_ENV.length) throw new Error("Conflicting worker account selector");
     }
     const source = { ...input.environment, ...base.environment, ...command.environment };
-    const template = resume?.template ?? { executable: command.executable, args: [...command.args] };
+    const template = resume?.template ?? { executable: command.executable, args: [...modelArgs] };
     const session = workerSession(command.executable, args, source, template);
     if (session && resume) session.nativeId = resume.nativeId;
     if (resume?.unrouted) {

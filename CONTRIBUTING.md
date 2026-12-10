@@ -20,6 +20,7 @@ pnpm dev:desktop      # Electron shell (keeps server and Vite running)
 pnpm typecheck        # app + server
 pnpm build            # what CI builds
 pnpm test             # vitest + grouped node tests (CI also runs relay/)
+pnpm test:fragile     # chat switching regressions and behavior to preserve
 pnpm check:electron   # syntax-check the plain JS Electron entry points
 pnpm package:win      # installer in release/
 ```
