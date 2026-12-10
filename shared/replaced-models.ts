@@ -60,6 +60,9 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
     fromLabel: geminiTierLabel("Gemini 3.1 Pro", effort),
     toLabel: geminiTierLabel("Gemini 4 Carbon", effort),
   })),
+  { engine: "antigravityAgent", from: "claude-opus-4-6-thinking", to: "gemini-4-neon-high", fromLabel: "Claude Opus 4.6 (Thinking)", toLabel: "Gemini 4 Neon (High)" },
+  { engine: "antigravityAgent", from: "claude-sonnet-4-6", to: "gemini-4-neon-high", fromLabel: "Claude Sonnet 4.6 (Thinking)", toLabel: "Gemini 4 Neon (High)" },
+  { engine: "antigravityAgent", from: "gpt-oss-120b-medium", to: "gemini-4-neon-high", fromLabel: "GPT-OSS 120B (Medium)", toLabel: "Gemini 4 Neon (High)" },
 ];
 
 const OPENAI_PREFIX = "openai::";

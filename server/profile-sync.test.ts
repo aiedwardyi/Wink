@@ -890,6 +890,15 @@ describe("automatic bot sync", () => {
     expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-6.2-sol" }, bareOffers, driverKind)).toBe(current);
   });
 
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high"],
+  ])("imports a bot synced on retired agy model %s on %s, effort kept", (from, to) => {
+    const current = { instanceId: "antigravity", model: "gemini-4-carbon-high" };
+    expect(mergeSyncedModelSelection(current, { model: from, effort: "high" }, () => true, () => "antigravityAgent")).toEqual({ ...current, model: to, effort: "high" });
+  });
+
   it("leaves default effort, mode and peer approval out of ops so 1.0.60 can read them", () => {
     const a = device("a");
     const tutor = { name: "Tutor", changes: { name: "Tutor", model: "opus", effort: null, modelMode: null, approvePeerComms: false } as Record<string, unknown> };

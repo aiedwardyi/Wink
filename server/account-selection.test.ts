@@ -141,7 +141,7 @@ describe("server account selection paths", () => {
     const f = fixture(false);
     f.cfg.gemini = { chatAuth: "key" };
     f.availability.set("antigravity", true);
-    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode };
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-5-5-high", mode };
     expect((await f.resolvedBotSelection(f.bot)).model).toBe(GEMINI_KEY_MODEL);
     expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: GEMINI_KEY_MODEL, mode });
     expect(f.append).toHaveBeenCalledTimes(1);
@@ -150,8 +150,8 @@ describe("server account selection paths", () => {
 
   it("keeps a Google-login bot on a login-only model", async () => {
     const f = fixture(false);
-    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode: "pinned" };
-    expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-4-6-thinking");
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-5-5-high", mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-5-5-high");
     expect(f.patch).not.toHaveBeenCalled();
   });
 

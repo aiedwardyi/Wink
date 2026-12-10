@@ -2069,6 +2069,10 @@ export class Store {
         b.modelSelection.model = to;
         moved.add(b);
       }
+      if (b.pendingModelSelection && instanceIds.includes(b.pendingModelSelection.instanceId) && b.pendingModelSelection.model === from) {
+        b.pendingModelSelection.model = to;
+        moved.add(b);
+      }
       for (const task of b.tasks ?? []) {
         if (task.lastInstanceId === undefined || !instanceIds.includes(task.lastInstanceId) || task.lastModel !== from) continue;
         task.lastModel = to;

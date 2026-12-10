@@ -208,6 +208,27 @@ describe("bot trash", () => {
     expect(after.store.taskByThread(bot.id, bot.threadId)?.lastModel).toBe("muse-ember-1.1");
   });
 
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high"],
+  ])("restores a bot trashed on retired agy model %s on %s, pending pick too", (from, to) => {
+    const before = open();
+    const bot = before.store.createBot({ modelSelection: { instanceId: "antigravity", model: from, effort: "high" } }, { seedMessages: false });
+    before.store.markTaskDispatched(bot.id, bot.threadId, "antigravity", from);
+    before.store.patchBot(bot.id, { pendingModelSelection: { instanceId: "antigravity", model: from, effort: "low" } });
+    before.trash.trash(bot.id);
+
+    const { store } = open();
+    for (const move of replacedModelMoves("antigravityAgent")) store.renameModel(["antigravity"], move.from, move.to, move.resetSession ? { resetSession: true } : {});
+
+    const after = open();
+    const restored = after.trash.restore(bot.id);
+    expect(restored.modelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "high" });
+    expect(restored.pendingModelSelection).toEqual({ instanceId: "antigravity", model: to, effort: "low" });
+    expect(after.store.taskByThread(bot.id, bot.threadId)?.lastModel).toBe(to);
+  });
+
   it("restores the same bot to its rooms and routines", () => {
     const { store, routines, trash } = open();
     const bot = stockedBot(store);

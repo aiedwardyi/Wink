@@ -55,6 +55,19 @@ describe("replaced models", () => {
     expect(replacedModelLine("antigravityAgent", from)).toBe(line);
   });
 
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high", "Claude Opus 4.6 (Thinking) was replaced by Gemini 4 Neon (High)"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high", "Claude Sonnet 4.6 (Thinking) was replaced by Gemini 4 Neon (High)"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high", "GPT-OSS 120B (Medium) was replaced by Gemini 4 Neon (High)"],
+  ])("replaces retired agy model %s with %s, in a worker launch too", (from, to, line) => {
+    expect(currentModel("antigravityAgent", from)).toBe(to);
+    expect(replacedModelLine("antigravityAgent", from)).toBe(line);
+    for (const [flag, expected] of [[`--model ${from}`, `--model ${to}`], [`-m ${from}`, `-m ${to}`], [`--model=${from}`, `--model=${to}`]]) {
+      const launch = workerCommand(`agy ${flag} --dangerously-skip-permissions -i 'go'`);
+      expect(launch.kind === "managed" && launch.args.join(" ")).toContain(expected);
+    }
+  });
+
   it("replaces Grok 4.6, which the grok CLI no longer serves, with Grok 4.7", () => {
     expect(currentModel("grokAgent", "grok-4.6")).toBe("grok-4.7");
     expect(replacedModelLine("grokAgent", "grok-4.6")).toBe("Grok 4.6 was replaced by Grok 4.7");

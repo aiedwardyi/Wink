@@ -78,6 +78,11 @@ describe("Gemini models against agy 1.5.20 live list", () => {
     expect(catalogGemini).toContain("gemini-4-hydrogen-xhigh");
   });
 
+  it("never offers a retired model an older agy still lists", () => {
+    const listed = ["gemini-4-neon-high\tGemini 4 Neon (High)", "claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)", "claude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)", "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)"];
+    expect(parseAgyModelsOutput(listed.join("\n"))).toEqual({ default: "gemini-4-neon-high", options: [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", contextWindow: 1_048_576 }] });
+  });
+
   it("never offers removed Gemini models in worker model text", () => {
     const liveFamilies = new Set(LIVE_GEMINI_CHAT_IDS.map((id) => id.replace(/-(xhigh|high|medium|low)$/, "")));
     expect(WORKER_GEMINI_FAMILIES.every((family) => liveFamilies.has(family.id))).toBe(true);
