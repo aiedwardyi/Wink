@@ -264,7 +264,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     osLang: /^[a-z]{2}/.exec(Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase())?.[0] ?? "other", dropped: lost,
   });
   // Off aborts until the answer is read, not only until its headers arrive.
-  const post = async (body: Buffer, read: (response: Response) => Promise<void>) => {
+  const post = async (body: Awaited<ReturnType<typeof zip>>, read: (response: Response) => Promise<void>) => {
     active = new AbortController();
     try {
       await read(await send(options.url, {
