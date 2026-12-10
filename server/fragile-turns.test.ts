@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, vi } from "vitest";
@@ -46,6 +46,13 @@ describe.skipIf(process.env.OMB_FRAGILE !== "1")("turn races through HTTP and SS
     return from;
   };
   const settled = (engine: "claude" | "codex", from: number) => runtime(bots[engine].threadId, (event) => event.type === "turn.completed", from);
+  const makeGroup = async (memberIds: string[]) => {
+    const { body: { group }, status } = await api("POST", "/api/groups", {
+      name: "Planning", memberIds, setup: { defaultResponder: { kind: "everyone" }, bulletin: "" },
+    });
+    expect(status).toBe(201);
+    return group as { id: string; threadId: string };
+  };
 
   beforeAll(async () => {
     const port = await freePortBlock([0, 1]);
@@ -120,6 +127,187 @@ describe.skipIf(process.env.OMB_FRAGILE !== "1")("turn races through HTTP and SS
     expect(answers).toHaveLength(1);
     expect(answers[0].text).toBeTruthy();
     expect(answers[0].stopped).not.toBe(true);
+  });
+
+  fragile("K11 delayed Stop catches the drained reply and returns the rest", async () => {
+    const { id, threadId } = bots.claude;
+    const path = `/api/bots/${id}`;
+    const from = await send("claude", "First. hold:drain-first partial:Draining-first");
+    await runtime(threadId, (event) => event.delta === "Draining first", from);
+    expect((await api("POST", `${path}/messages`, { text: "Second. hold:drain-second partial:Draining-second", deliver: "after" })).body.queued).toBe(true);
+    expect((await api("POST", `${path}/messages`, { text: "Third", deliver: "after" })).body.queued).toBe(true);
+    const draining = stream.frames.length;
+    writeFileSync(join(holds, "drain-first"), "");
+    try {
+      await runtime(threadId, (event) => event.delta === "Draining second", draining);
+      const stop = await api("POST", `${path}/interrupt`, { threadId });
+      expect(stop.status).toBe(200);
+      expect(stop.body.returned.map((send: { text: string }) => send.text)).toEqual(["Third"]);
+      await waitFor(async () => (await replies(id)).some((message: any) => message.text === "Draining second" && message.stopped === true), "the drained reply stopped");
+      expect((await bot(id)).messages.some((message: any) => message.text === "Third")).toBe(false);
+    } finally {
+      writeFileSync(join(holds, "drain-second"), "");
+    }
+  });
+
+  fragile("K12 Stop with no body interrupts the running reply", async () => {
+    const { id, threadId } = bots.claude;
+    const from = await send("claude", "Please stop. hold:bare partial:Bare-answer");
+    try {
+      await runtime(threadId, (event) => event.delta === "Bare answer", from);
+      expect(await api("POST", `/api/bots/${id}/interrupt`)).toEqual({ status: 200, body: { ok: true, returned: [] } });
+      await waitFor(async () => (await replies(id)).some((message: any) => message.text === "Bare answer" && message.stopped === true), "the bodyless Stop");
+    } finally {
+      writeFileSync(join(holds, "bare"), "");
+    }
+  });
+
+  fragile("K16c Switch refuses to interrupt a reply in a group", async () => {
+    const { id, threadId } = bots.claude;
+    const group = await makeGroup([id]);
+    const path = `/api/groups/${group.id}`;
+    const from = stream.frames.length;
+    expect((await api("POST", `${path}/messages`, { text: "In the room. hold:group-switch partial:Group-switch", mentionIds: [id] })).status).toBe(202);
+    try {
+      await runtime(group.threadId, (event) => event.delta === "Group switch", from);
+      const response = await api("POST", `/api/bots/${id}/interrupt`, { threadId, requireSettled: true });
+      expect(response.status).toBe(409);
+      expect((await bot(id)).busy).toBe(true);
+      writeFileSync(join(holds, "group-switch"), "");
+      const completed = await runtime(group.threadId, (event) => event.type === "turn.completed", from);
+      expect(completed.event.ok).toBe(true);
+    } finally {
+      writeFileSync(join(holds, "group-switch"), "");
+    }
+  });
+
+  fragile("K17 the legacy pick Stop and edit requests rerun once", async () => {
+    const { id, threadId } = bots.claude;
+    const path = `/api/bots/${id}`;
+    const text = "Please rerun. hold:legacy-switch partial:Legacy-answer";
+    const from = await send("claude", text);
+    const selection = { instanceId: "codex", model: "gpt-fake-default", mode: "pinned" };
+    try {
+      await runtime(threadId, (event) => event.delta === "Legacy answer", from);
+      const source = (await bot(id)).messages.find((row: any) => row.role === "user" && row.text === text);
+      expect((await api("PATCH", path, { modelSelection: selection, holdForSwitch: true })).body.bot.pendingModelSelection).toMatchObject(selection);
+      expect((await api("POST", `${path}/interrupt`, { threadId, requireSettled: true })).body).toMatchObject({ stopped: true, returned: [] });
+      const rerunFrom = stream.frames.length;
+      expect((await api("POST", `${path}/messages/${source.id}/edit`, { text, expectedSelection: selection })).status).toBe(202);
+      await runtime(threadId, (event) => event.type === "content.delta" && event.delta === "working", rerunFrom);
+      expect((await bot(id)).modelSelection).toMatchObject(selection);
+      expect((await bot(id)).messages.filter((row: any) => row.role === "user").map((row: any) => row.text)).toEqual([text, text]);
+      await api("POST", `${path}/interrupt`);
+    } finally {
+      writeFileSync(join(holds, "legacy-switch"), "");
+    }
+  });
+
+  fragile("K19 Send starts immediately after a plain Stop", async () => {
+    const { id, threadId } = bots.claude;
+    const from = await send("claude", "Before Stop. hold:before-stop partial:Before-stop");
+    try {
+      await runtime(threadId, (event) => event.delta === "Before stop", from);
+      expect((await api("POST", `/api/bots/${id}/interrupt`)).status).toBe(200);
+      const next = stream.frames.length;
+      const response = await api("POST", `/api/bots/${id}/messages`, { text: "After Stop. hold:after-stop partial:After-stop" });
+      expect(response.status).toBe(202);
+      expect(response.body.queued).not.toBe(true);
+      await runtime(threadId, (event) => event.delta === "After stop", next);
+      writeFileSync(join(holds, "after-stop"), "");
+      await settled("claude", next);
+    } finally {
+      writeFileSync(join(holds, "before-stop"), "");
+      writeFileSync(join(holds, "after-stop"), "");
+    }
+  });
+
+  fragile("K21 group Stop cancels queued room turns while direct Stop leaves them queued", async () => {
+    const { id } = bots.claude;
+    const other = bots.codex.id;
+    expect((await api("PATCH", `/api/bots/${other}`, { modelSelection: { instanceId: "codexRoom", model: "gpt-fake-default" } })).status).toBe(200);
+    for (const roomStop of [true, false]) {
+      const group = await makeGroup([id, other]);
+      const path = `/api/groups/${group.id}`;
+      const hold = roomStop ? "whole-room" : "direct-room";
+      const fenceHold = `${hold}-fence`;
+      const post = (text: string, member: string) => api("POST", `${path}/messages`, {
+        text: `@${member === id ? "claude" : "codex"} ${text}`, mentionIds: [member],
+      });
+      const from = stream.frames.length;
+      expect((await post(`Current. hold:${hold} partial:Current-room`, id)).status).toBe(202);
+      try {
+        const current = await runtime(group.threadId, (event) => event.delta === "Current room", from);
+        for (const text of ["Queued one", "Queued two"]) {
+          const response = await post(text, other);
+          expect(response.status).toBe(202);
+          expect(response.body.message.steered).not.toBe(true);
+        }
+        expect((await api("POST", `${roomStop ? path : `/api/bots/${id}`}/interrupt`)).status).toBe(200);
+        writeFileSync(join(holds, hold), "");
+        expect((await post(`Fence. hold:${fenceHold} partial:Room-fence`, id)).status).toBe(202);
+        const fence = await runtime(group.threadId, (event) => event.delta === "Room fence", from);
+        const starts = stream.frames.slice(stream.frames.indexOf(current) + 1, stream.frames.indexOf(fence)).filter((frame) =>
+          frame.kind === "runtime" && frame.event?.threadId === group.threadId && frame.event.type === "turn.started");
+        if (roomStop) expect(starts).toHaveLength(1);
+        else expect(starts.length).toBeGreaterThan(1);
+        writeFileSync(join(holds, fenceHold), "");
+        await waitFor(async () => !(await bot(id)).busy, "the room fence settled");
+      } finally {
+        writeFileSync(join(holds, hold), "");
+        writeFileSync(join(holds, fenceHold), "");
+      }
+    }
+  });
+
+  fragile("K23 deleting or removing an active group member releases its reply and keeps the other member", async () => {
+    const { id } = bots.claude;
+    const other = bots.codex.id;
+    for (const removeMember of [true, false]) {
+      const group = await makeGroup([id, other]);
+      const path = `/api/groups/${group.id}`;
+      const hold = removeMember ? "room-remove" : "room-delete";
+      const from = stream.frames.length;
+      expect((await api("POST", `${path}/messages`, { text: `@claude Working. hold:${hold} partial:Member-answer`, mentionIds: [id] })).status).toBe(202);
+      try {
+        await runtime(group.threadId, (event) => event.delta === "Member answer", from);
+        const response = removeMember ? await api("PATCH", path, { memberIds: [other] }) : await api("DELETE", `/api/bots/${id}`);
+        expect(response.status).toBe(200);
+        const groupReleased = (row: any) => row?.id === group.id && !row.busyBotId &&
+          row.memberIds?.length === 1 && row.memberIds[0] === other;
+        await stream.until((row) => row.kind === "group" && groupReleased(row.group) && stream.frames.indexOf(row) >= from, 12_000);
+        expect((await api("GET", "/api/bots")).body.groups.some(groupReleased)).toBe(true);
+        if (removeMember) expect((await bot(id)).busy).toBe(false);
+        else expect(await bot(id)).toBeUndefined();
+      } finally {
+        writeFileSync(join(holds, hold), "");
+      }
+    }
+  });
+
+  fragile("K24b ordinary Send leaves the waiting queue untouched", async () => {
+    const data = join(home, ".orbit");
+    const queueFiles = () => readdirSync(data).filter((name) => name === "queued-sends.json").map((name) => {
+      const stats = statSync(join(data, name));
+      return { name, size: stats.size, modified: stats.mtimeMs };
+    });
+    const before = queueFiles();
+    const from = await send("claude", "Ordinary send");
+    expect((await settled("claude", from)).event.ok).toBe(true);
+    expect(queueFiles()).toEqual(before);
+  });
+
+  fragile("K26 legacy Edit works with only text", async () => {
+    const { id } = bots.claude;
+    const first = await send("claude", "Original. partial:Original-answer");
+    await settled("claude", first);
+    await waitFor(async () => !(await bot(id)).busy, "the original reply settled");
+    const source = (await bot(id)).messages.find((row: any) => row.role === "user");
+    const from = stream.frames.length;
+    const text = "Edited. partial:Edited-answer";
+    expect((await api("POST", `/api/bots/${id}/messages/${source.id}/edit`, { text })).status).toBe(202);
+    expect((await settled("claude", from)).event.ok).toBe(true);
+    expect((await bot(id)).messages.filter((row: any) => row.role === "user").map((row: any) => row.text)).toEqual([source.text, text]);
   });
 
   fragile("A4 a delayed Stop leaves the next answer running", async () => {

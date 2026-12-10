@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 
 import { deferred, expectBehavior, fragile } from "../server/testing/fragile.ts";
 import { terminalPaneCountsResponse } from "../server/terminal-snapshot.ts";
-import { getDraft, getRoomHolds } from "@/lib/drafts";
+import { getDraft, getRoomHolds, setRoomHolds } from "@/lib/drafts";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 vi.mock("../shared/live-verify", async importOriginal => ({ ...await importOriginal<typeof import("../shared/live-verify")>(), LIVE_VERIFY_V0: true }));
@@ -159,6 +159,65 @@ fragile("A3 does not send a held room line when Stop comes from a 1:1", async ()
 fragile("K7 releases a closed room's held line once on natural finish", async () => {
   const { sent, text } = await holdRoomSend(false);
   await vi.waitFor(() => expect(sent()).toEqual([text]));
+});
+
+fragile("K22 legacy room holds wait for the whole group to become idle", async () => {
+  const group = { ...chats.groups[0], busyBotId: "b1", working: true };
+  const id = "group:g1:gt1";
+  const posts: string[] = [];
+  const events = ["Natural finish", "Provider failure", "Room deadline"];
+  const saveLegacyHold = (text: string, index: number) => setRoomHolds(localStorage, id, [{
+    text, requestText: text, sendId: `legacy-room-hold-${index}`, threadId: "gt1", attachments: [], revision: 1,
+  }]);
+  saveLegacyHold(events[0], 0);
+  await walk({ ...chats, groups: [group], selectedId: "b2" }, (url, init) => {
+    if (url !== "/api/groups/g1/messages" || init?.method !== "POST") return;
+    posts.push(JSON.parse(String(init.body)).text);
+    return Promise.resolve(Response.json({ ok: true, threadId: "gt1", idle: true }));
+  });
+  for (const [index, text] of events.entries()) {
+    if (index > 0) saveLegacyHold(text, index);
+    await live({ kind: "group", group });
+    await live({ kind: "group", group: { ...group, busyBotId: null } });
+    expect(posts).toHaveLength(index);
+    expect(getRoomHolds(localStorage, id).map((line) => line.text)).toEqual([text]);
+    await live({ kind: "group", group });
+    if (index > 0) await live({ kind: "message", threadId: "gt1", message: {
+      id: `failure-${index}`, role: "bot", kind: "tool", at: index,
+      tool: { name: text, ok: false },
+    } });
+    expect(posts).toHaveLength(index);
+    await live({ kind: "group", group: { ...group, working: false, busyBotId: null } });
+    await vi.waitFor(() => expect(posts).toEqual(events.slice(0, index + 1)));
+    expect(getRoomHolds(localStorage, id)).toEqual([]);
+  }
+});
+
+fragile("K25a folder links open before and after the desktop pane follows a chat", async () => {
+  const folders = ["C:\\work\\weekly", "C:\\work\\archive"];
+  const bots = chats.bots.map((bot, index) => ({ ...bot, messages: [{
+    id: `folder-${index}`, role: "bot", kind: "text", at: 1, text: `[Folder](${folders[index]})`,
+  }] }));
+  const folderLink = (folder: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.title === folder);
+  const show = async (folder: string) => {
+    const link = await until("folder link", () => folderLink(folder));
+    await act(async () => link.click());
+    await until("folder in the Media pane", () => [...document.querySelectorAll<HTMLElement>('[data-kind="folder"] .show-frame-name')]
+      .find((name) => name.title === folder));
+  };
+  const requests: string[] = [];
+  await walk({ ...chats, bots, selectedId: "b1" }, (url) => {
+    if (url.includes("/linked-file?")) return Promise.resolve(Response.json({ error: "no file" }, { status: 404 }));
+    if (!url.includes("/linked-folder?")) return;
+    const parsed = new URL(url, "http://localhost");
+    requests.push(parsed.searchParams.get("path") ?? "");
+    return Promise.resolve(Response.json({ files: [], more: 0 }));
+  });
+  await show(folders[0]);
+  await pick("b2");
+  await until("pane followed the second chat", () => watchPanel() && folderLink(folders[1]));
+  await show(folders[1]);
+  expect(requests).toEqual(folders);
 });
 
 fragile("B6 Ctrl+F does not open group Find behind Themes", async () => {

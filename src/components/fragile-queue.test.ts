@@ -35,6 +35,7 @@ let unmount: (() => Promise<void>) | null = null;
 afterEach(async () => {
   await unmount?.();
   unmount = null;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -43,11 +44,13 @@ afterEach(async () => {
 
 async function mount(current: Bot, request?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const requests: Array<{ path: string; method: string; body?: BodyInit | null }> = [];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
+    requests.push({ path, method: init?.method ?? "GET", body: init?.body });
     if (path === "/api/bots?messages=200") {
       return Response.json({ bots: [current], groups: [], computerControl: {} });
     }
@@ -95,7 +98,7 @@ async function mount(current: Bot, request?: (path: string, init?: RequestInit) 
   const stop = () => act(async () => host.querySelector<HTMLElement>('button[aria-label="Stop this turn"]')!.click());
   const frame = (data: Record<string, unknown>) =>
     act(async () => FakeEventSource.last!.onmessage!({ data: JSON.stringify(data), lastEventId: "" }));
-  return { box, host, posts, send, stop, frame, store: () => store };
+  return { box, host, posts, requests, type, send, stop, frame, store: () => store };
 }
 
 
@@ -136,7 +139,7 @@ fragile("B4 keeps Stop available when new work starts after a successful Stop", 
   }, { busy: true, stop: true }, { busy: false, stop: false });
 });
 
-fragile("G1 Switch sends all five queued lines once and in order", async () => {
+async function switchWithWaitingLines(idOfCase: string, typed = "") {
   const old = { instanceId: "muse", model: "muse-1.3" };
   const next = { instanceId: "claude", model: "opus-5.5" };
   const server = new Store(() => old);
@@ -174,6 +177,7 @@ fragile("G1 Switch sends all five queued lines once and in order", async () => {
   const lines = ["Check Blackwell", "Wrong model", "One more thing", "Please continue", "This is the next reply"];
   for (const line of lines) await ui.send(line);
   await vi.waitFor(() => expect(ui.store().state.pendingQueued[threadId]).toHaveLength(lines.length));
+  if (typed) await ui.type(typed);
   server.patchBot(id, modelPickPatch(work, next));
   const switched = deferred<void>();
   await act(async () => ui.store().dispatch({ type: "interrupt", botId: id, switchThreadId: threadId, onSettled: () => switched.resolve() }));
@@ -183,7 +187,86 @@ fragile("G1 Switch sends all five queued lines once and in order", async () => {
     drain();
   }
   const failed = failedComposerSends(`bot:${id}:${threadId}`).map((send) => send.text);
-  expectBehavior("G1", { draft: ui.box.value, failed, delivered },
-    { draft: "", failed: [], delivered: lines.map((line) => [next.model, line]) },
-    { draft: lines[0], failed: lines.slice(1), delivered: [] });
+  expectBehavior(idOfCase, { draft: ui.box.value, failed, delivered },
+    { draft: [...lines, ...(typed ? [typed] : [])].join("\n\n"), failed: [], delivered: [] },
+    { draft: typed ? `${lines[0]}\n\n${typed}` : lines[0], failed: lines.slice(1), delivered: [] });
+}
+
+fragile("G1 Switch puts all five waiting lines back in the box", async () => {
+  await switchWithWaitingLines("G1");
+});
+
+fragile("G1b Switch puts the typed line after all five waiting lines", async () => {
+  await switchWithWaitingLines("G1b", "I am still typing");
+});
+
+fragile("K13a Stop interrupts immediately while the first Send is posting", async () => {
+  const receipt = deferred<Response>();
+  const ui = await mount({ ...bot, busy: false, activity: "idle" }, (path) => {
+    if (path.endsWith("/messages")) return receipt.promise;
+    if (path.includes("/queue/")) return Response.json({ cancelled: true });
+  });
+  await ui.send("First send");
+  await ui.stop();
+  expect(ui.requests.filter(({ path }) => path.endsWith("/interrupt"))).toEqual([
+    expect.objectContaining({ path: `/api/bots/${bot.id}/interrupt`, method: "POST" }),
+  ]);
+  await act(async () => receipt.resolve(Response.json({ ok: true, cancelled: true, threadId: bot.threadId })));
+  expect(ui.store().state.error).toBeNull();
+});
+
+fragile("K13b approval Cancel posts Stop without a reply target", async () => {
+  const ui = await mount({ ...bot, messages: [{
+    id: "approval", role: "bot", kind: "options", at: 1,
+    card: { title: "Approval needed", subtitle: "Run the build", options: ["Allow", "Deny"], requestId: "r1", tool: "Bash" },
+  }] });
+  const actions = ui.host.querySelector<HTMLElement>("[data-pending-approval]")!;
+  const cancel = [...actions.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Cancel turn")!;
+  expect(cancel).toBeDefined();
+  await act(async () => cancel.click());
+  expect(ui.requests.filter(({ path }) => path.endsWith("/interrupt"))).toEqual([
+    { path: `/api/bots/${bot.id}/interrupt`, method: "POST", body: undefined },
+  ]);
+});
+
+fragile("K14a plain Stop restores the first line ahead of typing and lists the rest", async () => {
+  const lines = ["First line", "Second line", "Third line"];
+  const ui = await mount(bot, (path) => {
+    if (!path.endsWith("/interrupt")) return;
+    return Response.json({ ok: true, returned: ui.posts.map(({ body }) => ({
+      threadId: bot.threadId, queueId: `q-${body.text}`, sendId: body.sendId, text: body.text,
+    })) });
+  });
+  for (const line of lines) await ui.send(line);
+  await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toHaveLength(lines.length));
+  await ui.type("  Still typing");
+  await ui.stop();
+  expect(ui.box.value).toBe("First line\n\n  Still typing");
+  expect(failedComposerSends(`bot:${bot.id}:${bot.threadId}`).map(({ text }) => text)).toEqual(lines.slice(1));
+  for (const line of lines.slice(1)) expect(ui.host.textContent).toContain(`Not sent: “${line}”`);
+  expect(ui.store().state.pendingQueued[bot.threadId]).toBeUndefined();
+});
+
+fragile("K20 Stop releases its hold after ten seconds without an end frame", async () => {
+  const ui = await mount(bot);
+  vi.useFakeTimers();
+  await ui.stop();
+  await ui.frame({ kind: "bot", bot });
+  await act(async () => vi.advanceTimersByTimeAsync(9_999));
+  expect(ui.store().state.stoppingBots[bot.id]).toBeDefined();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(ui.store().state.stoppingBots[bot.id]).toBeUndefined();
+  expect(ui.host.querySelector('button[aria-label="Stop this turn"]')).not.toBeNull();
+});
+
+fragile("K24a ordinary Send makes just one request", async () => {
+  const ui = await mount({ ...bot, busy: false, activity: "idle" }, (path, init) => {
+    if (!path.endsWith("/messages")) return;
+    const { text, sendId } = JSON.parse(String(init?.body));
+    return Response.json({ ok: true, threadId: bot.threadId, message: { id: "sent", role: "user", kind: "text", text, sendId, at: 1 } }, { status: 202 });
+  });
+  const from = ui.requests.length;
+  await ui.send("Ordinary send");
+  expect(ui.requests.slice(from).map(({ path, method }) => [method, path])).toEqual([["POST", `/api/bots/${bot.id}/messages`]]);
+  expect(ui.store().state.bots[0].messages).toContainEqual(expect.objectContaining({ text: "Ordinary send" }));
 });

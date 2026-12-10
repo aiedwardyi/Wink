@@ -189,7 +189,7 @@ describe("no reply switch acknowledgement", () => {
     expect(done).toBe(false);
     await vi.advanceTimersByTimeAsync(50);
     const { stop, rerun } = await flow;
-    expect(stop.data).toMatchObject({ stopped: false });
+    expect(stop).toEqual({ status: 200, data: { ok: true, stopped: false, returned: [] } });
     expect(rerun).toBeNull();
     expect(release).toHaveBeenCalledTimes(1);
     expect(bot.busy).toBe(false);
@@ -217,11 +217,17 @@ describe("no reply switch acknowledgement", () => {
     expect((await result).data.stopped).toBe(true);
   });
 
-  it("does not stop again if the turn has already ended", async () => {
+  it("K16b Switch after the answer finished keeps the answer", async () => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Run the report" });
+    const answer = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "The report is ready" });
     store.setActivity(bot.id, "idle");
-    const result = await request("interrupt", { threadId: bot.threadId, requireSettled: true });
-    expect(result.data).toMatchObject({ stopped: false });
+    heldUntil = 0;
+    const { stop, rerun } = await stopThenRerun(source);
+    expect(stop.data).toMatchObject({ stopped: false });
+    expect(rerun).toBeNull();
     expect(interruptTurn).not.toHaveBeenCalled();
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(store.messagesFor(bot.threadId)).toEqual([source, answer]);
   });
 
   it("returns queued sends in order as ordinary Stop does", async () => {
