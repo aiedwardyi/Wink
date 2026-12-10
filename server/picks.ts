@@ -35,7 +35,7 @@ const DONE = "Done";
 const ID = String.raw`\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}(?::\d{2}\.\d{3})?)?(?: \(\d+\))?`;
 const ENTRY = new RegExp(String.raw`^## (${ID}) \| (.+?) \| (?:current|replaced by (${ID}))\s*$`);
 const TWEAK = new RegExp(String.raw`^- Tweak (${ID}): "(.*)"\s*$`);
-const FIELD = /^- (Picked|Kind|Done|Picture|Over|Over pictures|Said|Files|Source|At|Tapped|Typed|Thread|Message|Question|Binding): ?(.*?)\s*$/;
+const FIELD = /^- (Picked|Kind|Done|Picture|Over|Over pictures|Said|Files|Source|At|Tapped|Typed|Thread|Message|Question|Asked|Binding): ?(.*?)\s*$/;
 const SEPARATOR = "; ";
 /** An option's letter or number before its words, like "C - Reddit cards". */
 export const LABELED = /^(?:option\s+)?([a-z]|\d{1,2})\s*[-.):]\s+/i;
@@ -69,6 +69,8 @@ export type PickEntry = {
   thread?: string;
   messageId?: string;
   questionId?: string;
+  /** The card's whole question: the key may be cut. */
+  asked?: string;
   binding?: "verified" | "unbound";
   tweaks: Tweak[];
   extra: string[];
@@ -89,6 +91,7 @@ export type PickChange =
       thread?: string;
       messageId?: string;
       questionId?: string;
+      asked?: string;
       binding?: PickBinding | "unbound";
       tapped?: boolean;
       legacy?: { day: string; line: string };
@@ -179,6 +182,7 @@ export function parseTimeline(text: string): Timeline {
     else if (field === "Thread" && /^[\w-]+$/.test(value)) entry.thread = value;
     else if (field === "Message" && /^[\w-]+$/.test(value)) entry.messageId = value;
     else if (field === "Question" && /^[\w-]+$/.test(value)) entry.questionId = value;
+    else if (field === "Asked" && value) entry.asked = value;
     else if (field === "Binding" && (value === "verified" || value === "unbound")) entry.binding = value;
     else if (field === "At" && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) entry.at = Number(value);
     else entry.extra.push(line);
@@ -206,6 +210,7 @@ export function renderTimeline({ head, entries }: Timeline): string {
       ...(entry.thread ? [`- Thread: ${entry.thread}`] : []),
       ...(entry.messageId ? [`- Message: ${entry.messageId}`] : []),
       ...(entry.questionId ? [`- Question: ${entry.questionId}`] : []),
+      ...(entry.asked ? [`- Asked: ${entry.asked}`] : []),
       ...(entry.binding ? [`- Binding: ${entry.binding}`] : []),
       ...entry.tweaks.map(({ at, said }) => `- Tweak ${at}: "${said}"`),
       ...entry.extra,
@@ -268,6 +273,7 @@ export function applyPicks(text: string, changes: readonly PickChange[]): { text
         // the same option tapped again renews the answer as of now
         if (flat(mine.picked) === picked) {
           mine.at = change.at;
+          if (change.asked) mine.asked = flat(change.asked);
           if (change.typed && mine.tapped) {
             delete mine.tapped;
             mine.typed = true;
@@ -299,6 +305,7 @@ export function applyPicks(text: string, changes: readonly PickChange[]): { text
       // a typed answer is never beaten by a press, here or in a merge
       if (change.typed) entry.typed = true;
       else entry.tapped = true;
+      if (change.asked) entry.asked = flat(change.asked);
       if (card.picture) entry.picture = card.picture;
       entries.push(entry);
       follow(key);
@@ -394,6 +401,7 @@ export function applyPicks(text: string, changes: readonly PickChange[]): { text
     if (evidence.thread) entry.thread = evidence.thread;
     if (evidence.messageId) entry.messageId = evidence.messageId;
     if (evidence.questionId) entry.questionId = evidence.questionId;
+    if (change.asked) entry.asked = flat(change.asked);
     if (binding) entry.binding = binding;
     if (binding !== "unbound" && (evidence.messageId || change.at % 60_000)) entry.at = change.at;
     entries.push(entry);
@@ -479,11 +487,13 @@ export function mergeTimelines(a: string, b: string): string | null {
       if (bound.messageId || bound.binding === "unbound") {
         // the same option tapped again on one PC renewed the answer's time
         const at = bound.at !== undefined && !typed && before.at !== undefined && entry.at !== undefined ? Math.max(before.at, entry.at) : bound.at;
-        merged.set(key, { ...bound, at, source: key, replacedBy: undefined, tweaks: said(before.tweaks, entry.tweaks), extra: union(before.extra, entry.extra) });
+        const asked = bound.asked ?? (!typed || before.questionId === entry.questionId ? before.asked ?? entry.asked : undefined);
+        merged.set(key, { ...bound, at, asked, source: key, replacedBy: undefined, tweaks: said(before.tweaks, entry.tweaks), extra: union(before.extra, entry.extra) });
         continue;
       }
       const both: PickEntry = {
         ...before,
+        asked: before.asked ?? entry.asked,
         picture: before.picture ?? entry.picture,
         over: union(before.over, entry.over), overPictures: union(before.overPictures, entry.overPictures),
         files: union(before.files, entry.files), tweaks: said(before.tweaks, entry.tweaks), extra: union(before.extra, entry.extra),
@@ -567,7 +577,12 @@ function pickLine(entry: PickEntry): string {
   return `${head}${tweaks}${override}`;
 }
 
-const pickHead = (entry: PickEntry) => (pickKey(entry.key) === pickKey(entry.picked) ? `${entry.picked} (${monthDay(entry.id)})` : `${entry.key} (${monthDay(entry.id)}): ${entry.picked}`);
+// the whole question costs tokens every turn: shown only where the key cut it, for the days a pick is still being built (3 keeps the block under +15%)
+const ASKED_SHOWN_MS = 3 * 24 * 60 * 60_000;
+const shownAsked = (entry: PickEntry, now: number): PickEntry =>
+  entry.asked && entry.key.includes("...") && now - entryTime(entry) <= ASKED_SHOWN_MS ? entry : { ...entry, asked: undefined };
+
+const pickHead = (entry: PickEntry) => (pickKey(entry.key) === pickKey(entry.picked) ? `${entry.picked} (${monthDay(entry.id)})` : `${entry.asked ?? entry.key} (${monthDay(entry.id)}): ${entry.picked}`);
 
 /** The pick alone, its picture and tweaks left to the file. */
 function shortLine(entry: PickEntry): string {
@@ -674,10 +689,10 @@ function goalsBlock(entries: PickEntry[], byUnits = false, max = GOALS_PROMPT_TO
 }
 
 /** The prompt's open goals, then its current picks, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
-export function picksBlock(text: string | null | undefined, max = Infinity): string {
+export function picksBlock(text: string | null | undefined, max = Infinity, now = Date.now()): string {
   const entries = text ? parseTimeline(text).entries : [];
   const goals = goalsBlock(entries, max !== Infinity);
-  const live = entries.filter(isCurrentPick).reverse();
+  const live = entries.filter(isCurrentPick).reverse().map((entry) => shownAsked(entry, now));
   if (!live.length) return goals;
   const head = goals ? `${goals}\n\n` : "";
   if (max === Infinity) return `${head}${[HEADER, ...live.map(pickLine)].join("\n")}`;
@@ -694,10 +709,13 @@ export function picksBlock(text: string | null | undefined, max = Infinity): str
     ahead -= key(entry);
     const count = listed.length + live.length - index - 1;
     const rest = count ? units(KEYS_LEAD) + listedUnits + ahead + (count - 1) * join : 0;
-    const line = [pickLine(entry), shortLine(entry)].find((option) => used + units(`\n${option}`) + rest <= fits);
+    const cut = entry.asked ? { ...entry, asked: undefined } : entry;
+    const bare = shortLine(cut);
+    const options = entry.asked ? [pickLine(entry), pickLine(cut), shortLine(entry), bare] : [pickLine(entry), bare];
+    const line = options.find((option) => used + units(`\n${option}`) + rest <= fits);
     // the newest pick always shows, its words if not its picture and tweaks
     if (line || !index) {
-      const shown = `\n${line ?? shortLine(entry)}`;
+      const shown = `\n${line ?? bare}`;
       out += shown;
       used += units(shown);
     } else {

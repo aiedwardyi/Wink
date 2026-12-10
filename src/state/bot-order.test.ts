@@ -3,8 +3,9 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { pinnedQuestion } from "@/lib/open-question";
 import { descriptionSaveStatus } from "./description-save-status";
-import { StoreProvider, useStore, type Action, type AppState } from "./store";
+import { StoreProvider, useStore, type Action, type AppState, type Message } from "./store";
 
 type LiveFrame = { kind: "hello"; resumed: false; cursor: string } | { kind: "bots.order"; botIds: string[] };
 
@@ -79,9 +80,9 @@ async function mountStore() {
   };
 }
 
-async function mountGroupPatchStore() {
+async function mountGroupPatchStore(messages: Message[] = [], hasMore = false) {
   const answers: Array<(response: Response) => void> = [];
-  const group = { id: "g1", threadId: "g1-thread", name: "before", memberIds: [], messages: [] };
+  const group = { id: "g1", threadId: "g1-thread", name: "before", memberIds: [], messages, hasMore };
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit = {}) => {
     if (path === "/api/bots?messages=200") return respond(200, { bots: [], groups: [group] });
@@ -229,6 +230,52 @@ describe("reorderBots", () => {
 });
 
 describe("group patches", () => {
+  it("keeps scrollback loaded while a failed room edit rolls back", async () => {
+    const question: Message = {
+      id: "m2", at: 2, role: "bot", kind: "options",
+      card: { title: "Question", subtitle: "Pick one", options: ["Yes", "No"], askUser: true, staysOpen: true },
+    };
+    const head: Message = { id: "m3", at: 3, role: "user", kind: "text", text: "Latest page" };
+    const older: Message = { id: "m1", at: 1, role: "user", kind: "text", text: "Earlier history" };
+    const store = await mountGroupPatchStore([head], true);
+    try {
+      await store.dispatch({ type: "olderMessages", threadId: "g1-thread", before: head.id, messages: [question], hasMore: true });
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "optimistic" } });
+      expect(store.current().state.groups[0]!.name).toBe("optimistic");
+      await store.dispatch({ type: "olderMessages", threadId: "g1-thread", before: question.id, messages: [older], hasMore: false });
+      const scrolled = store.current().state.groups[0]!;
+      expect(scrolled.messages).toEqual([older, question, head]);
+      store.answerPatch(0, respond(409, { error: "conflict" }));
+      await vi.waitFor(() => expect(store.current().state.groups[0]!.name).toBe("before"));
+
+      const rolledBack = store.current().state.groups[0]!;
+      expect.soft(rolledBack.messages).toBe(scrolled.messages);
+      expect.soft(rolledBack.hasMore).toBe(false);
+      expect.soft(rolledBack.pageHead).toBe(head.id);
+      expect(pinnedQuestion(rolledBack)).toBeNull();
+    } finally {
+      await store.unmount();
+    }
+  });
+
+  it("keeps the opened task when a room edit from the previous task fails", async () => {
+    const first: Message = { id: "a1", at: 1, role: "user", kind: "text", text: "Task A" };
+    const second: Message = { id: "b1", at: 2, role: "user", kind: "text", text: "Task B" };
+    const store = await mountGroupPatchStore([first]);
+    try {
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "optimistic" } });
+      await store.dispatch({ type: "groupPatched", group: { id: "g1", threadId: "g1-task-b", messages: [second], hasMore: false } });
+      store.answerPatch(0, respond(409, { error: "conflict" }));
+      await vi.waitFor(() => expect(store.current().state.groups[0]!.name).toBe("before"));
+
+      const rolledBack = store.current().state.groups[0]!;
+      expect.soft(rolledBack.threadId).toBe("g1-task-b");
+      expect(rolledBack.messages).toEqual([second]);
+    } finally {
+      await store.unmount();
+    }
+  });
+
   it("restores the newest successful snapshot when a later patch fails", async () => {
     const store = await mountGroupPatchStore();
     try {

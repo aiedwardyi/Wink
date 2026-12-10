@@ -56,6 +56,12 @@ describe("replaced models", () => {
     expect(currentModel("grokAgent", "grok-4.7")).toBe("grok-4.7");
   });
 
+  it("replaces Muse Ember 1.0 with Ember 1.1 on the same session", () => {
+    expect(currentModel("museAgent", "muse-ember-1.0")).toBe("muse-ember-1.1");
+    expect(replacedModelLine("museAgent", "muse-ember-1.0")).toBe("Meta Muse Ember was replaced by Meta Muse Ember 1.1");
+    expect(replacedModelMoves("museAgent")).toEqual([{ from: "muse-ember-1.0", to: "muse-ember-1.1", resetSession: false }]);
+  });
+
   it.each([
     ["codex --model gpt-6.1-sol -c model_reasoning_effort=high 'go'", ["--model", "gpt-6.2-sol"]],
     ["codex -m gpt-6-astra 'go'", ["-m", "gpt-6.2-astra"]],

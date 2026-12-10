@@ -10,7 +10,7 @@ import { InitialsAvatar, profileInitials } from "./Avatar";
 import { DETAILS_ROW } from "./BotDetailsRows";
 import { RenameActions } from "./RenameActions";
 
-export function RoomOwnName({ name, fallback = "", toggle, below }: { name: string; fallback?: string; toggle?: ReactNode; below?: ReactNode }) {
+export function RoomOwnName({ name, fallback = "", below }: { name: string; fallback?: string; below?: ReactNode }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [editing, setEditing] = useState(false);
@@ -58,10 +58,11 @@ export function RoomOwnName({ name, fallback = "", toggle, below }: { name: stri
           </>
         ) : (
           <>
-            <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{name || fallback}</span>
-            <span className="shrink-0 text-[12px] text-ink-secondary">{t("chat.you")}</span>
-            {toggle}
-            <button type="button" aria-label={t("teamRoom.renameSelf")} onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }} className="flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink"><Pencil size={14} /></button>
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="min-w-0 truncate text-[14px] text-ink">{name || fallback}</span>
+              <span className="shrink-0 text-[12px] text-ink-secondary">{t("chat.you")}</span>
+            </span>
+            <button type="button" aria-label={t("teamRoom.renameSelf")} onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }} className="-mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink"><Pencil size={14} /></button>
           </>
         )}
       </div>

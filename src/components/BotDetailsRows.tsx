@@ -4,8 +4,9 @@ import { cn } from "@/lib/cn";
 // a hairline edge, so a group still reads on skins whose card color matches the panel
 export const DETAILS_BOX = "overflow-clip rounded-xl border border-hairline/60 bg-card";
 export const DETAILS_ROW = "border-t border-hairline/40 px-4 py-3 first:border-t-0";
-export const DETAILS_INPUT =
-  "w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-secondary focus:outline-none focus:border-hairline";
+// Group instructions' box; Group Details' bot trays sit in the same inset
+export const DETAILS_INSET = "rounded-lg border border-hairline/40 bg-inset";
+export const DETAILS_INPUT = `w-full ${DETAILS_INSET} px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-secondary focus:outline-none focus:border-hairline`;
 
 export function DetailsSwitch({ on, label, disabled, className, onToggle }: {
   on: boolean;

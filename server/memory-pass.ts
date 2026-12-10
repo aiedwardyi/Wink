@@ -710,7 +710,7 @@ function cardAnswers(sources: UserLine[], noted: Map<string, CardNote>, archived
     const key = keys.get(binding.questionId) ?? entries.findLast((entry) => !entry.kind && entry.questionId === binding.questionId)?.key
       ?? (note && !held(note.key) ? note.key : questionKey(question, held));
     keys.set(binding.questionId, key);
-    const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding.at, key, picked, said, binding, tapped: true };
+    const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding.at, key, asked: question, picked, said, binding, tapped: true };
     if (!TALK_CHOICE.test(picked.replace(PICK_RECOMMENDATION, " ").trim())) {
       const over = note?.over ?? [];
       const recommended = source.typedAnswer ? undefined : source.options?.find((option) => PICK_RECOMMENDATION.test(option));

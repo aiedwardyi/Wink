@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
-import { SKINS, SKIN_IDS, DEFAULT_SKIN, LIGHT_SKIN_IDS, applySkin, isTerminalSkin, isTerminalToolSkin, readSkin, readTriedSkins, type SkinId } from "./skins";
+import { SKINS, SKIN_IDS, DEFAULT_SKIN, LIGHT_SKIN_IDS, applySkin, isArcadeSkin, isTerminalSkin, isTerminalToolSkin, readSkin, readTriedSkins, type SkinId } from "./skins";
 import { terminalTheme } from "./terminal-appearance";
 
 const css = ["../styles.css", "../skins/fresh-dark.css"]
@@ -255,21 +255,24 @@ describe("skins", () => {
 
   it("shares Precision's dark palette and keeps both light banner marks readable", () => {
     expect(sharedBodies("precision-arcade")).toEqual(sharedBodies("precision"));
+    expect(SKIN_IDS.filter(isArcadeSkin)).toEqual(["precision-arcade", "precision-arcade-light", "messenger"]);
     const banner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8");
-    const light = banner.match(/\[data-skin="precision-arcade-light"\] \[data-prompt-banner\] \{([^}]*)\}/)![1];
-    const app = cssToken("precision-arcade-light", "--color-app")!;
+    const light = banner.match(/\[data-prompt-banner-light\] \{([^}]*)\}/)![1];
     const strength = Number(light.match(/--prompt-strength:\s*([\d.]+)/)![1]);
     expect(light).toMatch(/--prompt-grid-opacity:\s*0\.065;/);
-    for (const [mark, color] of [["chevron", "#59217e"], ["cursor", "#9a4e00"]]) {
-      const fill = light.match(new RegExp(`--prompt-${mark}:\\s*(#[a-f0-9]{6})`))![1];
-      expect(fill).toBe(color);
-      expect(contrast(blend(fill, app, strength), app)).toBeGreaterThanOrEqual(4.5);
+    for (const id of ["precision-arcade-light", "messenger"]) {
+      const app = cssToken(id, "--color-app")!;
+      for (const [mark, color] of [["chevron", "#59217e"], ["cursor", "#9a4e00"]]) {
+        const fill = light.match(new RegExp(`--prompt-${mark}:\\s*(#[a-f0-9]{6})`))![1];
+        expect(fill).toBe(color);
+        expect(contrast(blend(fill, app, strength), app)).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
   it("uses the shared mark size and weight for the light banner strokes", () => {
     const banner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8");
-    expect(banner).not.toMatch(/\[data-skin="precision-arcade-light"\][^{}]*\.prompt-banner-stroke[^{}]*\{[^}]*(?:font-size|font-weight)\s*:/);
+    expect(banner).not.toMatch(/(?:\[data-skin="precision-arcade-light"\]|\[data-prompt-banner-light\])[^{}]*\.prompt-banner-stroke[^{}]*\{[^}]*(?:font-size|font-weight)\s*:/);
   });
 
   it("keeps Precision's periwinkle signal and its accent-filled limit bars", () => {

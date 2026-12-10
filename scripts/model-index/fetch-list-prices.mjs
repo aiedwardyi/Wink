@@ -109,11 +109,20 @@ export function parseMeta(html, names) {
     `Usage Up to (\\d+)K input tokens \\(per 1M tokens\\) Over \\2K input tokens \\(per 1M tokens\\)\\s+` +
     `Cached input (${cell}) (${cell})\\s+Input (${cell}) (${cell})\\s+Output (${cell}) (${cell})`, "g"))];
   const listed = [...text.matchAll(/Models?:([^\n]*)/g)].map((m) => m[1]);
+  // A Models line can name two models whose rates differ; a model's own "( id ) rates:" table wins over the tier.
+  const ownRates = (id) => text.match(new RegExp(`\\(\\s*${escape(id)}\\s*\\) rates:\\s+Usage Standard mode \\(per 1M tokens\\)\\s+Cached input (${cell})\\s+Input (${cell})\\s+Output (${cell})`));
   const num = (value) => (value === "Not available" ? null : Number(value.slice(1)));
   for (const id of names) {
     const onLine = (line) => new RegExp(`(?<![\\w.-])${escape(id)}(?![\\w-]|\\.\\d)`).test(line);
     const found = tiers.filter((t) => onLine(t[1]));
     const sized = byContext.filter((t) => onLine(t[1]));
+    const own = ownRates(id);
+    if (own) {
+      const [cachedInput, input, output] = own.slice(1).map(num);
+      if ([cachedInput, input, output].includes(null)) throw new Unverifiable(`Meta ${id}: row shape changed`);
+      prices[id] = { input, cachedInput, output };
+      continue;
+    }
     if (found.length + sized.length > 1) throw new Unverifiable(`Meta ${id}: listed in more than one tier`);
     if (sized.length) {
       const [, line, k, ...cells] = sized[0];

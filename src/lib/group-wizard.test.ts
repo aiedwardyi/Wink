@@ -30,8 +30,8 @@ const engine = (
 describe("wizard engine suggestion", () => {
   it("offers Ember and preserves a requested Ember model", () => {
     const muse = { ...engine("muse", "museAgent"), models: MSP_MUSE_MODELS };
-    expect(wizardModelOptions(muse)).toContainEqual({ id: "muse-ember-1.0", label: "Meta Muse Ember" });
-    expect(resolveWizardModel(muse, "muse-ember-1.0")).toBe("muse-ember-1.0");
+    expect(wizardModelOptions(muse)).toContainEqual({ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" });
+    expect(resolveWizardModel(muse, "muse-ember-1.1")).toBe("muse-ember-1.1");
     expect(resolveWizardModel(muse, null)).toBe("muse-spark-1.3");
   });
   it("keeps a Claude gateway model whose id is grok-4.6", () => {

@@ -770,3 +770,75 @@ The user's picks in their own words, oldest first. Auto Notes writes this file f
     expect(picksBlock(older)).toBe("Open goals the user set, in their words: build toward each until they finish or drop it, then call pin_goal with done.\n- Glasses v1 (11-24): CEO meeting tool: person brief + top 3 competitors\n\nCurrent picks, newest first: the user's own, each beating older notes unless they changed it since. Build from a pick's picture plus its tweaks, never a new option. History: memory/decisions.md (Auto Notes writes it; never edit).\n- Where should missing values appear? (11-25): Last\n- release channel (11-25): Beta\n- Which database? (11-24): Postgres\n- Signing service (11-23): Local signing\n- forum look (11-22): B - tiles + tweaks: \"make the tiles a bit smaller\" (11-22)\n- Which theme? (11-21): Light");
   });
 });
+
+describe("a card pick's whole question", () => {
+  const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+  const cut = "New default theme: name it..., light version made to match?";
+  const filed = (key: string, when: number) => applyPicks("", [pick(key, "Build it (my pick)", "Build it (my pick)", when, { asked })])!.text;
+  const line = (text: string, now: number) => picksBlock(text, Infinity, now).split("\n").at(-1);
+
+  it("stores the question at any age and reads it back", () => {
+    const text = filed(cut, at(8, 15, 37));
+    expect(text).toContain(`- Asked: ${asked}\n`);
+    expect(currentPicks(text)[0]).toMatchObject({ key: cut, asked });
+    expect(renderTimeline(parseTimeline(text))).toBe(text);
+  });
+
+  it("shows the whole question for a cut key up to 3 days, then the cut key", () => {
+    const text = filed(cut, at(8, 15, 37));
+    expect(line(text, at(11, 15, 36))).toBe(`- ${asked} (11-08): Build it (my pick)`);
+    expect(line(text, at(11, 15, 38))).toBe(`- ${cut} (11-08): Build it (my pick)`);
+  });
+
+  it("keeps a key that was not cut", () => {
+    expect(line(filed("New default theme", at(8, 15, 37)), at(8, 16))).toBe("- New default theme (11-08): Build it (my pick)");
+  });
+});
+
+describe("a card pick's whole question within a budget", () => {
+  const cut = "New default theme: name it..., light version made to match?";
+  const when = at(8, 15, 37);
+  // SAFETY: applyPicks reads only these binding fields; a verified one is minted by validatePickBinding.
+  const card = (asked?: string) =>
+    pick(cut, "Yes", "Yes", when, { tapped: true, asked, binding: { at: when, messageId: "a1", questionId: "q1", thread: "t1", files: [], overPictures: [], named: true } as never });
+  const older = Array.from({ length: 10 }, (_, i) => pick(`question ${i + 1}`, `answer ${i + 1}`, "yes", at(1, 8, i)));
+
+  it("never lets a long question overflow the cap or push out older picks", () => {
+    for (const asked of ["a".repeat(2_000), "가".repeat(2_000)]) {
+      const block = picksBlock(applyPicks("", [...older, card(asked)])!.text, PICKS_PROMPT_TOKENS, at(8, 16));
+      expect(promptTokens(block)).toBeLessThanOrEqual(PICKS_PROMPT_TOKENS);
+      expect(block).toContain(`- ${cut} (11-08): Yes`);
+      expect(block).toMatch(/question 10/);
+    }
+  });
+
+  it("drops the whole question before dropping picture and tweaks under a cap", () => {
+    const picture = { path: "C:\\mock\\release.png" };
+    const restriction = "Do not deploy until I approve.";
+    for (const asked of [`Release checklist: ${"step ".repeat(93)}`, "a".repeat(2_000)]) {
+      const text = applyPicks("", [
+        pick(cut, "Ship it", "Ship it", when, { tapped: true, asked, binding: { at: when, messageId: "a1", questionId: "q1", thread: "t1", picture, files: [picture.path], overPictures: [], named: true } as never }),
+        tweak(cut, restriction, at(8, 15, 40)),
+      ])!.text;
+      const block = picksBlock(text, PICKS_PROMPT_TOKENS, at(8, 16));
+      expect(promptTokens(block)).toBeLessThanOrEqual(PICKS_PROMPT_TOKENS);
+      expect(block).toContain(`- ${cut} (11-08): Ship it (${picture.path}) + tweaks: "${restriction}" (11-08)`);
+    }
+  });
+
+  it("keeps the question through a merge with an older build's copy", () => {
+    const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+    const plain = applyPicks("", [pick("Which database?", "Postgres", "postgres", at(7, 9)), card()])!.text;
+    const full = applyPicks("", [card(asked)])!.text;
+    expect(plain < full).toBe(true);
+    for (const merged of [mergeTimelines(plain, full)!, mergeTimelines(full, plain)!]) expect(currentPicks(merged).find(({ key }) => key === cut)?.asked).toBe(asked);
+  });
+
+  it("stores the question when a newer tap renews an older build's answer", () => {
+    const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+    const later = at(8, 15, 50);
+    const plain = applyPicks("", [card()])!.text;
+    const renewed = applyPicks(plain, [pick(cut, "Yes", "Yes", later, { tapped: true, asked, binding: { at: later, messageId: "a2", questionId: "q1", thread: "t1", files: [], overPictures: [], named: true } as never })])!.text;
+    expect(currentPicks(renewed)).toMatchObject([{ key: cut, picked: "Yes", asked }]);
+  });
+});

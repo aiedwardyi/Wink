@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +11,8 @@ import { StoreProvider, useStore, type Bot, type Group, type InstanceInfo, type 
 import { REVEALED_EVENT, STOP_FOLLOW_EVENT } from "@/lib/bottom-follow";
 import { setFindCurrent } from "@/lib/chat-find";
 import { hostRoomBase } from "@/lib/chat-media";
-import { joinedRoomBase, type RoomLine } from "@/lib/team-rooms";
+import type { JoinedRoomDetail } from "@/lib/joined-rooms";
+import { joinedRoomBase, type JoinedEntry, type RoomLine } from "@/lib/team-rooms";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 
 import { DRAWER_BUTTON_RIGHT } from "@/lib/drawer-button";
@@ -17,6 +21,7 @@ import { SIDEBAR_SIDE_KEY } from "@/lib/sidebar-preferences";
 import { closeShow, useWorkersThread } from "@/lib/show-pane";
 import { ChatView, clearLivePaneCache } from "./ChatView";
 import { GroupView } from "./GroupView";
+import { JoinedRoomView } from "./JoinedRoomView";
 import { ShowPane } from "./ShowPane";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import type { TurnStreamState } from "@/lib/turn-stage";
@@ -105,6 +110,21 @@ afterEach(() => {
 });
 
 describe("Arcade chat background", () => {
+  const arcadeChat = (kind: "direct chat" | "group chat" | "hosted room" | "joined room", bot: Bot) => {
+    const id = `arcade-${bot.id}`;
+    const threadId = `thread-${id}`;
+    const group: Group = { id, threadId, name: bot.name, memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages: bot.messages };
+    const roomBase = kind === "hosted room" ? hostRoomBase(id) : joinedRoomBase(id);
+    return kind === "direct chat"
+      ? createElement(ChatView, { bot: { ...bot, id, threadId, busy: false } })
+      : kind === "group chat"
+        ? createElement(GroupView, { key: id, group })
+        : createElement(TeamRoomTranscript, {
+          key: roomBase, base: roomBase, label: bot.name, mine: () => false, onReply: () => {},
+          lines: bot.messages.map<RoomLine>((message) => ({ id: message.id, at: message.at, author: { kind: "person", id: bot.id, name: bot.name }, text: message.text ?? "", files: [] })),
+        });
+  };
+
   it.each(["direct chat", "group chat", "hosted room", "joined room"] as const)("pulses only on the first populated open in a %s", async (kind) => {
     localStorage.setItem("omb-skin", "precision-arcade");
     vi.stubGlobal("EventSource", FakeEventSource);
@@ -116,21 +136,7 @@ describe("Arcade chat background", () => {
     });
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    const render = (bot: Bot) => act(async () => {
-      const id = `arcade-${bot.id}`;
-      const threadId = `thread-${id}`;
-      const group: Group = { id, threadId, name: bot.name, memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages: bot.messages };
-      const roomBase = kind === "hosted room" ? hostRoomBase(id) : joinedRoomBase(id);
-      const chat = kind === "direct chat"
-        ? createElement(ChatView, { bot: { ...bot, id, threadId, busy: false } })
-        : kind === "group chat"
-          ? createElement(GroupView, { key: id, group })
-          : createElement(TeamRoomTranscript, {
-            key: roomBase, base: roomBase, label: bot.name, mine: () => false, onReply: () => {},
-            lines: bot.messages.map<RoomLine>((message) => ({ id: message.id, at: message.at, author: { kind: "person", id: bot.id, name: bot.name }, text: message.text ?? "", files: [] })),
-          });
-      root.render(createElement(StoreProvider, null, chat));
-    });
+    const render = (bot: Bot) => act(async () => root.render(createElement(StoreProvider, null, arcadeChat(kind, bot))));
     const banner = () => host.querySelector("[data-prompt-banner]");
     try {
       await render(botA);
@@ -153,11 +159,133 @@ describe("Arcade chat background", () => {
     }
   });
 
+  it.each(["direct chat", "group chat", "hosted room", "joined room"] as const)("twinkles only on the first empty open in a %s", async (kind) => {
+    localStorage.setItem("omb-skin", "precision-arcade");
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const twinkle = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8").match(/([^{}]+)\{[^}]*animation: prompt-banner-twinkle/)![1].trim();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (bot: Bot) => act(async () => root.render(createElement(StoreProvider, null, arcadeChat(kind, { ...bot, id: `empty-${bot.id}`, messages: [] }))));
+    const marks = () => [...host.querySelectorAll(".prompt-banner-mark")];
+    try {
+      await render(botA);
+      expect(marks().length).toBeGreaterThan(0);
+      expect(marks().every((mark) => mark.matches(twinkle))).toBe(true);
+
+      await render(botB);
+      expect(marks().every((mark) => mark.matches(twinkle))).toBe(true);
+
+      await render(botA);
+      expect(marks().length).toBeGreaterThan(0);
+      expect(marks().some((mark) => mark.matches(twinkle))).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each(["precision-arcade", "precision-arcade-light", "precision"])("waits for joined room history before opening the %s art", async (skin) => {
+    localStorage.setItem("omb-skin", skin);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const populatedId = `joined-populated-${skin}`;
+    const emptyId = `joined-empty-${skin}`;
+    const pending = new Map<string, (response: Response) => void>();
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      const roomId = [populatedId, emptyId].find((id) => path === joinedRoomBase(id));
+      if (roomId) return new Promise<Response>((resolve) => { pending.set(roomId, resolve); });
+      return new Response("{}", { status: 404 });
+    }));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (roomId: string) => act(async () => {
+      root.render(createElement(StoreProvider, null, createElement(JoinedRoomView, { key: roomId, roomId })));
+    });
+    const arrive = (roomId: string, entries: JoinedEntry[]) => act(async () => {
+      const room: JoinedRoomDetail = {
+        roomId, status: "joined", link: "live", me: { id: "me", name: "Guest" },
+        state: { roomName: "Joined room", host: "Host", people: [] }, entries, hasMore: entries.length > 0,
+      };
+      pending.get(roomId)!(Response.json({ room }));
+      pending.delete(roomId);
+    });
+    const entries: JoinedEntry[] = [{ id: "welcome", seq: 1, at: 1, author: { kind: "host", id: "host", name: "Host" }, text: "Welcome to the room" }];
+    const banner = () => host.querySelector("[data-prompt-banner]");
+    const arcade = skin !== "precision";
+    try {
+      await render(populatedId);
+      expect(host.querySelector('[data-team-room-phase="connecting"]')).not.toBeNull();
+      expect.soft(banner()).toBeNull();
+      await arrive(populatedId, entries);
+      expect(host.querySelector("[data-team-room-transcript]")?.textContent).toContain(entries[0].text);
+      expect.soft(host.querySelector("[data-arcade-backdrop]") !== null).toBe(arcade);
+      expect.soft(host.querySelector("[data-prompt-banner-open]") !== null).toBe(arcade);
+      expect.soft(banner()?.querySelectorAll("pattern") ?? []).toHaveLength(arcade ? 3 : 0);
+
+      await render(emptyId);
+      expect.soft(banner()).toBeNull();
+      await arrive(emptyId, []);
+      expect.soft(host.querySelectorAll(".prompt-banner-mark")).toHaveLength(arcade ? 246 : 0);
+      expect.soft(host.querySelector("[data-arcade-backdrop], [data-prompt-banner-open]")).toBeNull();
+
+      await render(populatedId);
+      expect.soft(banner()).toBeNull();
+      await arrive(populatedId, entries);
+      expect(banner() !== null).toBe(arcade);
+      expect(host.querySelector("[data-prompt-banner-open]")).toBeNull();
+      expect(banner()?.querySelectorAll("pattern") ?? []).toHaveLength(arcade ? 3 : 0);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each([
+    ["precision-arcade", "setupCompletedAt"],
+    ["precision-arcade-light", "setupSkippedAt"],
+  ] as const)("waits for group setup before opening the %s art (%s)", async (skin, setupField) => {
+    localStorage.setItem("omb-skin", skin);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    const id = `group-setup-${skin}`;
+    const group: Group = {
+      id, threadId: `thread-${id}`, name: "New group", memberIds: ["a"], defaultResponder: { kind: "everyone" },
+      bulletin: "", unread: false, createdAt: 1, setupCompletedAt: null, setupSkippedAt: null, messages: [],
+    };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (next: Group) => act(async () => {
+      root.render(createElement(StoreProvider, null, createElement(GroupView, { group: next })));
+    });
+    try {
+      await render(group);
+      expect(host.querySelector('[data-testid="room-setup"]')).not.toBeNull();
+      expect.soft(host.querySelector("[data-prompt-banner], [data-arcade-banner]")).toBeNull();
+
+      const completed = setupField === "setupCompletedAt";
+      await render({ ...group, [setupField]: 2, messages: completed ? botA.messages : [] });
+      expect(host.querySelector('[data-testid="room-setup"]')).toBeNull();
+      expect(host.querySelector("[data-prompt-banner]")).not.toBeNull();
+      expect(host.querySelector("[data-prompt-banner-open]") !== null).toBe(completed);
+      expect(host.querySelectorAll(".prompt-banner-mark")).toHaveLength(completed ? 0 : 246);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it.each([
     ["precision-arcade", "direct"],
     ["precision-arcade-light", "direct"],
     ["precision-arcade", "group"],
     ["precision-arcade-light", "group"],
+    ["messenger", "direct"],
+    ["messenger", "group"],
   ] as const)("keeps one %s banner when the first %s message arrives", async (skin, kind) => {
     localStorage.setItem("omb-skin", skin);
     vi.stubGlobal("EventSource", FakeEventSource);
@@ -185,6 +313,7 @@ describe("Arcade chat background", () => {
       await render([]);
       const banner = host.querySelector("[data-prompt-banner]");
       expect(banner).not.toBeNull();
+      expect(banner?.hasAttribute("data-prompt-banner-light")).toBe(skin !== "precision-arcade");
       await render(botA.messages);
       const transcript = host.querySelector("[data-orbit-transcript]");
       expect(transcript?.querySelector("[data-orbit-message]")).not.toBeNull();

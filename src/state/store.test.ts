@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { isTaskRecoveryVisible } from "@/lib/task-recovery";
+import { openQuestions, pinnedQuestion } from "@/lib/open-question";
 import { turnPresenceWaiting } from "@/lib/send-accept";
 import {
   autoSpeaks,
@@ -19,6 +20,7 @@ import {
   shouldClearSelectedUnread,
   visibleNotificationThread,
   visibleMessages,
+  type Action,
   type AppState,
   type Bot,
   type Group,
@@ -1919,9 +1921,25 @@ describe("paged transcripts", () => {
     messages,
     hasMore,
   });
-  const hydrate = (state: typeof initialState, bots: Bot[]) =>
-    reducer(state, { type: "hydrate", bots, groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+  const group = (messages: Message[], hasMore: boolean): Group => ({
+    id: "g",
+    threadId: "thread-a",
+    name: "Room",
+    memberIds: [],
+    defaultResponder: { kind: "everyone" },
+    bulletin: "",
+    unread: false,
+    messages,
+    hasMore,
+    createdAt: 1,
+  });
+  const hydrate = (state: typeof initialState, bots: Bot[], groups: Group[] = []) =>
+    reducer(state, { type: "hydrate", bots, groups, computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
   const ids = (state: typeof initialState) => state.bots[0]!.messages.map((message) => message.id);
+  const question: Message = { ...row(200), role: "bot", kind: "options", card: { title: "Question", subtitle: "Pick one", options: ["Yes", "No"], askUser: true, staysOpen: true } };
+  const scrollBack = (state: AppState) => reducer(state, {
+    type: "olderMessages", threadId: "thread-a", before: "m271", messages: [question, ...rows(201, 271)], hasMore: true,
+  });
 
   it("prepends an older page only onto the head it was requested before", () => {
     const state = hydrate(initialState, [bot(rows(4, 6), true)]);
@@ -1982,6 +2000,121 @@ describe("paged transcripts", () => {
     const { hasMore: _hasMore, ...full } = bot(rows(0, 2), false);
     const switched = reducer(state, { type: "botPatched", bot: { ...full, threadId: "thread-b" } });
     expect(switched.bots[0]!.hasMore).toBeFalsy();
+  });
+
+  it.each([
+    ["botPatched", "full frame"],
+    ["taskSwitched", "direct response"],
+    ["taskSwitched", "after a slim frame"],
+    ["groupPatched", "full frame"],
+    ["groupPatched", "after a slim frame"],
+  ] as const)("pins a waiting card after a cross-thread %s (%s)", (type, delivery) => {
+    const opened = bot(rows(271, 301), true);
+    const room = group(opened.messages, true);
+    const list = type === "groupPatched" ? "groups" : "bots";
+    const state = { ...initialState, bots: list === "bots" ? [opened] : [], groups: list === "groups" ? [room] : [] };
+    const scrolled = scrollBack(state);
+    expect(scrolled[list][0]!.pageHead).toBe("m271");
+
+    const replace = (threadId: string, messages: Message[]): Action => type === "groupPatched"
+      ? { type, group: { id: room.id, threadId, messages, hasMore: true } }
+      : { type, bot: { ...opened, threadId, messages } };
+    const slim: Action = type === "groupPatched"
+      ? { type, group: { id: room.id, threadId: "thread-b" } }
+      : { type: "botPatched", bot: { ...opened, threadId: "thread-b", messages: undefined } };
+    const pending = delivery === "after a slim frame" ? reducer(scrolled, slim) : scrolled;
+    const messages = type === "groupPatched" && delivery === "full frame" ? [...rows(1, 3), row(271)] : rows(1, 3);
+    const switched = reducer(pending, replace("thread-b", messages));
+    expect.soft(switched[list][0]!.pageHead).toBeUndefined();
+    expect.soft(pinnedQuestion(switched[list][0]!)).toBeNull();
+    expect.soft(switched[list][0]!.messages.map((message) => message.id)).toEqual(messages.map((message) => message.id));
+
+    const returned = reducer(switched, replace("thread-a", [...rows(101, 200), question, ...rows(201, 301)]));
+    expect.soft(pinnedQuestion(returned[list][0]!)).toBe(question);
+    expect(returned[list][0]!.pageHead).toBeUndefined();
+  });
+
+  it.each([
+    ["passive window", ["botPatched"]],
+    ["SSE first", ["botPatched", "taskSwitched"]],
+    ["HTTP first", ["taskSwitched", "botPatched"]],
+  ] as const)("pins only the destination question after a slim frame (%s)", (_delivery, frames) => {
+    const opened = bot(rows(271, 301), true);
+    const scrolled = scrollBack({ ...initialState, bots: [opened] });
+    const waiting: Message = { ...question, id: "b1", card: { ...question.card!, subtitle: "Pick for B" } };
+    const live: Message = { id: "b2", role: "bot", kind: "text", text: "Live", at: 302, parentId: waiting.id };
+    const destination = { ...opened, threadId: "thread-b", hasMore: false, activeLeafId: waiting.id };
+    const slim = { ...destination, messages: undefined, activeLeafId: undefined };
+    const pending = reducer(scrolled, { type: "botPatched", bot: slim });
+    expect(pending.bots[0]!.messages).toBe(scrolled.bots[0]!.messages);
+    expect(visibleMessages(pending.bots[0]!)).not.toHaveLength(0);
+
+    let state = reducer(pending, { type: "messageAdded", threadId: "thread-b", message: live });
+    for (const type of frames) {
+      state = reducer(state, { type, bot: { ...destination, messages: [waiting] } });
+      const switched = state.bots[0]!;
+      expect.soft(switched.pageHead).toBeUndefined();
+      expect.soft(ids(state)).toEqual([waiting.id, live.id]);
+      expect.soft(pinnedQuestion(switched)).toBe(waiting);
+      expect.soft(openQuestions(switched)).toEqual([waiting]);
+    }
+  });
+
+  it("keeps older questions unpinned after a same-thread task response", () => {
+    const opened = bot(rows(271, 301), true);
+    const scrolled = scrollBack({ ...initialState, bots: [opened] });
+    expect(pinnedQuestion(scrolled.bots[0]!)).toBeNull();
+
+    const refreshed = reducer(scrolled, {
+      type: "taskSwitched",
+      bot: { ...opened, messages: scrolled.bots[0]!.messages, hasMore: false, pageHead: question.id },
+    });
+    expect.soft(refreshed.bots[0]!.pageHead).toBe("m271");
+    expect(pinnedQuestion(refreshed.bots[0]!)).toBeNull();
+  });
+
+  it("keeps older group questions unpinned after deleting an inactive task", () => {
+    const active = { threadId: "thread-a", title: "Active", createdAt: 1 };
+    const inactive = { threadId: "thread-b", title: "Inactive", createdAt: 2 };
+    const room = { ...group(rows(271, 301), true), tasks: [active, inactive] };
+    const scrolled = scrollBack({ ...initialState, groups: [room] });
+    const refreshed = reducer(scrolled, {
+      type: "groupPatched",
+      group: { id: room.id, threadId: room.threadId, tasks: [active], messages: scrolled.groups[0]!.messages },
+    });
+    expect.soft(refreshed.groups[0]!.pageHead).toBe("m271");
+    expect(pinnedQuestion(refreshed.groups[0]!)).toBeNull();
+  });
+
+  it("keeps messages, hasMore and pageHead on metadata patches", () => {
+    const page = rows(271, 301);
+    const scrolled = scrollBack({ ...initialState, bots: [bot(page, true)], groups: [group(page, true)] });
+    const botPatched = reducer(scrolled, {
+      type: "botPatched", bot: { ...bot(page, false), messages: undefined, name: "Renamed bot", pageHead: question.id },
+    });
+    const patched = reducer(botPatched, {
+      type: "groupPatched", group: { id: "g", name: "Renamed room", hasMore: false, pageHead: question.id },
+    });
+    expect(patched.bots[0]!.name).toBe("Renamed bot");
+    expect(patched.groups[0]!.name).toBe("Renamed room");
+    for (const list of ["bots", "groups"] as const) {
+      expect(patched[list][0]!.messages).toBe(scrolled[list][0]!.messages);
+      expect(patched[list][0]!.hasMore).toBe(true);
+      expect(patched[list][0]!.pageHead).toBe("m271");
+    }
+  });
+
+  it("clears supplied page heads on hydrate and botAdded", () => {
+    const page = rows(271, 301);
+    const incomingBot = { ...bot(page, true), pageHead: "m271" };
+    const incomingGroup = { ...group(page, true), pageHead: "m271" };
+    const hydrated = hydrate(initialState, [incomingBot], [incomingGroup]);
+    const added = reducer(initialState, { type: "botAdded", bot: incomingBot });
+    for (const chat of [hydrated.bots[0]!, hydrated.groups[0]!, added.bots[0]!]) {
+      expect(chat.pageHead).toBeUndefined();
+      expect(chat.messages).toEqual(page);
+      expect(chat.hasMore).toBe(true);
+    }
   });
 });
 
