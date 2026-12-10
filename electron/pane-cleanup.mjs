@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { createWorkerPeak } from "./worker-peak.mjs";
-import { ensureWorktreeRootsIgnore, ensureWorktreeRootsIgnoreSync } from "./worktree-ignore.mjs";
 
 const DAY_MS = 24 * 60 * 60_000;
 const SWEEP_MS = 6 * 60 * 60_000;
@@ -139,14 +138,14 @@ async function statEntry(file) {
 }
 
 // Status can't see ignored files, so a long run writing under one only shows in mtimes.
-async function writtenSince(file, since, stats, walk) {
+async function writtenSince(file, since, stats, walk, unlinkedParents = null) {
   const stat = await statEntry(file);
   if (!stat) return false;
-  if (stat.mtimeMs > since) return true;
+  if (stat.mtimeMs > since && !(stat.isDirectory() && unlinkedParents?.get(file) === stat.mtimeMs)) return true;
   if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
   stats.dirs++;
   if (--walk.left < 0) return true;
-  for (const name of await fsp.readdir(file)) if (await writtenSince(path.join(file, name), since, stats, walk)) return true;
+  for (const name of await fsp.readdir(file)) if (await writtenSince(path.join(file, name), since, stats, walk, unlinkedParents)) return true;
   return false;
 }
 
@@ -192,7 +191,7 @@ async function walk(root, visit, depth = Infinity, normalized = null) {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function unlinkLinks(root, tracked = new Set(), current = () => true) {
+async function unlinkLinks(root, tracked = new Set(), current = () => true, unlinkedParents = null) {
   let checkedAt = -Infinity;
   let active = true;
   const check = async (fresh) => {
@@ -205,7 +204,13 @@ async function unlinkLinks(root, tracked = new Set(), current = () => true) {
   const owned = (file, stat) => stat.isSymbolicLink() && !tracked.has(file);
   await walk(root, async (file, stat, _depth, normalized) => {
     const link = owned(normalized, stat);
-    if (await check(link) && link) await fsp.unlink(file);
+    if (await check(link) && link) {
+      await fsp.unlink(file);
+      if (unlinkedParents) {
+        const parent = path.dirname(file);
+        unlinkedParents.set(parent, (await fsp.lstat(parent)).mtimeMs);
+      }
+    }
   });
   await walk(root, async (file, stat, _depth, normalized) => {
     const link = owned(normalized, stat);
@@ -414,8 +419,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
   };
   const save = () => saveState(file, entries);
-  const guardRoots = () => ensureWorktreeRootsIgnore({ home, worktreeRoot, warn });
-  const guardRootsSync = () => ensureWorktreeRootsIgnoreSync({ home, worktreeRoot, warn });
   const enqueue = (run) => {
     const result = tail.then(run).catch(warn);
     tail = result;
@@ -899,11 +902,21 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (await isPinned(false)) return keep("pinned");
     if (await recent(false)) return hold("recent");
     const dirty = () => git(target, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
+    const headBranch = async () => {
+      try { return await git(target, ["symbolic-ref", "-q", "HEAD"]); } catch (error) {
+        if (error.code !== 1) throw error;
+        return null;
+      }
+    };
+    const detachedUnpushed = async (head) => await git(target, ["rev-list", "-1", head, "--not", "--branches", "--tags", "--remotes"]) !== "";
     // A squash merge lands the changes without the commits: merging HEAD into a remote base that holds them leaves its tree as it was.
     // With no upstream the base is a remote's default branch or the remote branch this one was made from, read from git's files to spare spawns.
     const landed = async () => {
       const bases = new Set();
-      const [own, shared, head] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "HEAD"])).split(/\r?\n/);
+      const [shared, head] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD"])).split(/\r?\n/);
+      const branch = await headBranch();
+      // A matching tree can't preserve the commits in a detached worktree's reflog.
+      if (branch === null && await detachedUnpushed(head)) return false;
       for (const cwd of [target, shared]) {
         try { bases.add(await git(cwd, ["rev-parse", "--symbolic-full-name", "@{upstream}"])); } catch {}
       }
@@ -917,7 +930,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         } catch {}
       }
       try {
-        const branch = /^ref: (refs\/heads\/\S+)/.exec(await fsp.readFile(path.join(own, "HEAD"), "utf8"))?.[1];
         const made = branch ? await fsp.readFile(path.join(shared, "logs", ...branch.split("/")), "utf8") : "";
         for (const [, from] of made.matchAll(/\tbranch: Created from (\S+)$/gm)) {
           const ref = from.startsWith("refs/") ? from : `refs/remotes/${from}`;
@@ -1007,6 +1019,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         held = await final();
         if (held !== null) return false;
         if (!await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned()) || !await directory(target)) return false;
+        if (await headBranch() === null && await detachedUnpushed("HEAD")) {
+          held = { reason: "unpushed" };
+          return false;
+        }
         return git(common, ["worktree", "remove", target]);
       }, warn);
       if (removed === false || !await absent(target)) {
@@ -1054,8 +1070,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
     const after = await fsp.lstat(target, { bigint: true });
     if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
-    if (unlink && !await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
+    const freshBackup = (unlinkedParents) => writtenSince(target, now() - DAY_MS, { dirs: 0 }, { left: budget.walk ?? SWEEP_BUDGET.walk }, unlinkedParents);
+    const unlinkedParents = unlink ? new Map() : null;
+    if (unlink && (await freshBackup() || !await unlinkLinks(target, new Set(), current, unlinkedParents))) return { reason: "inUse" };
     if (!unlink && reason !== "empty folder" && await looseReason(target) !== reason) return { reason: "unsure" };
+    if (reason === "old backup" && await freshBackup(unlinkedParents)) return { reason: "inUse" };
     if (await linkedInto(target, context, true) || !await current()) return { reason: "inUse" };
     const latest = await fsp.lstat(target, { bigint: true });
     if (before.dev !== latest.dev || before.ino !== latest.ino || before.mtimeMs !== latest.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
@@ -1246,7 +1265,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   })().finally(() => { measuring = null; }).then(snapshot);
   // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
   const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
-    await guardRoots();
     const { norm } = context;
     const loose = (await discover(context, true).catch(warn))?.loose ?? new Map();
     const retained = new Map();
@@ -1292,7 +1310,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     return measure();
   });
   const sweep = () => enqueue(() => fresh(async (context) => {
-    await guardRoots();
     const cpu = process.threadCpuUsage();
     const begun = performance.now();
     const overBudget = () => context.stats.dirs - context.built.dirs > budget.dirs || performance.now() - begun - context.built.ms > budget.ms;
@@ -1341,7 +1358,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const root = resolveTempRoot(session.tempRoot || tempRoot);
       entries.push({ id: session.id, instance, botId: session.botId, label: session.label, cwd: session.cwd, tempRoot: root, scratch: nick(session.label) ? path.resolve(root, `wink-${nick(session.label)}`) : null, openedAt: now(), closedAt: null, keep: false, reported: false });
       save();
-      guardRootsSync();
       peak?.live(entries.filter((entry) => !entry.closedAt && entry.instance === instance).length);
     },
     mark(scratch) {
@@ -1375,7 +1391,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       started = true;
       if (timer) cancel(timer);
       save();
-      guardRootsSync();
       let due = 1_000;
       try {
         const { at, done, rest = FOLLOW_MS, loose } = JSON.parse(fs.readFileSync(stamp, "utf8"));

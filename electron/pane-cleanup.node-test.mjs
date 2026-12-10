@@ -234,7 +234,7 @@ for (const claim of ["open pane", "recent close", "pin", "aliased open pane", "a
     assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "saved");
     assert.equal(git(target, "status", "--porcelain"), "");
     assert.equal(f.ledger().filter((entry) => entry.cwd === target).every((entry) => !entry.worktreeDone), true);
-    assert.deepEqual(fs.readdirSync(f.worktreeRoot).sort(), [".ignore", "worker"]);
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
     assert.deepEqual(f.warnings, []);
     if (kind === "open pane") await cleanup.closed(next, true);
     panes = [];
@@ -582,7 +582,7 @@ for (const claim of ["ledger row", "open pane"]) {
 
 test("a missing worktree root does not block reported scratch cleanup", async (t) => {
   const f = fixture(t);
-  fs.rmSync(f.worktreeRoot, { recursive: true });
+  fs.rmdirSync(f.worktreeRoot);
   f.cleanup.opened(f.session);
   await f.cleanup.closed(f.session);
   assert.equal(fs.existsSync(f.scratch), false);
@@ -1530,14 +1530,14 @@ for (const removed of ["tracked file", "whole worktree", "Git metadata"]) {
     assert.match(git(main, "worktree", "list"), /worktrees[\\/]worker/);
     assert.equal(f.ledger().some((entry) => !entry.worktreeDone), true);
     assert.deepEqual(f.warnings, [failure]);
-    assert.deepEqual(fs.readdirSync(f.worktreeRoot).sort(), [".ignore", "worker"]);
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
     t.mock.restoreAll();
     syncBuiltinESMExports();
     f.advance(DAY_MS);
     await f.cleanup.sweep();
     assert.equal(fs.existsSync(target), false);
     assert.deepEqual(f.ledger(), []);
-    assert.deepEqual(fs.readdirSync(f.worktreeRoot), [".ignore"]);
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), []);
   });
 }
 
@@ -1555,7 +1555,7 @@ test("a backup failure preserves the worktree before removal", async (t) => {
   assert.equal(git(target, "status", "--porcelain"), "");
   assert.equal(f.ledger().some((entry) => !entry.worktreeDone), true);
   assert.deepEqual(f.warnings, [failure]);
-  assert.deepEqual(fs.readdirSync(f.worktreeRoot).sort(), [".ignore", "worker"]);
+  assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
 });
 
 for (const code of ["EMLINK", "UNKNOWN"]) {
@@ -1633,6 +1633,41 @@ test("cleanup-stuck 3: old empty folders and abandoned backups go while user fil
   assert.ok(cleaned.kept.some(({ reason, names }) => reason === "unsure" && names.includes("user-data")));
 });
 
+test("an old recovery wrapper with a recently edited file is kept", async (t) => {
+  const f = fixture(t);
+  const backup = path.join(f.worktreeRoot, ".pane-cleanup-abc123");
+  const folder = path.join(backup, "tree", "notes");
+  const draft = path.join(folder, "draft.txt");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(draft, "first draft");
+  const old = new Date(f.options.now() - 3 * DAY_MS);
+  for (const dir of [backup, path.join(backup, "tree"), folder]) fs.utimesSync(dir, old, old);
+  fs.writeFileSync(draft, "edited today");
+
+  await f.cleanup.sweep();
+
+  assert.equal(fs.readFileSync(draft, "utf8"), "edited today");
+  assert.deepEqual(f.warnings, []);
+});
+
+test("an abandoned backup with an old directory link is removed without following it", async (t) => {
+  const f = fixture(t);
+  const backup = path.join(f.worktreeRoot, ".pane-cleanup-abc123");
+  const tree = path.join(backup, "tree");
+  const link = path.join(tree, "linked");
+  fs.mkdirSync(tree, { recursive: true });
+  fs.symlinkSync(f.scratch, link, process.platform === "win32" ? "junction" : "dir");
+  const old = new Date(f.options.now() - 3 * DAY_MS);
+  fs.lutimesSync(link, old, old);
+  for (const dir of [backup, tree]) fs.utimesSync(dir, old, old);
+
+  await f.cleanup.sweep();
+
+  assert.equal(fs.existsSync(backup), false);
+  assert.equal(fs.readFileSync(path.join(f.scratch, "file"), "utf8"), "scratch");
+  assert.deepEqual(f.warnings, []);
+});
+
 for (const [phase, visit] of [["empty folder measurement", 1], ["backup measurement", 2], ["backup unlinking", 4]]) {
   test(`a link added during ${phase} keeps the loose folder`, async (t) => {
     const f = fixture(t);
@@ -1649,7 +1684,7 @@ for (const [phase, visit] of [["empty folder measurement", 1], ["backup measurem
     const readdir = promises.readdir;
     let visits = 0;
     t.mock.method(promises, "readdir", (file, ...args) => {
-      if (path.resolve(file) === target && ++visits === visit) fs.symlinkSync(dest, link, process.platform === "win32" ? "junction" : "dir");
+      if (path.resolve(file) === target && args[0]?.withFileTypes && ++visits === visit) fs.symlinkSync(dest, link, process.platform === "win32" ? "junction" : "dir");
       return readdir(file, ...args);
     });
     const { cleaned } = await f.cleanup.clean();
@@ -2243,6 +2278,27 @@ function squashLanded(f, file = "file") {
   return { main, target };
 }
 
+test("a published worktree with a symbolic HEAD is swept without a leftover backup", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const branch = "refs/heads/test-worker";
+  git(target, "-c", "core.preferSymlinkRefs=true", "symbolic-ref", "HEAD", branch);
+  const head = path.join(git(target, "rev-parse", "--absolute-git-dir"), "HEAD");
+  if (!fs.lstatSync(head).isSymbolicLink()) {
+    t.diagnostic("Git did not create a symbolic link for HEAD; simulating an unreadable HEAD file");
+    const { default: promises } = await import("node:fs/promises");
+    const readFile = promises.readFile;
+    t.mock.method(promises, "readFile", async (file, ...args) => {
+      if (file === head) throw Object.assign(new Error("cannot read HEAD"), { code: "ENOENT" });
+      return readFile(file, ...args);
+    });
+  }
+  assert.equal(git(target, "symbolic-ref", "-q", "HEAD"), branch);
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.deepEqual(fs.readdirSync(f.worktreeRoot), [], f.warnings.map(String).join("\n"));
+});
+
 test("a worktree whose branch was squash-merged into the pushed base is swept", async (t) => {
   const f = fixture(t);
   const { main, target } = squashLanded(f);
@@ -2268,6 +2324,35 @@ for (const file of ["file", "added"]) {
     assert.equal(fs.existsSync(target), false);
   });
 }
+
+test("a historical squash does not discard unpublished detached commits", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  git(target, "checkout", "--quiet", "--detach");
+  fs.writeFileSync(path.join(target, "file"), "first draft");
+  git(target, "commit", "--quiet", "-am", "first draft");
+  const draft = git(target, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(target, "file"), "worker change");
+  git(target, "commit", "--quiet", "-am", "final draft");
+  const head = git(target, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(main, "file"), "worker change");
+  git(main, "commit", "--quiet", "-am", "squashed");
+  fs.writeFileSync(path.join(main, "file"), "base moved on");
+  git(main, "commit", "--quiet", "-am", "edit landed file");
+  git(main, "update-ref", "refs/remotes/test/main", "HEAD");
+  git(main, "symbolic-ref", "refs/remotes/test/HEAD", "refs/remotes/test/main");
+  assert.throws(() => git(target, "merge-tree", "--write-tree", "--no-messages", "refs/remotes/test/main", "HEAD"));
+  assert.deepEqual(git(target, "rev-list", "HEAD", "--not", "--branches", "--tags", "--remotes").split(/\r?\n/), [head, draft]);
+  f.cleanup.opened(f.session);
+  await f.cleanup.closed(f.session);
+  f.advance(3 * DAY_MS);
+
+  await f.cleanup.sweep();
+
+  assert.equal(fs.existsSync(target), true);
+  assert.ok(git(main, "rev-list", "--all", "--reflog").split(/\r?\n/).includes(draft));
+  assert.deepEqual(f.warnings, []);
+});
 
 test("a squash that is not on the remote base yet keeps the worktree as unpushed", async (t) => {
   const f = fixture(t);
