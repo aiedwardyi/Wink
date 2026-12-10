@@ -822,4 +822,12 @@ describe("a card pick's whole question within a budget", () => {
     expect(plain < full).toBe(true);
     for (const merged of [mergeTimelines(plain, full)!, mergeTimelines(full, plain)!]) expect(currentPicks(merged).find(({ key }) => key === cut)?.asked).toBe(asked);
   });
+
+  it("stores the question when a newer tap renews an older build's answer", () => {
+    const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
+    const later = at(8, 15, 50);
+    const plain = applyPicks("", [card()])!.text;
+    const renewed = applyPicks(plain, [pick(cut, "Yes", "Yes", later, { tapped: true, asked, binding: { at: later, messageId: "a2", questionId: "q1", thread: "t1", files: [], overPictures: [], named: true } as never })])!.text;
+    expect(currentPicks(renewed)).toMatchObject([{ key: cut, picked: "Yes", asked }]);
+  });
 });

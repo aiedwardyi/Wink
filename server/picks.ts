@@ -271,6 +271,7 @@ export function applyPicks(text: string, changes: readonly PickChange[]): { text
         // the same option tapped again renews the answer as of now
         if (flat(mine.picked) === picked) {
           mine.at = change.at;
+          if (change.asked) mine.asked = flat(change.asked);
           if (change.typed && mine.tapped) {
             delete mine.tapped;
             mine.typed = true;
