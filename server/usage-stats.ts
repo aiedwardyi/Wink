@@ -255,6 +255,20 @@ export function createUsageStats(options: UsageStatsOptions) {
     return lists.statsEventSchema.safeParse({ ...base, ui: ui && { ...ui, skin } }).data ?? lists.statsEventSchema.safeParse(base).data ?? null;
   };
 
+  const envelopeOf = async (batch: string, lost: number) => ({
+    v: 1 as const, id: await installId(), batch, app: options.app,
+    channel: options.app.includes("-") ? "dev" as const : "stable" as const, internal: options.internal === true,
+    os: process.platform, osBuild: /^\d{1,5}(?:\.\d{1,5}){0,2}/.exec(release())?.[0] ?? "0", arch: process.arch, lang,
+    osLang: /^[a-z]{2}/.exec(Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase())?.[0] ?? "other", dropped: lost,
+  });
+  const post = (body: Buffer) => {
+    active = new AbortController();
+    return send(options.url, {
+      method: "POST", redirect: "error", signal: AbortSignal.any([active.signal, AbortSignal.timeout(10_000)]),
+      headers: { "content-type": "application/json", "content-encoding": "gzip" }, body,
+    }).finally(() => { active = undefined; });
+  };
+
   const plan = (ms: number) => {
     clearTimeout(uploadTimer);
     uploadTimer = setTimeout(() => attempt(0), ms);
@@ -291,12 +305,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     let next = UPLOAD_MS - 5 * MIN + Math.random() * 10 * MIN;
     if (count) {
       const state = session.day === today ? null : stateEvent(lists);
-      const envelope = {
-        v: 1 as const, id: await installId(), batch: retry?.batch ?? randomBytes(16).toString("hex"), app: options.app,
-        channel: options.app.includes("-") ? "dev" as const : "stable" as const, internal: options.internal === true,
-        os: process.platform, osBuild: /^\d{1,5}(?:\.\d{1,5}){0,2}/.exec(release())?.[0] ?? "0", arch: process.arch, lang,
-        osLang: /^[a-z]{2}/.exec(Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase())?.[0] ?? "other", dropped: Math.min(dropped, 1_000_000),
-      };
+      const envelope = await envelopeOf(retry?.batch ?? randomBytes(16).toString("hex"), Math.min(dropped, 1_000_000));
       const pack = async () => {
         const checked = lists.statsBatchSchema.safeParse({ ...envelope, events: [...(state ? [state] : []), ...events.slice(0, count)] });
         return checked.success ? zip(JSON.stringify(checked.data)) : null;
@@ -310,19 +319,14 @@ export function createUsageStats(options: UsageStatsOptions) {
       let refusal = "";
       let wait = 0;
       if (body && gen === generation) {
-        active = new AbortController();
         try {
-          const response = await send(options.url, {
-            method: "POST", redirect: "error", signal: AbortSignal.any([active.signal, AbortSignal.timeout(10_000)]),
-            headers: { "content-type": "application/json", "content-encoding": "gzip" }, body,
-          });
+          const response = await post(body);
           status = response.status;
           const after = response.headers.get("retry-after") ?? "";
           if (status === 429 || status === 503) wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
           if (status === 400) refusal = await response.text();
           else await response.body?.cancel();
         } catch {}
-        active = undefined;
       }
       if (gen !== generation) return;
       // A relay behind this build refuses what it does not know yet: only a malformed batch is dropped.
@@ -349,6 +353,18 @@ export function createUsageStats(options: UsageStatsOptions) {
     if (gen !== generation) return;
     if (rows.length !== all.length) await save(rows);
     plan(next);
+  });
+
+  // Leaves session.day unset, so the scheduled upload still sends the day's state with the screen's settings.
+  const announce = () => run(async () => {
+    if (!on || !session) return;
+    const gen = generation;
+    const lists = await load();
+    const state = stateEvent(lists);
+    const checked = lists.statsBatchSchema.safeParse({ ...(await envelopeOf(randomBytes(16).toString("hex"), 0)), events: state ? [state] : [] });
+    if (!checked.success || gen !== generation) return;
+    const response = await post(await zip(JSON.stringify(checked.data))).catch(() => undefined);
+    await response?.body?.cancel();
   });
 
   const begin = () => {
@@ -430,7 +446,9 @@ export function createUsageStats(options: UsageStatsOptions) {
       saveAnalyticsConsent(options.dataDir, enabled, current());
       if (!enabled || !available || on) return;
       on = started ? true : undefined;
-      if (started) begin();
+      if (!started) return;
+      begin();
+      void announce();
     },
     /** Startup spans, once the first paint and the boot checks are in. */
     launched(values: Record<string, number>) {

@@ -179,8 +179,9 @@ describe("off", () => {
     on.capture(SAMPLES[8]!);
     await on.flush();
     await on.upload();
-    expect(posts).toHaveLength(2);
+    expect(posts).toHaveLength(3);
     expect(posts[1]!.batch.id).not.toBe(posts[0]!.batch.id);
+    expect(posts[2]!.batch.id).toBe(posts[1]!.batch.id);
   });
 });
 
@@ -489,6 +490,47 @@ describe("timing", () => {
     await vi.advanceTimersByTimeAsync(11 * 60_000);
     await on.flush();
     expect(posts).toHaveLength(4);
+  });
+
+  it("counts the install the moment stats turn on, then keeps the base timing", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    on.setEnabled(true);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"]]);
+    expect(posts[0]!.batch.id).toBe(readFileSync(file("stats-id"), "utf8"));
+    expect(queued().map((event) => event.e)).toEqual(["launch"]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"], ["state", "launch"]]);
+    expect(new Set(posts.map((post) => post.batch.id)).size).toBe(1);
+    expect(queued()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(25 * 60_000 - 1000);
+    await on.flush();
+    expect(posts).toHaveLength(2);
+  });
+
+  it("leaves a first count that fails to the base timing", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    answers.push(new Response("{}", { status: 503 }));
+    on.setEnabled(true);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"], ["state", "launch"]]);
+    expect(queued()).toEqual([]);
   });
 
   it("gives up waiting for a turn after 2 minutes", async () => {
