@@ -1957,9 +1957,16 @@ function trustFixture(t, options = {}) {
 
 const CLAUDE_THEME = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-theme.json", import.meta.url), "utf8")).reply;
 const CLAUDE_NOTES = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-notes.json", import.meta.url), "utf8")).reply;
+const CLAUDE_THEME_2_1_341 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-theme-2.1.341.json", import.meta.url), "utf8")).reply;
+const CLAUDE_NOTES_2_1_341 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-notes-2.1.341.json", import.meta.url), "utf8")).reply;
 const onboardingScreen = (recorded) => "\x1b[2J\x1b[H" + recorded.screen.replaceAll("\n", "\r\n");
 
-for (const [name, recorded] of [["theme", CLAUDE_THEME], ["security notes", CLAUDE_NOTES]]) {
+for (const [name, recorded] of [
+  ["theme", CLAUDE_THEME],
+  ["security notes", CLAUDE_NOTES],
+  ["2.1.341 theme", CLAUDE_THEME_2_1_341],
+  ["2.1.341 security notes", CLAUDE_NOTES_2_1_341],
+]) {
   test(`answers Claude's ${name} screen once on a worker pane`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
     t.after(() => f.host.dispose());
@@ -2003,6 +2010,45 @@ test("answers theme, notes, then folder trust in order on a fresh account dir", 
   await f.settle();
   assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r", "\x1b[B", "\r"]);
 });
+
+test("answers 2.1.341 theme, notes, then folder trust in order on a fresh account dir", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  for (const recorded of [CLAUDE_THEME_2_1_341, CLAUDE_NOTES_2_1_341]) {
+    child.data(onboardingScreen(recorded));
+    await f.settle();
+  }
+  child.data("\x1b[2J\x1b[H");
+  for (const entry of CLAUDE_TRUST_FRESH_2_1_341.redraw) child.data(entry.data);
+  await f.settle();
+  child.data(CLAUDE_TRUST_FRESH_2_1_341.afterDown);
+  await f.settle();
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r", "\x1b[B", "\r"]);
+});
+
+for (const [name, screen] of [
+  ["unicode Auto selection", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", "❯ ✔ Auto")],
+  ["Light mode with GitHub preview", CLAUDE_THEME_2_1_341.screen
+    .replace("░▓▓███▓▓░", "██▒▒██")
+    .replace("> √   Auto (match terminal)", "      Auto (match terminal)")
+    .replace("      Light mode", "❯ ✔ Light mode")
+    .replace("Monokai Extended", "GitHub")],
+  ["ANSI mode selection", CLAUDE_THEME_2_1_341.screen
+    .replace("> √   Auto (match terminal)", "      Auto (match terminal)")
+    .replace("      Dark mode (ANSI colors only)", "> √   Dark mode (ANSI colors only)")
+    .replace("Monokai Extended", "ansi")],
+]) {
+  test(`answers Claude's theme screen with ${name}`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    f.children[0].data(onboardingScreen({ screen }));
+    await f.settle();
+    assert.deepEqual(f.children[0].writes, [CLAUDE_TRUST_COMMAND + "\r", "\r"]);
+  });
+}
 
 test("answers onboarding screens on a resumed pane", async (t) => {
   const nativeId = "00000000-0000-4000-8000-000000000001";
@@ -2062,7 +2108,12 @@ test("does not answer onboarding text after the first working prompt", async (t)
   }
 });
 
-for (const [name, recorded] of [["theme", CLAUDE_THEME], ["notes", CLAUDE_NOTES]]) {
+for (const [name, recorded] of [
+  ["theme", CLAUDE_THEME],
+  ["notes", CLAUDE_NOTES],
+  ["2.1.341 theme", CLAUDE_THEME_2_1_341],
+  ["2.1.341 notes", CLAUDE_NOTES_2_1_341],
+]) {
   test(`waits for the complete onboarding ${name} screen and footer`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
     t.after(() => f.host.dispose());
@@ -2077,6 +2128,25 @@ for (const [name, recorded] of [["theme", CLAUDE_THEME], ["notes", CLAUDE_NOTES]
     child.data(onboardingScreen(recorded));
     await f.settle();
     assert.equal(child.writes.length, 2);
+  });
+}
+
+for (const [name, screen] of [
+  ["no selected theme option", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", "      Auto")],
+  ["two selected theme options", CLAUDE_THEME_2_1_341.screen.replace("      Dark mode", "> √   Dark mode")],
+  ["unmarked cursor on theme option", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", ">     Auto")],
+  ["unknown theme option", CLAUDE_THEME_2_1_341.screen.replace("Light mode", "Solar mode")],
+  ["unknown syntax theme", CLAUDE_THEME_2_1_341.screen.replace("Monokai Extended", "Solarized")],
+  ["three-dot security notes footer", CLAUDE_NOTES_2_1_341.screen.replace("Press Enter to continue", "Press Enter to continue...")],
+  ["extra words on security notes footer", CLAUDE_NOTES_2_1_341.screen.replace("Press Enter to continue", "Press Enter to continue now")],
+]) {
+  test(`ignores look-alike onboarding screen: ${name}`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    f.children[0].data(onboardingScreen({ screen }));
+    await f.settle();
+    assert.deepEqual(f.children[0].writes, [CLAUDE_TRUST_COMMAND + "\r"]);
   });
 }
 

@@ -335,14 +335,37 @@ function cancelClaudeStartup(session) {
   session.claudeStartupScreen = null;
 }
 
+const CLAUDE_THEME_OPTIONS = [
+  "Auto (match terminal)",
+  "Dark mode",
+  "Light mode",
+  "Dark mode (colorblind-friendly)",
+  "Light mode (colorblind-friendly)",
+  "Dark mode (ANSI colors only)",
+  "Light mode (ANSI colors only)",
+];
+
 function claudeOnboardingScreen(screenText) {
   const lines = screenText.split("\n").map((line) => line.trim().replace(/\s+/gu, " ")).filter(Boolean);
   const start = lines.findIndex((line) => line === "Let's get started." || line === "Security notes:");
-  if (start < 0 || !lines.slice(0, start).every((line) => /^Welcome to Claude Code v[\d.]+$/u.test(line) || /^[ .*░▓█▄]+$/u.test(line))) return null;
-  const body = lines.slice(start).join("\n");
-  if (/^Let's get started\.\nChoose the text style that looks best with your terminal\nTo change this later, run \/theme\nAuto \(match terminal\)\n[❯>] [✔√] Dark mode\nLight mode\nDark mode \(colorblind-friendly\)\nLight mode \(colorblind-friendly\)\nDark mode \(ANSI colors only\)\nLight mode \(ANSI colors only\)\n╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\nSyntax theme: Monokai Extended \(ctrl\+t to disable\)$/u.test(body)) return "theme";
-  if (body === "Security notes:\n1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security\nPress Enter to continue…") return "notes";
-  return null;
+  if (start < 0 || !lines.slice(0, start).every((line) => /^Welcome to Claude Code v[\d.]+$/u.test(line) || /^[ .*░▒▓█▄]+$/u.test(line))) return null;
+  const tail = lines.slice(start);
+  if (tail[0] === "Let's get started.") {
+    if (tail.length !== 17
+      || tail[1] !== "Choose the text style that looks best with your terminal"
+      || tail[2] !== "To change this later, run /theme") return null;
+    let selected = 0;
+    for (let i = 0; i < CLAUDE_THEME_OPTIONS.length; i += 1) {
+      const line = tail[3 + i];
+      const option = CLAUDE_THEME_OPTIONS[i];
+      if (line === option) continue;
+      if (/^[❯>] [✔√] (.+)$/u.exec(line)?.[1] === option) selected += 1;
+      else return null;
+    }
+    if (selected !== 1) return null;
+    return /^╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\nSyntax theme: (?:Monokai Extended|GitHub|ansi) \(ctrl\+t to disable\)$/u.test(tail.slice(10).join("\n")) ? "theme" : null;
+  }
+  return /^Security notes:\n1\. Claude can make mistakes\.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code\.\n2\. Due to prompt injection risks, only use it with code you trust\nLearn more: https:\/\/code\.claude\.com\/docs\/en\/security\nPress Enter to continue…?$/u.test(tail.join("\n")) ? "notes" : null;
 }
 
 function folderTrustKeys(screenText, engine) {
