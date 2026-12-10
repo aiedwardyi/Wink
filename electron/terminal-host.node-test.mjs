@@ -12,6 +12,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
+import { createTerminalScreen } from "./terminal-screen.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
@@ -1957,9 +1958,16 @@ function trustFixture(t, options = {}) {
 
 const CLAUDE_THEME = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-theme.json", import.meta.url), "utf8")).reply;
 const CLAUDE_NOTES = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-notes.json", import.meta.url), "utf8")).reply;
+const CLAUDE_THEME_2_1_341 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-theme-2.1.341.json", import.meta.url), "utf8")).reply;
+const CLAUDE_NOTES_2_1_341 = JSON.parse(fs.readFileSync(new URL("../test/fixtures/recorded/claude/onboarding-notes-2.1.341.json", import.meta.url), "utf8")).reply;
 const onboardingScreen = (recorded) => "\x1b[2J\x1b[H" + recorded.screen.replaceAll("\n", "\r\n");
 
-for (const [name, recorded] of [["theme", CLAUDE_THEME], ["security notes", CLAUDE_NOTES]]) {
+for (const [name, recorded] of [
+  ["theme", CLAUDE_THEME],
+  ["security notes", CLAUDE_NOTES],
+  ["2.1.341 theme", CLAUDE_THEME_2_1_341],
+  ["2.1.341 security notes", CLAUDE_NOTES_2_1_341],
+]) {
   test(`answers Claude's ${name} screen once on a worker pane`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
     t.after(() => f.host.dispose());
@@ -2003,6 +2011,45 @@ test("answers theme, notes, then folder trust in order on a fresh account dir", 
   await f.settle();
   assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r", "\x1b[B", "\r"]);
 });
+
+test("answers 2.1.341 theme, notes, then folder trust in order on a fresh account dir", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  for (const recorded of [CLAUDE_THEME_2_1_341, CLAUDE_NOTES_2_1_341]) {
+    child.data(onboardingScreen(recorded));
+    await f.settle();
+  }
+  child.data("\x1b[2J\x1b[H");
+  for (const entry of CLAUDE_TRUST_FRESH_2_1_341.redraw) child.data(entry.data);
+  await f.settle();
+  child.data(CLAUDE_TRUST_FRESH_2_1_341.afterDown);
+  await f.settle();
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r", "\x1b[B", "\r"]);
+});
+
+for (const [name, screen] of [
+  ["unicode Auto selection", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", "❯ ✔ Auto")],
+  ["Light mode with GitHub preview", CLAUDE_THEME_2_1_341.screen
+    .replace("░▓▓███▓▓░", "██▒▒██")
+    .replace("> √   Auto (match terminal)", "      Auto (match terminal)")
+    .replace("      Light mode", "❯ ✔ Light mode")
+    .replace("Monokai Extended", "GitHub")],
+  ["ANSI mode selection", CLAUDE_THEME_2_1_341.screen
+    .replace("> √   Auto (match terminal)", "      Auto (match terminal)")
+    .replace("      Dark mode (ANSI colors only)", "> √   Dark mode (ANSI colors only)")
+    .replace("Monokai Extended", "ansi")],
+]) {
+  test(`answers Claude's theme screen with ${name}`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    f.children[0].data(onboardingScreen({ screen }));
+    await f.settle();
+    assert.deepEqual(f.children[0].writes, [CLAUDE_TRUST_COMMAND + "\r", "\r"]);
+  });
+}
 
 test("answers onboarding screens on a resumed pane", async (t) => {
   const nativeId = "00000000-0000-4000-8000-000000000001";
@@ -2050,7 +2097,8 @@ test("does not answer a stale onboarding timer after redraw or close", async (t)
 test("does not answer onboarding text after the first working prompt", async (t) => {
   const f = trustFixture(t, { commandEcho: false });
   t.after(() => f.host.dispose());
-  for (const prompt of ["❯ \r\n? for shortcuts", "❯ Read card.md", "✻ Reading card… (3s · esc to interrupt)"]) {
+  const rule = "─".repeat(40);
+  for (const prompt of ["❯ \r\n? for shortcuts", `${rule}\r\n❯ Read card.md\r\n${rule}`, "✻ Reading card… (3s · esc to interrupt)"]) {
     await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
     const child = f.children.at(-1);
     child.data("\x1b[2J\x1b[H" + prompt);
@@ -2062,7 +2110,25 @@ test("does not answer onboarding text after the first working prompt", async (t)
   }
 });
 
-for (const [name, recorded] of [["theme", CLAUDE_THEME], ["notes", CLAUDE_NOTES]]) {
+test("answers onboarding screens after a two-line shell prompt", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  child.data("C:\\repo\r\n❯ " + CLAUDE_TRUST_COMMAND + "\r\n");
+  for (const recorded of [CLAUDE_THEME_2_1_341, CLAUDE_NOTES_2_1_341]) {
+    child.data(onboardingScreen(recorded));
+    await f.settle();
+  }
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r"]);
+});
+
+for (const [name, recorded] of [
+  ["theme", CLAUDE_THEME],
+  ["notes", CLAUDE_NOTES],
+  ["2.1.341 theme", CLAUDE_THEME_2_1_341],
+  ["2.1.341 notes", CLAUDE_NOTES_2_1_341],
+]) {
   test(`waits for the complete onboarding ${name} screen and footer`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
     t.after(() => f.host.dispose());
@@ -2077,6 +2143,25 @@ for (const [name, recorded] of [["theme", CLAUDE_THEME], ["notes", CLAUDE_NOTES]
     child.data(onboardingScreen(recorded));
     await f.settle();
     assert.equal(child.writes.length, 2);
+  });
+}
+
+for (const [name, screen] of [
+  ["no selected theme option", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", "      Auto")],
+  ["two selected theme options", CLAUDE_THEME_2_1_341.screen.replace("      Dark mode", "> √   Dark mode")],
+  ["unmarked cursor on theme option", CLAUDE_THEME_2_1_341.screen.replace("> √   Auto", ">     Auto")],
+  ["unknown theme option", CLAUDE_THEME_2_1_341.screen.replace("Light mode", "Solar mode")],
+  ["unknown syntax theme", CLAUDE_THEME_2_1_341.screen.replace("Monokai Extended", "Solarized")],
+  ["three-dot security notes footer", CLAUDE_NOTES_2_1_341.screen.replace("Press Enter to continue", "Press Enter to continue...")],
+  ["extra words on security notes footer", CLAUDE_NOTES_2_1_341.screen.replace("Press Enter to continue", "Press Enter to continue now")],
+]) {
+  test(`ignores look-alike onboarding screen: ${name}`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    f.children[0].data(onboardingScreen({ screen }));
+    await f.settle();
+    assert.deepEqual(f.children[0].writes, [CLAUDE_TRUST_COMMAND + "\r"]);
   });
 }
 
@@ -2383,6 +2468,53 @@ test("Claude folder trust waits for the recorded startup redraw to settle", asyn
   assert.equal(child.writes.length, 3);
 });
 
+const CLAUDE_TRUST_FRESH_2_1_341 = JSON.parse(fs.readFileSync(new URL("./terminal-host.claude-trust.fixture.json", import.meta.url), "utf8"));
+const CLAUDE_TRUST_WORKTREE_2_1_341 = JSON.parse(fs.readFileSync(new URL("./terminal-host.claude-trust-worktree.fixture.json", import.meta.url), "utf8"));
+
+for (const [name, recorded] of [
+  ["fresh folder", CLAUDE_TRUST_FRESH_2_1_341],
+  ["bare-repo worktree", CLAUDE_TRUST_WORKTREE_2_1_341],
+]) {
+  test(`Claude folder trust answers the recorded 2.1.341 ${name} menu once`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    const child = f.children[0];
+    let elapsed = 0;
+    for (const entry of recorded.redraw) {
+      await f.advance(entry.t - elapsed);
+      elapsed = entry.t;
+      child.data(entry.data);
+      assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
+    }
+    await f.advance(499);
+    assert.equal(child.writes.length, 1);
+    await f.advance(1);
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+    child.data(recorded.afterDown);
+    await f.advance(499);
+    assert.equal(child.writes.length, 2);
+    await f.advance(1);
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+    for (const entry of recorded.redraw) child.data(entry.data);
+    await f.advance(1_000);
+    assert.equal(child.writes.length, 3);
+  });
+}
+
+test("Claude folder trust answers the 2.1.341 worktree menu with unicode arrow", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  for (const entry of CLAUDE_TRUST_WORKTREE_2_1_341.redraw) child.data(entry.data.replace("\x1b[2G>\x1b[4GNo,", "\x1b[2G❯\x1b[4GNo,"));
+  await f.settle();
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+  child.data(CLAUDE_TRUST_WORKTREE_2_1_341.afterDown.replace(">", "❯"));
+  await f.settle();
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+});
+
 test("Claude folder trust never confirms a transient Yes selection", async (t) => {
   const recorded = JSON.parse(fs.readFileSync(new URL("./terminal-host.trust.fixture.json", import.meta.url), "utf8"));
   const f = trustFixture(t, { commandEcho: false });
@@ -2462,6 +2594,85 @@ test("Claude folder trust stops scanning once Claude is working", async (t) => {
   await Promise.resolve();
   assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
 });
+
+const quotedWorktreeTrust = (selectYes) => {
+  const screen = createTerminalScreen({ cols: CLAUDE_TRUST_WORKTREE_2_1_341.cols, rows: CLAUDE_TRUST_WORKTREE_2_1_341.rows });
+  for (const entry of CLAUDE_TRUST_WORKTREE_2_1_341.redraw) screen.consume(entry.data);
+  if (selectYes) screen.consume(CLAUDE_TRUST_WORKTREE_2_1_341.afterDown);
+  return "\x1b[2J\x1b[HQuoted trust prompt:\r\n" + screen.text().trim().replaceAll("\n", "\r\n");
+};
+
+for (const [name, selectYes] of [["No selected", false], ["Yes selected", true]]) {
+  test(`Claude folder trust ignores a quoted 2.1.341 worktree menu after the working prompt (${name})`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    const rule = "─".repeat(40);
+    for (const prompt of [
+      "❯ \r\n? for shortcuts",
+      `${rule}\r\n❯ Read card.md\r\n${rule}`,
+      `${rule}\r\n❯\u00a0Read card.md\r\n${rule}`,
+      `${rule}\r\n> \r\n${rule}\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)`,
+    ]) {
+      await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+      const child = f.children.at(-1);
+      child.data("\x1b[2J\x1b[H" + prompt);
+      child.data(quotedWorktreeTrust(selectYes));
+      await f.settle();
+      assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
+    }
+  });
+}
+
+for (const [name, redraw, afterDown] of [
+  ["2.1.306 menu", [{ data: CLAUDE_FOLDER_TRUST }], "\x1b[2J\x1b[H" + CLAUDE_FOLDER_TRUST_YES.replaceAll("\n", "\r\n")],
+  ["2.1.341 fresh folder", CLAUDE_TRUST_FRESH_2_1_341.redraw, CLAUDE_TRUST_FRESH_2_1_341.afterDown],
+  ["2.1.341 bare-repo worktree", CLAUDE_TRUST_WORKTREE_2_1_341.redraw, CLAUDE_TRUST_WORKTREE_2_1_341.afterDown],
+]) {
+  test(`Claude folder trust answers ${name} after a two-line shell prompt`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    const child = f.children[0];
+    child.data("C:\\repo\r\n❯ " + CLAUDE_TRUST_COMMAND + "\r\n");
+    for (const entry of redraw) child.data(entry.data);
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+    child.data(afterDown);
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+  });
+
+  test(`Claude folder trust answers ${name} when unicode selection splits after arrow`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    const child = f.children[0];
+    let splitRedraw = false;
+    for (const entry of redraw) {
+      if (entry.data.includes("\x1b[2G>\x1b[4GNo,")) {
+        const unicode = entry.data.replace("\x1b[2G>\x1b[4GNo,", "\x1b[2G❯\x1b[4GNo,");
+        const split = unicode.indexOf("❯") + 1;
+        child.data(unicode.slice(0, split));
+        await f.advance(5);
+        child.data(unicode.slice(split));
+        splitRedraw = true;
+      } else {
+        child.data(entry.data);
+      }
+    }
+    assert.equal(splitRedraw, true);
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+    const unicodeYes = afterDown.replace(">", "❯");
+    const splitYes = unicodeYes.indexOf("❯") + 1;
+    assert.ok(splitYes > 0);
+    child.data(unicodeYes.slice(0, splitYes));
+    await f.advance(5);
+    child.data(unicodeYes.slice(splitYes));
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+  });
+}
 
 test("Claude folder trust re-arms when the pane launches Claude again", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.UTC(2026, 9, 21) });
@@ -2549,9 +2760,13 @@ for (const [name, screen] of [
   ["a shell prompt", "PS C:\\repo> "],
   ["a bare prompt", "> "],
   ["a permission menu", "Allow Bash?\r\n > No, exit\r\n   Yes, I trust this folder\r\n Enter to confirm · Esc to cancel"],
+  ["a repository permission menu", "Allow Bash?\r\n > No, exit\r\n   Yes, I trust this folder and its repository\r\n enter to confirm · esc to cancel"],
   ["a different heading", CLAUDE_FOLDER_TRUST.replace("Accessing", "Inspecting")],
   ["a different option", CLAUDE_FOLDER_TRUST_YES.replace("Yes, I trust this folder", "Yes, I trust this project")],
+  ["a different repository option", CLAUDE_FOLDER_TRUST_YES.replace("Yes, I trust this folder", "Yes, I trust this folder and everything").replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel")],
+  ["a different lowercase footer", CLAUDE_FOLDER_TRUST_YES.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to exit")],
   ["a menu followed by an input prompt", CLAUDE_FOLDER_TRUST_YES + "\r\n> "],
+  ["a menu followed by extra output", CLAUDE_FOLDER_TRUST_YES.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel") + "\r\nExtra output"],
 ]) {
   test(`Claude folder trust ignores ${name} and still handles the real menu`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });

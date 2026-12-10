@@ -309,6 +309,9 @@ const CONTEXT_SAVE_LINE = "Context is getting full. Update your progress file no
 const SAVE_LINE_ENGINES = new Set(["claude", "codex"]);
 const PANE_MENU_RE = /^\s*[❯›]\s*\d+\.\s/u;
 const CLAUDE_COMPACTING_RE = /^[·✢✳✶✻✽*][\s─]+Compacting conversation…/mu;
+const CLAUDE_INPUT_BORDER_RE = /^[─━]{3,}$/u;
+const CLAUDE_CHAT_PROMPT_RE = /^[ \t]*[❯>](?:[ \t\u00a0]|$)/u;
+const CLAUDE_CHAT_FOOTER_RE = /^[ \t]*(?:\? for shortcuts(?:[ \t]*$|[ \t]+·)|⏵⏵ (?:bypass permissions|accept edits) on\b|⏸ plan mode on\b)/u;
 const BRACKETED_PASTE_MODE = 2004;
 const SAVE_ENTER_MS = 5_000;
 const CLAUDE_TRUST_SETTLE_MS = 500;
@@ -335,14 +338,52 @@ function cancelClaudeStartup(session) {
   session.claudeStartupScreen = null;
 }
 
+// A bare "❯" line can come from a two-line shell prompt or a partial menu frame; require Claude's input box or chat footer.
+function claudeChatPrompt(screenText) {
+  const lines = screenText.split("\n").map((line) => line.trimEnd());
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!CLAUDE_CHAT_PROMPT_RE.test(lines[i])) continue;
+    if (i > 0 && CLAUDE_INPUT_BORDER_RE.test(lines[i - 1].trim())) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() && !CLAUDE_INPUT_BORDER_RE.test(lines[j].trim())) j += 1;
+      if (j < lines.length && CLAUDE_INPUT_BORDER_RE.test(lines[j].trim())) return true;
+    }
+    if (lines.slice(i + 1, i + 8).some((line) => CLAUDE_CHAT_FOOTER_RE.test(line))) return true;
+  }
+  return false;
+}
+
+const CLAUDE_THEME_OPTIONS = [
+  "Auto (match terminal)",
+  "Dark mode",
+  "Light mode",
+  "Dark mode (colorblind-friendly)",
+  "Light mode (colorblind-friendly)",
+  "Dark mode (ANSI colors only)",
+  "Light mode (ANSI colors only)",
+];
+
 function claudeOnboardingScreen(screenText) {
   const lines = screenText.split("\n").map((line) => line.trim().replace(/\s+/gu, " ")).filter(Boolean);
   const start = lines.findIndex((line) => line === "Let's get started." || line === "Security notes:");
-  if (start < 0 || !lines.slice(0, start).every((line) => /^Welcome to Claude Code v[\d.]+$/u.test(line) || /^[ .*░▓█▄]+$/u.test(line))) return null;
-  const body = lines.slice(start).join("\n");
-  if (/^Let's get started\.\nChoose the text style that looks best with your terminal\nTo change this later, run \/theme\nAuto \(match terminal\)\n[❯>] [✔√] Dark mode\nLight mode\nDark mode \(colorblind-friendly\)\nLight mode \(colorblind-friendly\)\nDark mode \(ANSI colors only\)\nLight mode \(ANSI colors only\)\n╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\nSyntax theme: Monokai Extended \(ctrl\+t to disable\)$/u.test(body)) return "theme";
-  if (body === "Security notes:\n1. Claude can make mistakes.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code.\n2. Due to prompt injection risks, only use it with code you trust\nLearn more: https://code.claude.com/docs/en/security\nPress Enter to continue…") return "notes";
-  return null;
+  if (start < 0 || !lines.slice(0, start).every((line) => /^Welcome to Claude Code v[\d.]+$/u.test(line) || /^[ .*░▒▓█▄]+$/u.test(line))) return null;
+  const tail = lines.slice(start);
+  if (tail[0] === "Let's get started.") {
+    if (tail.length !== 17
+      || tail[1] !== "Choose the text style that looks best with your terminal"
+      || tail[2] !== "To change this later, run /theme") return null;
+    let selected = 0;
+    for (let i = 0; i < CLAUDE_THEME_OPTIONS.length; i += 1) {
+      const line = tail[3 + i];
+      const option = CLAUDE_THEME_OPTIONS[i];
+      if (line === option) continue;
+      if (/^[❯>] [✔√] (.+)$/u.exec(line)?.[1] === option) selected += 1;
+      else return null;
+    }
+    if (selected !== 1) return null;
+    return /^╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\nSyntax theme: (?:Monokai Extended|GitHub|ansi) \(ctrl\+t to disable\)$/u.test(tail.slice(10).join("\n")) ? "theme" : null;
+  }
+  return /^Security notes:\n1\. Claude can make mistakes\.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code\.\n2\. Due to prompt injection risks, only use it with code you trust\nLearn more: https:\/\/code\.claude\.com\/docs\/en\/security\nPress Enter to continue…?$/u.test(tail.join("\n")) ? "notes" : null;
 }
 
 function folderTrustKeys(screenText, engine) {
@@ -363,10 +404,10 @@ function folderTrustKeys(screenText, engine) {
     || !text.includes("Quick safety check: Is this a project you created or one you trust?")
     || !text.includes("Claude Code'll be able to read, edit, and execute files here.")) return null;
   const [no, yes, footer] = lines.slice(-3);
-  if (footer !== "Enter to confirm · Esc to cancel") return null;
+  if (!/^[Ee]nter to confirm · [Ee]sc to cancel$/u.test(footer ?? "")) return null;
   // No is the default; Enter alone would exit.
-  if (/^[>❯] No, exit$/u.test(no) && yes === "Yes, I trust this folder") return "\x1b[B";
-  if (no === "No, exit" && /^[>❯] Yes, I trust this folder$/u.test(yes)) return "\r";
+  if (/^[>❯] No, exit$/u.test(no) && /^Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\x1b[B";
+  if (no === "No, exit" && /^[>❯] Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\r";
   return null;
 }
 
@@ -1267,7 +1308,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const startup = session.claudeOnboarding;
         const frame = session.claudeStartupFrame = {};
         const screenText = session.screen.text();
-        if (startup && (AGENT_BUSY_RE.test(screenText) || /^\s*❯(?:\s*$|[ \t]+(?![✔√][ \t])\S)/mu.test(screenText) || session.workerSession?.confirmed)) startup.active = false;
+        if (engine === "claude" && (AGENT_BUSY_RE.test(screenText) || claudeChatPrompt(screenText) || session.workerSession?.confirmed)) {
+          if (startup) startup.active = false;
+          session.claudeTrustAnswered = true;
+        }
         const onboarding = startup?.active ? claudeOnboardingScreen(screenText) : null;
         const trustKeys = session.claudeTrust && !session.claudeTrustAnswered ? folderTrustKeys(screenText, engine) : null;
         if (onboarding || trustKeys) session.claudeStartupScreen = screenText;
@@ -1286,10 +1330,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
                 || session.workerSession?.run.launchGeneration !== launchGeneration || session.userInputAt !== userInputAt
                 || session.commandInput !== commandInput || session.screen.text() !== screenText) return;
               if (onboarding) {
-                if (!startup.active || startup.answered.has(onboarding) || claudeOnboardingScreen(screenText) !== onboarding) return;
+                if (!startup.active || startup.answered.has(onboarding) || session.workerSession?.confirmed || claudeOnboardingScreen(screenText) !== onboarding) return;
                 startup.answered.add(onboarding);
               } else {
-                if (!session.claudeTrust || session.claudeTrustAnswered || folderTrustKeys(screenText, engine) !== keys) return;
+                if (!session.claudeTrust || session.claudeTrustAnswered || (engine === "claude" && session.workerSession?.confirmed) || folderTrustKeys(screenText, engine) !== keys) return;
                 if (keys === "\r") session.claudeTrustAnswered = true;
                 else session.claudeTrustMoved = true;
               }
