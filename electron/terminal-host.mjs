@@ -363,10 +363,10 @@ function folderTrustKeys(screenText, engine) {
     || !text.includes("Quick safety check: Is this a project you created or one you trust?")
     || !text.includes("Claude Code'll be able to read, edit, and execute files here.")) return null;
   const [no, yes, footer] = lines.slice(-3);
-  if (footer !== "Enter to confirm · Esc to cancel") return null;
+  if (!/^[Ee]nter to confirm · [Ee]sc to cancel$/u.test(footer ?? "")) return null;
   // No is the default; Enter alone would exit.
-  if (/^[>❯] No, exit$/u.test(no) && yes === "Yes, I trust this folder") return "\x1b[B";
-  if (no === "No, exit" && /^[>❯] Yes, I trust this folder$/u.test(yes)) return "\r";
+  if (/^[>❯] No, exit$/u.test(no) && /^Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\x1b[B";
+  if (no === "No, exit" && /^[>❯] Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\r";
   return null;
 }
 

@@ -2383,6 +2383,53 @@ test("Claude folder trust waits for the recorded startup redraw to settle", asyn
   assert.equal(child.writes.length, 3);
 });
 
+const CLAUDE_TRUST_FRESH_2_1_341 = JSON.parse(fs.readFileSync(new URL("./terminal-host.claude-trust.fixture.json", import.meta.url), "utf8"));
+const CLAUDE_TRUST_WORKTREE_2_1_341 = JSON.parse(fs.readFileSync(new URL("./terminal-host.claude-trust-worktree.fixture.json", import.meta.url), "utf8"));
+
+for (const [name, recorded] of [
+  ["fresh folder", CLAUDE_TRUST_FRESH_2_1_341],
+  ["bare-repo worktree", CLAUDE_TRUST_WORKTREE_2_1_341],
+]) {
+  test(`Claude folder trust answers the recorded 2.1.341 ${name} menu once`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    const child = f.children[0];
+    let elapsed = 0;
+    for (const entry of recorded.redraw) {
+      await f.advance(entry.t - elapsed);
+      elapsed = entry.t;
+      child.data(entry.data);
+      assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
+    }
+    await f.advance(499);
+    assert.equal(child.writes.length, 1);
+    await f.advance(1);
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+    child.data(recorded.afterDown);
+    await f.advance(499);
+    assert.equal(child.writes.length, 2);
+    await f.advance(1);
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+    for (const entry of recorded.redraw) child.data(entry.data);
+    await f.advance(1_000);
+    assert.equal(child.writes.length, 3);
+  });
+}
+
+test("Claude folder trust answers the 2.1.341 worktree menu with unicode arrow", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  for (const entry of CLAUDE_TRUST_WORKTREE_2_1_341.redraw) child.data(entry.data.replace("\x1b[2G>\x1b[4GNo,", "\x1b[2G❯\x1b[4GNo,"));
+  await f.settle();
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+  child.data(CLAUDE_TRUST_WORKTREE_2_1_341.afterDown.replace(">", "❯"));
+  await f.settle();
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+});
+
 test("Claude folder trust never confirms a transient Yes selection", async (t) => {
   const recorded = JSON.parse(fs.readFileSync(new URL("./terminal-host.trust.fixture.json", import.meta.url), "utf8"));
   const f = trustFixture(t, { commandEcho: false });
@@ -2549,9 +2596,13 @@ for (const [name, screen] of [
   ["a shell prompt", "PS C:\\repo> "],
   ["a bare prompt", "> "],
   ["a permission menu", "Allow Bash?\r\n > No, exit\r\n   Yes, I trust this folder\r\n Enter to confirm · Esc to cancel"],
+  ["a repository permission menu", "Allow Bash?\r\n > No, exit\r\n   Yes, I trust this folder and its repository\r\n enter to confirm · esc to cancel"],
   ["a different heading", CLAUDE_FOLDER_TRUST.replace("Accessing", "Inspecting")],
   ["a different option", CLAUDE_FOLDER_TRUST_YES.replace("Yes, I trust this folder", "Yes, I trust this project")],
+  ["a different repository option", CLAUDE_FOLDER_TRUST_YES.replace("Yes, I trust this folder", "Yes, I trust this folder and everything").replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel")],
+  ["a different lowercase footer", CLAUDE_FOLDER_TRUST_YES.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to exit")],
   ["a menu followed by an input prompt", CLAUDE_FOLDER_TRUST_YES + "\r\n> "],
+  ["a menu followed by extra output", CLAUDE_FOLDER_TRUST_YES.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel") + "\r\nExtra output"],
 ]) {
   test(`Claude folder trust ignores ${name} and still handles the real menu`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
