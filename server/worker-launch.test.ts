@@ -15,6 +15,7 @@ import type { InstanceConfigMap } from "./contracts.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Store } from "./store.ts";
+import { parseAgyModelsOutput } from "./drivers/antigravity.ts";
 import { callTool, workerReportText } from "./drivers/terminal-proxy.ts";
 import { foldContinuationStart } from "./continuation-turn.ts";
 import { createWordlessReplies } from "./quiet-turn.ts";
@@ -852,6 +853,72 @@ describe("trusted worker accounts", () => {
       session: { engine, model: "fixture", effort: "high", template: { executable: engine, args: parsed.args } } });
     expect(launch.args).toEqual(engine === "claude" ? ["--session-id", launch.session?.nativeId] : []);
     expect(unused).not.toHaveBeenCalled();
+  });
+
+  it("preserves a retired Codex model on an unrouted worker with a custom provider in config", async () => {
+    const home = join(DATA_DIR, "worker-localdesk");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "config.toml"), 'model = "gpt-5.4"\nmodel_provider = "localdesk"\n[model_providers.localdesk]\nname = "Local desk"\n');
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const args = "-m gpt-5.4 explain";
+    const command = `codex ${args}`;
+    const launch = await prepare({ botId: "bot", command, environment: { CODEX_HOME: home }, unrouted: true });
+    expect(launch).toMatchObject({ kind: "unrouted", command: undefined, session: { model: "gpt-5.4", template: { args: ["-m", "gpt-5.4", "explain"] } } });
+    const official = await prepare({ botId: "bot", command: `codex -c model_provider=openai ${args}`, environment: { CODEX_HOME: home }, unrouted: true });
+    expect(official).toMatchObject({ kind: "unrouted", session: { model: "gpt-6.2-sol" } });
+  });
+
+  it.each([
+    `-c 'model_provider="openai" # Official account'`,
+    `-c model_provider=localdesk --config "model_provider='openai' # Official account"`,
+  ])("rewrites a retired Codex model with %s over a custom provider", async (override) => {
+    const home = createFixtureHome("worker-provider-");
+    writeFileSync(join(home, "config.toml"), 'model_provider = "localdesk"\n');
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const launch = await prepare({ botId: "bot", command: `codex ${override} -m gpt-5.4 explain`, environment: { CODEX_HOME: home }, unrouted: true });
+    expect(launch).toMatchObject({ kind: "unrouted", command: `codex ${override} -m gpt-6.2-sol explain` });
+  });
+
+  it.each([
+    ["an inline comment", 'model_provider = "openai" # Official account\n'],
+    ["a nested provider", '[profiles.local] # Local profile\nmodel_provider = "localdesk"\n'],
+  ])("rewrites a retired Codex model with %s in config", async (_label, config) => {
+    const home = createFixtureHome("worker-provider-");
+    writeFileSync(join(home, "config.toml"), config);
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const launch = await prepare({ botId: "bot", command: "codex -m gpt-5.4 explain", environment: { CODEX_HOME: home }, unrouted: true });
+    expect(launch).toMatchObject({ kind: "unrouted", command: "codex -m gpt-6.2-sol explain" });
+  });
+
+  it.each(["--profile work", "-p work", "--profile=work", "-pwork"])("layers a Codex provider with %s before CLI overrides", async (profile) => {
+    const home = createFixtureHome("worker-profile-");
+    writeFileSync(join(home, "config.toml"), 'model_provider = "localdesk"\n');
+    writeFileSync(join(home, "work.config.toml"), 'model_provider = "openai"\n');
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const input = { botId: "bot", environment: { CODEX_HOME: home }, unrouted: true as const };
+    expect(await prepare({ ...input, command: `codex ${profile} -m gpt-5.4 explain` }))
+      .toMatchObject({ kind: "unrouted", command: `codex ${profile} -m gpt-6.2-sol explain` });
+    expect(await prepare({ ...input, command: `codex -c model_provider=localdesk ${profile} -m gpt-5.4 explain` }))
+      .toMatchObject({ kind: "unrouted", command: undefined, session: { model: "gpt-5.4" } });
+  });
+
+  it("uses a listed Gemini model for an unrouted worker on a retired model", async () => {
+    const models = parseAgyModelsOutput("gemini-4-carbon-high\tGemini 4 Carbon (High)\nclaude-sonnet-4-6\tClaude Sonnet 4.6");
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused,
+      geminiModels: (id) => id === "antigravity" ? models ?? undefined : undefined });
+    const launch = await prepare({ botId: "bot", command: "agy --model claude-sonnet-4-6 -i review", environment: {}, unrouted: true });
+    expect(launch).toMatchObject({ kind: "unrouted", command: "agy --model gemini-4-carbon-high -i review" });
+
+    const f = await fixture();
+    const routed = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), geminiModels: (id) => id === "antigravity" ? models ?? undefined : undefined });
+    expect(await routed({ ...f.input, command: "agy --model=claude-sonnet-4-6 -i review" }))
+      .toMatchObject({ kind: "managed", args: ["--model=gemini-4-carbon-high", "-i", "review"] });
   });
 
   it("preserves a retired slug on an unrouted worker using another Codex provider", async () => {
