@@ -66,8 +66,12 @@ async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10
   const warnings = [];
   const live = path.join(tempRoot, `wink-S${scratch}`);
   const options = { home, tempRoot, worktreeRoot, budget, cpu, now: () => time, setPriority: () => {}, warn: (error) => warnings.push(error), schedule: (run, ms) => { const job = { run, ms }; jobs.push(job); return job; }, cancel: (job) => { const index = jobs.indexOf(job); if (index !== -1) jobs.splice(index, 1); } };
-  const cleanup = createPaneCleanup(options);
-  cleanup.start(() => [{ id: "live", label: `S${scratch} | model | high`, cwd: home }]);
+  const start = () => {
+    const cleanup = createPaneCleanup(options);
+    cleanup.start(() => [{ id: "live", label: `S${scratch} | model | high`, cwd: home }]);
+    return cleanup;
+  };
+  let cleanup = start();
   let writer = null;
   t.after(async () => {
     writer?.kill();
@@ -117,7 +121,13 @@ async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10
     const at = new Date(Date.now() + 9 * DAY_MS);
     for (const name of fs.readdirSync(tempRoot)) fs.utimesSync(path.join(tempRoot, name), at, at);
   };
-  return { home, worktreeRoot, tempRoot, cleanup, jobs, targets, rows, live, warnings, roots, events, write, close, written };
+  const restart = async () => {
+    cleanup.dispose();
+    await cleanup.flush();
+    cleanup = start();
+    return cleanup;
+  };
+  return { home, worktreeRoot, tempRoot, cleanup, jobs, targets, rows, live, warnings, roots, events, write, close, written, restart };
 }
 
 async function calls(t) {
@@ -316,6 +326,49 @@ test("a sweep resumes loose-folder cleanup with fresh incoming links", async (t)
     await f.cleanup.flush();
   }
   assert.deepEqual(folders.filter((dir) => fs.existsSync(dir)), [protectedFolder]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a sweep builds one incoming-link index for an old backup", async (t) => {
+  const f = await tree(t, { bystanders: 1, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, dirs: 1, ms: 0 } });
+  const backup = path.join(f.worktreeRoot, ".pane-cleanup-abcdef");
+  fs.mkdirSync(path.join(backup, "tree"), { recursive: true });
+  fs.writeFileSync(path.join(backup, "tree", "file"), "saved");
+  const dirs = f.roots().dirs - 2;
+
+  await f.cleanup.sweep();
+
+  const stats = f.events().find((line) => line.kind === "links");
+  t.diagnostic(`${stats.builds} index builds, ${stats.dirs} directory visits`);
+  assert.equal(stats.builds, 1);
+  assert.equal(stats.dirs, dirs);
+  assert.equal(fs.existsSync(backup), false);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a sweep resumes past a linked folder after a worker restart", async (t) => {
+  const f = await tree(t, { bystanders: 1, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, ms: 0 } });
+  const [linked, missing, eligible, added] = ["a-linked", "b-missing", "z-empty", "0-added"].map((name) => path.join(f.worktreeRoot, name));
+  for (const dir of [linked, missing, eligible]) fs.mkdirSync(dir);
+  const link = path.join(f.worktreeRoot, "by-0", "incoming");
+  fs.symlinkSync(linked, link, kind);
+  const stamp = () => JSON.parse(fs.readFileSync(path.join(f.home, ".orbit", "cleanup-sweep.json"), "utf8"));
+
+  f.jobs.at(-1).run();
+  await f.cleanup.flush();
+  assert.equal(stamp().done, false);
+  assert.equal(fs.existsSync(eligible), true);
+  fs.rmdirSync(missing);
+  fs.mkdirSync(added);
+
+  const restarted = await f.restart();
+  f.jobs.at(-1).run();
+  await restarted.flush();
+
+  assert.equal(fs.existsSync(eligible), false);
+  assert.equal(fs.existsSync(link), true);
+  assert.equal(fs.existsSync(added), true);
+  assert.equal(stamp().done, true);
   assert.deepEqual(f.warnings, []);
 });
 

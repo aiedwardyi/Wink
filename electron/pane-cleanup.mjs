@@ -399,12 +399,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       }
     }
   };
-  const save = () => {
-    const temporary = `${file}.${process.pid}.tmp`;
+  const saveState = (target, state) => {
+    const temporary = `${target}.${process.pid}.tmp`;
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(temporary, JSON.stringify(entries), { mode: 0o600 });
-      fs.renameSync(temporary, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
+      fs.renameSync(temporary, target);
       return true;
     } catch (error) {
       try { fs.unlinkSync(temporary); } catch {}
@@ -412,6 +412,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return false;
     }
   };
+  const save = () => saveState(file, entries);
   const enqueue = (run) => {
     const result = tail.then(run).catch(warn);
     tail = result;
@@ -1042,13 +1043,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const { isPinned, recent, busy } = protections(await context.norm(target), context);
     if (await isPinned(false)) return { reason: "pinned" };
     if (await recent(false) || await busy(false)) return { reason: "inUse" };
-    if ((measure || reason !== "empty folder") && await linkedInto(target, context, true)) return { reason: "inUse" };
+    // POSIX recursive removal unlinks symlinks without following them.
+    const unlink = reason !== "empty folder" && process.platform === "win32";
+    if ((measure || unlink) && await linkedInto(target, context, true)) return { reason: "inUse" };
     const bytes = measure ? await freeable(target) ?? 0 : 0;
     const current = async () => await directory(root) && await directory(target) && !await busy() && !await recent() && !await isPinned();
     if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
     const after = await fsp.lstat(target, { bigint: true });
     if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
-    if (reason !== "empty folder" && !await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
+    if (unlink && !await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
+    if (!unlink && reason !== "empty folder" && await looseReason(target) !== reason) return { reason: "unsure" };
     if (await linkedInto(target, context, true) || !await current()) return { reason: "inUse" };
     const latest = await fsp.lstat(target, { bigint: true });
     if (before.dev !== latest.dev || before.ino !== latest.ino || before.mtimeMs !== latest.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
@@ -1105,17 +1109,19 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const loose = new Map();
     const seen = new Set();
     const calls = context.stats.calls;
+    const startRoot = resume ? worktreeRoots.indexOf(resume.root) : 0;
     let cursor = null;
     for (const [rootIndex, root] of worktreeRoots.entries()) {
-      const pending = resume?.rootIndex === rootIndex ? resume : null;
+      const pending = resume?.root === root ? resume : null;
       let base;
       let children;
       try {
         base = await directory(root);
         if (!base || seen.has(base)) continue;
         seen.add(base);
-        if (resume && rootIndex < resume.rootIndex) continue;
+        if (rootIndex < startRoot) continue;
         children = pending?.children ?? await fsp.readdir(root, { withFileTypes: true });
+        if (overBudget && !pending?.children) children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
       } catch (error) { if (error.code === "ENOENT") continue; throw error; }
       const watchedRoot = WATCH && context.index && !context.index.stale && !context.index.doubt
         ? context.index.roots.find((item) => !item.temp && item.normalized === base)
@@ -1131,10 +1137,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         }
       }
       let kept = pending?.kept ?? 0;
-      for (let offset = pending?.offset ?? 0; offset < children.length; offset++) {
+      const first = pending?.offset ?? (pending ? children.findIndex((child) => child.name >= pending.next) : 0);
+      for (let offset = first < 0 ? children.length : first; offset < children.length; offset++) {
         // A fresh link walk can exceed a slice on its own, so always finish one candidate.
         if (overBudget && context.stats.calls > calls && overBudget()) {
-          cursor = { rootIndex, children, offset, kept };
+          cursor = { root, next: children[offset].name, kept, children, offset };
           break;
         }
         const child = children[offset];
@@ -1315,7 +1322,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
     const { user, system } = process.threadCpuUsage(cpu);
     await record("sweep", undefined, { cpuMs: Math.round((user + system) / 1_000) });
-    fs.writeFileSync(stamp, JSON.stringify({ at: now(), done, rest }), { mode: 0o600 });
+    const loose = looseCursor && { root: looseCursor.root, next: looseCursor.next, kept: looseCursor.kept };
+    saveState(stamp, { at: now(), done, rest, loose });
   }));
   const tick = () => {
     if (stopped) return;
@@ -1363,8 +1371,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       save();
       let due = 1_000;
       try {
-        const { at, done, rest = FOLLOW_MS } = JSON.parse(fs.readFileSync(stamp, "utf8"));
+        const { at, done, rest = FOLLOW_MS, loose } = JSON.parse(fs.readFileSync(stamp, "utf8"));
         if (Number.isFinite(at)) due = Math.min(SWEEP_MS, Math.max(1_000, at + (done ? SWEEP_MS : Math.min(FOLLOW_MS, rest)) - now()));
+        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The checkpoint comes from a persisted stamp.
+        if (done === false && loose && worktreeRoots.includes(loose.root) && typeof loose.next === "string" && Number.isSafeInteger(loose.kept) && loose.kept >= 0) {
+          looseCursor ??= { root: loose.root, next: loose.next, kept: loose.kept };
+        }
       } catch {}
       timer = schedule(tick, due);
       timer.unref?.();
