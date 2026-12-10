@@ -902,16 +902,21 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (await isPinned(false)) return keep("pinned");
     if (await recent(false)) return hold("recent");
     const dirty = () => git(target, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
+    const headBranch = async () => {
+      try { return await git(target, ["symbolic-ref", "-q", "HEAD"]); } catch (error) {
+        if (error.code !== 1) throw error;
+        return null;
+      }
+    };
     const detachedUnpushed = async (head) => await git(target, ["rev-list", "-1", head, "--not", "--branches", "--tags", "--remotes"]) !== "";
     // A squash merge lands the changes without the commits: merging HEAD into a remote base that holds them leaves its tree as it was.
     // With no upstream the base is a remote's default branch or the remote branch this one was made from, read from git's files to spare spawns.
     const landed = async () => {
       const bases = new Set();
-      const [own, shared, head] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "HEAD"])).split(/\r?\n/);
-      const headFile = (await fsp.readFile(path.join(own, "HEAD"), "utf8")).trim();
-      const branch = /^ref: (refs\/heads\/\S+)$/.exec(headFile)?.[1];
+      const [shared, head] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD"])).split(/\r?\n/);
+      const branch = await headBranch();
       // A matching tree can't preserve the commits in a detached worktree's reflog.
-      if (!branch && (headFile !== head || await detachedUnpushed(head))) return false;
+      if (branch === null && await detachedUnpushed(head)) return false;
       for (const cwd of [target, shared]) {
         try { bases.add(await git(cwd, ["rev-parse", "--symbolic-full-name", "@{upstream}"])); } catch {}
       }
@@ -1014,8 +1019,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         held = await final();
         if (held !== null) return false;
         if (!await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned()) || !await directory(target)) return false;
-        const head = (await fsp.readFile(path.join(gitdir, "HEAD"), "utf8")).trim();
-        if (!head.startsWith("ref: refs/heads/") && await detachedUnpushed("HEAD")) {
+        if (await headBranch() === null && await detachedUnpushed("HEAD")) {
           held = { reason: "unpushed" };
           return false;
         }

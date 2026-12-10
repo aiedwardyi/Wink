@@ -2278,6 +2278,27 @@ function squashLanded(f, file = "file") {
   return { main, target };
 }
 
+test("a published worktree with a symbolic HEAD is swept without a leftover backup", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const branch = "refs/heads/test-worker";
+  git(target, "-c", "core.preferSymlinkRefs=true", "symbolic-ref", "HEAD", branch);
+  const head = path.join(git(target, "rev-parse", "--absolute-git-dir"), "HEAD");
+  if (!fs.lstatSync(head).isSymbolicLink()) {
+    t.diagnostic("Git did not create a symbolic link for HEAD; simulating an unreadable HEAD file");
+    const { default: promises } = await import("node:fs/promises");
+    const readFile = promises.readFile;
+    t.mock.method(promises, "readFile", async (file, ...args) => {
+      if (file === head) throw Object.assign(new Error("cannot read HEAD"), { code: "ENOENT" });
+      return readFile(file, ...args);
+    });
+  }
+  assert.equal(git(target, "symbolic-ref", "-q", "HEAD"), branch);
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.deepEqual(fs.readdirSync(f.worktreeRoot), [], f.warnings.map(String).join("\n"));
+});
+
 test("a worktree whose branch was squash-merged into the pushed base is swept", async (t) => {
   const f = fixture(t);
   const { main, target } = squashLanded(f);

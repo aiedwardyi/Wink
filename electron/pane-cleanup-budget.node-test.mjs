@@ -191,9 +191,11 @@ test("git runs once per worktree, not once per ledger row", async (t) => {
   git(target, "commit", "--quiet", "-am", "local");
   let spawns = 0;
   let lists = 0;
+  let headChecks = 0;
   const execFile = childProcess.execFile;
   t.mock.method(childProcess, "execFile", (...args) => {
     if (args[0] === "git" && args[1][1].endsWith(".git") && args[1].slice(2).join(" ") === "worktree list --porcelain") lists++;
+    else if (args[0] === "git" && args[1].slice(2).join(" ") === "symbolic-ref -q HEAD") headChecks++;
     else if (args[0] === "git") spawns++;
     return execFile(...args);
   });
@@ -201,10 +203,12 @@ test("git runs once per worktree, not once per ledger row", async (t) => {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   await f.cleanup.sweep();
   const first = spawns;
+  assert.equal(headChecks, 1, "one HEAD check for 5 rows");
   await f.cleanup.sweep();
   assert.equal(fs.existsSync(target), true);
   assert.ok(first <= 6, `${first} git spawns for 5 rows`);
   assert.ok(spawns - first <= 1, `${spawns - first} git spawns on an unchanged sweep`);
+  assert.equal(headChecks, 1, "no HEAD check on an unchanged sweep");
   assert.equal(lists, 2, "one worktree list per known repo per pass");
   assert.deepEqual(f.warnings, []);
 });
