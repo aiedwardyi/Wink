@@ -801,6 +801,20 @@ describe("a card pick's whole question within a budget", () => {
     }
   });
 
+  it("drops the whole question before dropping picture and tweaks under a cap", () => {
+    const picture = { path: "C:\\mock\\release.png" };
+    const restriction = "Do not deploy until I approve.";
+    for (const asked of [`Release checklist: ${"step ".repeat(93)}`, "a".repeat(2_000)]) {
+      const text = applyPicks("", [
+        pick(cut, "Ship it", "Ship it", when, { tapped: true, asked, binding: { at: when, messageId: "a1", questionId: "q1", thread: "t1", picture, files: [picture.path], overPictures: [], named: true } as never }),
+        tweak(cut, restriction, at(8, 15, 40)),
+      ])!.text;
+      const block = picksBlock(text, PICKS_PROMPT_TOKENS, at(8, 16));
+      expect(promptTokens(block)).toBeLessThanOrEqual(PICKS_PROMPT_TOKENS);
+      expect(block).toContain(`- ${cut} (11-08): Ship it (${picture.path}) + tweaks: "${restriction}" (11-08)`);
+    }
+  });
+
   it("keeps the question through a merge with an older build's copy", () => {
     const asked = 'New default theme: name it "Precision Arcade", dots twinkle in once when a chat opens then hold still, light version made to match?';
     const plain = applyPicks("", [pick("Which database?", "Postgres", "postgres", at(7, 9)), card()])!.text;

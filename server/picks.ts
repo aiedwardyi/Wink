@@ -703,8 +703,10 @@ export function picksBlock(text: string | null | undefined, max = Infinity, now 
     ahead -= key(entry);
     const count = listed.length + live.length - index - 1;
     const rest = count ? units(KEYS_LEAD) + listedUnits + ahead + (count - 1) * join : 0;
-    const bare = shortLine({ ...entry, asked: undefined });
-    const line = [pickLine(entry), shortLine(entry), bare].find((option) => used + units(`\n${option}`) + rest <= fits);
+    const cut = entry.asked ? { ...entry, asked: undefined } : entry;
+    const bare = shortLine(cut);
+    const options = entry.asked ? [pickLine(entry), pickLine(cut), shortLine(entry), bare] : [pickLine(entry), bare];
+    const line = options.find((option) => used + units(`\n${option}`) + rest <= fits);
     // the newest pick always shows, its words if not its picture and tweaks
     if (line || !index) {
       const shown = `\n${line ?? bare}`;
