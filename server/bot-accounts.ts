@@ -30,7 +30,7 @@ export class BotAccounts {
   }
 
   resolve(bot: Pick<BotRecord, "modelSelection">, required: readonly AutomaticCapability[] = []): ModelSelection {
-    const selection = this.offered(this.catalogInstanceId(bot.modelSelection), bot.modelSelection);
+    const selection = this.offered(this.catalogInstanceId(bot.modelSelection), this.current(bot.modelSelection));
     const accountId = this.routedAccount(selection.instanceId);
     if (!accountId) {
       if (this.accounts.drains[selection.instanceId]) throw new AccountError("This account is draining. Use Set as Main on the Usage page");
@@ -91,7 +91,8 @@ export class BotAccounts {
 
   private offered(id: string, selection: ModelSelection): ModelSelection {
     const instance = this.registry.get(id);
-    const model = instance ? offeredModel(instance.driverKind, instance.models, selection.model) : selection.model;
+    if (instance?.driverKind !== "antigravityAgent") return selection;
+    const model = offeredModel(instance.driverKind, instance.models, selection.model);
     return model === selection.model ? selection : { ...selection, model };
   }
 

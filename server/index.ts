@@ -1797,8 +1797,14 @@ function publishProfileChanges(): number {
 function instanceOffersModel(instanceId: string, model: string): boolean {
   if (accounts.get(instanceId)) return false;
   const instance = registry.get(instanceId);
-  if (instance) model = offeredModel(instance.driverKind, instance.models, model);
+  if (instance) model = currentModel(instance.driverKind, model);
   return Boolean(instance && (model === instance.models.default || instance.models.options.some((option) => option.id === model)));
+}
+
+// Sync only: a Gemini pick an older agy doesn't list yet still syncs; createdBotSelection stays strict.
+function instanceOffersSyncedModel(instanceId: string, model: string): boolean {
+  const instance = registry.get(instanceId);
+  return instanceOffersModel(instanceId, instance ? offeredModel(instance.driverKind, instance.models, model) : model);
 }
 
 function applySyncedBotFields(
@@ -1827,7 +1833,7 @@ function applySyncedBotFields(
   if ("pinnedMessageId" in apply) patch.pinnedMessageId = typeof apply.pinnedMessageId === "string" ? apply.pinnedMessageId : undefined;
   if ("hidden" in apply) patch.hidden = apply.hidden === true;
   if (["instanceId", "model", "effort", "modelMode"].some((field) => field in apply)) {
-    patch.modelSelection = mergeSyncedModelSelection(bot.modelSelection, apply, instanceOffersModel, (instanceId) => registry.get(instanceId)?.driverKind);
+    patch.modelSelection = mergeSyncedModelSelection(bot.modelSelection, apply, instanceOffersSyncedModel, (instanceId) => registry.get(instanceId)?.driverKind);
   }
   if (Object.keys(patch).length) store.patchBot(bot.id, patch);
   if (!("avatarAsset" in apply || "avatarCrop" in apply)) return true;
