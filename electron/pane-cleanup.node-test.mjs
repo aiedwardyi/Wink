@@ -1670,6 +1670,113 @@ test("cleanup-stuck 6: a custom root also sweeps worktrees in the default root",
   assert.equal(fs.existsSync(unseen), false);
 });
 
+test("cleanup-stuck 7: a node_modules junction created after unlinkLinks preserves its target", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const precious = path.join(f.home, "precious");
+  fs.mkdirSync(precious);
+  fs.writeFileSync(path.join(precious, "secret.txt"), "survives");
+  const link = path.join(target, "node_modules");
+  const promises = (await import("node:fs/promises")).default;
+  const mkdtemp = promises.mkdtemp;
+  let injected = false;
+  t.mock.method(promises, "mkdtemp", async (...args) => {
+    if (!injected && String(args[0]).includes(".pane-cleanup-")) {
+      injected = true;
+      fs.symlinkSync(precious, link, process.platform === "win32" ? "junction" : "dir");
+    }
+    return mkdtemp(...args);
+  });
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(injected, true);
+  assert.equal(fs.existsSync(target), true);
+  assert.equal(fs.readFileSync(path.join(precious, "secret.txt"), "utf8"), "survives");
+  assert.match(f.warnings[0]?.message ?? "", /unsupported cleanup backup entry/);
+  fs.unlinkSync(link);
+});
+
+test("cleanup-stuck 8: a nested node_modules junction created after unlinkLinks preserves its target", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const precious = path.join(f.home, "precious");
+  fs.mkdirSync(precious);
+  fs.writeFileSync(path.join(precious, "secret.txt"), "survives");
+  const modules = path.join(target, "node_modules");
+  fs.mkdirSync(modules);
+  const link = path.join(modules, "pkg");
+  const promises = (await import("node:fs/promises")).default;
+  const mkdtemp = promises.mkdtemp;
+  let injected = false;
+  t.mock.method(promises, "mkdtemp", async (...args) => {
+    if (!injected && String(args[0]).includes(".pane-cleanup-")) {
+      injected = true;
+      fs.symlinkSync(precious, link, process.platform === "win32" ? "junction" : "dir");
+    }
+    return mkdtemp(...args);
+  });
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(injected, true);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.readFileSync(path.join(precious, "secret.txt"), "utf8"), "survives");
+  assert.deepEqual(f.warnings, []);
+});
+
+for (const legacy of ["junction", "file"]) {
+  test(`cleanup-stuck 9: a legacy orbit-wt ${legacy} does not block a custom root or scratch`, async (t) => {
+    const f = fixture(t);
+    const legacyRoot = path.join(f.home, "orbit-wt");
+    if (legacy === "junction") fs.symlinkSync(f.worktreeRoot, legacyRoot, process.platform === "win32" ? "junction" : "dir");
+    else fs.writeFileSync(legacyRoot, "not a folder");
+    const { target } = repo(f);
+    await eligible(f);
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(target), false);
+    assert.equal(fs.existsSync(f.scratch), false);
+    assert.deepEqual(f.warnings, []);
+    if (legacy === "junction") {
+      assert.equal(fs.lstatSync(legacyRoot).isSymbolicLink(), true);
+      fs.unlinkSync(legacyRoot);
+    }
+  });
+}
+
+test("cleanup-stuck 10: a cached non-git folder is skipped while unchanged and cleaned once emptied", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const folder = path.join(f.worktreeRoot, "notes");
+  fs.mkdirSync(folder);
+  const note = path.join(folder, "file");
+  fs.writeFileSync(note, "keep");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.equal(fs.existsSync(folder), true);
+  const promises = (await import("node:fs/promises")).default;
+  let reads = 0;
+  for (const method of ["lstat", "readdir", "opendir"]) {
+    const original = promises[method];
+    t.mock.method(promises, method, (...args) => {
+      if (String(args[0]).startsWith(folder)) reads++;
+      return original(...args);
+    });
+  }
+  await f.cleanup.sweep();
+  assert.equal(reads, 0);
+  t.mock.restoreAll();
+  fs.unlinkSync(note);
+  const next = { ...f.session, id: "pane-2", label: "NEXT | model | high" };
+  const nextScratch = path.join(f.tempRoot, "wink-NEXT");
+  fs.mkdirSync(nextScratch);
+  f.cleanup.opened(next);
+  await f.cleanup.closed(next, true);
+  f.advance(4 * DAY_MS);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(nextScratch), false);
+  assert.equal(fs.existsSync(folder), false);
+  assert.deepEqual(f.warnings, []);
+});
+
 for (const origin of ["worktree", "scratch"]) {
   test(`deep incoming ${origin} links retain their destination`, async (t) => {
     const f = fixture(t);

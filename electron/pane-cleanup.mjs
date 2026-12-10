@@ -245,8 +245,9 @@ async function linkTree(root, copy, skip = () => false) {
   if (!await directory(copy)) throw new Error("linked cleanup backup destination");
   const real = canonical(await fsp.realpath(copy));
   await walk(root, async (file, stat) => {
+    if (stat.isSymbolicLink()) throw new Error("unsupported cleanup backup entry");
     const relative = path.relative(root, file);
-    if (skip(relative)) return false;
+    if (stat.isDirectory() && skip(relative)) return false;
     const destination = path.join(copy, relative);
     if (stat.isDirectory()) {
       await fsp.mkdir(destination, { recursive: true });
@@ -537,6 +538,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (section && !(stat?.isDirectory() && !stat.isSymbolicLink())) {
       index.sections.get(name)?.close();
       index.sections.delete(name);
+      index.nonLoose.delete(name);
     }
     if (gone) return drop(index, name);
     if (!stat?.isSymbolicLink()) forget(index, name);
@@ -587,10 +589,13 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const linkRoots = async () => {
     const roots = [];
-    for (const root of worktreeRoots) {
+    for (const [index, root] of worktreeRoots.entries()) {
       try {
         const name = await directory(root);
-        if (!name) return root;
+        if (!name) {
+          if (index > 0) continue;
+          return root;
+        }
         if (roots.some((other) => contains(other.name, name))) continue;
         for (const other of roots.slice()) if (contains(name, other.name)) roots.splice(roots.indexOf(other), 1);
         roots.push({ file: root, temp: false, name });
@@ -609,22 +614,41 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const watch = (index, root, dir = root.file) => {
     const base = path.relative(root.file, dir);
+    const section = base ? canonical(path.join(root.normalized, base)) : null;
+    const dirty = (rel) => {
+      if (root.temp) return;
+      index.epoch++;
+      if (!index.nonLoose.size) return;
+      if (section) { index.nonLoose.delete(section); return; }
+      if (rel == null || rel.includes("~")) { index.nonLoose.clear(); return; }
+      const top = rel.split(path.sep)[0];
+      if (top) index.nonLoose.delete(canonical(path.join(root.normalized, top)));
+    };
+    const closeSection = () => {
+      watcher.close();
+      if (section && index.sections.get(section) === watcher) index.sections.delete(section);
+    };
     const note = (rel, deep) => {
+      dirty(rel);
       const file = path.join(root.file, rel);
       if (!index.changes.has(file)) index.waiting.set(base, (index.waiting.get(base) ?? 0) + 1);
       index.changes.set(file, { root, rel, deep: deep || !!index.changes.get(file)?.deep });
     };
-    const lost = () => { if (base) note(base, true); else index.doubt ||= "lost"; };
+    const lost = () => {
+      dirty(null);
+      if (base) note(base, true);
+      else index.doubt ||= "lost";
+    };
     let resting = 0;
     // A root is watched one level deep with a watcher per top folder, so deleting one floods no other.
     const watcher = fs.watch(dir, { recursive: !!base }, (type, rel) => {
       // Watching a resting index past what building it cost is dearer than building it again.
       if (index === linkIndex && cpu() - index.rest > index.cost) { linkIndex = null; shut(index); }
-      else if (!["rename", "change"].includes(type)) index.doubt ||= "event";
-      else if (base && index === linkIndex && ++resting > QUIET) { watcher.close(); lost(); }
+      else if (!["rename", "change"].includes(type)) { dirty(null); index.doubt ||= "event"; }
+      else if (base && index === linkIndex && ++resting > QUIET) { closeSection(); lost(); }
       else if (rel == null) lost();
       // A deleted folder's watcher names its own path without end.
-      else if (path.isAbsolute(rel)) { watcher.close(); lost(); }
+      else if (path.isAbsolute(rel)) { closeSection(); lost(); }
       else {
         const parts = path.join(base, rel).split(path.sep);
         if (parts.some((part) => BACKUP_RE.test(part))) return;
@@ -632,7 +656,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         else if (!root.temp || parts[0].startsWith("wink-") || parts[0].includes("~")) note(path.join(base, rel), type === "rename");
       }
     });
-    watcher.on("error", lost);
+    watcher.on("error", () => { if (section) closeSection(); lost(); });
     return watcher;
   };
   const rootId = async (file) => {
@@ -650,7 +674,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const watched = (index, file) => index.roots.some((root) => contains(root.normalized, file) && (!root.temp || path.relative(root.normalized, file).startsWith("wink-")));
   const build = async (context, roots, key, skip) => {
-    const index = { key, roots: [], links: new Map(), holders: new Map(), targets: new Map(), changes: new Map(), waiting: new Map(), parents: new Map(), stale: !WATCH, doubt: false, touched: false, relinked: new Map(), watchers: [], sections: new Map(), skip };
+    const index = { key, roots: [], links: new Map(), holders: new Map(), targets: new Map(), changes: new Map(), waiting: new Map(), parents: new Map(), stale: !WATCH, doubt: false, touched: false, relinked: new Map(), watchers: [], sections: new Map(), skip, nonLoose: new Map(), epoch: 0 };
     context.index = index;
     context.stats.builds++;
     const spent = cpu();
@@ -753,6 +777,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (own) {
         own.close();
         context.index.sections.delete(normalized);
+        context.index.nonLoose.delete(normalized);
         context.index.skip = { file: target, name: normalized, seen: true };
       }
       for (const [name, link] of context.index.links) {
@@ -873,7 +898,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     // With no upstream the base is a remote's default branch or the remote branch this one was made from, read from git's files to spare spawns.
     const landed = async () => {
       const bases = new Set();
-      const [own, shared] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])).split(/\r?\n/);
+      const [own, shared, head] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "HEAD"])).split(/\r?\n/);
       for (const cwd of [target, shared]) {
         try { bases.add(await git(cwd, ["rev-parse", "--symbolic-full-name", "@{upstream}"])); } catch {}
       }
@@ -882,8 +907,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       try { names = await fsp.readdir(remotes); } catch {}
       for (const name of names) {
         try {
-          const head = /^ref: (refs\/remotes\/\S+)/.exec(await fsp.readFile(path.join(remotes, name, "HEAD"), "utf8"))?.[1];
-          if (head) bases.add(head);
+          const remoteHead = /^ref: (refs\/remotes\/\S+)/.exec(await fsp.readFile(path.join(remotes, name, "HEAD"), "utf8"))?.[1];
+          if (remoteHead) bases.add(remoteHead);
         } catch {}
       }
       try {
@@ -894,7 +919,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
           if (names.includes(ref.split("/")[2])) bases.add(ref);
         }
       } catch {}
-      const head = await git(target, ["rev-parse", "HEAD"]);
       for (const ref of bases) {
         if (!ref.startsWith("refs/remotes/")) continue;
         try {
@@ -976,7 +1000,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const skipModules = (file) => canonical(path.basename(file)) === MODULES && !sources.has(canonical(file.split(path.sep).join("/"))) && !tracked.has(canonical(path.join(base, file)));
       const removed = await removeWithBackup(target, gitdir, skipModules, async () => {
         held = await final();
-        return held === null && git(common, ["worktree", "remove", target]);
+        if (held !== null) return false;
+        if (!await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned()) || !await directory(target)) return false;
+        return git(common, ["worktree", "remove", target]);
       }, warn);
       if (removed === false || !await absent(target)) {
         release();
@@ -1008,7 +1034,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const cleanLoose = async (target, root, context, measure) => {
     const reason = await looseReason(target);
-    if (!reason) return { reason: "unsure" };
+    if (!reason) return { reason: "unsure", stable: true };
     const before = await fsp.lstat(target, { bigint: true });
     if (now() - Number(before.mtimeMs) < DAY_MS) return { reason: "inUse" };
     if (!await directory(target)) return { reason: "unsure" };
@@ -1076,17 +1102,41 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         seen.add(base);
         children = await fsp.readdir(root, { withFileTypes: true });
       } catch (error) { if (error.code === "ENOENT") continue; throw error; }
+      const watchedRoot = WATCH && context.index && !context.index.stale && !context.index.doubt
+        ? context.index.roots.find((item) => !item.temp && item.normalized === base)
+        : null;
+      let index = null;
+      if (watchedRoot) {
+        try {
+          if (await rootId(root) === watchedRoot.id) index = context.index;
+          else context.index.doubt = "moved";
+        } catch (error) {
+          if (error.code === "ENOENT") { context.index.doubt = "moved"; continue; }
+          throw error;
+        }
+      }
       let kept = 0;
       for (const child of children) {
         if (!child.isDirectory() || child.name === ".git") continue;
         const target = path.join(root, child.name);
         const name = canonical(path.join(base, child.name));
         if (!await rootFor(name, norm) || !uncovered(name)) continue;
+        const active = index && context.index === index && !index.doubt && index.sections.has(name);
+        const cached = !measure && active ? index.nonLoose.get(name) : null;
+        if (cached) {
+          if (cached === "kept") kept++;
+          continue;
+        }
+        const epoch = active ? index.epoch : 0;
         try {
-          if (!await absent(path.join(target, ".git"))) continue;
-          const result = KEEP_RE.test(child.name) ? { reason: "pinned" } : await cleanLoose(target, root, context, measure);
+          if (!await absent(path.join(target, ".git"))) {
+            if (active && context.index === index && !index.doubt && index.epoch === epoch && index.sections.has(name)) index.nonLoose.set(name, "git");
+            continue;
+          }
+          const result = KEEP_RE.test(child.name) ? { reason: "pinned", stable: true } : await cleanLoose(target, root, context, measure);
           if (result.reason) kept++;
-          if (measure) loose.set(name, { name: child.name, ...result });
+          if (result.stable && active && context.index === index && !index.doubt && index.epoch === epoch && index.sections.has(name)) index.nonLoose.set(name, "kept");
+          if (measure) loose.set(name, result.reason ? { name: child.name, reason: result.reason } : { name: child.name, bytes: result.bytes });
         } catch (error) {
           if (error.code === "ENOENT") continue;
           warn(error);
