@@ -2097,7 +2097,8 @@ test("does not answer a stale onboarding timer after redraw or close", async (t)
 test("does not answer onboarding text after the first working prompt", async (t) => {
   const f = trustFixture(t, { commandEcho: false });
   t.after(() => f.host.dispose());
-  for (const prompt of ["❯ \r\n? for shortcuts", "❯ Read card.md", "✻ Reading card… (3s · esc to interrupt)"]) {
+  const rule = "─".repeat(40);
+  for (const prompt of ["❯ \r\n? for shortcuts", `${rule}\r\n❯ Read card.md\r\n${rule}`, "✻ Reading card… (3s · esc to interrupt)"]) {
     await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
     const child = f.children.at(-1);
     child.data("\x1b[2J\x1b[H" + prompt);
@@ -2107,6 +2108,19 @@ test("does not answer onboarding text after the first working prompt", async (t)
     }
     assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
   }
+});
+
+test("answers onboarding screens after a two-line shell prompt", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+  const child = f.children[0];
+  child.data("C:\\repo\r\n❯ " + CLAUDE_TRUST_COMMAND + "\r\n");
+  for (const recorded of [CLAUDE_THEME_2_1_341, CLAUDE_NOTES_2_1_341]) {
+    child.data(onboardingScreen(recorded));
+    await f.settle();
+  }
+  assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\r", "\r"]);
 });
 
 for (const [name, recorded] of [
@@ -2592,7 +2606,13 @@ for (const [name, selectYes] of [["No selected", false], ["Yes selected", true]]
   test(`Claude folder trust ignores a quoted 2.1.341 worktree menu after the working prompt (${name})`, async (t) => {
     const f = trustFixture(t, { commandEcho: false });
     t.after(() => f.host.dispose());
-    for (const prompt of ["❯ \r\n? for shortcuts", "❯ Read card.md", "❯\u00a0Read card.md"]) {
+    const rule = "─".repeat(40);
+    for (const prompt of [
+      "❯ \r\n? for shortcuts",
+      `${rule}\r\n❯ Read card.md\r\n${rule}`,
+      `${rule}\r\n❯\u00a0Read card.md\r\n${rule}`,
+      `${rule}\r\n> \r\n${rule}\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)`,
+    ]) {
       await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
       const child = f.children.at(-1);
       child.data("\x1b[2J\x1b[H" + prompt);
@@ -2600,6 +2620,57 @@ for (const [name, selectYes] of [["No selected", false], ["Yes selected", true]]
       await f.settle();
       assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
     }
+  });
+}
+
+for (const [name, redraw, afterDown] of [
+  ["2.1.306 menu", [{ data: CLAUDE_FOLDER_TRUST }], "\x1b[2J\x1b[H" + CLAUDE_FOLDER_TRUST_YES.replaceAll("\n", "\r\n")],
+  ["2.1.341 fresh folder", CLAUDE_TRUST_FRESH_2_1_341.redraw, CLAUDE_TRUST_FRESH_2_1_341.afterDown],
+  ["2.1.341 bare-repo worktree", CLAUDE_TRUST_WORKTREE_2_1_341.redraw, CLAUDE_TRUST_WORKTREE_2_1_341.afterDown],
+]) {
+  test(`Claude folder trust answers ${name} after a two-line shell prompt`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    const child = f.children[0];
+    child.data("C:\\repo\r\n❯ " + CLAUDE_TRUST_COMMAND + "\r\n");
+    for (const entry of redraw) child.data(entry.data);
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+    child.data(afterDown);
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
+  });
+
+  test(`Claude folder trust answers ${name} when unicode selection splits after arrow`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+    const child = f.children[0];
+    let splitRedraw = false;
+    for (const entry of redraw) {
+      if (entry.data.includes("\x1b[2G>\x1b[4GNo,")) {
+        const unicode = entry.data.replace("\x1b[2G>\x1b[4GNo,", "\x1b[2G❯\x1b[4GNo,");
+        const split = unicode.indexOf("❯") + 1;
+        child.data(unicode.slice(0, split));
+        await f.advance(5);
+        child.data(unicode.slice(split));
+        splitRedraw = true;
+      } else {
+        child.data(entry.data);
+      }
+    }
+    assert.equal(splitRedraw, true);
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B"]);
+    const unicodeYes = afterDown.replace(">", "❯");
+    const splitYes = unicodeYes.indexOf("❯") + 1;
+    assert.ok(splitYes > 0);
+    child.data(unicodeYes.slice(0, splitYes));
+    await f.advance(5);
+    child.data(unicodeYes.slice(splitYes));
+    await f.settle();
+    assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r", "\x1b[B", "\r"]);
   });
 }
 

@@ -309,7 +309,9 @@ const CONTEXT_SAVE_LINE = "Context is getting full. Update your progress file no
 const SAVE_LINE_ENGINES = new Set(["claude", "codex"]);
 const PANE_MENU_RE = /^\s*[❯›]\s*\d+\.\s/u;
 const CLAUDE_COMPACTING_RE = /^[·✢✳✶✻✽*][\s─]+Compacting conversation…/mu;
-const CLAUDE_WORKING_PROMPT_RE = /^[ \t]*❯(?:[ \t\u00a0]*$|[ \t\u00a0]+(?!(?:[✔√][ \t]|(?:No, exit|Yes, I trust this folder(?: and its repository)?)[ \t]*$))\S)/mu;
+const CLAUDE_INPUT_BORDER_RE = /^[─━]{3,}$/u;
+const CLAUDE_CHAT_PROMPT_RE = /^[ \t]*[❯>](?:[ \t\u00a0]|$)/u;
+const CLAUDE_CHAT_FOOTER_RE = /^[ \t]*(?:\? for shortcuts(?:[ \t]*$|[ \t]+·)|⏵⏵ (?:bypass permissions|accept edits) on\b|⏸ plan mode on\b)/u;
 const BRACKETED_PASTE_MODE = 2004;
 const SAVE_ENTER_MS = 5_000;
 const CLAUDE_TRUST_SETTLE_MS = 500;
@@ -334,6 +336,21 @@ function cancelClaudeStartup(session) {
   clearTimeout(session.claudeTrustTimer);
   session.claudeStartupFrame = null;
   session.claudeStartupScreen = null;
+}
+
+// A bare "❯" line can come from a two-line shell prompt or a partial menu frame; require Claude's input box or chat footer.
+function claudeChatPrompt(screenText) {
+  const lines = screenText.split("\n").map((line) => line.trimEnd());
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!CLAUDE_CHAT_PROMPT_RE.test(lines[i])) continue;
+    if (i > 0 && CLAUDE_INPUT_BORDER_RE.test(lines[i - 1].trim())) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() && !CLAUDE_INPUT_BORDER_RE.test(lines[j].trim())) j += 1;
+      if (j < lines.length && CLAUDE_INPUT_BORDER_RE.test(lines[j].trim())) return true;
+    }
+    if (lines.slice(i + 1, i + 8).some((line) => CLAUDE_CHAT_FOOTER_RE.test(line))) return true;
+  }
+  return false;
 }
 
 const CLAUDE_THEME_OPTIONS = [
@@ -1291,7 +1308,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const startup = session.claudeOnboarding;
         const frame = session.claudeStartupFrame = {};
         const screenText = session.screen.text();
-        if (engine === "claude" && (AGENT_BUSY_RE.test(screenText) || CLAUDE_WORKING_PROMPT_RE.test(screenText) || session.workerSession?.confirmed)) {
+        if (engine === "claude" && (AGENT_BUSY_RE.test(screenText) || claudeChatPrompt(screenText) || session.workerSession?.confirmed)) {
           if (startup) startup.active = false;
           session.claudeTrustAnswered = true;
         }
