@@ -2338,6 +2338,25 @@ describe("memory pass", () => {
     expect(chips("t1")).toHaveLength(1);
   });
 
+  it.each([
+    ["Pause 3 (my pick)", "Let them finish", true],
+    ["Pause 3 (Recommended)", "Let them finish", true],
+    ["Pause 3 (my pick)", "Pause 3 (my pick)", false],
+    ["Pause 3 (my pick)", "Talk first", false],
+    ["Pause 3 (my pick)", "Talk more", false],
+  ])("files %s as overridden by %s without a note: %s", async (recommended, choice, reversed) => {
+    const options = [recommended, "Let them finish"];
+    if (!options.includes(choice)) options.push(choice);
+    const question = store.appendMessage("t1", { role: "bot", kind: "options", card: {
+      title: "Your bot has a question", subtitle: "What should we do with the helpers?", options, askUser: true,
+    } });
+    say("t1", choice, { answersCard: question.id });
+    await settle("t1", 3 * MINUTE);
+    const timeline = readMemoryTopic("bot-t1", "decisions.md");
+    expect(timeline).toContain(`- Picked: ${choice}\n`);
+    expect(timeline?.match(/^- Over: .+$/m)?.[0]).toBe(reversed ? `- Over: ${recommended}` : undefined);
+  });
+
   it("keeps a tweak said after an unbound pick in the same pass", async () => {
     store.appendMessage("t1", { role: "bot", kind: "text", text: "Should the picker follow the app theme, or stay dark always?" });
     say("t1", "the first one");

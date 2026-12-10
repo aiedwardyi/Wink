@@ -8,7 +8,7 @@ import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/
 import { isSignOut } from "./drivers/signout.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
-import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, pickKey, pickKeysList, sameOption, type PickChange, type PickEntry, type Picture } from "./picks.ts";
+import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import { redactRoomMemory, redactSecretsInText } from "./redact.ts";
@@ -711,7 +711,13 @@ function cardAnswers(sources: UserLine[], noted: Map<string, CardNote>, archived
       ?? (note && !held(note.key) ? note.key : questionKey(question, held));
     keys.set(binding.questionId, key);
     const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding.at, key, asked: question, picked, said, binding, tapped: true };
-    if (note?.over.length) pick.over = note.over;
+    if (!TALK_CHOICE.test(picked.replace(PICK_RECOMMENDATION, " ").trim())) {
+      const over = note?.over ?? [];
+      const recommended = source.typedAnswer ? undefined : source.options?.find((option) => PICK_RECOMMENDATION.test(option));
+      if (recommended && recommended.trim() !== picked && !secretLike(recommended) && !over.includes(recommended)) {
+        pick.over = [recommended, ...over];
+      } else if (over.length) pick.over = over;
+    }
     if (note && pickKey(note.key) !== pickKey(key)) pick.noted = note.key;
     if (source.typedAnswer) pick.typed = true;
     if (note?.replaces) pick.legacy = legacyPick(note.replaces, pick.at);
