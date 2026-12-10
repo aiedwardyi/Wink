@@ -61,6 +61,9 @@ const keep = [
   ["K25a", "src/fragile-pane.test.ts", "K25a folder links open before and after the desktop pane follows a chat"],
   ["K25b", "src/lib/show-pane.test.ts", "the header button opens the tab last picked in each chat"],
   ["K26", "server/fragile-turns.test.ts", "K26 legacy Edit works with only text"],
+  ["K27a", "src/fragile-pane.test.ts", "Ctrl+F focuses group Find beside desktop Group details"],
+  ["K27b", "src/fragile-pane.test.ts", "shows workers in an open web chat after the terminal host registers"],
+  ["K27c", "src/fragile-pane.test.ts", "opens Find in a 1:1 chat"],
 ];
 
 const knownBreaks = new Set(["A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "G1", "G1b", "G2", "G3"]);
