@@ -2,6 +2,37 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.327] - 2026-12-11
+
+### Added
+- A thumbs-down on a bot reply in an idle one-on-one chat prompts the bot to ask once what to change.
+
+### Changed
+- The People tab in groups puts each person's bots in a tray under their name.
+- The Messenger theme shows Arcade dot art behind chat messages.
+- Muse Ember bots move to Muse Ember 1.1.
+- The Model Index shows published coding and web development scores for Muse Ember 1.1.
+- Bots on retired Codex 5.x models move to current models.
+- Antigravity bots on retired Claude or GPT-OSS models move to Gemini 4 Neon.
+
+### Fixed
+- Worktree cleanup finishes when generated files or an earlier cleanup attempt would otherwise hold it up.
+- Claude 2.1.341 workers get through folder trust and first-run setup screens.
+- Arcade art waits for chat history before it appears in joined rooms and new groups.
+- A waiting question card returns above the message box when you switch back to its chat.
+- Saved picks from question cards keep the full question.
+- Saved picks remember the recommended option when you choose a different one.
+- A bot restored from Trash comes back on its current model.
+- A failed rename no longer brings back a room you deleted elsewhere.
+- Wink counts an install as soon as you turn on Usage Stats.
+- The side pane tab's close button stays inside the tab border on phones.
+- Quoted words in a task card's purpose no longer make Wink treat it as a fix.
+- Wink tells busy bots which asks still need an answer.
+- Worktree cleanup keeps recently edited recovery files and preserves unpublished commits in detached worktrees.
+- Linked pages in the side pane can play embedded audio and video.
+- Codex workers keep custom provider models, and Antigravity workers switch from retired models to an available Gemini model.
+- Group Find stays closed over dialogs, tiny theme canvases draw without crashing, and web chats show workers once the terminal host connects.
+
 ## [1.0.326] - 2026-12-10
 
 ### Changed
