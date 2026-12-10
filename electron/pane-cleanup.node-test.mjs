@@ -234,7 +234,7 @@ for (const claim of ["open pane", "recent close", "pin", "aliased open pane", "a
     assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "saved");
     assert.equal(git(target, "status", "--porcelain"), "");
     assert.equal(f.ledger().filter((entry) => entry.cwd === target).every((entry) => !entry.worktreeDone), true);
-    assert.deepEqual(fs.readdirSync(f.worktreeRoot).sort(), [".ignore", "worker"]);
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
     assert.deepEqual(f.warnings, []);
     if (kind === "open pane") await cleanup.closed(next, true);
     panes = [];
@@ -582,7 +582,7 @@ for (const claim of ["ledger row", "open pane"]) {
 
 test("a missing worktree root does not block reported scratch cleanup", async (t) => {
   const f = fixture(t);
-  fs.rmSync(f.worktreeRoot, { recursive: true });
+  fs.rmdirSync(f.worktreeRoot);
   f.cleanup.opened(f.session);
   await f.cleanup.closed(f.session);
   assert.equal(fs.existsSync(f.scratch), false);
@@ -1530,14 +1530,14 @@ for (const removed of ["tracked file", "whole worktree", "Git metadata"]) {
     assert.match(git(main, "worktree", "list"), /worktrees[\\/]worker/);
     assert.equal(f.ledger().some((entry) => !entry.worktreeDone), true);
     assert.deepEqual(f.warnings, [failure]);
-    assert.deepEqual(fs.readdirSync(f.worktreeRoot).sort(), [".ignore", "worker"]);
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
     t.mock.restoreAll();
     syncBuiltinESMExports();
     f.advance(DAY_MS);
     await f.cleanup.sweep();
     assert.equal(fs.existsSync(target), false);
     assert.deepEqual(f.ledger(), []);
-    assert.deepEqual(fs.readdirSync(f.worktreeRoot), [".ignore"]);
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), []);
   });
 }
 
@@ -1555,7 +1555,7 @@ test("a backup failure preserves the worktree before removal", async (t) => {
   assert.equal(git(target, "status", "--porcelain"), "");
   assert.equal(f.ledger().some((entry) => !entry.worktreeDone), true);
   assert.deepEqual(f.warnings, [failure]);
-  assert.deepEqual(fs.readdirSync(f.worktreeRoot).sort(), [".ignore", "worker"]);
+  assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
 });
 
 for (const code of ["EMLINK", "UNKNOWN"]) {
