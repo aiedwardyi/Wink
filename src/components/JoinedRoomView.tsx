@@ -168,6 +168,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         key={base}
         jumpRef={jumpRef}
         lines={lines}
+        loading={room === undefined}
         hasMore={Boolean(room?.hasMore)}
         loadOlder={loadOlder}
         mine={(line) => roomAuthorIsMine(line.author, room?.me)}
