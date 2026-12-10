@@ -290,6 +290,35 @@ test("a sweep stopped by its budget goes on from its cursor in short slices unti
   assert.deepEqual(f.warnings, []);
 });
 
+test("a sweep resumes loose-folder cleanup with fresh incoming links", async (t) => {
+  const f = await tree(t, { bystanders: 1, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, ms: 0 } });
+  const folders = ["loose-a", "loose-b", "loose-c"].map((name) => path.join(f.worktreeRoot, name));
+  const old = new Date(Date.now() - DAY_MS);
+  for (const dir of folders) {
+    fs.mkdirSync(dir);
+    fs.utimesSync(dir, old, old);
+  }
+  const done = () => JSON.parse(fs.readFileSync(path.join(f.home, ".orbit", "cleanup-sweep.json"), "utf8")).done;
+  await f.cleanup.sweep();
+  assert.deepEqual(f.warnings, []);
+  const pending = folders.filter((dir) => fs.existsSync(dir));
+  t.diagnostic(`first slice: ${folders.length - pending.length} folders removed, ${f.events().filter(({ kind }) => kind === "links").map(({ builds }) => builds).join(",") || 0} link index builds`);
+  assert.equal(pending.length, 2);
+  assert.equal(done(), false);
+
+  const [protectedFolder] = pending;
+  fs.symlinkSync(protectedFolder, path.join(f.worktreeRoot, "by-0", "incoming"), kind);
+  for (let slices = 1; !done(); slices++) {
+    assert.ok(slices < 5, "loose-folder cursor did not advance");
+    const next = f.jobs.at(-1);
+    assert.ok(next.ms < 10 * 60_000, `next slice in ${next.ms} ms`);
+    next.run();
+    await f.cleanup.flush();
+  }
+  assert.deepEqual(folders.filter((dir) => fs.existsSync(dir)), [protectedFolder]);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("a re-pointed link re-reads only the links that resolve through it", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
   const f = await tree(t, { bystanders: 20, worktrees: 0, scratch: 3 });
   await f.cleanup.sweep();

@@ -373,6 +373,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   let started = false;
   let stopped = false;
   let cursor = null;
+  let looseCursor = null;
   let closing = null;
   const retries = new Set();
   const live = new Set();
@@ -1040,28 +1041,35 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (!await directory(target)) return { reason: "unsure" };
     const { isPinned, recent, busy } = protections(await context.norm(target), context);
     if (await isPinned(false)) return { reason: "pinned" };
-    if (await recent(false) || await busy(false) || await linkedInto(target, context, true)) return { reason: "inUse" };
+    if (await recent(false) || await busy(false)) return { reason: "inUse" };
+    if ((measure || reason !== "empty folder") && await linkedInto(target, context, true)) return { reason: "inUse" };
     const bytes = measure ? await freeable(target) ?? 0 : 0;
     const current = async () => await directory(root) && await directory(target) && !await busy() && !await recent() && !await isPinned();
     if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
     const after = await fsp.lstat(target, { bigint: true });
     if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
+    if (reason !== "empty folder" && !await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
+    if (await linkedInto(target, context, true) || !await current()) return { reason: "inUse" };
+    const latest = await fsp.lstat(target, { bigint: true });
+    if (before.dev !== latest.dev || before.ino !== latest.ino || before.mtimeMs !== latest.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
     if (reason === "empty folder") {
       try { await fsp.rmdir(target); } catch (error) {
         if (["ENOTEMPTY", "EEXIST"].includes(error.code)) return { reason: "unsure" };
         throw error;
       }
     } else {
-      if (!await unlinkLinks(target, new Set(), current)) return { reason: "inUse" };
-      if (!await current() || await identity(target) !== `${before.dev}:${before.ino}` || await looseReason(target) !== reason) return { reason: "unsure" };
       await fsp.rm(target, { recursive: true });
     }
     await record("leftover", target, { reason });
     return { bytes };
   };
+  const pendingWorktrees = async (norm) => {
+    const covered = [];
+    for (const entry of entries) if (!entry.worktreeDone) covered.push(await norm(entry.cwd));
+    return covered;
+  };
   // Repositories known to the ledger also find nested worktrees.
-  const discover = async (context, measure = false) => {
-    const { norm } = context;
+  const discoverRows = async (norm) => {
     // Scratch this Wink made that no row owns waits a day like a closed pane.
     const owned = new Set();
     for (const entry of entries) if (entry.scratch) owned.add(await norm(entry.scratch));
@@ -1072,13 +1080,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (!owned.has(await norm(scratch)) && await ours(scratch, norm)) entries.push({ id: `scratch:${scratch}`, instance, cwd: scratch, tempRoot, scratch, label: name.slice(5), openedAt: now(), closedAt: now(), keep: false, reported: false, worktreeDone: true, orphan: true });
     }
     const repos = new Set(entries.map((entry) => entry.repo).filter(Boolean));
-    const covered = [];
-    for (const entry of entries) if (!entry.worktreeDone) covered.push(await norm(entry.cwd));
+    const covered = await pendingWorktrees(norm);
     const add = (cwd, name, repo) => {
       covered.push(name);
       entries.push({ id: `worktree:${name}`, instance, cwd, tempRoot, scratch: null, repo, openedAt: now(), closedAt: now(), keep: false, reported: false, scratchDone: true });
     };
-    const uncovered = (name) => !covered.some((cwd) => contains(name, cwd));
     for (const repo of repos) {
       let listed;
       try { listed = await git(repo, ["worktree", "list", "--porcelain"]); } catch { continue; }
@@ -1088,19 +1094,28 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         if (!line || /^prunable(?: |$)/m.test(block)) continue;
         const cwd = path.resolve(line.slice(9));
         const name = await norm(cwd);
-        if (uncovered(name) && await rootFor(name, norm)) add(cwd, name, repo);
+        if (!covered.some((cwd) => contains(name, cwd)) && await rootFor(name, norm)) add(cwd, name, repo);
       }
     }
+    return covered;
+  };
+  const discover = async (context, measure = false, resume = null, overBudget = null) => {
+    const { norm } = context;
+    const covered = resume ? await pendingWorktrees(norm) : await discoverRows(norm);
     const loose = new Map();
     const seen = new Set();
-    for (const root of worktreeRoots) {
+    const calls = context.stats.calls;
+    let cursor = null;
+    for (const [rootIndex, root] of worktreeRoots.entries()) {
+      const pending = resume?.rootIndex === rootIndex ? resume : null;
       let base;
       let children;
       try {
         base = await directory(root);
         if (!base || seen.has(base)) continue;
         seen.add(base);
-        children = await fsp.readdir(root, { withFileTypes: true });
+        if (resume && rootIndex < resume.rootIndex) continue;
+        children = pending?.children ?? await fsp.readdir(root, { withFileTypes: true });
       } catch (error) { if (error.code === "ENOENT") continue; throw error; }
       const watchedRoot = WATCH && context.index && !context.index.stale && !context.index.doubt
         ? context.index.roots.find((item) => !item.temp && item.normalized === base)
@@ -1115,12 +1130,18 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
           throw error;
         }
       }
-      let kept = 0;
-      for (const child of children) {
+      let kept = pending?.kept ?? 0;
+      for (let offset = pending?.offset ?? 0; offset < children.length; offset++) {
+        // A fresh link walk can exceed a slice on its own, so always finish one candidate.
+        if (overBudget && context.stats.calls > calls && overBudget()) {
+          cursor = { rootIndex, children, offset, kept };
+          break;
+        }
+        const child = children[offset];
         if (!child.isDirectory() || child.name === ".git") continue;
         const target = path.join(root, child.name);
         const name = canonical(path.join(base, child.name));
-        if (!await rootFor(name, norm) || !uncovered(name)) continue;
+        if (!await rootFor(name, norm) || covered.some((cwd) => contains(name, cwd))) continue;
         const active = index && context.index === index && !index.doubt && index.sections.has(name);
         const cached = !measure && active ? index.nonLoose.get(name) : null;
         if (cached) {
@@ -1144,9 +1165,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
           if (measure) loose.set(name, { name: child.name, reason: "unsure" });
         }
       }
+      if (cursor) break;
       if (kept) await record("non-git", root, { kept });
     }
-    return loose;
+    return { loose, cursor };
   };
   // One closed row through the checks every delete passes; false while the row is not due.
   const visit = async (entry, context, retained) => {
@@ -1215,7 +1237,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
   const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
     const { norm } = context;
-    const loose = await discover(context, true).catch(warn) ?? new Map();
+    const loose = (await discover(context, true).catch(warn))?.loose ?? new Map();
     const retained = new Map();
     const stayed = new Map();
     let freed = 0;
@@ -1261,25 +1283,29 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   const sweep = () => enqueue(() => fresh(async (context) => {
     const cpu = process.threadCpuUsage();
     const begun = performance.now();
-    const retained = new Map();
-    const start = Math.max(0, entries.indexOf(cursor));
-    let processed = 0;
-    cursor = null;
-    for (const entry of entries.slice(start)) {
-      if (processed && (context.stats.dirs - context.built.dirs > budget.dirs || performance.now() - begun - context.built.ms > budget.ms)) {
-        cursor = entry;
-        break;
+    const overBudget = () => context.stats.dirs - context.built.dirs > budget.dirs || performance.now() - begun - context.built.ms > budget.ms;
+    if (!looseCursor) {
+      const retained = new Map();
+      const start = Math.max(0, entries.indexOf(cursor));
+      let processed = 0;
+      cursor = null;
+      for (const entry of entries.slice(start)) {
+        if (processed && overBudget()) {
+          cursor = entry;
+          break;
+        }
+        if (await visit(entry, context, retained)) processed++;
       }
-      if (await visit(entry, context, retained)) processed++;
     }
-    if (!cursor) await discover(context).catch(warn);
+    if (!cursor) looseCursor = (await discover(context, false, looseCursor, overBudget).catch(warn))?.cursor ?? null;
     entries = entries.filter((entry) => !entry.closedAt || !entry.scratchDone || !entry.worktreeDone);
     save();
     const { stats } = context;
     if (stats.calls) await record("links", undefined, { ...stats, ms: Math.round(stats.ms) });
     // Resting as long as the slice ran keeps the sweep at half duty however small its slices.
     const rest = Math.min(FOLLOW_MS, Math.max(1_000, Math.round(performance.now() - begun)));
-    if (cursor) {
+    const done = !cursor && !looseCursor;
+    if (!done) {
       await record("budget", undefined, { dirs: stats.dirs, ms: Math.round(performance.now() - begun) });
       if (started && !stopped) {
         cancel(timer);
@@ -1289,7 +1315,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
     const { user, system } = process.threadCpuUsage(cpu);
     await record("sweep", undefined, { cpuMs: Math.round((user + system) / 1_000) });
-    fs.writeFileSync(stamp, JSON.stringify({ at: now(), done: !cursor, rest }), { mode: 0o600 });
+    fs.writeFileSync(stamp, JSON.stringify({ at: now(), done, rest }), { mode: 0o600 });
   }));
   const tick = () => {
     if (stopped) return;

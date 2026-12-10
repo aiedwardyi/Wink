@@ -1633,6 +1633,34 @@ test("cleanup-stuck 3: old empty folders and abandoned backups go while user fil
   assert.ok(cleaned.kept.some(({ reason, names }) => reason === "unsure" && names.includes("user-data")));
 });
 
+for (const [phase, visit] of [["empty folder measurement", 1], ["backup measurement", 2], ["backup unlinking", 4]]) {
+  test(`a link added during ${phase} keeps the loose folder`, async (t) => {
+    const f = fixture(t);
+    const empty = phase.startsWith("empty");
+    const target = path.join(f.worktreeRoot, empty ? "empty" : ".pane-cleanup-abcdef");
+    const dest = empty ? target : path.join(target, "tree");
+    const host = path.join(f.worktreeRoot, "host");
+    fs.mkdirSync(dest, { recursive: true });
+    fs.mkdirSync(host);
+    if (!empty) fs.writeFileSync(path.join(dest, "file"), "saved");
+    const link = path.join(host, "incoming");
+    f.advance(DAY_MS + 1_000);
+    const promises = (await import("node:fs/promises")).default;
+    const readdir = promises.readdir;
+    let visits = 0;
+    t.mock.method(promises, "readdir", (file, ...args) => {
+      if (path.resolve(file) === target && ++visits === visit) fs.symlinkSync(dest, link, process.platform === "win32" ? "junction" : "dir");
+      return readdir(file, ...args);
+    });
+    const { cleaned } = await f.cleanup.clean();
+    assert.deepEqual(f.warnings, []);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(link), true);
+    if (!empty) assert.equal(fs.readFileSync(path.join(link, "file"), "utf8"), "saved");
+    assert.ok(cleaned.kept.some(({ reason, names }) => reason === "inUse" && names.includes(path.basename(target))));
+  });
+}
+
 test("cleanup-stuck 5: an idle worktree's dependency junction cannot pin its provider", async (t) => {
   const f = fixture(t);
   const { main, target } = repo(f);
