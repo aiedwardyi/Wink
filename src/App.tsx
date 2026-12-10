@@ -571,7 +571,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     return offClosed;
   }, [dispatch]);
 
-  useTerminalPanes(dispatch, terminalOpen);
+  useTerminalPanes(dispatch, terminalOpen, state.config?.features?.terminalHost === true);
 
   useEffect(() => {
     return window.ogb?.onNotificationClick?.((target) => {

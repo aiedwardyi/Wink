@@ -63,7 +63,7 @@ const keep = [
   ["K26", "server/fragile-turns.test.ts", "K26 legacy Edit works with only text"],
 ];
 
-const knownBreaks = new Set(["A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "B6", "B7a", "B7b", "B7c", "G1", "G1b", "G2", "G3"]);
+const knownBreaks = new Set(["A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "G1", "G1b", "G2", "G3"]);
 const cases = [
   ...breaks.map(([id, file, title]) => ({ id, file, title: `${id} ${title}`, group: "BREAKS" })),
   ...keep.map(([id, file, title]) => ({ id, file, title, group: "KEEP" })),

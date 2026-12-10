@@ -65,6 +65,10 @@ describe.skipIf(process.env.OMB_FRAGILE !== "1")("Chromium scene layout", () => 
     }]);
   });
 
+  fragile("paints the theme at normal sizes", async () => {
+    expect(await layout(320, 1)).toEqual([]);
+  });
+
   fragile("B7b paints a transition whose backing canvas rounds to zero height", async () => {
     const page = await browser.newPage();
     try {

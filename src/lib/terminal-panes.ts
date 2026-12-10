@@ -24,7 +24,7 @@ export function panesFromPayload(body: PaneCountPayload) {
 }
 
 /** Mirrors open worker panes per bot into the store. Desktop uses the preload; a device window reads the host. */
-export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen = false): void {
+export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen: boolean, terminalHost: boolean): void {
   useEffect(() => {
     const terminal = window.ogb?.terminal;
     if (!terminal?.paneLabels) return;
@@ -48,7 +48,7 @@ export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen = fals
   }, [dispatch]);
 
   useEffect(() => {
-    if (window.ogb) return;
+    if (window.ogb || !terminalHost) return;
     let alive = true;
     let latest = 0;
     const refresh = () => {
@@ -79,5 +79,5 @@ export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen = fals
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [dispatch, terminalOpen]);
+  }, [dispatch, terminalOpen, terminalHost]);
 }

@@ -241,3 +241,11 @@ fragile("B7c does not poll an unavailable terminal host in a web chat", async ()
   await act(async () => window.dispatchEvent(new Event("focus")));
   expectBehavior("B7c", [...new Set(failures)], [], [503]);
 });
+
+fragile("opens Find in a 1:1 chat", async () => {
+  await walk({ ...chats, selectedId: "b1" }, () => undefined);
+  const key = new KeyboardEvent("keydown", { code: "KeyF", key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+  await act(async () => window.dispatchEvent(key));
+  expect(key.defaultPrevented).toBe(true);
+  expect(document.querySelector("[data-chat-find] input")).toBe(document.activeElement);
+});
