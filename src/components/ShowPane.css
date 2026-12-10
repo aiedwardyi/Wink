@@ -94,7 +94,7 @@
   .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
   .show-pane-tab-close { position: relative; margin-right: 6px; }
   /* Pin the x across the strip's 2px padding so the filename scrolls behind it. */
-  :where(.show-pane-tab[data-selected]) > .show-pane-tab-close { position: sticky; inset-inline-end: -2px; width: 24px; margin-right: 0; padding-inline-end: 6px; background: var(--color-raised); }
+  :where(.show-pane-tab[data-selected]) > .show-pane-tab-close { position: sticky; inset-inline-end: -2px; background: var(--color-raised); }
   .show-pane-tab-close::after { content: ""; position: absolute; inset: -7px -4px; }
   /* On narrow strips a closed tab gives the label the space reserved for its hidden x. */
   .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] { padding-inline: 9px; }

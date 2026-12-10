@@ -1728,6 +1728,25 @@ it("keeps the selected phone tab's close button at the visible end of the scroll
   expect(phone).toMatch(/\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: sticky;[^}]*inset-inline-end: -2px;/);
 });
 
+it("keeps the selected phone tab's close button inside the tab border and matched to the tab face", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const tray = readFileSync("src/components/PaneTray.css", "utf8");
+  const trayPhone = tray.split("@media (max-width: 767px)").slice(1).join("\n");
+  const baseClose = phone.match(/^\s*\.show-pane-tab-close \{([^}]*)\}/m)![1]!;
+  const stickyClose = phone.match(/\[data-selected\]\) > \.show-pane-tab-close \{([^}]*)\}/)![1]!;
+  const marginRight = Number((stickyClose.match(/margin-right:\s*([\d.]+)/) ?? baseClose.match(/margin-right:\s*([\d.]+)/))![1]);
+  const labelInset = Number(phone.match(/\.show-pane-tab \{[^}]*--tab-label-inset:\s*([\d.]+)px/)![1]);
+  const [, rightInset, borderWidth] = tray.match(/\.show-pane \.show-pane-tab::before \{[^}]*inset:\s*\S+\s+([\d.]+)px[^}]*border:\s*([\d.]+)px/)!;
+  const innerRight = Number(rightInset) + Number(borderWidth);
+  const normalLeft = Number(tray.match(/^\.show-pane \.show-pane-tab \{[^}]*--tray-tab-left:\s*([\d.]+)px/m)![1]);
+  const firstLeft = Number(trayPhone.match(/\.show-pane \.show-pane-tab\[data-selected\]:first-child \{[^}]*--tray-tab-left:\s*([\d.]+)px/)![1]);
+  for (const left of [normalLeft, firstLeft]) {
+    const shift = (left + 8 - labelInset) / 2;
+    expect(marginRight - shift).toBeGreaterThanOrEqual(innerRight);
+  }
+  expect(trayPhone).toMatch(/:where\(\.show-pane \.show-pane-tab\[data-selected\]\) > \.show-pane-tab-close \{[^}]*background:\s*var\(--tray-face\)/);
+});
+
 it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
