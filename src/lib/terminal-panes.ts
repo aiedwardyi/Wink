@@ -48,30 +48,34 @@ export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen: boole
   }, [dispatch]);
 
   useEffect(() => {
-    if (window.ogb || !terminalHost) return;
+    if (window.ogb) return;
+    let hostAvailable = terminalHost;
     let alive = true;
     let latest = 0;
-    const refresh = () => {
+    const refresh = async () => {
       if (document.visibilityState === "hidden") return;
       const call = ++latest;
-      void api("/api/terminal/pane-counts")
-        .then((body) => {
-          const parsed = payloadSchema.safeParse(body);
-          // an older read resolving late must not overwrite a newer count
-          if (!alive || call !== latest || !parsed.success) return;
-          dispatch({ type: "setTerminalPanes", panes: panesFromPayload(parsed.data) });
-        })
-        .catch(() => {});
+      try {
+        if (!hostAvailable) {
+          const config = await api("/api/config", { cache: "no-store" });
+          if (!alive || call !== latest || document.hidden || config?.features?.terminalHost !== true) return;
+          hostAvailable = true;
+        }
+        const parsed = payloadSchema.safeParse(await api("/api/terminal/pane-counts"));
+        // an older read resolving late must not overwrite a newer count
+        if (!alive || call !== latest || !parsed.success) return;
+        dispatch({ type: "setTerminalPanes", panes: panesFromPayload(parsed.data) });
+      } catch {}
     };
-    refresh();
-    const onFocus = () => refresh();
+    void refresh();
+    const onFocus = () => { void refresh(); };
     const onVisible = () => {
-      if (document.visibilityState === "visible") refresh();
+      if (document.visibilityState === "visible") void refresh();
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") refresh();
+      if (document.visibilityState === "visible") void refresh();
     }, PANE_COUNT_REFRESH_MS);
     return () => {
       alive = false;

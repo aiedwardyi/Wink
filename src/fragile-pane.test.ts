@@ -229,9 +229,25 @@ fragile("B6 Ctrl+F does not open group Find behind Themes", async () => {
   expectBehavior("B6", Boolean(document.querySelector("[data-chat-find]")), false, true);
 });
 
+fragile("Ctrl+F focuses group Find beside desktop Group details", async () => {
+  await walk({ ...chats, selectedId: "g1" }, () => undefined);
+  const button = await until("room details button", () => document.querySelector<HTMLButtonElement>('button[aria-label="Crew, Open group details"]'));
+  await act(async () => button.click());
+  await until("nonmodal details panel", () => document.querySelector("aside[data-room-details]"));
+  const box = document.querySelector<HTMLTextAreaElement>("main textarea[data-orbit-composer]")!;
+  box.focus();
+
+  const key = new KeyboardEvent("keydown", { code: "KeyF", key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+  await act(async () => box.dispatchEvent(key));
+  expect(key.defaultPrevented).toBe(true);
+  expect(document.querySelector("[data-chat-find] input")).toBe(document.activeElement);
+  expect(document.querySelector("aside[data-room-details]")).not.toBeNull();
+});
+
 fragile("B7c does not poll an unavailable terminal host in a web chat", async () => {
   const failures: number[] = [];
   await walk({ ...chats, selectedId: "b1" }, (url) => {
+    if (url === "/api/config") return Promise.resolve(Response.json({ features: { terminalHost: false } }));
     if (url !== "/api/terminal/pane-counts") return;
     return terminalPaneCountsResponse(null).then(({ body, status }) => {
       if (status >= 400) failures.push(status);
@@ -240,6 +256,31 @@ fragile("B7c does not poll an unavailable terminal host in a web chat", async ()
   });
   await act(async () => window.dispatchEvent(new Event("focus")));
   expectBehavior("B7c", [...new Set(failures)], [], [503]);
+});
+
+fragile("shows workers in an open web chat after the terminal host registers", async () => {
+  let registered = false;
+  let configRead = false;
+  await walk({ ...chats, selectedId: "b2" }, (url) => {
+    if (url === "/api/config") {
+      configRead = true;
+      return Promise.resolve(Response.json({ features: { terminalHost: registered } }));
+    }
+    if (url === "/api/terminal/pane-counts") {
+      return Promise.resolve(registered
+        ? Response.json({ panes: { b1: ["w1"] } })
+        : Response.json({ error: "terminal bridge unavailable" }, { status: 503 }));
+    }
+  });
+  const workerStatus = () => document.querySelector('[data-sidebar-row-id="b1"] [data-sidebar-worker-status]')?.textContent ?? null;
+  await until("initial config", () => configRead);
+  expect(workerStatus()).toBeNull();
+
+  registered = true;
+  await pick("b1");
+  await pick("b2");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(workerStatus()).toBe("1 worker");
 });
 
 fragile("opens Find in a 1:1 chat", async () => {
