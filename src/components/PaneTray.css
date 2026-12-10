@@ -48,6 +48,7 @@
   .show-pane .show-pane-tab > [role="tab"] > * { --label-center: calc((23px + var(--tray-tab-left) - var(--tab-label-inset)) / 2); --label-with-close: var(--tab-shift); }
   .show-pane .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] > * { translate: none; }
   .show-pane .show-pane-tab-close { translate: var(--tab-shift); }
+  :where(.show-pane .show-pane-tab[data-selected]) > .show-pane-tab-close { background: var(--tray-face); }
 }
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
 .show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
