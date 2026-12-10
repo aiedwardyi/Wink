@@ -1288,7 +1288,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupPatchGeneration = useRef(new Map<string, number>());
   const groupPatchSettledGeneration = useRef(new Map<string, number>());
   const groupBulletinGeneration = useRef(new Map<string, number>());
-  const groupPatchFallback = useRef(new Map<string, Omit<Group, "messages" | "hasMore" | "pageHead">>());
+  // only the edited fields: a task switch can land before a failed edit rolls back
+  const groupPatchFallback = useRef(new Map<string, Extract<Action, { type: "patchGroup" }>["patch"]>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
   // per bot: the newest pick, picks still saving, the newest pick that failed and the newest selection the server took
   const modelPicks = useRef(new Map<string, { latest: number; saving: number; failed?: number; taken?: { generation: number; selection: ModelSelection } }>());
@@ -2091,8 +2092,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "patchGroup":
           {
             const previous = stateRef.current.groups.find((group) => group.id === action.groupId);
-            if (previous && !groupPatchFallback.current.has(action.groupId)) {
-              const { messages: _messages, hasMore: _hasMore, pageHead: _pageHead, ...fallback } = previous;
+            if (previous) {
+              const fallback = groupPatchFallback.current.get(action.groupId) ?? {};
+              for (const key of Object.keys(action.patch) as (keyof typeof fallback)[]) {
+                if (!(key in fallback)) Object.assign(fallback, { [key]: previous[key] });
+              }
               groupPatchFallback.current.set(action.groupId, fallback);
             }
             const generation = (groupPatchGeneration.current.get(action.groupId) ?? 0) + 1;
@@ -2122,10 +2126,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 if (lastBulletin()) setSaveStatus(action.groupId, "idle");
                 if (generation !== groupPatchGeneration.current.get(action.groupId)) return;
                 groupPatchSettledGeneration.current.set(action.groupId, generation);
-                const fallback = groupPatchLatestSuccess.current.get(action.groupId) ?? groupPatchFallback.current.get(action.groupId);
+                const fallback = groupPatchFallback.current.get(action.groupId);
+                const latest = groupPatchLatestSuccess.current.get(action.groupId);
                 groupPatchFallback.current.delete(action.groupId);
                 groupPatchLatestSuccess.current.delete(action.groupId);
-                if (fallback) rawDispatch({ type: "groupPatched", group: fallback });
+                if (fallback) {
+                  const saved = latest ? Object.fromEntries(Object.keys(fallback).filter((key) => key in latest).map((key) => [key, latest[key as keyof Group]])) : {};
+                  rawDispatch({ type: "groupPatched", group: { ...fallback, ...saved, id: action.groupId } });
+                }
                 showError(error);
               });
           }

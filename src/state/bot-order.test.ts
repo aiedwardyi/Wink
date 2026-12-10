@@ -258,6 +258,24 @@ describe("group patches", () => {
     }
   });
 
+  it("keeps the opened task when a room edit from the previous task fails", async () => {
+    const first: Message = { id: "a1", at: 1, role: "user", kind: "text", text: "Task A" };
+    const second: Message = { id: "b1", at: 2, role: "user", kind: "text", text: "Task B" };
+    const store = await mountGroupPatchStore([first]);
+    try {
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "optimistic" } });
+      await store.dispatch({ type: "groupPatched", group: { id: "g1", threadId: "g1-task-b", messages: [second], hasMore: false } });
+      store.answerPatch(0, respond(409, { error: "conflict" }));
+      await vi.waitFor(() => expect(store.current().state.groups[0]!.name).toBe("before"));
+
+      const rolledBack = store.current().state.groups[0]!;
+      expect.soft(rolledBack.threadId).toBe("g1-task-b");
+      expect(rolledBack.messages).toEqual([second]);
+    } finally {
+      await store.unmount();
+    }
+  });
+
   it("restores the newest successful snapshot when a later patch fails", async () => {
     const store = await mountGroupPatchStore();
     try {
