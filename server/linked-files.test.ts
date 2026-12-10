@@ -534,6 +534,43 @@ describe("linked files", () => {
     }
   });
 
+  it("allows a linked page to load media from data, blob, and its grant scope", async () => {
+    const body = '<video src="data:video/mp4;base64,AAAAGGZ0eXBpc29t"></video>';
+    const { server, open } = await linkedSite({ "index.html": body });
+    try {
+      const page = await open("index.html");
+      expect(page.status).toBe(200);
+      expect(await page.text()).toBe(body);
+      const directives = page.headers.get("content-security-policy")?.split("; ");
+      const scope = new URL(page.url);
+      expect(directives).toContain(`media-src ${scope.href} https://${scope.host}${scope.pathname} data: blob:`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    ["clip.mp4", "video/mp4"],
+    ["clip.webm", "video/webm"],
+    ["clip.m4a", "audio/mp4"],
+    ["clip.mp3", "audio/mpeg"],
+    ["clip.ogg", "audio/ogg"],
+    ["clip.wav", "audio/wav"],
+  ])("serves linked page sibling %s with byte ranges", async (asset, mime) => {
+    const tag = mime.startsWith("video/") ? "video" : "audio";
+    const { server, open } = await linkedSite({ "index.html": `<${tag} src="${asset}"></${tag}>`, [asset]: "012345" });
+    try {
+      const page = await open("index.html");
+      const response = await fetch(new URL(asset, page.url), { headers: { Range: "bytes=1-3" } });
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-type")).toBe(mime);
+      expect(response.headers.get("content-range")).toBe("bytes 1-3/6");
+      expect(await response.text()).toBe("123");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("gives a linked page an opaque origin, away from Wink's storage and session", async () => {
     const { server, open } = await linkedSite({ "index.html": "<script>localStorage.getItem('omb-drafts')</script>" });
     try {
