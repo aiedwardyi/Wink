@@ -38,8 +38,8 @@ describe("museServeArgs", () => {
 
   it("turns contributor mode off for a model with no contributor build", () => {
     const v = "Muse Code 1.4.20 (1.4.20-R8619.1)";
-    expect(museServeArgs(v, false, "muse-ember-1.0")).toEqual([...trust, ...off, "--contributor-mode", "off"]);
-    expect(museServeArgs(v, true, "muse-ember-1.0")).toEqual([...trust, "--contributor-mode", "off"]);
+    expect(museServeArgs(v, false, "muse-ember-1.1")).toEqual([...trust, ...off, "--contributor-mode", "off"]);
+    expect(museServeArgs(v, true, "muse-ember-1.1")).toEqual([...trust, "--contributor-mode", "off"]);
     for (const model of ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-spark-1.2", undefined]) {
       expect(museServeArgs(v, false, model)).toEqual([...trust, ...off]);
     }
@@ -148,7 +148,7 @@ describe("MSP Muse driver", () => {
     expect(MSP_MUSE_MODELS.options.map((o) => o.id)).toEqual([
       "muse-spark-1.3",
       "muse-spark-1.3-contributor",
-      "muse-ember-1.0",
+      "muse-ember-1.1",
       "muse-spark-1.2",
       "muse-spark-1.2-contributor",
     ]);
@@ -157,7 +157,7 @@ describe("MSP Muse driver", () => {
 
   it("offers Ember's recorded CLI effort variants", () => {
     const { reply } = JSON.parse(readFileSync(new URL("../../../test/fixtures/recorded/muse/model-list.json", import.meta.url), "utf8"));
-    const ember = reply.models.find((model: { modelId: string }) => model.modelId === "muse-ember-1.0");
+    const ember = reply.models.find((model: { modelId: string }) => model.modelId === "muse-ember-1.1");
     expect(ember.variants).toEqual([...MSP_MUSE_EFFORT_LEVELS]);
   });
 

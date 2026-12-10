@@ -79,10 +79,10 @@ describe("model index data", () => {
   });
 
   it("charts every sourced Ember row without changing its values", () => {
-    expect(PICKER_MODEL_IDS).toContain("muse-ember-1.0");
+    expect(PICKER_MODEL_IDS).toContain("muse-ember-1.1");
     for (const index of MODEL_INDEXES) {
-      const rows = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === "muse-ember-1.0" && entry.index === index);
-      const points = indexView(index, []).points.filter((entry) => entry.model === "muse-ember-1.0");
+      const rows = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === "muse-ember-1.1" && entry.index === index);
+      const points = indexView(index, []).points.filter((entry) => entry.model === "muse-ember-1.1");
       expect(points, index).toHaveLength(rows.length);
       for (const row of rows) expect(points, index).toContainEqual(expect.objectContaining(row));
     }
@@ -207,7 +207,7 @@ describe("sourced data", () => {
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
     expect(new Set(points.map((e) => e.model)).size).toBe(7);
-    expect(missing.map((e) => e.model).sort()).toEqual(["claude-fable-5-2", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol", "muse-ember-1.0", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
+    expect(missing.map((e) => e.model).sort()).toEqual(["claude-fable-5-2", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol", "muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
       expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.1.json");

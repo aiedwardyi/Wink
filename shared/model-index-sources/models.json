@@ -375,21 +375,21 @@
       ]
     }
   },
-  "muse-ember-1.0": {
+  "muse-ember-1.1": {
     "provider": "meta",
-    "label": "Muse Ember",
+    "label": "Muse Ember 1.1",
     "sources": {
       "vals": [
-        "meta/muse-ember"
+        "meta/muse-ember-1-1"
       ],
       "lmarena": [
-        "Muse Ember"
+        "Muse Ember 1.1"
       ],
       "list-prices": [
-        "muse-ember-1.0"
+        "muse-ember-1.1"
       ],
       "aa": [
-        "muse-ember"
+        "muse-ember-1-1"
       ]
     }
   },
