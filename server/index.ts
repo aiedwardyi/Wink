@@ -20,7 +20,7 @@ import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
@@ -1801,6 +1801,12 @@ function instanceOffersModel(instanceId: string, model: string): boolean {
   return Boolean(instance && (model === instance.models.default || instance.models.options.some((option) => option.id === model)));
 }
 
+// Sync only: a Gemini pick an older agy doesn't list yet still syncs; createdBotSelection stays strict.
+function instanceOffersSyncedModel(instanceId: string, model: string): boolean {
+  const instance = registry.get(instanceId);
+  return instanceOffersModel(instanceId, instance ? offeredModel(instance.driverKind, instance.models, model) : model);
+}
+
 function applySyncedBotFields(
   bot: BotRecord,
   synced: SyncedBot,
@@ -1827,7 +1833,7 @@ function applySyncedBotFields(
   if ("pinnedMessageId" in apply) patch.pinnedMessageId = typeof apply.pinnedMessageId === "string" ? apply.pinnedMessageId : undefined;
   if ("hidden" in apply) patch.hidden = apply.hidden === true;
   if (["instanceId", "model", "effort", "modelMode"].some((field) => field in apply)) {
-    patch.modelSelection = mergeSyncedModelSelection(bot.modelSelection, apply, instanceOffersModel, (instanceId) => registry.get(instanceId)?.driverKind);
+    patch.modelSelection = mergeSyncedModelSelection(bot.modelSelection, apply, instanceOffersSyncedModel, (instanceId) => registry.get(instanceId)?.driverKind);
   }
   if (Object.keys(patch).length) store.patchBot(bot.id, patch);
   if (!("avatarAsset" in apply || "avatarCrop" in apply)) return true;

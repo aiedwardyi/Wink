@@ -55,6 +55,34 @@ describe("replaced models", () => {
     expect(replacedModelLine("antigravityAgent", from)).toBe(line);
   });
 
+  it.each([
+    ["claude-opus-4-6-thinking", "gemini-4-neon-high", "Claude Opus 4.6 (Thinking) was replaced by Gemini 4 Neon (High)"],
+    ["claude-sonnet-4-6", "gemini-4-neon-high", "Claude Sonnet 4.6 (Thinking) was replaced by Gemini 4 Neon (High)"],
+    ["gpt-oss-120b-medium", "gemini-4-neon-high", "GPT-OSS 120B (Medium) was replaced by Gemini 4 Neon (High)"],
+  ])("replaces retired agy model %s with %s, in a worker launch too", (from, to, line) => {
+    expect(currentModel("antigravityAgent", from)).toBe(to);
+    expect(replacedModelLine("antigravityAgent", from)).toBe(line);
+    for (const [flag, expected] of [[`--model ${from}`, `--model ${to}`], [`-m ${from}`, `-m ${to}`], [`--model=${from}`, `--model=${to}`]]) {
+      const launch = workerCommand(`agy ${flag} --dangerously-skip-permissions -i 'go'`);
+      expect(launch.kind === "managed" && launch.args.join(" ")).toContain(expected);
+    }
+  });
+
+  it.each([
+    "agy --model gemini-4-carbon-high -i '--model=claude-sonnet-4-6'",
+    "agy -i --model claude-opus-4-6-thinking",
+    "agy --print '--model=gpt-oss-120b-medium' --model gemini-4-carbon-high",
+    "codex --model gpt-6.2-sol -i '--model=gpt-6-sol'",
+  ])("leaves another option's value as typed: %s", (command) => {
+    const launch = workerCommand(command);
+    expect(launch.kind === "managed" && launch.rewritten).toBeUndefined();
+  });
+
+  it("still rewrites a model flag after another option's value", () => {
+    const launch = workerCommand("agy -i 'go' --model=claude-sonnet-4-6");
+    expect(launch.kind === "managed" && launch.args).toEqual(["-i", "go", "--model=gemini-4-neon-high"]);
+  });
+
   it("replaces Grok 4.6, which the grok CLI no longer serves, with Grok 4.7", () => {
     expect(currentModel("grokAgent", "grok-4.6")).toBe("grok-4.7");
     expect(replacedModelLine("grokAgent", "grok-4.6")).toBe("Grok 4.6 was replaced by Grok 4.7");

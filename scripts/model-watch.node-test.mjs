@@ -66,13 +66,19 @@ describe("model watch", () => {
   });
 
   it("folds agy's per-effort rows into one model with its efforts", async () => {
-    const { report } = await watchModels({ tools: replay({ agy }), wink, dir: tempDir() });
+    const rows = ["low", "medium", "high"].map((effort) => `gemini-5-test-${effort}\tGemini 5 Test (${effort})`).join("\n");
+    const { report } = await watchModels({ tools: replay({ agy: `${agy}\n${rows}\n` }), wink, dir: tempDir() });
     const { modelNew } = report.engines.antigravity;
-    assert.deepEqual(modelNew.filter((model) => model.id.startsWith("claude-")), [
-      { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high"] },
-      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"] },
+    assert.deepEqual(modelNew.filter((model) => model.id === "gemini-5-test"), [
+      { id: "gemini-5-test", name: "Gemini 5 Test", efforts: ["low", "medium", "high"] },
     ]);
     assert.ok(!ids(modelNew).some((id) => /-(low|medium|high|xhigh)$/.test(id)));
+  });
+
+  it("never reports agy's Claude rows or a retired agy model as new", async () => {
+    const listed = `${agy}\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n`;
+    const { report } = await watchModels({ tools: replay({ agy: listed }), wink: winkModels(), dir: tempDir() });
+    assert.ok(!ids(report.engines.antigravity.modelNew).some((id) => id.startsWith("claude-") || id.startsWith("gpt-oss-")));
   });
 
   it("never reports a model another Wink list already knows as new", async () => {

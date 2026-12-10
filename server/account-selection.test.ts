@@ -7,15 +7,18 @@ import { describe, expect, it, vi } from "vitest";
 import { resolveAutomaticSelection } from "./automatic-selection.ts";
 import type { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
+import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, replacedModelLine } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine } from "../shared/replaced-models.ts";
 import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { BotRecord, Store } from "./store.ts";
 
 const source = ts.createSourceFile("index.ts", readFileSync(fileURLToPath(new URL("./index.ts", import.meta.url)), "utf8"), ts.ScriptTarget.Latest, true);
-const names = ["automaticCandidate", "liveAutomaticCandidate", "automaticRequirements", "resolvedBotSelection", "automaticBotSelection", "defaultSelection"];
+const names = ["automaticCandidate", "liveAutomaticCandidate", "automaticRequirements", "resolvedBotSelection", "automaticBotSelection", "defaultSelection", "instanceOffersModel", "instanceOffersSyncedModel"];
+const OLDER_AGY = { default: "gemini-4-carbon-high", options: [{ id: "gemini-4-carbon-high" }, { id: "gemini-4-hydrogen-high" }] };
+const RETIRED_AGY = ["claude-opus-4-6-thinking", "claude-sonnet-4-6", "gpt-oss-120b-medium"];
 const extracted = source.statements.flatMap((node) => {
   if (ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text)) return [node.getText(source)];
   if (ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => ts.isIdentifier(declaration.name) && names.includes(declaration.name.text))) return [node.getText(source)];
@@ -26,7 +29,7 @@ function fixture(useDefault = true) {
   const bot = { id: "bot", modelSelection: { instanceId: "claude", model: "picked", mode: "automatic" }, approvePeerComms: false } as BotRecord;
   const instances = ["claude", "added", "other", "codex", "antigravity"].map((instanceId) => ({
     instanceId, driverKind: instanceId === "codex" ? "codex" : instanceId === "antigravity" ? "antigravityAgent" : "claudeAgent", enabled: true,
-    models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-5" }, { id: "old" }] },
+    models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-5" }, { id: "old" }, ...REPLACED_MODELS.map((row) => ({ id: row.to }))] },
     adapter: { capabilities: { agentsMcp: true, effortLevels: ["medium"] } },
     ...(["added", "other"].includes(instanceId) ? { account: { of: "claude" } } : {}),
   })) as unknown as ProviderInstance[];
@@ -48,14 +51,16 @@ function fixture(useDefault = true) {
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
     providerSnapshots: { get: (id: string) => signedOut.has(id) ? { state: "available", authenticated: false } : undefined },
-    store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
+    store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
     describeInstances: async () => instances.map((instance) => ({ ...instance, accountOf: instance.account?.of,
       snapshot: { state: availability.get(instance.instanceId) === false ? "unavailable" : "available", ...(signedOut.has(instance.instanceId) ? { authenticated: false } : {}) },
       capabilities: instance.adapter.capabilities })),
   };
-  const context = runInNewContext(ts.transpile(`${extracted}\n({ resolvedBotSelection, defaultSelection });`, { target: ts.ScriptTarget.ES2022 }), globals) as {
+  const context = runInNewContext(ts.transpile(`${extracted}\n({ resolvedBotSelection, defaultSelection, instanceOffersModel, instanceOffersSyncedModel });`, { target: ts.ScriptTarget.ES2022 }), globals) as {
     resolvedBotSelection: (record: BotRecord, task?: { lastInstanceId: string; lastModel: string; threadId?: string }) => Promise<ModelSelection>;
     defaultSelection: () => Promise<ModelSelection>;
+    instanceOffersModel: (instanceId: string, model: string) => boolean;
+    instanceOffersSyncedModel: (instanceId: string, model: string) => boolean;
   };
   return { ...context, bot, instances, availability, rates, signedOut, patch, append, cfg };
 }
@@ -141,7 +146,7 @@ describe("server account selection paths", () => {
     const f = fixture(false);
     f.cfg.gemini = { chatAuth: "key" };
     f.availability.set("antigravity", true);
-    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode };
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-5-5-high", mode };
     expect((await f.resolvedBotSelection(f.bot)).model).toBe(GEMINI_KEY_MODEL);
     expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: GEMINI_KEY_MODEL, mode });
     expect(f.append).toHaveBeenCalledTimes(1);
@@ -150,8 +155,8 @@ describe("server account selection paths", () => {
 
   it("keeps a Google-login bot on a login-only model", async () => {
     const f = fixture(false);
-    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode: "pinned" };
-    expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-4-6-thinking");
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-5-5-high", mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-5-5-high");
     expect(f.patch).not.toHaveBeenCalled();
   });
 
@@ -166,6 +171,69 @@ describe("server account selection paths", () => {
     expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: current, mode: "pinned" });
     expect(f.append).toHaveBeenCalledTimes(1);
     expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
+  });
+
+  it.each([...RETIRED_AGY, "gemini-4-neon-high"])("runs a Gemini bot saved on %s on the engine default when an older agy doesn't list Neon, keeping the pick", async (saved) => {
+    const f = fixture(false);
+    Object.assign(f.instances[4]!, { models: OLDER_AGY });
+    f.bot.modelSelection = { instanceId: "antigravity", model: saved, mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe("gemini-4-carbon-high");
+    expect(f.bot.modelSelection.model).toBe(saved);
+    expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it.each(RETIRED_AGY)("syncs an automatic Gemini bot on %s onto a pinned Codex bot when an older agy doesn't list Neon", (model) => {
+    const f = fixture(false);
+    Object.assign(f.instances[4]!, { models: OLDER_AGY });
+    const current: ModelSelection = { instanceId: "codex", model: "picked", mode: "pinned" };
+    const driverKind = (instanceId: string) => f.instances.find((instance) => instance.instanceId === instanceId)?.driverKind;
+    expect(mergeSyncedModelSelection(current, { instanceId: "antigravity", model, modelMode: "automatic" }, f.instanceOffersSyncedModel, driverKind))
+      .toEqual({ instanceId: "antigravity", model: "gemini-4-neon-high", mode: "automatic" });
+  });
+
+  it.each([...RETIRED_AGY, "gemini-4-neon-high"])("sets Main and drains a Gemini bot on %s to an account whose older agy doesn't list Neon", (model) => {
+    const instances = ["antigravity", "acct_main", "acct_next"].map((instanceId) => ({ instanceId, driverKind: "antigravityAgent", models: OLDER_AGY, adapter: { capabilities: {} } }));
+    const rows = ["acct_main", "acct_next"].map((id) => ({ id, of: "antigravity", state: "ready" }));
+    const accounts = { list: () => rows, get: (id: string) => rows.find((row) => row.id === id), drains: {}, defaultFor: () => "acct_main",
+      setDefault: (of: string, id: string) => ({ of, id }) } as unknown as AccountService;
+    const registry = { get: (id: string) => instances.find((instance) => instance.instanceId === id), accountAvailable: () => true } as unknown as ProviderRegistry;
+    const store = { bots: [{ modelSelection: { instanceId: "antigravity", model, mode: "pinned" } }] } as unknown as Store;
+    const botAccounts = new BotAccounts(accounts, registry, store, { captured: () => null });
+    expect(botAccounts.useForBots("acct_next")).toEqual({ of: "antigravity", id: "acct_next" });
+    expect(botAccounts.destination("acct_main", "acct_next")).toEqual({ of: "antigravity", accountId: "acct_next" });
+  });
+
+  it.each([...RETIRED_AGY, "gemini-4-neon-high"])("syncs but won't create a bot on %s on an older agy that doesn't list Neon", (model) => {
+    const f = fixture(false);
+    Object.assign(f.instances[4]!, { models: OLDER_AGY });
+    expect(f.instanceOffersModel("antigravity", model)).toBe(false);
+    expect(f.instanceOffersSyncedModel("antigravity", model)).toBe(true);
+  });
+
+  it.each([
+    ["claudeAgent", "claude-sonnet-5-5", "claude-opus-5-5"],
+    ["codex", "gpt-6.2-sol", "gpt-6-luna"],
+    ["grokAgent", "grok-4.7", "grok-4.5"],
+    ["museAgent", "muse-ember-1.1", "muse-spark-1.3"],
+  ])("keeps a %s bot on %s off an account that only offers %s", (driverKind, model, other) => {
+    const narrow = { default: other, options: [{ id: other }] };
+    const instances = ["engine", "acct_main", "acct_narrow"].map((instanceId) => ({ instanceId, driverKind,
+      models: instanceId === "acct_narrow" ? narrow : { default: model, options: [{ id: model }] }, adapter: { capabilities: {} } }));
+    const rows = ["acct_main", "acct_narrow"].map((id) => ({ id, of: "engine", state: "ready" }));
+    let main = "acct_main";
+    const accounts = { list: () => rows, get: (id: string) => rows.find((row) => row.id === id), drains: {}, defaultFor: () => main,
+      setDefault: (of: string, id: string) => ({ of, id }) } as unknown as AccountService;
+    const registry = { get: (id: string) => instances.find((instance) => instance.instanceId === id), accountAvailable: () => true } as unknown as ProviderRegistry;
+    const bot = { name: "Bot", modelSelection: { instanceId: "engine", model, mode: "pinned" } } as BotRecord;
+    const botAccounts = new BotAccounts(accounts, registry, { bots: [bot] } as unknown as Store, { captured: () => null });
+    const thrown = (run: () => unknown) => { try { run(); } catch (error) { return error; } };
+    expect(thrown(() => botAccounts.useForBots("acct_narrow"))).toMatchObject({ status: 400, code: "main-model" });
+    expect(thrown(() => botAccounts.destination("acct_main", "acct_narrow"))).toMatchObject({ status: 400 });
+    main = "acct_narrow";
+    expect(thrown(() => botAccounts.resolve(bot))).toMatchObject({ status: 400 });
+    const f = fixture(false);
+    Object.assign(f.instances[3]!, { driverKind, models: narrow });
+    expect(f.instanceOffersSyncedModel("codex", model)).toBe(false);
   });
 
   it("says nothing for a model that was never replaced", async () => {

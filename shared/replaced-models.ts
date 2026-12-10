@@ -60,6 +60,9 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
     fromLabel: geminiTierLabel("Gemini 3.1 Pro", effort),
     toLabel: geminiTierLabel("Gemini 4 Carbon", effort),
   })),
+  { engine: "antigravityAgent", from: "claude-opus-4-6-thinking", to: "gemini-4-neon-high", fromLabel: "Claude Opus 4.6 (Thinking)", toLabel: "Gemini 4 Neon (High)" },
+  { engine: "antigravityAgent", from: "claude-sonnet-4-6", to: "gemini-4-neon-high", fromLabel: "Claude Sonnet 4.6 (Thinking)", toLabel: "Gemini 4 Neon (High)" },
+  { engine: "antigravityAgent", from: "gpt-oss-120b-medium", to: "gemini-4-neon-high", fromLabel: "GPT-OSS 120B (Medium)", toLabel: "Gemini 4 Neon (High)" },
 ];
 
 const OPENAI_PREFIX = "openai::";
@@ -71,6 +74,13 @@ export function currentModel(engine: string, model: string): string {
   let id = model;
   for (let row = rowOf(engine, unqualified(engine, id)); row; row = rowOf(engine, id)) id = row.to;
   return id;
+}
+
+/** The model a saved id runs as on this catalog: a Gemini replacement an older agy doesn't list yet runs as the default, the saved pick kept for after the update. */
+export function offeredModel(engine: string, catalog: { default: string; options: readonly { id: string }[] }, model: string): string {
+  const id = currentModel(engine, model);
+  const listed = id === catalog.default || catalog.options.some((option) => option.id === id);
+  return engine !== "antigravityAgent" || listed || !catalog.default || !REPLACED_MODELS.some((row) => row.engine === engine && row.to === id) ? id : catalog.default;
 }
 
 /** Older ids of a model, nearest first: the names an older catalog may still list it under. */

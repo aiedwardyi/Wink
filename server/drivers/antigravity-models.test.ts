@@ -78,6 +78,18 @@ describe("Gemini models against agy 1.5.20 live list", () => {
     expect(catalogGemini).toContain("gemini-4-hydrogen-xhigh");
   });
 
+  it("never offers a retired model an older agy still lists", () => {
+    const listed = ["gemini-4-neon-high\tGemini 4 Neon (High)", "claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)", "claude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)", "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)"];
+    expect(parseAgyModelsOutput(listed.join("\n"))).toEqual({ default: "gemini-4-neon-high", options: [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", contextWindow: 1_048_576 }] });
+  });
+
+  it("reads a listing of only retired ids as an empty catalog, not a failed probe", () => {
+    const listed = ["claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)", "gemini-4-argon-high\tGemini 4 Argon (High)", "gpt-oss-120b-medium\tGPT-OSS 120B (Medium)"];
+    expect(parseAgyModelsOutput(listed.join("\n"))).toEqual({ default: "", options: [] });
+    expect(parseAgyModelsOutput("gemini-pro-orchestrator-neon\tOrchestrator (Neon)")).toBeNull();
+    expect(parseAgyModelsOutput("")).toBeNull();
+  });
+
   it("never offers removed Gemini models in worker model text", () => {
     const liveFamilies = new Set(LIVE_GEMINI_CHAT_IDS.map((id) => id.replace(/-(xhigh|high|medium|low)$/, "")));
     expect(WORKER_GEMINI_FAMILIES.every((family) => liveFamilies.has(family.id))).toBe(true);
@@ -174,6 +186,30 @@ describe("Gemini models against agy 1.5.20 live list", () => {
       rmSync(modelsFile);
       await instance.refreshModels!();
       expect(instance.models.options.map((option) => option.id)).toEqual(live);
+    } finally {
+      await instance.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("drops the last live catalog when a later agy models refresh lists only retired ids", async () => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-live-retired-"));
+    const modelsFile = join(home, "models.txt");
+    writeFileSync(modelsFile, ["gemini-4-neon-high\tGemini 4 Neon (High)", "claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)"].join("\n"));
+    const instance = await AntigravityDriver.create({
+      instanceId: "antigravity",
+      displayName: undefined,
+      enabled: true,
+      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_MODELS_FILE: modelsFile },
+      config: { cli: FAKE_CLI, fullAuto: false },
+    });
+    try {
+      await instance.refreshModels!();
+      expect(instance.models.options.map((option) => option.id)).toEqual(["gemini-4-neon-high"]);
+      writeFileSync(modelsFile, ["claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)", "gemini-4-argon-high\tGemini 4 Argon (High)"].join("\n"));
+      await instance.refreshModels!();
+      expect(instance.models).toEqual({ default: "", options: [] });
     } finally {
       await instance.dispose();
       rmSync(home, { recursive: true, force: true });
