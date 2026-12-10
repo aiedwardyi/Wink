@@ -582,6 +582,18 @@
       "kind": "independent"
     },
     {
+      "model": "muse-ember-1.1",
+      "effort": "max",
+      "value": 29.7,
+      "source_url": "https://artificialanalysis.ai/models/muse-ember-1-1",
+      "retrieved_at": "2026-12-10T08:01:53.949Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-10",
+        "kind": "checked"
+      }
+    },
+    {
       "model": "gpt-6.1-terra",
       "effort": "low",
       "value": 24.4852272727273,

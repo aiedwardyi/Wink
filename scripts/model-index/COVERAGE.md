@@ -1,3 +1,21 @@
+# Muse Ember 1.1 benchmark fill, 2026-12-10
+
+Read 2026-12-10 UTC. AA lists one Ember 1.1 effort (Max) in its [release comparison](https://artificialanalysis.ai/models/comparisons/muse-ember-1-1-vs-claude-opus-5-5).
+
+- FrontierCode-AA 2.0 adds 29.7% to Coding, at the precision AA prints on the [Ember model page](https://artificialanalysis.ai/models/muse-ember-1-1).
+- LMArena WebDev adds 1641.85328975783 from the 2026-12-08 [published dataset row](https://datasets-server.huggingface.co/filter?dataset=lmarena-ai%2Fleaderboard-dataset&config=webdev&split=latest&where=%22model_name%22%20LIKE%20%27Muse%20Ember%201.1%25%27&length=100). WebDev is inactive and the Design chart uses Rams.
+- AA publishes Intelligence Index v5.0.2 (41 at $0.0773 per task) and Terminal-Bench 4.1 (54.0%) for Ember on the [model page](https://artificialanalysis.ai/models/muse-ember-1-1). The active charts use v5.0.1 and 4.0, for which no Ember 1.1 values were found. AA lists Terminal-Bench 4.0 among its [legacy evaluations](https://artificialanalysis.ai/methodology/intelligence-benchmarking).
+- GDPval-AA v2.1, Rams Index and CyberBench 1.1 publish no matching Ember 1.1 result. CyberBench's Ember-1 is a Fireworks model. [GDPval-AA](https://artificialanalysis.ai/evaluations/gdpval-aa), [Rams Index](https://www.rams.ai/index), [CyberBench](https://www.vals.ai/benchmarks/cyber).
+
+| Benchmark, Max effort | Muse Ember 1.1 | Claude Opus 5.5 | Muse Spark 1.3 |
+| --- | ---: | ---: | ---: |
+| FrontierCode-AA 2.0 | [29.7%](https://artificialanalysis.ai/models/muse-ember-1-1) | [46.9%](https://artificialanalysis.ai/models/claude-opus-5-5) | [23.1%](https://artificialanalysis.ai/models/muse-spark-1-3) |
+| LMArena WebDev | [1641.85](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/viewer/webdev/latest) | [1817.02](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/viewer/webdev/latest) | [1651.09](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/viewer/webdev/latest) |
+| Intelligence Index v5.0.2 | [41](https://artificialanalysis.ai/models/muse-ember-1-1) | [59](https://artificialanalysis.ai/models/claude-opus-5-5) | [37](https://artificialanalysis.ai/models/muse-spark-1-3) |
+| Terminal-Bench 4.1 | [54.0%](https://artificialanalysis.ai/models/muse-ember-1-1) | [59.1%](https://artificialanalysis.ai/models/claude-opus-5-5) | [33.3%](https://artificialanalysis.ai/models/muse-spark-1-3) |
+
+AA's live FrontierCode 2.0 comparison lists Opus Max with Default Fallback at 46.9%. Its chart row comes from the 2026-11-21 snapshot (46.4359595959596%).
+
 # Muse Ember 1.1, 2026-12-10
 
 Muse Ember 1.1 (`muse-ember-1.1`) replaces Muse Ember 1.0 in the picker and the Model Index. Every Ember 1.0 row was removed (AA FrontierCode, Intelligence Index and Terminal-Bench at xhigh and max, Vals Legal Research, list price). No 1.0 value was carried over to 1.1.

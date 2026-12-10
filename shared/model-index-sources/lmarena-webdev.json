@@ -136,6 +136,18 @@
       "kind": "independent"
     },
     {
+      "model": "muse-ember-1.1",
+      "effort": "max",
+      "value": 1641.85328975783,
+      "source_url": "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset/viewer/webdev/latest",
+      "retrieved_at": "2026-12-10T08:03:21.716Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-08",
+        "kind": "published"
+      }
+    },
+    {
       "model": "gpt-6.1-terra",
       "effort": "max",
       "value": 1672.6547058209349,
