@@ -7,6 +7,7 @@ import type { ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { parse } from "smol-toml";
 import { currentModel, replacedModelLabel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
 import { parseCodexAccount, type CodexAccount } from "./codex-account.ts";
@@ -231,21 +232,6 @@ export function codexHome(env: Record<string, string | undefined>): string {
   return join(env.HOME || env.USERPROFILE || homedir(), ".codex");
 }
 
-function unquote(raw: string): string {
-  let value = raw.trim();
-  const hash = value.indexOf(" #");
-  if (hash !== -1 && !(value.startsWith('"') || value.startsWith("'"))) {
-    value = value.slice(0, hash).trim();
-  }
-  if (value.length >= 2) {
-    const quote = value[0];
-    if ((quote === '"' || quote === "'") && value.endsWith(quote)) {
-      return value.slice(1, -1).replace(/\\"/g, '"');
-    }
-  }
-  return value;
-}
-
 interface CodexProvider {
   id: string;
   name?: string;
@@ -259,52 +245,28 @@ interface CodexToml {
   providers: CodexProvider[];
 }
 
+function tomlTable(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function tomlString(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
 function parseCodexToml(text: string): CodexToml {
-  const result: CodexToml = { providers: [] };
-  const byId = new Map<string, CodexProvider>();
-  let section: "root" | "other" | CodexProvider = "root";
-
-  const providerFor = (id: string): CodexProvider => {
-    let provider = byId.get(id);
-    if (!provider) {
-      provider = { id };
-      byId.set(id, provider);
-      result.providers.push(provider);
-    }
-    return provider;
-  };
-
-  for (const line of text.split(/\r?\n/)) {
-    const stripped = line.trim();
-    if (!stripped || stripped.startsWith("#")) continue;
-    if (stripped.startsWith("[") && stripped.endsWith("]")) {
-      const inner = stripped.slice(1, -1);
-      const match = /^model_providers\.(.+)$/.exec(inner);
-      if (match) {
-        let id = match[1];
-        if (id.startsWith('"') && id.endsWith('"')) id = id.slice(1, -1);
-        section = PROVIDER_ID.test(id) ? providerFor(id) : "other";
-      } else {
-        section = "other";
-      }
-      continue;
-    }
-    const eq = stripped.indexOf("=");
-    if (eq < 0) continue;
-    const key = stripped.slice(0, eq).trim();
-    const value = unquote(stripped.slice(eq + 1));
-    if (!value) continue;
-    if (section === "root") {
-      if (key === "model") result.model = value;
-      if (key === "model_provider") result.modelProvider = value;
-      continue;
-    }
-    if (section === "other") continue;
-    if (key === "name") section.name = value;
-    if (key === "base_url") section.baseUrl = value;
-    if (key === "env_key") section.envKey = value;
+  let config;
+  try {
+    config = parse(text, { integersAsBigInt: "asNeeded" });
+  } catch {
+    return { providers: [] };
   }
-  return result;
+  const providers = Object.entries(tomlTable(config.model_providers))
+    .filter(([id]) => PROVIDER_ID.test(id))
+    .map(([id, value]) => {
+      const fields = tomlTable(value);
+      return { id, name: tomlString(fields.name), baseUrl: tomlString(fields.base_url), envKey: tomlString(fields.env_key) };
+    });
+  return { model: tomlString(config.model), modelProvider: tomlString(config.model_provider), providers };
 }
 
 function readText(path: string): string | null {
@@ -313,6 +275,12 @@ function readText(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function readCodexModelProvider(home: string, profile?: string): string | undefined {
+  const providerIn = (file: string) => parseCodexToml(readText(join(home, file)) ?? "").modelProvider;
+  const profileProvider = profile && !/[\\/:]/.test(profile) ? providerIn(profile + ".config.toml") : undefined;
+  return profileProvider ?? providerIn("config.toml");
 }
 
 function listDir(path: string): string[] {
