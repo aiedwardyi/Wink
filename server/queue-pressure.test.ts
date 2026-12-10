@@ -218,6 +218,13 @@ describe("queue pressure latch", () => {
   it("stays about 25 tokens", () => {
     for (const note of [QUEUE_PRESSURE_NOTE, QUEUE_PRESSURE_WORKER_NOTE]) expect(Math.ceil(note.length / 4)).toBeLessThan(25);
   });
+
+  it("says unanswered, not queued, since lines already in the turn count too", () => {
+    for (const note of [QUEUE_PRESSURE_NOTE, QUEUE_PRESSURE_WORKER_NOTE]) {
+      expect(note).toContain("unanswered");
+      expect(note).not.toMatch(/queued/i);
+    }
+  });
 });
 
 describe("queue pressure on a drained turn (Gemini, Muse)", () => {
