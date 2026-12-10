@@ -26,6 +26,7 @@ import { Store, type BotRecord } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { ensureWorkspace, workspaceDir } from "./workspace.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { replacedModelMoves } from "../shared/replaced-models.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
 const BOTS_FILE = join(DATA_DIR, "bots.json");
@@ -141,6 +142,20 @@ describe("bot trash", () => {
     expect(lstatSync(join(moved, "apps", "web", "node_modules")).isSymbolicLink()).toBe(true);
     expect(statSync(join(moved, "big.bin"), { bigint: true }).ino).toBe(big);
     projectUntouched();
+  });
+
+  it("restores a bot trashed on a replaced model on its replacement, effort kept", () => {
+    const before = open();
+    const bot = before.store.createBot({ modelSelection: { instanceId: "muse", model: "muse-ember-1.0", effort: "high" } }, { seedMessages: false });
+    before.store.markTaskDispatched(bot.id, bot.threadId, "muse", "muse-ember-1.0");
+    before.trash.trash(bot.id);
+
+    const { store } = open();
+    for (const { from, to, resetSession } of replacedModelMoves("museAgent")) store.renameModel(["muse"], from, to, resetSession ? { resetSession } : {});
+
+    const after = open();
+    expect(after.trash.restore(bot.id).modelSelection).toEqual({ instanceId: "muse", model: "muse-ember-1.1", effort: "high" });
+    expect(after.store.taskByThread(bot.id, bot.threadId)?.lastModel).toBe("muse-ember-1.1");
   });
 
   it("restores the same bot to its rooms and routines", () => {
