@@ -20,6 +20,8 @@ import { useSwitchToAutoConfirm } from "./SwitchToAutoConfirm";
 import { BotsToggle, RosterBots, StrayBots, useFolds, useHeldOrder } from "./RoomRoster";
 import { BotRow, JoinedBots } from "./RoomTeamBots";
 
+const CAN_WORK = "mt-2 flex items-center justify-between gap-3";
+
 type Coded = RoomInviteCode | { problem: MessageKey };
 /** a message key, or a failure already worded with the bots it names */
 type Problem = MessageKey | { said: string };
@@ -156,8 +158,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
         <RoomOwnName
           name={state.config?.profile?.name ?? ""}
           fallback={t("teamRoom.host")}
-          toggle={yourFaces.length > 0 && <BotsToggle name={yourName} bots={yourFaces} open={folds.isOpen("you")} controls={`${foldId}-you`} onToggle={() => folds.flip("you")} />}
-          below={nested && <RoomDetailsBots group={group} draft={nested} nested={{ bots: yours, id: `${foldId}-you`, open: folds.isOpen("you") }} />}
+          below={nested && <RoomDetailsBots group={group} draft={nested} nested={{ bots: yours, id: `${foldId}-you`, open: folds.isOpen("you"), toggle: yourFaces.length > 0 && <BotsToggle name={yourName} bots={yourFaces} open={folds.isOpen("you")} controls={`${foldId}-you`} onToggle={() => folds.flip("you")} /> }} />}
         />
         {listed.map((person) => (
           <PersonRow
@@ -166,24 +167,23 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
             online={online.has(person.id)}
             below={
               <>
-                <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
-                  <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
-                  <DetailsSwitch on={Boolean(person.works)} label={t("teamRoom.canWorkNamed", { name: person.name })} onToggle={() => void toggleWorks(person)} />
-                </div>
                 {person.bots.length > 0 && (
-                  <RosterBots id={`${foldId}-${person.id}`} open={folds.isOpen(person.id)} name={person.name}>
+                  <RosterBots id={`${foldId}-${person.id}`} open={folds.isOpen(person.id)} name={person.name} toggle={<BotsToggle name={person.name} bots={person.bots} open={folds.isOpen(person.id)} controls={`${foldId}-${person.id}`} onToggle={() => folds.flip(person.id)} />}>
                     {person.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removeBot(bot)} />)}
                   </RosterBots>
                 )}
+                <div className={CAN_WORK}>
+                  <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
+                  <DetailsSwitch on={Boolean(person.works)} label={t("teamRoom.canWorkNamed", { name: person.name })} onToggle={() => void toggleWorks(person)} />
+                </div>
               </>
             }
           >
-            {person.bots.length > 0 && <BotsToggle name={person.name} bots={person.bots} open={folds.isOpen(person.id)} controls={`${foldId}-${person.id}`} onToggle={() => folds.flip(person.id)} />}
             <button
               type="button"
               onClick={() => setRemoving({ id: person.id, name: person.name })}
               aria-label={t("teamRoom.removeNamed", { name: person.name })}
-              className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
+              className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
             >
               {t("teamRoom.remove")}
             </button>
@@ -286,7 +286,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   const { rows, hold } = useHeldOrder(roster?.rows ?? []);
   const foldToggle = (id: string, name: string, bots: ReadonlyArray<RoomBotLook & { id: string }>) => bots.length > 0 && <BotsToggle name={name} bots={bots} open={folds.isOpen(id)} controls={`${foldId}-${id}`} onToggle={() => folds.flip(id)} />;
   const canWork = (id: string, name: string) => mine && (
-    <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
+    <div className={CAN_WORK}>
       <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
       <DetailsSwitch on={works.has(id)} label={t("teamRoom.canWorkNamed", { name })} onToggle={() => void toggle(id)} />
     </div>
@@ -296,22 +296,19 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
       <>
         <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")} {...hold}>
           {rows.map((row) => {
-            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} toggle={foldToggle(row.id, row.name, row.bots)} below={<JoinedBots room={room} draft={nested} nested={{ bots: row.bots, id: `${foldId}-${row.id}`, open: folds.isOpen(row.id) }} />} />;
+            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} below={<JoinedBots room={room} draft={nested} nested={{ bots: row.bots, id: `${foldId}-${row.id}`, open: folds.isOpen(row.id), toggle: foldToggle(row.id, row.name, row.bots) }} />} />;
             const host = row.kind === "host";
             const id = host ? "host" : row.id;
             const bots = host ? [...(room.state?.bots ?? []), ...row.bots] : row.bots;
             // this PC is one of the host's, so the host row is you
             const yours = host && Boolean(room.me.host);
-            const list = yours ? <JoinedBots room={room} draft={nested} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id) }} /> : bots.length > 0 && (
-              <RosterBots id={`${foldId}-${id}`} open={folds.isOpen(id)} name={row.name}>
+            const list = yours ? <JoinedBots room={room} draft={nested} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id), toggle: foldToggle(id, row.name, bots) }} /> : bots.length > 0 && (
+              <RosterBots id={`${foldId}-${id}`} open={folds.isOpen(id)} name={row.name} toggle={foldToggle(id, row.name, bots)}>
                 {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}
               </RosterBots>
             );
             return (
-              <PersonRow key={id} name={row.name} online={host ? room.link === "live" : room.online?.includes(row.id)} below={<>{canWork(id, row.name)}{list}</>}>
-                {host && <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>}
-                {foldToggle(id, row.name, bots)}
-              </PersonRow>
+              <PersonRow key={id} name={row.name} online={host ? room.link === "live" : room.online?.includes(row.id)} tag={host && t("teamRoom.host")} below={<>{list}{canWork(id, row.name)}</>} />
             );
           })}
           {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
@@ -324,9 +321,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   return (
     <>
       <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
-        <PersonRow name={room.state?.host ?? ""} online={room.link === "live"} below={canWork("host", room.state?.host ?? "")}>
-          <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>
-        </PersonRow>
+        <PersonRow name={room.state?.host ?? ""} online={room.link === "live"} tag={t("teamRoom.host")} below={canWork("host", room.state?.host ?? "")} />
         {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
       </ul>
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{typeof problem === "string" ? t(problem) : problem.said}</p>}
@@ -335,7 +330,8 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   );
 }
 
-function PersonRow({ name, gone = false, online = false, below, children }: { name: string; gone?: boolean; online?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+/** `tag` sits beside the name, like You on your own row, so actions keep the one right edge. */
+function PersonRow({ name, gone = false, online = false, tag, below, children }: { name: string; gone?: boolean; online?: boolean; tag?: React.ReactNode; below?: React.ReactNode; children?: React.ReactNode }) {
   const { t } = useI18n();
   const row = (
     <>
@@ -343,7 +339,10 @@ function PersonRow({ name, gone = false, online = false, below, children }: { na
         <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
         {online && <span role="img" aria-label={t("team.online")} className="absolute -bottom-px -right-px size-2 rounded-full bg-success shadow-[0_0_0_2px_var(--color-card)]" />}
       </span>
-      <span className={`min-w-0 flex-1 truncate text-[14px] ${gone ? "text-ink-secondary" : "text-ink"}`}>{name}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span className={`min-w-0 truncate text-[14px] ${gone ? "text-ink-secondary" : "text-ink"}`}>{name}</span>
+        {tag && <span className="shrink-0 text-[12px] text-ink-secondary">{tag}</span>}
+      </span>
       {children}
     </>
   );
