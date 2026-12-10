@@ -3,6 +3,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "../../server/contracts.ts";
+import { expectBehavior, fragile } from "../../server/testing/fragile.ts";
 import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopped-reply.ts";
 import { turnUnread } from "../../server/turn-reply.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
@@ -25,6 +26,22 @@ const shape = (jobs: GroupJob[]) => jobs.map(({ askId, bot, asker, state, answer
 const hostSays = (id: string, at: number, text: string, more: Partial<Message> = {}) => ({ id, at, role: "user", kind: "text", text, ...more }) as Message;
 const botSays = (id: string, at: number, bot: { id: string; name: string } | null, text: string, more: Partial<Message> = {}) =>
   ({ id, at, role: "bot", kind: "text", text, ...(bot ? { from: { botId: bot.id, name: bot.name, color: "blue" } } : {}), ...more }) as Message;
+
+fragile("G2 paging in an unrelated cancelled ask leaves the current room question waiting", () => {
+  const entries: JoinedEntry[] = [
+    { seq: 1, id: "old", at: 1, author: ben, text: "@Pixel check the old headline" },
+    { seq: 2, id: "j1", at: 2, author: ben, text: "@Pixel pick a headline" },
+    { seq: 3, id: "j2", at: 3, author: pixel, text: "Bold or calm?", turnRootId: "j1" },
+    { seq: 4, id: "cancel-old", at: 4, author: pixel, text: "Cancelled.", turnRootId: "old", askEnd: "cancelled" },
+  ];
+  const jobs = (page: JoinedEntry[]) => groupJobs(input(joinedJobLines(page), { needs: new Set([pixel.id]) }));
+  expect(jobs(entries.slice(1)).find((job) => job.askId === "j1")?.state).toBe("waiting");
+  const expanded = jobs(entries);
+  expect(expanded.find((job) => job.askId === "old")?.state).toBe("cancelled");
+  const current = expanded.find((job) => job.askId === "j1");
+  expectBehavior("G2", current && { state: current.state, target: current.state === "done" ? current.answerId : current.askId },
+    { state: "waiting", target: "j1" }, { state: "done", target: "j2" });
+});
 
 describe("groupJobs: finished jobs from the rows a turn posted", () => {
   it("says who asked, whose PC ran it, and links a done job to its answer", () => {

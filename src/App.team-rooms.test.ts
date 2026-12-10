@@ -7,6 +7,7 @@ import * as paneTabs from "./components/PaneTabs";
 import * as workerRows from "./components/WorkerRows";
 import type { useStore } from "@/state/store";
 import type { Group, Message } from "@/state/store-types";
+import { expectBehavior, fragile } from "../server/testing/fragile.ts";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "", groups: [] as Group[] }));
 const renderPeople = vi.hoisted(() => vi.fn());
@@ -174,6 +175,31 @@ afterEach(async () => {
   localStorage.clear();
   store.dispatch = null;
   store.groups = [];
+});
+
+fragile("G3 a group lists a live helper launched in a member's chat", async () => {
+  const label = "REVIEW | Opus 5.5 | high";
+  const from = { botId: nova.id, name: nova.name, color: "blue" } as const;
+  const launch: Message = {
+    id: "review", role: "bot", kind: "launch", at: Date.now(), from,
+    text: `Launched ${label}\nLabel: ${label}\nSession: 33333333-0000-4000-8000-000000000003`,
+  };
+  const group = { ...teamRoom(), memberIds: [nova.id], setupCompletedAt: 1 };
+  const bot = { ...nova, messages: [launch] };
+  await boot({ groups: [group], route: (call) => {
+    if (call.path === "/api/bots?messages=200") return reply({ bots: [bot], groups: [group] });
+    if (call.path === "/api/terminal/pane-counts") return reply({ panes: { [bot.id]: [label] } });
+    return undefined;
+  } });
+  await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+  await act(async () => store.dispatch!({ type: "select", id: bot.id }));
+  await vi.waitFor(() => expect($("[data-worker-run]")?.textContent).toContain("REVIEW"));
+  await act(async () => store.dispatch!({ type: "select", id: group.id }));
+  expect(store.selectedId).toBe(group.id);
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })));
+  await vi.waitFor(() => expect($("[data-worker-list] h2")?.textContent).toContain(group.name));
+  const groupList = $("[data-worker-list]")!;
+  expectBehavior("G3", [...groupList.querySelectorAll("li")].filter((item) => item.textContent?.includes("REVIEW")).length, 1, 0);
 });
 
 describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
