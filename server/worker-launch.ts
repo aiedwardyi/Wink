@@ -73,21 +73,23 @@ function engineToken(token: string) {
   return token.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|ps1)$/i, "").toLowerCase() ?? "";
 }
 
-/** The provider a Codex launch names with -c model_provider=..., when it names one. */
-function codexProvider(args: string[], stop: number): string | undefined {
+function usesOpenAI(args: string[], end: number): boolean {
   let provider: string | undefined;
-  args.forEach((arg, index) => {
-    if (stop !== -1 && index >= stop) return;
-    const value = /^(?:-c|--config)$/.test(args[index - 1] ?? "") ? arg : /^--config=(.+)$/.exec(arg)?.[1];
-    provider = /^model_provider\s*=\s*["']?([^"']+)["']?$/.exec(value ?? "")?.[1] ?? provider;
-  });
-  return provider;
+  for (let i = 0; i < end; i++) {
+    const arg = args[i];
+    if (arg === "--oss" || arg === "--local-provider" || arg.startsWith("--local-provider=")) return false;
+    const config = codexConfigArg(arg, args[i + 1]);
+    if (!config || i + config.count > end) continue;
+    provider = /^\s*model_provider\s*=\s*["']?([^"']+)["']?\s*$/.exec(config.value ?? "")?.[1]?.trim() ?? provider;
+    i += config.count - 1;
+  }
+  return provider === undefined || provider === OFFICIAL_CODEX_PROVIDER;
 }
 
 /** A pane typed with an id Wink replaced starts on its replacement; another Codex provider keeps its own model names. */
 function withCurrentModel(driver: string, args: string[]): string[] {
   const stop = args.findIndex((arg) => arg === "--" || arg === "--%");
-  if (driver === "codex" && (codexProvider(args, stop) ?? OFFICIAL_CODEX_PROVIDER) !== OFFICIAL_CODEX_PROVIDER) return args;
+  if (driver === "codex" && !usesOpenAI(args, stop === -1 ? args.length : stop)) return args;
   return args.map((arg, index) => {
     if (stop !== -1 && index >= stop) return arg;
     if (/^(?:--model|-m)$/.test(args[index - 1] ?? "")) return currentModel(driver, arg);

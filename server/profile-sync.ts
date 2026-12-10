@@ -6,8 +6,10 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
+import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
+import { currentModel } from "../shared/replaced-models.ts";
 import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../shared/section-names.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
@@ -810,13 +812,20 @@ export function mergeSyncedModelSelection(
   current: ModelSelection,
   apply: Record<string, unknown>,
   offers: (instanceId: string, model: string) => boolean,
-  replacement: (instanceId: string, model: string) => string = (_instanceId, model) => model,
+  driverKind?: (instanceId: string) => string | undefined,
 ): ModelSelection {
   const synced = "model" in apply ? apply.model : current.model;
   if (typeof synced !== "string" || !synced) return current;
   const instanceId = typeof apply.instanceId === "string" && apply.instanceId ? apply.instanceId : current.instanceId;
-  const model = replacement(instanceId, synced);
-  if (!offers(instanceId, model)) return current;
+  const kind = driverKind?.(instanceId) ?? "";
+  let model = currentModel(kind, synced);
+  if (!offers(instanceId, model)) {
+    if (kind !== "codex") return current;
+    const decoded = decodeCodexSelection(model);
+    if (decoded.modelProvider !== OFFICIAL_CODEX_PROVIDER || !decoded.model) return current;
+    model = model === decoded.model ? encodeCodexSelection(OFFICIAL_CODEX_PROVIDER, model) : decoded.model;
+    if (!offers(instanceId, model)) return current;
+  }
   const merged: ModelSelection = { ...current, instanceId, model };
   if ("effort" in apply) {
     if (isEffortLevel(apply.effort)) merged.effort = apply.effort;

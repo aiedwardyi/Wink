@@ -1,12 +1,17 @@
-import type { MessageKey } from "./i18n-catalog";
+import type { MessageKey } from "./i18n-catalog.ts";
+import { currentModel, replacedModelLabel } from "../../shared/replaced-models.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+type ModelLabelSource = { driverKind?: string; models: { options: readonly { id: string; label: string }[] } };
 
 export function catalogModelLabel(
-  instance: { models: { options: readonly { id: string; label: string }[] } } | undefined,
+  instance: ModelLabelSource | undefined,
   model: string,
 ): string {
-  return instance?.models.options.find((option) => option.id === model)?.label ?? model;
+  const label = instance?.models.options.find((option) => option.id === model)?.label;
+  if (label !== undefined || instance?.driverKind !== "codex") return label ?? model;
+  const current = currentModel("codex", model);
+  return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel("codex", current) ?? model;
 }
 
 /** Antigravity catalog labels carry the throttle tier in parens
@@ -23,7 +28,7 @@ function stripTierParen(label: string): string {
  * signal verbatim. */
 export function modelChipText(
   input: {
-    instance?: { displayName: string; models: { options: readonly { id: string; label: string }[] } };
+    instance?: ModelLabelSource & { displayName: string };
     model: string;
     effort?: string;
   },

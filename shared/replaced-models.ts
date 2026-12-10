@@ -62,18 +62,14 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
   })),
 ];
 
+const OPENAI_PREFIX = "openai::";
+const unqualified = (engine: string, model: string) => engine === "codex" && model.startsWith(OPENAI_PREFIX) ? model.slice(OPENAI_PREFIX.length) : model;
 const rowOf = (engine: string, model: string) => REPLACED_MODELS.find((row) => row.engine === engine && row.from === model);
 
 /** The model a saved id stands for today; an id nothing replaced comes back unchanged. */
 export function currentModel(engine: string, model: string): string {
-  // A Codex pick can be saved as openai::<id> (codex-catalog encoding); its replacement is a bare official id.
-  const official = engine === "codex" && model.startsWith("openai::") ? model.slice("openai::".length) : undefined;
-  if (official !== undefined) {
-    const id = currentModel(engine, official);
-    return id === official ? model : id;
-  }
   let id = model;
-  for (let row = rowOf(engine, id); row; row = rowOf(engine, id)) id = row.to;
+  for (let row = rowOf(engine, unqualified(engine, id)); row; row = rowOf(engine, id)) id = row.to;
   return id;
 }
 
@@ -84,17 +80,21 @@ export function earlierModels(engine: string, model: string): string[] {
 
 /** Same-engine rows to apply at start: each old id straight to its final model. */
 export function replacedModelMoves(engine: ReplacedModel["engine"]): Array<{ from: string; to: string; resetSession: boolean }> {
-  return REPLACED_MODELS.filter((row) => row.engine === engine).map((row) => ({ from: row.from, to: currentModel(engine, row.from), resetSession: row.resetSession === true }));
+  return REPLACED_MODELS.filter((row) => row.engine === engine).flatMap((row) => {
+    const move = { from: row.from, to: currentModel(engine, row.from), resetSession: row.resetSession === true };
+    return engine === "codex" ? [move, { ...move, from: `${OPENAI_PREFIX}${row.from}` }] : [move];
+  });
 }
 
 /** Picker name of a model a row knows, current or replaced. */
 export function replacedModelLabel(engine: string, model: string): string | undefined {
+  model = unqualified(engine, model);
   return REPLACED_MODELS.find((row) => row.engine === engine && row.to === model)?.toLabel ?? rowOf(engine, model)?.fromLabel;
 }
 
 /** The one chat line for a turn that still carried an old id, or null when the id was never replaced. */
 export function replacedModelLine(engine: string, model: string): string | null {
-  const first = rowOf(engine, model);
+  const first = rowOf(engine, unqualified(engine, model));
   if (!first) return null;
   let last = first;
   for (let next = rowOf(engine, last.to); next; next = rowOf(engine, last.to)) last = next;

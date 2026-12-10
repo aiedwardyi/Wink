@@ -331,7 +331,8 @@ function niceLabel(model: string, provider: string, known: Map<string, CodexProv
   const encoded = encodeCodexSelection(provider, model);
   if (named.has(encoded)) return named.get(encoded)!;
   const host = providerName(provider, known);
-  return host === provider ? model : `${model} (${host})`;
+  const label = provider === OFFICIAL_CODEX_PROVIDER ? replacedModelLabel("codex", model) ?? model : model;
+  return host === provider ? label : `${label} (${host})`;
 }
 
 function collectCatalogNames(home: string): Map<string, string> {

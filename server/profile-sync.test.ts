@@ -1,13 +1,14 @@
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { currentModel } from "../shared/replaced-models.ts";
+import { readCodexModelCatalog } from "./drivers/codex-catalog.ts";
 import { ensureMemorySyncDevice, loadMemorySyncLedger, pinMemoryJobOwner, saveMemorySyncLedger, tidiesHere, type MemorySyncLedger } from "./memory-sync.ts";
 import {
   applySyncOperations,
@@ -859,9 +860,34 @@ describe("automatic bot sync", () => {
     const current = { instanceId: "codex", model: "gpt-6.1-terra" };
     const offered = ["gpt-6.2-sol", "gpt-6.1-terra", "omlx::gpt-5.4"];
     const offers = (_instance: string, model: string) => offered.includes(model);
-    const replacement = (_instance: string, model: string) => currentModel("codex", model);
-    expect(mergeSyncedModelSelection(current, { model: "openai::gpt-5.4" }, offers, replacement)).toEqual({ ...current, model: "gpt-6.2-sol" });
-    expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-5.4" }, offers, replacement)).toEqual({ ...current, model: "omlx::gpt-5.4" });
+    const driverKind = () => "codex";
+    expect(mergeSyncedModelSelection(current, { model: "openai::gpt-5.4" }, offers, driverKind)).toEqual({ ...current, model: "gpt-6.2-sol" });
+    expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-5.4" }, offers, driverKind)).toEqual({ ...current, model: "omlx::gpt-5.4" });
+  });
+
+  it("imports retired Codex picks when the configured OpenAI replacement is the only offer", async () => {
+    const home = mkdtempSync(join(tmpdir(), "orbit-profile-sync-codex-"));
+    roots.push(home);
+    const codexHome = join(home, ".codex");
+    mkdirSync(codexHome);
+    writeFileSync(join(codexHome, "config.toml"), 'model_provider = "openai"\nmodel = "gpt-5.4"\n');
+    writeFileSync(join(codexHome, "local.config.toml"), 'model_provider = "omlx"\nmodel = "gpt-5.4"\n');
+    const cli = fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url));
+    const pages = [{ nextCursor: null, data: [{ id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", isDefault: true }] }];
+    const catalog = await readCodexModelCatalog({ HOME: home, PATH: process.env.PATH, FAKE_CODEX_MODEL_PAGES: JSON.stringify(pages) }, fetch, cli);
+    const current = { instanceId: "codex", model: "gpt-6.1-terra", effort: "high" } as const;
+    const offers = (_instanceId: string, model: string) => catalog.options.some((option) => option.id === model);
+    const driverKind = () => "codex";
+    expect(offers("codex", "gpt-6.2-sol")).toBe(false);
+    expect(offers("codex", "openai::gpt-6.2-sol")).toBe(true);
+    for (const model of ["openai::gpt-5.4", "gpt-5.4"]) {
+      expect(mergeSyncedModelSelection(current, { model }, offers, driverKind)).toEqual({ ...current, model: "openai::gpt-6.2-sol" });
+    }
+    expect(catalog.options).toContainEqual({ id: "openai::gpt-6.2-sol", label: "GPT-6.2 Sol", custom: true });
+    const bareOffers = (_instanceId: string, model: string) => model === "gpt-6.2-sol";
+    expect(mergeSyncedModelSelection(current, { model: "openai::gpt-6.2-sol" }, bareOffers, driverKind)).toEqual({ ...current, model: "gpt-6.2-sol" });
+    expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-5.4" }, offers, driverKind)).toEqual({ ...current, model: "omlx::gpt-5.4" });
+    expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-6.2-sol" }, bareOffers, driverKind)).toBe(current);
   });
 
   it("leaves default effort, mode and peer approval out of ops so 1.0.60 can read them", () => {

@@ -17,16 +17,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { modelChipText } from "../src/lib/model-chip.ts";
 import { BotTrash, TRASH_FILE, trashedWorkspaceDir, WORKSPACES_TRASH_DIR } from "./bot-trash.ts";
 import { DATA_DIR, EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
+import { STATIC_CODEX_MODELS } from "./drivers/codex-catalog.ts";
 import { scanThreadRows } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
 import { Store, type BotRecord } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { ensureWorkspace, workspaceDir } from "./workspace.ts";
 import { removeTestData } from "./testing/test-home.ts";
-import { replacedModelMoves } from "../shared/replaced-models.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
 const BOTS_FILE = join(DATA_DIR, "bots.json");
@@ -121,6 +123,38 @@ afterEach(() => {
 });
 
 describe("bot trash", () => {
+  it("migrates a qualified OpenAI pin at startup, including a bot restored from trash", () => {
+    const { store, trash } = open();
+    const saved = { instanceId: "codex", model: "openai::gpt-5.4", effort: "high", mode: "pinned" } as const;
+    const live = store.createBot({ modelSelection: { ...saved } });
+    const deleted = store.createBot({ modelSelection: { ...saved } });
+    const local = store.createBot({ modelSelection: { ...saved, model: "omlx::gpt-5.4" } });
+    store.appendMessage(deleted.threadId, { role: "user", kind: "text", text: "Continue" });
+    store.markTaskDispatched(deleted.id, deleted.threadId, "codex", saved.model);
+    store.setResumeCursor(deleted.id, "codex", "old-session", deleted.threadId);
+    trash.trash(deleted.id);
+
+    const startup = open();
+    for (const { from, to, resetSession } of replacedModelMoves("codex")) startup.store.renameModel(["codex"], from, to, { resetSession });
+
+    const reloaded = open();
+    const migrated = { ...saved, model: "gpt-6.2-sol" };
+    expect([
+      reloaded.store.bot(live.id)?.modelSelection,
+      reloaded.store.trash.entry(deleted.id)?.record.modelSelection,
+    ]).toEqual([migrated, migrated]);
+    const restored = reloaded.trash.restore(deleted.id);
+    expect(restored.modelSelection).toEqual(migrated);
+    expect(reloaded.store.taskByThread(deleted.id, deleted.threadId)?.lastModel).toBe(migrated.model);
+    expect(reloaded.store.taskByThread(deleted.id, deleted.threadId)?.resumeCursors.codex).toBeUndefined();
+    const instance = { driverKind: "codex", displayName: "Codex", models: STATIC_CODEX_MODELS };
+    expect(modelChipText({ instance, ...restored.modelSelection }, (key) => key)).toBe("GPT-6.2 Sol");
+    const configured = { ...instance, models: { options: [{ id: "openai::gpt-6.2-sol", label: "GPT-6.2 Sol" }] } };
+    expect(modelChipText({ instance: configured, ...restored.modelSelection }, (key) => key)).toBe("GPT-6.2 Sol");
+    expect(replacedModelLine("codex", saved.model)).toBe("GPT-5.4 was replaced by GPT-6.2 Sol");
+    expect(reloaded.store.bot(local.id)?.modelSelection.model).toBe("omlx::gpt-5.4");
+  });
+
   it("moves the record and the folder and leaves the chats", () => {
     const { store, trash } = open();
     const bot = stockedBot(store);
