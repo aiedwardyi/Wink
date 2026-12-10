@@ -82,6 +82,7 @@ function sheet(g: Ctx, dpr: number, opaque = false) {
 }
 
 function paint(g: Ctx, w: number, h: number) {
+  if (!g.canvas.width || !g.canvas.height) return;
   const { f, m } = layout(w, h);
   const dpr = g.canvas.width / w;
   const put = (dst: Ctx, src: Ctx, op: GlobalCompositeOperation = "source-over") => {
@@ -168,7 +169,7 @@ function paint(g: Ctx, w: number, h: number) {
     blur(maria, mar, m.r * 0.09, tone(0.72, 0.6));
     maria.globalCompositeOperation = "destination-in";
     maria.beginPath();
-    maria.arc(m.x, m.y, m.r - 0.6, 0, TAU);
+    maria.arc(m.x, m.y, Math.max(0, m.r - 0.6), 0, TAU);
     maria.fill();
     put(sky, maria);
   }
@@ -198,9 +199,10 @@ function paint(g: Ctx, w: number, h: number) {
 // Red and green: the coil's coverage and its ink premultiplied by it. Blue and alpha: the same for the cut. Below them, the slash plate stretched to the width: red sharp, green blurred for its glow.
 function poses(w: number, h: number, dpr: number) {
   if (!coil || !cut) return null;
-  const { f } = layout(w, h);
   const W = Math.round(w * dpr);
   const H = Math.round(h * dpr);
+  if (!W || !H) return null;
+  const { f } = layout(w, h);
   const draw = (img: ImageBitmap, [x, y]: number[]) => {
     const c = document.createElement("canvas");
     c.width = W;

@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { DATA_DIR } from "./config.ts";
 import {
   cancelQueuedRoomParticipations,
   cancelQueuedSends,
@@ -23,6 +24,7 @@ import {
   continueQueuedDrainIfIdle,
   drainSteeredMessages,
   foldQueuedSends,
+  initializeSteerQueue,
   isSendCancelled,
   markSendCancelled,
   markSendRunning,
@@ -37,8 +39,9 @@ import {
   type SteerStore,
 } from "./steer-queue.ts";
 import { foldPeerQueuedSends } from "./peer-user-reply.ts";
-import type { BotRecord, Message } from "./store.ts";
+import { Store, type BotRecord, type Message } from "./store.ts";
 import { startQueuedTurn } from "./chat-error.ts";
+import { fragile } from "./testing/fragile.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -92,6 +95,24 @@ describe("steer-queue module", () => {
     _resetSteerQueue();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  fragile("K15 an old waiting queue loads and writes the same plain array", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const { id: botId, threadId } = store.createBot();
+    const file = join(DATA_DIR, "queued-sends.json");
+    const items = [
+      { messageId: "waiting-1", seq: 1, text: "First line", prompt: "First line", waited: true },
+      { messageId: "waiting-2", seq: 2, text: "Second line", prompt: "Second line", waited: true },
+    ];
+    const saved = [{ botId, threadId, items }];
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(file, JSON.stringify(saved));
+    initializeSteerQueue(store);
+    expect(waitingSends()[threadId].map(({ queueId, text }) => ({ queueId, text }))).toEqual(
+      items.map(({ messageId, text }) => ({ queueId: messageId, text })),
+    );
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
   });
 
   it.each([undefined, "send_1234567890123456"])("Stop cancels a drained busy retry with sendId %s", async (sendId) => {

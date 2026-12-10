@@ -1043,15 +1043,16 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   useEffect(() => preview ? undefined : endSelectMode, [group.threadId, preview]);
   useEffect(() => {
     const onFind = (event: KeyboardEvent) => {
-      if (preview) return;
+      if (preview || (phone && hidden)) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
         event.preventDefault();
         find.openFind();
       }
     };
     window.addEventListener("keydown", onFind);
     return () => window.removeEventListener("keydown", onFind);
-  }, [find.openFind, preview]);
+  }, [find.openFind, hidden, phone, preview]);
 
   const members = useMemo(
     () => group.memberIds.map((id) => state.bots.find((b) => b.id === id)).filter((b): b is Bot => Boolean(b)),
