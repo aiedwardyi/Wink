@@ -710,7 +710,7 @@ function cardAnswers(sources: UserLine[], noted: Map<string, CardNote>, archived
     const key = keys.get(binding.questionId) ?? entries.findLast((entry) => !entry.kind && entry.questionId === binding.questionId)?.key
       ?? (note && !held(note.key) ? note.key : questionKey(question, held));
     keys.set(binding.questionId, key);
-    const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding.at, key, picked, said, binding, tapped: true };
+    const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding.at, key, asked: question, picked, said, binding, tapped: true };
     if (note?.over.length) pick.over = note.over;
     if (note && pickKey(note.key) !== pickKey(key)) pick.noted = note.key;
     if (source.typedAnswer) pick.typed = true;
