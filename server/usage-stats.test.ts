@@ -1,13 +1,22 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, type CompressCallback, type InputType } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EVENT_NAMES, statsBatchSchema, statsEventSchema, type StatsBatch } from "../shared/usage-stats.ts";
 import { saveAnalyticsConsent } from "./analytics-consent.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { createUsageStats, type StatsInput, type StatsState, type TurnFacts, type UsageStatsOptions } from "./usage-stats.ts";
+
+// A test can hold compression until it lets go.
+type Squeeze = { hold?: Promise<void>; arrived?: () => void };
+const squeeze = vi.hoisted((): Squeeze => ({}));
+// oxlint-disable-next-line anti-slop/no-module-mocking -- holds compression so the switch can land mid-send.
+vi.mock("node:zlib", async (load) => {
+  const real = await load<typeof import("node:zlib")>();
+  return { ...real, gzip: (data: InputType, done: CompressCallback) => { squeeze.arrived?.(); void Promise.resolve(squeeze.hold).then(() => real.gzip(data, done)); } };
+});
 
 const URL = "https://relay.example.test/v1/stats";
 const STATE: StatsState = {
@@ -71,6 +80,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  squeeze.hold = squeeze.arrived = undefined;
   for (const one of made.splice(0)) one.setEnabled(false);
   vi.useRealTimers();
   rmSync(root, { recursive: true, force: true });
@@ -179,8 +189,68 @@ describe("off", () => {
     on.capture(SAMPLES[8]!);
     await on.flush();
     await on.upload();
-    expect(posts).toHaveLength(2);
+    expect(posts).toHaveLength(3);
     expect(posts[1]!.batch.id).not.toBe(posts[0]!.batch.id);
+    expect(posts[2]!.batch.id).toBe(posts[1]!.batch.id);
+  });
+
+  it("sends nothing when turned off while the first count compresses", async () => {
+    const on = stats();
+    on.start();
+    let release = () => {};
+    squeeze.hold = new Promise((resolve) => { release = resolve; });
+    const arrived = new Promise<void>((resolve) => { squeeze.arrived = resolve; });
+    on.setEnabled(true);
+    await arrived;
+    on.setEnabled(false);
+    release();
+    await on.flush();
+    expect(posts).toEqual([]);
+  });
+
+  it("leaves no install id when turned off as the first count starts", async () => {
+    const on: ReturnType<typeof stats> = stats({ state: () => { on.setEnabled(false); return STATE; } });
+    on.start();
+    on.setEnabled(true);
+    await on.flush();
+    expect(posts).toEqual([]);
+    expect(["stats-queue.ndjson", "stats-id", "stats-active"].filter((name) => existsSync(file(name)))).toEqual([]);
+  });
+
+  it("counts once for the last of quick switches made while an upload finishes", async () => {
+    consent(true);
+    const on = stats();
+    on.start();
+    on.capture(SAMPLES[8]!);
+    await on.flush();
+    let release: (value: Response) => void = () => {};
+    answers.push(new Promise((resolve) => { release = resolve; }));
+    const uploading = on.upload();
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    for (const enabled of [false, true, false, true]) on.setEnabled(enabled);
+    release(new Response("{}"));
+    await uploading;
+    await on.flush();
+    expect(posts.slice(1).map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"]]);
+    expect(posts[1]!.batch.id).toBe(readFileSync(file("stats-id"), "utf8"));
+  });
+
+  it("stops reading a refusal when turned off", async () => {
+    consent(true);
+    const on = stats();
+    on.start();
+    on.capture(SAMPLES[8]!);
+    await on.flush();
+    let release: (value: Response) => void = () => {};
+    answers.push(new Promise((resolve) => { release = resolve; }));
+    const uploading = on.upload();
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    const { signal } = posts[0]!;
+    release(new Response(new ReadableStream({ start: (body) => signal.addEventListener("abort", () => body.error(signal.reason)) }), { status: 400 }));
+    await new Promise((resolve) => setImmediate(resolve));
+    on.setEnabled(false);
+    expect(signal.aborted).toBe(true);
+    await uploading;
   });
 });
 
@@ -489,6 +559,47 @@ describe("timing", () => {
     await vi.advanceTimersByTimeAsync(11 * 60_000);
     await on.flush();
     expect(posts).toHaveLength(4);
+  });
+
+  it("counts the install the moment stats turn on, then keeps the base timing", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    on.setEnabled(true);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"]]);
+    expect(posts[0]!.batch.id).toBe(readFileSync(file("stats-id"), "utf8"));
+    expect(queued().map((event) => event.e)).toEqual(["launch"]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"], ["state", "launch"]]);
+    expect(new Set(posts.map((post) => post.batch.id)).size).toBe(1);
+    expect(queued()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(25 * 60_000 - 1000);
+    await on.flush();
+    expect(posts).toHaveLength(2);
+  });
+
+  it("leaves a first count that fails to the base timing", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    answers.push(new Response("{}", { status: 503 }));
+    on.setEnabled(true);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state"], ["state", "launch"]]);
+    expect(queued()).toEqual([]);
   });
 
   it("gives up waiting for a turn after 2 minutes", async () => {
