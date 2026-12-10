@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -42,7 +43,9 @@ function makeCleanup(t, { home, tempRoot, worktreeRoot }) {
 }
 
 function sandbox(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "worktree-ignore-"));
+  const base = process.env.ORBIT_SCRATCH || os.tmpdir();
+  fs.mkdirSync(base, { recursive: true });
+  const root = fs.mkdtempSync(path.join(base, "worktree-ignore-"));
   const home = path.join(root, "home");
   const tempRoot = path.join(root, "temp");
   fs.mkdirSync(home);
@@ -113,32 +116,40 @@ test("skips absent roots at start and writes .ignore on opened, sweep, and clean
   assert.deepEqual(warnings, []);
 });
 
-test("is idempotent and preserves existing custom .ignore rules", async (t) => {
+test("is idempotent and leaves existing custom .ignore rules untouched", async (t) => {
   const { root, home, tempRoot } = sandbox(t);
   const worktreeRoot = path.join(root, "wt");
+  const defaultRoot = path.join(home, "orbit-wt");
   fs.mkdirSync(worktreeRoot);
-  const ignoreFile = path.join(worktreeRoot, ".ignore");
-  fs.writeFileSync(ignoreFile, "custom-cache/\n");
+  fs.mkdirSync(defaultRoot);
+  const customFile = path.join(worktreeRoot, ".ignore");
+  fs.writeFileSync(customFile, "custom-cache/\n");
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(customFile, past, past);
+  const customMtime = fs.statSync(customFile).mtimeMs;
 
   const { cleanup, warnings } = makeCleanup(t, { home, tempRoot, worktreeRoot });
   cleanup.start(() => []);
   await cleanup.flush();
 
-  const afterStart = fs.readFileSync(ignoreFile, "utf8");
-  assert.ok(afterStart.includes("custom-cache/\n"));
-  assert.equal(hasAnchoredRule(ignoreFile), true);
+  assert.equal(fs.readFileSync(customFile, "utf8"), "custom-cache/\n");
+  assert.equal(fs.statSync(customFile).mtimeMs, customMtime);
 
-  const past = new Date(Date.now() - 60_000);
-  fs.utimesSync(ignoreFile, past, past);
-  const beforeMtime = fs.statSync(ignoreFile).mtimeMs;
+  const ownedFile = path.join(defaultRoot, ".ignore");
+  const afterStart = fs.readFileSync(ownedFile, "utf8");
+  assert.equal(hasAnchoredRule(ownedFile), true);
+  fs.utimesSync(ownedFile, past, past);
+  const ownedMtime = fs.statSync(ownedFile).mtimeMs;
 
   cleanup.opened({ id: "pane-1", botId: "bot", label: "TASK | model | high", cwd: worktreeRoot, tempRoot });
   await cleanup.flush();
   await cleanup.sweep();
   await cleanup.clean();
 
-  assert.equal(fs.readFileSync(ignoreFile, "utf8"), afterStart);
-  assert.equal(fs.statSync(ignoreFile).mtimeMs, beforeMtime);
+  assert.equal(fs.readFileSync(customFile, "utf8"), "custom-cache/\n");
+  assert.equal(fs.statSync(customFile).mtimeMs, customMtime);
+  assert.equal(fs.readFileSync(ownedFile, "utf8"), afterStart);
+  assert.equal(fs.statSync(ownedFile).mtimeMs, ownedMtime);
   assert.deepEqual(warnings, []);
 });
 
@@ -284,4 +295,134 @@ test("real rg skips worktree children from above while finding files inside a wo
   const insideNested = runRg(rg, ["--no-heading", NEEDLE, "."], nestedWt);
   assert.equal(insideNested.length, 1);
   assert.match(insideNested[0], /deep\.txt/);
+});
+
+test("skips roots inside a git checkout and leaves tracked files searchable", async (t) => {
+  const { root, home, tempRoot } = sandbox(t);
+  const project = path.join(root, "project");
+  const workers = path.join(project, "workers");
+  fs.mkdirSync(workers, { recursive: true });
+  git(project, "init", "--quiet");
+  git(project, "config", "user.name", "Test");
+  git(project, "config", "user.email", "test@example.test");
+  fs.writeFileSync(path.join(workers, "tracked.ts"), `export const mark = "${NEEDLE}";\n`);
+  git(project, "add", ".");
+  git(project, "commit", "--quiet", "-m", "fixture");
+
+  const { cleanup, warnings } = makeCleanup(t, { home, tempRoot, worktreeRoot: workers });
+  cleanup.start(() => []);
+  await cleanup.flush();
+  await cleanup.sweep();
+
+  assert.equal(fs.existsSync(path.join(workers, ".ignore")), false);
+  assert.equal(git(project, "status", "--porcelain", "--untracked-files=all"), "");
+  assert.deepEqual(warnings, []);
+
+  const rg = findRipgrep();
+  if (rg) {
+    const hits = runRg(rg, ["--no-heading", NEEDLE, project], root);
+    assert.equal(hits.length, 1);
+    assert.match(hits[0], /workers[\\/]tracked\.ts/);
+  }
+});
+
+test("skips roots inside a non-git project with package.json", async (t) => {
+  const { root, home, tempRoot } = sandbox(t);
+  const project = path.join(root, "app");
+  const src = path.join(project, "src");
+  const workers = path.join(project, "workers");
+  fs.mkdirSync(src, { recursive: true });
+  fs.mkdirSync(workers, { recursive: true });
+  fs.writeFileSync(path.join(project, "package.json"), "{\"name\":\"user-app\"}\n");
+  fs.writeFileSync(path.join(src, "user.ts"), `export const user = "${NEEDLE}";\n`);
+  fs.writeFileSync(path.join(workers, "job.ts"), `export const job = "${NEEDLE}";\n`);
+
+  for (const worktreeRoot of [project, workers]) {
+    const { cleanup, warnings } = makeCleanup(t, { home, tempRoot, worktreeRoot });
+    cleanup.start(() => []);
+    await cleanup.flush();
+    await cleanup.sweep();
+    assert.equal(fs.existsSync(path.join(worktreeRoot, ".ignore")), false);
+    assert.deepEqual(warnings, []);
+  }
+
+  const rg = findRipgrep();
+  if (rg) {
+    const hits = runRg(rg, ["--no-heading", NEEDLE, project], root).sort();
+    assert.equal(hits.length, 2);
+    assert.ok(hits.some((line) => /src[\\/]user\.ts/.test(line)));
+    assert.ok(hits.some((line) => /workers[\\/]job\.ts/.test(line)));
+  }
+});
+
+test("keeps existing /cache/ and !/notes/ rules effective without appending", async (t) => {
+  const { root, home, tempRoot } = sandbox(t);
+  const parent = path.join(root, "work");
+  const worktreeRoot = path.join(parent, "wt");
+  fs.mkdirSync(path.join(worktreeRoot, "cache"), { recursive: true });
+  fs.mkdirSync(path.join(worktreeRoot, "notes"), { recursive: true });
+  const ignoreFile = path.join(worktreeRoot, ".ignore");
+  const original = Buffer.from("/cache/\n!/notes/\n");
+  fs.writeFileSync(ignoreFile, original);
+  fs.writeFileSync(path.join(worktreeRoot, "cache", "skip.txt"), `${NEEDLE} cached\n`);
+  fs.writeFileSync(path.join(worktreeRoot, "notes", "guide.txt"), `${NEEDLE} guide\n`);
+
+  const { cleanup, warnings } = makeCleanup(t, { home, tempRoot, worktreeRoot });
+  cleanup.start(() => []);
+  await cleanup.flush();
+  await cleanup.sweep();
+
+  assert.deepEqual(fs.readFileSync(ignoreFile), original);
+  assert.deepEqual(warnings, []);
+
+  const rg = findRipgrep();
+  if (rg) {
+    const hits = runRg(rg, ["--no-heading", NEEDLE, parent], root);
+    assert.equal(hits.length, 1);
+    assert.match(hits[0], /notes[\\/]guide\.txt/);
+  }
+});
+
+test("leaves an existing UTF-16LE BOM .ignore file byte-for-byte unchanged", async (t) => {
+  const { root, home, tempRoot } = sandbox(t);
+  const worktreeRoot = path.join(root, "wt");
+  fs.mkdirSync(worktreeRoot);
+  const ignoreFile = path.join(worktreeRoot, ".ignore");
+  const original = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("cache/\r\n", "utf16le")]);
+  fs.writeFileSync(ignoreFile, original);
+
+  const { cleanup, warnings } = makeCleanup(t, { home, tempRoot, worktreeRoot });
+  cleanup.start(() => []);
+  await cleanup.flush();
+  await cleanup.sweep();
+
+  assert.deepEqual(fs.readFileSync(ignoreFile), original);
+  assert.deepEqual(warnings, []);
+});
+
+test("does not discard a concurrent user append to an existing .ignore during sweep", async (t) => {
+  const { root, home, tempRoot } = sandbox(t);
+  const worktreeRoot = path.join(root, "wt");
+  fs.mkdirSync(worktreeRoot);
+  const ignoreFile = path.join(worktreeRoot, ".ignore");
+  fs.writeFileSync(ignoreFile, "old/\n");
+
+  const { cleanup, warnings } = makeCleanup(t, { home, tempRoot, worktreeRoot });
+  const realRename = fsp.rename.bind(fsp);
+  let appended = false;
+  t.mock.method(fsp, "rename", async (from, to) => {
+    if (path.resolve(to) === path.resolve(ignoreFile) && !appended) {
+      appended = true;
+      fs.appendFileSync(ignoreFile, "new-user-rule/\n");
+    }
+    return realRename(from, to);
+  });
+
+  await cleanup.sweep();
+  if (!appended) {
+    await Promise.all([cleanup.sweep(), fsp.appendFile(ignoreFile, "new-user-rule/\n")]);
+  }
+
+  assert.equal(fs.readFileSync(ignoreFile, "utf8"), "old/\nnew-user-rule/\n");
+  assert.deepEqual(warnings, []);
 });
