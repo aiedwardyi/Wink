@@ -12,6 +12,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
+import { createTerminalScreen } from "./terminal-screen.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
@@ -2579,6 +2580,28 @@ test("Claude folder trust stops scanning once Claude is working", async (t) => {
   await Promise.resolve();
   assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
 });
+
+const quotedWorktreeTrust = (selectYes) => {
+  const screen = createTerminalScreen({ cols: CLAUDE_TRUST_WORKTREE_2_1_341.cols, rows: CLAUDE_TRUST_WORKTREE_2_1_341.rows });
+  for (const entry of CLAUDE_TRUST_WORKTREE_2_1_341.redraw) screen.consume(entry.data);
+  if (selectYes) screen.consume(CLAUDE_TRUST_WORKTREE_2_1_341.afterDown);
+  return "\x1b[2J\x1b[HQuoted trust prompt:\r\n" + screen.text().trim().replaceAll("\n", "\r\n");
+};
+
+for (const [name, selectYes] of [["No selected", false], ["Yes selected", true]]) {
+  test(`Claude folder trust ignores a quoted 2.1.341 worktree menu after the working prompt (${name})`, async (t) => {
+    const f = trustFixture(t, { commandEcho: false });
+    t.after(() => f.host.dispose());
+    for (const prompt of ["❯ \r\n? for shortcuts", "❯ Read card.md", "❯\u00a0Read card.md"]) {
+      await f.host.openForBot("bot-1", { command: CLAUDE_TRUST_COMMAND });
+      const child = f.children.at(-1);
+      child.data("\x1b[2J\x1b[H" + prompt);
+      child.data(quotedWorktreeTrust(selectYes));
+      await f.settle();
+      assert.deepEqual(child.writes, [CLAUDE_TRUST_COMMAND + "\r"]);
+    }
+  });
+}
 
 test("Claude folder trust re-arms when the pane launches Claude again", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.UTC(2026, 9, 21) });

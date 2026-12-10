@@ -309,6 +309,7 @@ const CONTEXT_SAVE_LINE = "Context is getting full. Update your progress file no
 const SAVE_LINE_ENGINES = new Set(["claude", "codex"]);
 const PANE_MENU_RE = /^\s*[❯›]\s*\d+\.\s/u;
 const CLAUDE_COMPACTING_RE = /^[·✢✳✶✻✽*][\s─]+Compacting conversation…/mu;
+const CLAUDE_WORKING_PROMPT_RE = /^[ \t]*❯(?:[ \t\u00a0]*$|[ \t\u00a0]+(?!(?:[✔√][ \t]|(?:No, exit|Yes, I trust this folder(?: and its repository)?)[ \t]*$))\S)/mu;
 const BRACKETED_PASTE_MODE = 2004;
 const SAVE_ENTER_MS = 5_000;
 const CLAUDE_TRUST_SETTLE_MS = 500;
@@ -1290,7 +1291,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const startup = session.claudeOnboarding;
         const frame = session.claudeStartupFrame = {};
         const screenText = session.screen.text();
-        if (startup && (AGENT_BUSY_RE.test(screenText) || /^\s*❯(?:\s*$|[ \t]+(?![✔√][ \t])\S)/mu.test(screenText) || session.workerSession?.confirmed)) startup.active = false;
+        if (engine === "claude" && (AGENT_BUSY_RE.test(screenText) || CLAUDE_WORKING_PROMPT_RE.test(screenText) || session.workerSession?.confirmed)) {
+          if (startup) startup.active = false;
+          session.claudeTrustAnswered = true;
+        }
         const onboarding = startup?.active ? claudeOnboardingScreen(screenText) : null;
         const trustKeys = session.claudeTrust && !session.claudeTrustAnswered ? folderTrustKeys(screenText, engine) : null;
         if (onboarding || trustKeys) session.claudeStartupScreen = screenText;
@@ -1309,10 +1313,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
                 || session.workerSession?.run.launchGeneration !== launchGeneration || session.userInputAt !== userInputAt
                 || session.commandInput !== commandInput || session.screen.text() !== screenText) return;
               if (onboarding) {
-                if (!startup.active || startup.answered.has(onboarding) || claudeOnboardingScreen(screenText) !== onboarding) return;
+                if (!startup.active || startup.answered.has(onboarding) || session.workerSession?.confirmed || claudeOnboardingScreen(screenText) !== onboarding) return;
                 startup.answered.add(onboarding);
               } else {
-                if (!session.claudeTrust || session.claudeTrustAnswered || folderTrustKeys(screenText, engine) !== keys) return;
+                if (!session.claudeTrust || session.claudeTrustAnswered || (engine === "claude" && session.workerSession?.confirmed) || folderTrustKeys(screenText, engine) !== keys) return;
                 if (keys === "\r") session.claudeTrustAnswered = true;
                 else session.claudeTrustMoved = true;
               }
