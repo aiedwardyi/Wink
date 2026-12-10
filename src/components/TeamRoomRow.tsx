@@ -244,8 +244,8 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
-  lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
+export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
+  lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   /** Takes a line home; the server reads its author. */
   takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
@@ -257,7 +257,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
   const skin = useSkin();
-  const arcadeBanner = !preview && isArcadeSkin(skin);
+  const arcadeBanner = !preview && !loading && isArcadeSkin(skin);
   const arcadeBackdrop = arcadeBanner && (hasMore || lines.length > 0);
   const [emptyIntro, setEmptyIntro] = useState<HTMLDivElement | null>(null);
   const { t } = useI18n();

@@ -1119,3 +1119,40 @@ describe("every bot Remove in Group details", () => {
     expect(teammate).toBe(own);
   });
 });
+
+describe("each person's bots tray", () => {
+  const clipped = (toggle: Element) => {
+    const clips: string[] = [];
+    for (let el = toggle.parentElement; el && el.getAttribute("aria-label") !== "People"; el = el.parentElement) if (/\boverflow-(clip|hidden)\b/.test(el.className)) clips.push(el.className);
+    return clips;
+  };
+  const hostRoom = (): Group => ({ ...shared([{ id: "p1", name: "JJ" }]), room: { name: "Channel", joins: [], people: [{ id: "p1", name: "JJ" }], teamBots: [{ id: "tb-A", name: "Pokey", color: "teal", owner: "p1" }] } });
+  const joinedRoom = (): JoinedView => ({ roomId: "j1", status: "joined", link: null, me: { id: "me", name: "Mina" }, state: { roomName: "Studio", host: "Edward", people: [{ id: "me", name: "Mina" }, { id: "p2", name: "Seo-yeon Park" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }] });
+
+  it("never clips a tray header's focus ring, open or folded", async () => {
+    reducedMotion();
+    mock.state.bots = [bot("b1", "Wink")];
+    await open({ group: hostRoom() }, () => json({ code: "old-code" }));
+    const toggles = [...section("people").querySelectorAll<HTMLButtonElement>("[data-roster-fold]")];
+    expect(toggles).toHaveLength(2);
+    for (const toggle of toggles) {
+      expect(clipped(toggle)).toEqual([]);
+      await act(async () => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(clipped(toggle)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["the host", "[data-room-add-bot]", () => open({ group: hostRoom() }, () => json({ code: "old-code" }))],
+    ["a joined PC", "[data-add-my-bot]", async () => {
+      mock.joined = [joinedRoom()];
+      await open({ joinedId: "j1" });
+    }],
+  ] as const)("keeps + Add bot at link contrast on the inset for %s", async (_who, add, show) => {
+    mock.state.bots = [bot("b1", "Wink")];
+    await show();
+    expect(host.querySelector(add)!.closest("[data-roster-tray]")).not.toBeNull();
+    expect(host.querySelector(add)!.className.split(" ").filter((each) => each.startsWith("text-accent"))).toEqual(["text-accent-text"]);
+  });
+});

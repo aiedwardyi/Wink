@@ -1,3 +1,11 @@
+# Muse Ember 1.1, 2026-12-10
+
+Muse Ember 1.1 (`muse-ember-1.1`) replaces Muse Ember 1.0 in the picker and the Model Index. Every Ember 1.0 row was removed (AA FrontierCode, Intelligence Index and Terminal-Bench at xhigh and max, Vals Legal Research, list price). No 1.0 value was carried over to 1.1.
+
+- Mapped: Vals `meta/muse-ember-1-1`, AA `muse-ember-1-1`, list price `muse-ember-1.1`, LMArena "Muse Ember 1.1" (not yet on the board).
+- Filled, read 2026-12-10 UTC: [Vals Legal Research](https://www.vals.ai/benchmarks/legal_research) 47.115 at $0.049842 per test (board 2026-12-08), and the [Meta list price](https://dev.meta.ai/docs/pricing-rate-limits) $0.07 input, $0.002 cached, $0.35 output per 1M tokens with no long-context tier. Meta lists 1.1 and 1.0 on one Models line with separate rate tables, so the parser now reads a model's own "( id ) rates:" table first. Meta makes 1.1 free through 2026-12-15; the row carries the rates that apply after.
+- Not filled: AA publishes 1.1 pages, but AA is a hand check; Ember 1.1 has no Intelligence, Coding or Agentic row until the next pass. GDPval-AA, Rams and CyberBench list no Ember 1.1.
+
 # Model Index refresh, 2026-11-21
 
 0 published values added, 11 changed, 0 removed, read 2026-11-21 UTC. The GPT-6.2 Astra/Sol swap (#1905) and Gemini 4 Neon (#1976) were already filled; this pass re-read every source and found nothing newer for them. No chart version moved.
