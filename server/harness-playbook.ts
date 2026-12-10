@@ -3,7 +3,7 @@ import { isAbsolute, join, win32 } from "node:path";
 
 import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 import { worktreeRoot as defaultWorktreeRoot } from "./auto-approve.ts";
-import { EMPTY_PRIOR_WORK, FIX_CARD, REVIEW_ONLY, REVIEW_PURPOSE, UNDO_FORMS } from "./card-rules.ts";
+import { EMPTY_PRIOR_WORK, isFixCard, REVIEW_ONLY, REVIEW_PURPOSE, UNDO_FORMS } from "./card-rules.ts";
 import { findCliCandidates } from "./env-path.ts";
 import { PACKAGED_FILES } from "./proxy-paths.ts";
 import { revertHoldRow, revertHoldText, type RevertHit } from "./revert-index.ts";
@@ -103,7 +103,7 @@ async function cardHold(command: string, cwd: string | undefined, readCard: (pat
   const purpose = cardSection(lines, "Purpose");
   const title = lines.find((line) => /^#\s/.test(line)) ?? "";
   const review = REVIEW_ONLY.test(title.split("|").slice(1).join("|")) || REVIEW_PURPOSE.test(purpose);
-  if (!review && FIX_CARD.test(purpose) && !UNDONE.test(cardSection(lines, "Undo first"))) gaps.push(`is a fix card that names no change to undo. Fill ## Undo first: '${UNDO_FORMS[0]}' for the change that caused it, else '${UNDO_FORMS[1]}', or '${UNDO_FORMS[2]}' when the user asked for new code.`);
+  if (!review && isFixCard(purpose) && !UNDONE.test(cardSection(lines, "Undo first"))) gaps.push(`is a fix card that names no change to undo. Fill ## Undo first: '${UNDO_FORMS[0]}' for the change that caused it, else '${UNDO_FORMS[1]}', or '${UNDO_FORMS[2]}' when the user asked for new code.`);
   if (gaps.length) return `Held: ${path} ${gaps.join("\nIt also ")} Then send the spawn again.`;
   return lookFirst?.(path!, card);
 }
