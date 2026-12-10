@@ -1,13 +1,18 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { GroupListItem } from "@/components/SidebarConversations";
 import { pinnedQuestion } from "@/lib/open-question";
 import { descriptionSaveStatus } from "./description-save-status";
 import { StoreProvider, useStore, type Action, type AppState, type Message } from "./store";
 
-type LiveFrame = { kind: "hello"; resumed: false; cursor: string } | { kind: "bots.order"; botIds: string[] };
+type LiveFrame =
+  | { kind: "hello"; resumed: false; cursor: string }
+  | { kind: "bots.order"; botIds: string[] }
+  | { kind: "group.deleted"; groupId: string };
 
 class FakeEventSource {
   static current: FakeEventSource | null = null;
@@ -271,6 +276,23 @@ describe("group patches", () => {
       const rolledBack = store.current().state.groups[0]!;
       expect.soft(rolledBack.threadId).toBe("g1-task-b");
       expect(rolledBack.messages).toEqual([second]);
+    } finally {
+      await store.unmount();
+    }
+  });
+
+  it("keeps a room deleted elsewhere gone when its rename fails", async () => {
+    const store = await mountGroupPatchStore();
+    try {
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "renamed" } });
+      await act(async () => FakeEventSource.current!.send({ kind: "group.deleted", groupId: "g1" }));
+      store.answerPatch(0, respond(404, { error: "no such room" }));
+      await vi.waitFor(() => expect(store.current().state.error).toBe("no such room"));
+
+      const { groups } = store.current().state;
+      expect.soft(groups).toEqual([]);
+      expect(() => renderToString(createElement(StoreProvider, null, ...groups.map((group) =>
+        createElement(GroupListItem, { key: group.id, group, density: "compact", onMenu() {} }))))).not.toThrow();
     } finally {
       await store.unmount();
     }

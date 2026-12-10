@@ -403,6 +403,8 @@ export function reducer(state: AppState, action: Action): AppState {
     case "groupPatched": {
       const { messages, hasMore, pageHead: _pageHead, ...patch } = action.group;
       const before = state.groups.find((g) => g.id === patch.id);
+      // a failed edit's rollback can land after the room was deleted; only a full frame adds one
+      if (!before && !(patch.threadId && patch.memberIds)) return state;
       const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
       const pageHead = before?.pageHead;
       const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
