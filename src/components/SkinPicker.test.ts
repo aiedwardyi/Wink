@@ -41,12 +41,12 @@ vi.mock("./ChatScene", async (original) => ({ ...(await original<typeof import("
 const { SkinPicker } = await import("./SkinPicker");
 
 let root: Root;
-const featured = ["Samurai Ink", "Night Rain", "Warp", "Circuit", "Neon Grid", "Lagoon", "Lagoon Night", "Snow", "Snow Night", "Bronze", "Precision Arcade", "Precision", "GitHub Dimmed", "Tokyo Night", "Terminal", "Inkwell", "Graphite", "Merlot", "Dim Sand", "Precision Arcade Light", "Wink Day", "Notebook", "Messenger"];
+const featured = ["Glass Waves", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Neon Grid", "Lagoon", "Lagoon Night", "Snow", "Snow Night", "Bronze", "Precision Arcade", "Precision", "GitHub Dimmed", "Tokyo Night", "Terminal", "Inkwell", "Graphite", "Merlot", "Dim Sand", "Precision Arcade Light", "Wink Day", "Notebook", "Messenger"];
 const lightStart = featured.indexOf("Dim Sand");
-const koName: Record<string, string> = { "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
-const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Lagoon", "Snow"];
-const animated = ["circuit", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
-const movingOrder = ["samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"];
+const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
+const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Lagoon", "Snow"];
+const animated = ["circuit", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
+const movingOrder = ["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"];
 const taggedOld = () => tagged().filter((name) => !scene.includes(name!));
 const sections = () => [...document.querySelectorAll(".grid")].map((grid) => ({
   title: grid.parentElement!.previousElementSibling!.textContent,
@@ -128,7 +128,7 @@ describe("featured themes", () => {
     const sections = [...document.querySelectorAll(".grid")].map((grid) => [...grid.querySelectorAll("button[aria-pressed]")].map((button) => !!button.querySelector("[data-skin-new]")));
     expect(sections).toHaveLength(3);
     for (const isNew of sections) expect(isNew).toEqual([...isNew].sort((a, b) => Number(b) - Number(a)));
-    expect(names()[0]).toBe("Samurai Ink");
+    expect(names()[0]).toBe("Glass Waves");
   });
 
   it("keeps an extra active theme up front, follows external changes and resets the fold on remount", async () => {
@@ -270,12 +270,12 @@ describe("More themes", () => {
 describe("New tag", () => {
   it.each(["en", "ko"] as const)("marks the new themes until tried in %s", async (locale) => {
     await mount("precision", "en");
-    expect(tagged()).toEqual(["Samurai Ink", "Night Rain", "Warp", "Circuit", "Neon Grid", "Lagoon", "Lagoon Night", "Snow", "Snow Night", "Bronze", "Dim Sand"]);
+    expect(tagged()).toEqual(["Glass Waves", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Neon Grid", "Lagoon", "Lagoon Night", "Snow", "Snow Night", "Bronze", "Dim Sand"]);
     await act(async () => root.unmount());
     await mount("precision", locale);
     expect(document.querySelector("[data-skin-new]")?.textContent).toBe(locale === "en" ? "New" : "신규");
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
-    expect(tagged()).toHaveLength(12);
+    expect(tagged()).toHaveLength(13);
     expect(tagged().at(-1)).toBe("Precision Dimmed");
   });
 
@@ -517,9 +517,10 @@ describe("Scene themes", () => {
     ["en", "night-rain", "Night Rain"], ["ko", "night-rain", "나이트 레인"],
     ["en", "warp", "Warp"], ["ko", "warp", "워프"],
     ["en", "circuit", "Circuit"], ["ko", "circuit", "서킷"],
+    ["en", "glass-waves", "Glass Waves"], ["ko", "glass-waves", "글라스 웨이브"],
   ] as const)("puts the new animated themes first among the animated tiles with the New tag in %s (%s)", async (locale, id, name) => {
     await mount("precision", locale);
-    expect(names().indexOf(name)).toBeLessThan(5);
+    expect(names().indexOf(name)).toBeLessThan(6);
     expect(tagged()).toContain(name);
     const tile = tiles().find((button) => button.querySelector(".font-medium")?.textContent === name)!;
     expect(tile.querySelector(`[data-mini-scene="${id}"]`)).not.toBeNull();

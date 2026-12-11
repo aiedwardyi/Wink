@@ -1878,6 +1878,7 @@ describe("Lagoon and Snow scene themes", () => {
     ["night-rain", "Night Rain", { app: "#0a0b1a", card: "#131429", ink: "#eef0ff", accent: "#ff5277", focus: "#4fe3ff", "bubble-user": "#2a2d5e" }],
     ["warp", "Warp", { app: "#080a18", card: "#0e1126", ink: "#edf2ff", accent: "#7aa8ff", focus: "#9ad7ff", "bubble-user": "#2b3a8f" }],
     ["circuit", "Circuit", { app: "#08111f", card: "#0b1628", ink: "#eaf4ff", accent: "#2e9bff", focus: "#44e0ff", "bubble-user": "#0f3a73" }],
+    ["glass-waves", "Glass Waves", { app: "#070914", card: "#10132a", ink: "#f1f2ff", accent: "#ff4d9d", focus: "#ffd447", "bubble-user": "#2b2754" }],
   ] as const)("adds %s as a dark theme with its own palette", (id, name, palette) => {
     expect(SKIN_IDS).toContain(id);
     expect(LIGHT_SKIN_IDS.has(id)).toBe(false);

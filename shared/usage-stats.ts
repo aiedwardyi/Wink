@@ -32,7 +32,7 @@ export const SKINS = [
   "claude", "precision", "precision-arcade", "precision-arcade-light", "mono-hud", "servo-gray", "notebook", "messenger", "community", "community-light", "code-review", "blueprint",
   "blueprint-gray", "blueprint-charcoal", "instrument", "matte", "carbon", "pewter", "pewter-dusk", "pewter-night", "coal", "folio",
   "inkwell", "graphite", "merlot", "precision-dimmed", "bronze", "dim-sand", "lagoon-night", "snow", "snow-night", "neon-grid",
-  "samurai-ink", "night-rain", "warp", "circuit",
+  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves",
   "other",
 ] as const;
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"] as const;

@@ -65,6 +65,7 @@ main[data-scene="snow"] > [data-chat-scene], [data-mini-scene="snow"]:is([data-l
 [data-skin="night-rain"] > [data-mini-thread] { background: url("./tiles/night-rain.jpg") center / cover; }
 [data-skin="warp"] > [data-mini-thread] { background: url("./tiles/warp.jpg") center / cover; }
 [data-skin="circuit"] > [data-mini-thread] { background: url("./tiles/circuit.jpg") center / cover; }
+[data-skin="glass-waves"] > [data-mini-thread] { background: url("./tiles/glass-waves.jpg") center / cover; }
 /* A phone's still is its scene's first frame in a phone tile, so the live scene takes over without a jump. */
 @media (orientation: portrait) {
   [data-skin="lagoon-night"] > [data-mini-thread] { background-image: url("./tiles/lagoon-night-tall.jpg"); }
@@ -76,13 +77,14 @@ main[data-scene="snow"] > [data-chat-scene], [data-mini-scene="snow"]:is([data-l
   [data-skin="night-rain"] > [data-mini-thread] { background-image: url("./tiles/night-rain-tall.jpg"); }
   [data-skin="warp"] > [data-mini-thread] { background-image: url("./tiles/warp-tall.jpg"); }
   [data-skin="circuit"] > [data-mini-thread] { background-image: url("./tiles/circuit-tall.jpg"); }
+  [data-skin="glass-waves"] > [data-mini-thread] { background-image: url("./tiles/glass-waves-tall.jpg"); }
 }
 
 /* While the theme picker is open the scene itself runs over that still: laid out at chat scale, shrunk to the tile. */
 [data-mini-scene] { position: absolute; top: 0; left: 0; z-index: -1; width: calc(100% / var(--mini-scale)); height: calc(100% / var(--mini-scale)); transform: scale(var(--mini-scale)); transform-origin: 0 0; overflow: hidden; contain: strict; pointer-events: none; }
 /* Without WebGL the tile keeps its still, not Lagoon's plain fallback. */
 [data-mini-scene="lagoon"] { --mini-scale: 0.45; background: none !important; }
-[data-mini-scene="neon-grid"], [data-mini-scene="samurai-ink"], [data-mini-scene="night-rain"], [data-mini-scene="warp"], [data-mini-scene="circuit"] { --mini-scale: 0.45; background: none !important; }
+[data-mini-scene="neon-grid"], [data-mini-scene="samurai-ink"], [data-mini-scene="night-rain"], [data-mini-scene="warp"], [data-mini-scene="circuit"], [data-mini-scene="glass-waves"] { --mini-scale: 0.45; background: none !important; }
 [data-mini-scene="snow"] { --mini-scale: 0.3; }
 /* Snow's flakes are see-through, so its running tile covers the still's own flakes. */
 [data-mini-scene="snow"][data-live] { background-color: var(--color-app); }
