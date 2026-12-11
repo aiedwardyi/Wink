@@ -5,7 +5,6 @@ import {
   canDeleteWhileWorking,
   canSwitchWhileWorking,
   routineThreadReturn,
-  routineWorkingElsewhere,
   runThread,
   workingThreadId,
 } from "../../shared/working-thread";
@@ -76,31 +75,11 @@ describe("switch and delete while a routine is running", () => {
   });
 });
 
-describe("routineWorkingElsewhere", () => {
-  it("names the routine that is queued or running on another thread of the same bot", () => {
-    expect(routineWorkingElsewhere("chat-thread", running)).toEqual({
-      name: "Morning brief",
-      threadId: "exec-thread",
-      status: "running",
-    });
-    expect(routineWorkingElsewhere("chat-thread", queued)).toEqual({
-      name: "Morning brief",
-      threadId: undefined,
-      status: "queued",
-    });
-    expect(routineWorkingElsewhere("exec-thread", running)).toBeNull();
-  });
-
+describe("runThread", () => {
   it("uses the source chat as the working thread of a chat run", () => {
     const chatRun = { ...queued, status: "running" as const, sourceThreadId: "chat-thread" };
     expect(runThread(chatRun)).toBe("chat-thread");
     expect(runThread({ ...running, sourceThreadId: "chat-thread" })).toBe("exec-thread");
-    expect(routineWorkingElsewhere("chat-thread", chatRun)).toBeNull();
-    expect(routineWorkingElsewhere("side-task", chatRun)).toEqual({
-      name: "Morning brief",
-      threadId: "chat-thread",
-      status: "running",
-    });
     expect(workingThreadId({ busy: true, viewedThreadId: "side-task", liveRoutineThreadId: runThread(chatRun) })).toBe("chat-thread");
   });
 });

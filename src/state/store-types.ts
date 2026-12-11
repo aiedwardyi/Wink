@@ -12,6 +12,7 @@ import type { SkinId } from "@/lib/skins";
 import type { BotUpdatePatch } from "./bot-patch-queue";
 import type { AcceptedSends } from "@/lib/send-accept";
 import type { StreamBuffers, StreamRamp } from "@/lib/turn-stage";
+import type { TranscriptAnchor } from "@/lib/bottom-follow";
 
 export interface OptionCardData {
   title: string;
@@ -585,7 +586,7 @@ export interface AppState {
   provisioning: Record<string, boolean>;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
    * same message be focused twice in a row */
-  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string } | null;
+  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string; scrollAnchor?: TranscriptAnchor } | null;
   connected: boolean;
   hasConnected: boolean;
   /** true once the first `hydrate` action has landed and state.bots reflects the real snapshot */
@@ -710,7 +711,7 @@ export type Action =
   | { type: "instances"; instances: InstanceInfo[]; preserveRateLimits?: boolean }
   | { type: "rateLimits"; instanceId: string; report: RateLimitReport; identity?: string | null }
   | { type: "configStatus"; config: ConfigStatus }
-  | { type: "select"; id: string; reveal?: boolean; searchLanding?: { threadId: string; request: AbortController } }
+  | { type: "select"; id: string; reveal?: boolean; openWake?: true; searchLanding?: { threadId: string; request: AbortController } }
   | {
       type: "send";
       botId: string;
@@ -803,7 +804,7 @@ export type Action =
   | { type: "toggleInspector"; open?: boolean }
   | { type: "setWorkspaceOpen"; open: boolean }
   | { type: "windowActivated" }
-  | { type: "focusMessage"; threadId: string; messageId: string; query?: string }
+  | { type: "focusMessage"; threadId: string; messageId: string; query?: string; scrollAnchor?: TranscriptAnchor }
   | { type: "focusMessageConsumed"; nonce: number }
   | { type: "mascotMotionDone"; nonce: number }
   | { type: "toggleAppSettings"; open?: boolean; section?: AppSettingsSection; skins?: SkinId[] }

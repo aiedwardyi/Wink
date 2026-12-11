@@ -1,6 +1,6 @@
 // A routine run rings in its chat by key: a whole read of a long chat that is not loaded stalls the server, and a call's token waits behind it.
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ async function boot(dir: string) {
   const port = 30800 + Math.floor(Math.random() * 10_000);
   const base = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = { HOME: dir, USERPROFILE: dir, OMB_PORT: String(port) };
+  env.OMB_USER_DATA = join(dir, ".orbit");
   if (process.env.PATH) env.PATH = process.env.PATH;
   // Without SystemRoot, winsock fails to initialize in the child.
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
@@ -89,3 +90,84 @@ it("rings a routine run in a long chat that is not loaded while a call token ans
   const shown = (await api("GET", "/api/bots?messages=50")).body.bots.find((row: any) => row.id === bot.id);
   expect(shown.messages.some((row: any) => row.kind === "routine.run" && row.routineRun?.routineId === routine.id)).toBe(true);
 }, 120_000);
+
+function wakeProfile(at: number, sourceThreadId = "source", queued = false) {
+  const dir = home = createFixtureHome("omb-wake-chats-");
+  const data = join(dir, ".orbit");
+  mkdirSync(data, { recursive: true });
+  const bot = {
+    id: "bot", name: "Bot", threadId: "open", color: "white", createdAt: 1,
+    notifications: false, computer: "off", resumeCursors: {},
+    tasks: ["open", "source", "other"].map((threadId) => ({ threadId, title: threadId, createdAt: 1, resumeCursors: {} })),
+    modelSelection: { instanceId: "claude", model: "claude-sonnet-5", mode: "pinned" },
+  };
+  writeFileSync(join(data, "bots.json"), JSON.stringify([bot]));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {
+    claude: { driver: "claudeAgent", config: { cli: CLI, fullAuto: true }, environment: { FAKE_CLAUDE_HOLD_DIR: dir } },
+  } }));
+  const wake = { name: "Wake", wake: true, prompt: "Say hello", botId: bot.id, runOn: "maus", sourceThreadId, durationMinutes: 30 };
+  const routines = queued ? [] : [{ ...wake, id: "timer", enabled: true, schedule: { type: "once", at }, nextRunAt: at, createdAt: at - 1000, updatedAt: at - 1000 }];
+  const runs = queued ? [{ ...wake, id: "queued", routineId: "timer", routineName: "Wake", status: "queued", manual: false, scheduledFor: at, createdAt: at }] : [];
+  writeFileSync(join(data, "routines.json"), JSON.stringify({ version: 1, routines, runs }));
+  return dir;
+}
+
+type Api = Awaited<ReturnType<typeof boot>>;
+const wakeRun = async (api: Api) => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.routineId === "timer");
+const openChat = async (api: Api) => (await api("GET", "/api/bots?messages=10")).body.bots.find((bot: any) => bot.id === "bot");
+
+it("offers a committed source wake, opens it with a bounded page, and honors a newer manual switch", async () => {
+  const api = await boot(wakeProfile(Date.now(), "source", true));
+  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ id: "queued", wakeChat: true, status: "completed", sourceThreadId: "source" });
+  expect(await openChat(api)).toMatchObject({ threadId: "open", unread: true });
+  expect((await api("POST", "/api/bots/bot/tasks/other")).status).toBe(200);
+  expect((await api("POST", "/api/routine-runs/queued/open", { fromThreadId: "open" })).status).toBe(409);
+  const opened = await api("POST", "/api/routine-runs/queued/open", {});
+  expect(opened.status).toBe(200);
+  expect(opened.body.bot).toMatchObject({ threadId: "source", messages: expect.any(Array) });
+  expect(opened.body.bot.messages.length).toBeLessThanOrEqual(200);
+  expect(opened.body.bot.messages.filter((row: any) => row.kind === "text" && row.role === "bot")).toHaveLength(1);
+  expect((await api("POST", "/api/routine-runs/queued/seen")).status).toBe(200);
+  expect((await api("POST", "/api/routine-runs/queued/open", {})).status).toBe(404);
+}, 30_000);
+
+it("waits for the open chat's turn before making the source wake available", async () => {
+  const dir = wakeProfile(Date.now() + 6_000);
+  const api = await boot(dir);
+  expect((await api("POST", "/api/bots/bot/messages", { text: "hold:open-turn" })).status).toBe(202);
+  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "queued" });
+  expect(await openChat(api)).toMatchObject({ threadId: "open", busy: true });
+  writeFileSync(join(dir, "open-turn"), "");
+  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ wakeChat: true, sourceThreadId: "source", status: "completed" });
+  const run = await wakeRun(api);
+  const switched = await api("POST", `/api/routine-runs/${run.id}/open`, { fromThreadId: "open" });
+  expect(switched.status).toBe(200);
+  expect(await openChat(api)).toMatchObject({ threadId: "source" });
+}, 35_000);
+
+it.each(["hosted room", "joined room", "deleted chat"])("keeps the open chat when the wake comes from a %s", async (kind) => {
+  const dir = wakeProfile(Date.now(), "source", true);
+  const data = join(dir, ".orbit");
+  if (kind !== "joined room") {
+    const file = join(data, "bots.json");
+    const bots = JSON.parse(readFileSync(file, "utf8"));
+    bots[0].tasks = bots[0].tasks.filter((task: any) => task.threadId !== "source");
+    writeFileSync(file, JSON.stringify(bots));
+  }
+  if (kind === "joined room") {
+    const rooms = new DatabaseSync(join(data, "joined.db"));
+    rooms.exec("CREATE TABLE room_task_threads(thread_id TEXT PRIMARY KEY); INSERT INTO room_task_threads VALUES ('source')");
+    rooms.close();
+  } else if (kind === "hosted room") {
+    writeFileSync(join(data, "groups.json"), JSON.stringify([{
+      id: "room", name: "Room", threadId: "source", memberIds: ["bot"], createdAt: 1, bulletin: "",
+      defaultResponder: { kind: "member", botId: "bot" },
+    }]));
+  }
+  const api = await boot(dir);
+  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({
+    status: "completed", sourceThreadId: kind === "deleted chat" ? "open" : "source",
+  });
+  expect(await openChat(api)).toMatchObject({ threadId: "open" });
+  expect((await api("POST", "/api/routine-runs/queued/open", {})).status).toBe(404);
+}, 25_000);

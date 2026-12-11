@@ -435,6 +435,11 @@ export function storedDraft(id: string): string {
   return getDraft(getStore(), id);
 }
 
+export function hasComposerDraft(id: string): boolean {
+  const store = getStore();
+  return Boolean(getDraft(store, id) || getDraftAttachments(store, id).length);
+}
+
 export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }

@@ -7,6 +7,7 @@ import { api, useStore, type Action } from "@/state/store";
 import { findCurrentId, findRowSelector, revealFindMatch, subscribeFindCurrent } from "@/lib/chat-find";
 import { groupTaskTicket, showGroupTask } from "@/lib/group-archive";
 import type { SearchHit } from "@/lib/search-hit";
+import { restoreTranscriptAnchor } from "@/lib/bottom-follow";
 
 interface SearchOwner {
   id: string;
@@ -151,6 +152,10 @@ export function useFocusMessage(threadId: string, ready: boolean) {
         return;
       }
       const scroller = target.closest("[data-orbit-transcript]");
+      if (focus.scrollAnchor && scroller instanceof HTMLElement && restoreTranscriptAnchor(scroller, focus.scrollAnchor)) {
+        dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
+        return;
+      }
       const match = scroller ? revealFindMatch(scroller, focus.messageId) : null;
       if (scroller instanceof HTMLElement) unland = landInTranscript(scroller, wrapper!, match ?? target);
       else {

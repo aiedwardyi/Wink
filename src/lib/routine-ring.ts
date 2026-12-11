@@ -15,6 +15,36 @@ export function ringingRuns<T extends RingRun>(runs: readonly T[], threadId: str
   return runs.filter((run) => isRinging(run) && runThread(run) === threadId);
 }
 
+function isUnseenWake(run: RoutineRun): boolean {
+  return Boolean(run.wakeChat && !run.seenAt && (RINGS.has(run.status) || run.status === "completed"));
+}
+
+export function unseenWakeChat(
+  runs: readonly RoutineRun[],
+  bot: { id: string; threadId: string; tasks?: readonly { threadId: string }[] },
+): RoutineRun | undefined {
+  return runs.find((run) => run.botId === bot.id && isUnseenWake(run) &&
+    run.sourceThreadId !== bot.threadId && bot.tasks?.some(({ threadId }) => threadId === run.sourceThreadId));
+}
+
+export function unseenRunsInChat(runs: readonly RoutineRun[], threadId: string): RoutineRun[] {
+  return runs.filter((run) => runThread(run) === threadId && (isRinging(run) || isUnseenWake(run)));
+}
+
+export function canOpenWakeChat(
+  view: Parameters<typeof routineChatOnScreen>[0] & {
+    selectedId: string | null;
+    bots: readonly { id: string; threadId: string; busy?: boolean; workingThreadId?: string | null }[];
+  },
+  offer: { botId: string; fromThreadId: string; threadId: string },
+  hasDraft: boolean,
+  navigated: boolean,
+): boolean {
+  const bot = view.bots.find(({ id }) => id === offer.botId);
+  return !hasDraft && !navigated && routineChatOnScreen(view) && view.selectedId === offer.botId &&
+    bot?.threadId === offer.fromThreadId && (!bot.busy || bot.workingThreadId === offer.threadId);
+}
+
 function runInChat(run: RingRun, threadId: string, tasks?: readonly { threadId: string }[]): boolean {
   if (!isRinging(run)) return false;
   const thread = runThread(run);

@@ -83,6 +83,8 @@ export interface RoutineRun {
   wake?: true;
   /** A wake that rang after Wink was off at its time. */
   late?: true;
+  /** A self-wake accepted for a turn in an owner chat. */
+  wakeChat?: true;
   threadId?: string;
   cardMessageId?: string;
   startedAt?: number;
@@ -398,6 +400,20 @@ export class RoutineManager {
       (candidate) => candidate.botId === botId && ["running", "waiting"].includes(candidate.status),
     );
     return run ? { ...run } : null;
+  }
+
+  commitWakeChat(id: string, threadId: string): boolean {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (!run?.wake || run.wakeChat || run.status !== "running" || run.sourceThreadId !== threadId) return false;
+    run.wakeChat = true;
+    this.save();
+    this.options.emit?.({ kind: "routine.run", run: { ...run } });
+    return true;
+  }
+
+  unseenWakeChat(id: string): RoutineRun | undefined {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (run?.wakeChat && !run.seenAt && ["running", "waiting", "completed"].includes(run.status)) return { ...run };
   }
 
   routineRequestReceipt(requestId: string): RoutineRequestReceipt | null {

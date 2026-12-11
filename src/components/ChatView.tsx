@@ -107,7 +107,7 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -128,7 +128,7 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
-import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
@@ -994,6 +994,8 @@ export function PinnedBanner({
   );
 }
 
+const wakeScroll = new Map<string, { anchor: TranscriptAnchor; messageId: string }>();
+
 export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
@@ -1025,10 +1027,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
-  const elsewhere = routineWorkingElsewhere(
-    bot.threadId,
-    activeRunForBot(state.routineRuns, bot.id),
-  );
   const runReturn = routineThreadReturn({
     botId: bot.id,
     viewedThreadId: bot.threadId,
@@ -1243,6 +1241,33 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     followRef.current = next;
     setFollow(next);
   }, []);
+  const leavingForWake = useRef<string | null>(null);
+  useEffect(() => {
+    if (hidden || preview) return;
+    const save = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== bot.threadId) return;
+      leavingForWake.current = bot.threadId;
+      if (followRef.current) return;
+      const anchor = captureTranscriptAnchor(scrollRef.current);
+      const messageId = anchor?.attribute === "data-mid" ? anchor.id : windowAnchor.current.id;
+      if (anchor && messageId) wakeScroll.set(bot.threadId, { anchor, messageId });
+    };
+    window.addEventListener("orbit:opening-wake-chat", save);
+    return () => window.removeEventListener("orbit:opening-wake-chat", save);
+  }, [bot.threadId, hidden, preview]);
+  useEffect(() => {
+    if (hidden || preview) return;
+    if (leavingForWake.current && leavingForWake.current !== bot.threadId) {
+      leavingForWake.current = null;
+      setBottomFollow(true);
+    }
+    const saved = wakeScroll.get(bot.threadId);
+    if (!saved) return;
+    wakeScroll.delete(bot.threadId);
+    const focus = state.focusMessage;
+    if (focus?.threadId === bot.threadId && !focus.consumed) return;
+    dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
+  }, [bot.threadId, dispatch, hidden, preview, setBottomFollow]);
   // older rows mounting above a box mid-scroll would leave it short of view
   const [revealing, setRevealing] = useState(false);
   useEffect(() => onStopFollow(scrollRef.current, () => { setBottomFollow(false); setRevealing(true); }, () => setRevealing(false)), [setBottomFollow]);
@@ -1762,37 +1787,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       <AppErrorBanner />
 
       <ReconnectingCue />
-
-      {elsewhere && (
-        <div className="w-full px-5">
-          <div
-            role="status"
-            className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5"
-          >
-            <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-            <p className="min-w-0 flex-1 text-[12.5px] text-ink">
-              {elsewhere.status === "queued"
-                ? t("chat.routineQueuedElsewhere", { name: elsewhere.name })
-                : elsewhere.status === "waiting"
-                  ? t("chat.routineWaitingElsewhere", { name: elsewhere.name })
-                  : t("chat.routineRunningElsewhere", { name: elsewhere.name })}
-            </p>
-            {elsewhere.threadId && (
-              <button
-                type="button"
-                onClick={() => {
-                  const threadId = elsewhere.threadId;
-                  if (!threadId) return;
-                  dispatch({ type: "switchTask", botId: bot.id, threadId });
-                }}
-                className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent hover:bg-accent/10"
-              >
-                {t("chat.openRoutineThread")}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {runReturn && (
         <div className="w-full px-5">
