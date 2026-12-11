@@ -170,19 +170,18 @@ export function useFocusMessage(threadId: string, ready: boolean) {
           return;
         }
       }
-      const match = scroller ? revealFindMatch(scroller, focus.messageId) : null;
+      const match = scroller && !focus.quiet ? revealFindMatch(scroller, focus.messageId) : null;
       if (scroller instanceof HTMLElement) unland = landInTranscript(scroller, wrapper!, match ?? target);
       else {
         const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
         target.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
       }
+      // Consuming the focus leaves its landing and flash in place until cleanup.
+      dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
+      if (focus.quiet) return;
       restoreChatChrome();
       if (target.dataset.orbitMessage === "bot") flash = [...FLASH_CLASSES, ...BOT_ROW_ROOM];
       target.classList.add(...flash);
-      // Consume only after the target is mounted and the flash has begun.
-      // `consumed` is intentionally not an effect dependency, so this active
-      // flash survives the bookkeeping update while future remounts ignore it.
-      dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
       const unflash = () => target?.classList.remove(...flash);
       // a find hit with nothing to mark keeps its ring until find moves on
       if (!match && findCurrentId() === focus.messageId) {

@@ -127,7 +127,7 @@ import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
-import { isRinging } from "@/lib/routine-ring";
+import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
@@ -1438,15 +1438,25 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
   const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
+  const wakeRuns = useMemo(() => unseenRunsInChat(state.routineRuns, bot.threadId).filter((run) => run.wakeChat),
+    [state.routineRuns, bot.threadId]);
+  const wakeTargets = useMemo(() => wakeRuns.flatMap((run) => {
+    const messageId = wakeReplyId(run, shown);
+    return messageId ? [{ runId: run.id, messageId }] : [];
+  }), [wakeRuns, shown]);
+
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
   useEffect(() => {
     if (hidden || preview) return;
     const saved = readingPositions.get(bot.threadId);
-    if (!saved) return;
     readingPositions.delete(bot.threadId);
     const focus = state.focusMessage;
     if (focus?.threadId === bot.threadId && !focus.consumed) return;
-    dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
+    const wake = wakeTargets[0];
+    if (wake) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: wake.messageId, quiet: true });
+    else if (saved && !wakeRuns.length) {
+      dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
+    }
   }, [bot.threadId, dispatch, hidden, preview, readingPositions]);
 
   // A focus target may sit hundreds of rows before the mounted tail. Fit the
@@ -1495,6 +1505,35 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     state.focusMessage?.threadId === bot.threadId &&
     !shown.some((message) => message.id === state.focusMessage?.messageId);
   useFocusMessage(bot.threadId, !preview && shown.length > 0 && !focusPaging && focusWindowNonce === state.focusMessage?.nonce);
+  const chatOnScreen = !hidden && !preview && state.selectedId === bot.id && routineChatOnScreen(state);
+  useEffect(() => {
+    const pane = scrollRef.current;
+    if (!pane || !chatOnScreen || !wakeTargets.length) return;
+    const rows = wakeTargets.flatMap(({ runId, messageId }) => {
+      const row = pane.querySelector(`[data-mid="${CSS.escape(messageId)}"]`)?.lastElementChild;
+      return row ? [{ runId, row }] : [];
+    });
+    if (!rows.length) return;
+    const settle = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      const viewport = pane.getBoundingClientRect();
+      for (const { runId, row } of rows) {
+        const box = row.getBoundingClientRect();
+        if (box.height && box.bottom > viewport.top && box.top < viewport.bottom) {
+          dispatch({ type: "markRoutineRunSeen", runId });
+        }
+      }
+    };
+    const observer = new IntersectionObserver(settle, { root: pane });
+    for (const { row } of rows) observer.observe(row);
+    window.addEventListener("focus", settle);
+    document.addEventListener("visibilitychange", settle);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("focus", settle);
+      document.removeEventListener("visibilitychange", settle);
+    };
+  }, [chatOnScreen, dispatch, wakeTargets, windowedMessages]);
   useEffect(() => {
     if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, windowSize, renders) === transcriptWindow) return;
     setTranscriptWindow((w) => followedWindow(w, messages.length, windowSize, renders));

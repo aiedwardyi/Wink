@@ -4246,7 +4246,9 @@ bus.subscribe((event: RuntimeEvent) => {
     }
   }
   const routineOwnerId = store.botByThread(event.threadId)?.id ?? groupSpeakers.get(event.threadId)?.botId;
-  let routineRun = routines?.handleRuntimeEvent(event, routineOwnerId) ?? null;
+  let routineRun = routines?.handleRuntimeEvent(
+    event, routineOwnerId, event.type === "turn.completed" ? lastReply.get(event.threadId)?.messageId : undefined,
+  ) ?? null;
   const bot = store.botByThread(event.threadId);
   const group = bot ? undefined : store.groupByThread(event.threadId);
   if (!bot && !group) return;

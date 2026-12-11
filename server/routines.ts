@@ -85,6 +85,7 @@ export interface RoutineRun {
   late?: true;
   /** A self-wake accepted for a turn in an owner chat. */
   wakeChat?: true;
+  replyMessageId?: string;
   threadId?: string;
   cardMessageId?: string;
   startedAt?: number;
@@ -847,7 +848,7 @@ export class RoutineManager {
     return { ...run };
   }
 
-  handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined): RoutineRun | null {
+  handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string): RoutineRun | null {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
     if (event.type === "request.resolved") {
@@ -870,6 +871,7 @@ export class RoutineManager {
         return { ...run };
       }
       run.status = "completed";
+      if (run.wakeChat && replyMessageId) run.replyMessageId = replyMessageId;
       run.attention = undefined;
       run.finishedAt = this.now();
       run.error = undefined;

@@ -49,6 +49,7 @@ export interface RoutineRun {
   sourceThreadId?: string;
   threadId?: string;
   wakeChat?: true;
+  replyMessageId?: string;
   cardMessageId?: string;
   startedAt?: number;
   finishedAt?: number;

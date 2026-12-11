@@ -586,7 +586,7 @@ export interface AppState {
   provisioning: Record<string, boolean>;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
    * same message be focused twice in a row */
-  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string; scrollAnchor?: TranscriptAnchor } | null;
+  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string; scrollAnchor?: TranscriptAnchor; quiet?: true } | null;
   connected: boolean;
   hasConnected: boolean;
   /** true once the first `hydrate` action has landed and state.bots reflects the real snapshot */
@@ -804,7 +804,7 @@ export type Action =
   | { type: "toggleInspector"; open?: boolean }
   | { type: "setWorkspaceOpen"; open: boolean }
   | { type: "windowActivated" }
-  | { type: "focusMessage"; threadId: string; messageId: string; query?: string; scrollAnchor?: TranscriptAnchor }
+  | { type: "focusMessage"; threadId: string; messageId: string; query?: string; scrollAnchor?: TranscriptAnchor; quiet?: true }
   | { type: "focusMessageConsumed"; nonce: number }
   | { type: "mascotMotionDone"; nonce: number }
   | { type: "toggleAppSettings"; open?: boolean; section?: AppSettingsSection; skins?: SkinId[] }
