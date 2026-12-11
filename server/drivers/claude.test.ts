@@ -8,6 +8,7 @@
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
 import { spawn as spawnChild } from "node:child_process";
 import { once } from "node:events";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -35,6 +36,8 @@ import { removeTempDir } from "../testing/cleanup.ts";
 import { spawnTestNode } from "../testing/harness-auth.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
+
+vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 
@@ -2648,12 +2651,45 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
+  it("reuses a live Claude process without touching its temporary config", async () => {
+    const log = join(scratch, "prompts.jsonl");
+    await create(undefined, { FAKE_CLAUDE_PROMPT_LOG: log });
+    const request = { threadId: "t-lazy-config", cwd: scratch, system: "Private system prompt.\n", text: "First note 雪\n" };
+    const first = await instance.adapter.sendTurn(request);
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const started = recorder.events.find((e) => e.type === "session.started");
+    const resumeCursor = started?.type === "session.started" ? started.sessionId : null;
+    expect(resumeCursor).toBeTruthy();
+
+    const mkdir = vi.spyOn(fs, "mkdtempSync");
+    const write = vi.spyOn(fs, "writeFileSync");
+    const remove = vi.spyOn(fs, "rmSync");
+    try {
+      const text = "Recall the first note 雪\n";
+      const second = await instance.adapter.sendTurn({ ...request, resumeCursor, text });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+      const prompts = readFileSync(log, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+      expect(prompts).toEqual([
+        expect.objectContaining({ text: request.text, systemPrompt: request.system }),
+        expect.objectContaining({ pid: prompts[0]?.pid, text, systemPrompt: request.system }),
+      ]);
+      const configOperations = [...mkdir.mock.calls, ...write.mock.calls, ...remove.mock.calls]
+        .filter(([path]) => String(path).includes("omb-mcp-"));
+      expect(configOperations.map(([path]) => String(path))).toEqual([]);
+    } finally {
+      mkdir.mockRestore();
+      write.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
   it("replaces and resumes a live process that refuses a model switch", async () => {
     await create(undefined, { FAKE_CLAUDE_MODEL_REPLY: "error" });
     const dumpPath = join(scratch, "dump.json");
     process.env.FAKE_CLAUDE_DUMP = dumpPath;
     await instance.adapter.sendTurn({ threadId: "t-switch", text: "one" });
     await recorder.until((e) => e.type === "turn.completed");
+    const first = JSON.parse(readFileSync(dumpPath, "utf8"));
     rmSync(dumpPath);
     const announced = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
     const second = await instance.adapter.sendTurn({
@@ -2666,6 +2702,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const dump = JSON.parse(readFileSync(dumpPath, "utf8"));
     expect(dump.argv).toContain("--resume");
     expect(dump.argv).toContain("claude-other");
+    expect(dump.pid).not.toBe(first.pid);
+    expect(dump.mcpConfig.mcpServers.ogb.args[1]).toBe(permissionSocketPath("t-switch", 2));
   });
 
   it("switches model and effort on the idle kept process", async () => {
@@ -2742,7 +2780,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     it("forks Quick Helper on the model and effort an idle switch moved to", async () => {
-      await create();
+      const dump = join(scratch, "fork-dump.json");
+      await create(undefined, { FAKE_CLAUDE_DUMP: dump });
       const spawn = vi.spyOn(procs, "spawnCli");
       const first = await instance.adapter.sendTurn({ threadId: "t-switch-helper", text: "one", model: "claude-one", effort: "max" });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
@@ -2750,10 +2789,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const second = await instance.adapter.sendTurn({ threadId: "t-switch-helper", text: "two", model: "claude-other", effort: "high", resumeCursor: cursor });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
       expect(spawn).toHaveBeenCalledOnce();
+      const main = JSON.parse(readFileSync(dump, "utf8"));
+      rmSync(dump);
       const side = instance.fork!({ threadId: "t-switch-helper", text: "q" })!;
       try {
         const argv = spawn.mock.calls[1]![1];
         expect([argv[argv.indexOf("--model") + 1], argv[argv.indexOf("--effort") + 1], argv[argv.indexOf("--resume") + 1]]).toEqual(["claude-other", "high", cursor]);
+        await new Promise<void>((resolve) => {
+          side.onEvent((event) => { if (event.type === "done") resolve(); });
+        });
+        const fork = JSON.parse(readFileSync(dump, "utf8"));
+        const mainBroker = main.mcpConfig.mcpServers.ogb;
+        const forkBroker = fork.mcpConfig.mcpServers.ogb;
+        expect(forkBroker.args[1]).not.toBe(mainBroker.args[1]);
+        expect(fork.mcpConfig).toEqual({ mcpServers: { ogb: { ...mainBroker, args: [mainBroker.args[0], forkBroker.args[1]] } } });
       } finally {
         await side.close(1000);
       }
@@ -3919,9 +3968,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const announced = started?.type === "session.started" ? started.sessionId : null;
     const second = await instance.adapter.sendTurn({ threadId: "t-flip", text: "two", resumeCursor: announced, approval: "ask" });
     await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
-    const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+    const { argv, mcpConfig } = JSON.parse(readFileSync(dump, "utf8"));
     expect(argv).toContain("--resume");
     expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(mcpConfig.mcpServers.ogb.args[1]).toBe(permissionSocketPath("t-flip", 2));
   });
 
   it("answers to unknown or already-resolved asks resolve `unavailable` — typed, never a throw", async () => {
