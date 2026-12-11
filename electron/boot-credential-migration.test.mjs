@@ -84,7 +84,7 @@ vi.mock("electron", () => {
   const stub = { app, safeStorage, BrowserWindow };
   for (const name of [
     "Notification", "WebContentsView", "clipboard", "desktopCapturer", "dialog", "ipcMain",
-    "Menu", "nativeImage", "nativeTheme", "powerMonitor", "powerSaveBlocker", "screen", "session", "shell",
+    "Menu", "nativeImage", "nativeTheme", "powerMonitor", "powerSaveBlocker", "protocol", "screen", "session", "shell",
     "utilityProcess",
   ]) {
     stub[name] = auto();

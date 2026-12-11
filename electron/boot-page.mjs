@@ -8,7 +8,8 @@ export const BOOT_FAILED = "failed";
 
 const BOOT_MARKER = (phase) => `data-orbit-boot="${phase}"`;
 
-export function buildConnectingPage({ locale, fontStack, backgroundColor, message, color, captionInset = 0 }) {
+/** `style` is skin-overlay's nativePageLook().style, with a local URL for the skin's bundled face. */
+export function buildConnectingPage({ locale, fontStack, style = "", backgroundColor, message, color, captionInset = 0 }) {
   const lang = escapeHtml(String(locale ?? "en"));
   const font = escapeHtml(String(fontStack ?? "system-ui,sans-serif"));
   const background = escapeHtml(String(backgroundColor ?? "#070707"));
@@ -23,7 +24,7 @@ export function buildConnectingPage({ locale, fontStack, backgroundColor, messag
   return (
     "data:text/html;charset=utf-8," +
     encodeURIComponent(
-      `<html lang="${lang}" ${BOOT_MARKER(BOOT_CONNECTING)}><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${background};color:${ink};font:15px ${font};${inset}">${drag}<div style="text-align:center;max-width:360px"><p style="color:${muted};line-height:1.5">${copy}</p></div></body></html>`,
+      `<html lang="${lang}" ${BOOT_MARKER(BOOT_CONNECTING)}>${style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${background};color:${ink};font:15px ${font};${inset}">${drag}<div style="text-align:center;max-width:360px"><p style="color:${muted};line-height:1.5">${copy}</p></div></body></html>`,
     )
   );
 }

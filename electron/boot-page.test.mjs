@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { nativePageLook } from "./skin-overlay.cjs";
 
 import {
   BOOT_CONNECTING,
@@ -48,6 +49,15 @@ describe("packaged connecting page", () => {
     expect(html).toContain("#575757");
     expect(html).not.toContain("#fcfcfc99");
   });
+  it("keeps the packaged connecting URL compact with the bundled skin font", () => {
+    const look = nativePageLook("github-dimmed", "'Geist', sans-serif");
+    const href = buildConnectingPage({ locale: "en", fontStack: look.font, style: look.style, backgroundColor: look.color, color: look.symbolColor, message: "Connecting…" });
+    const html = decodeURIComponent(href.slice("data:text/html;charset=utf-8,".length));
+    expect(href.length).toBeLessThan(2048);
+    expect(html).toContain("url(wink-font://bundle/Geist-Variable.woff2)");
+    expect(html).toContain(`${look.style}<body `);
+  });
+
   it("reserves a Windows caption drag strip when captionInset is set", () => {
     const href = buildConnectingPage({
       locale: "en",

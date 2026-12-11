@@ -258,8 +258,8 @@ function openOrFocus(windows, key, create, refresh) {
   return win;
 }
 
-/** Shown when the PC answers 401: paste its phone link to mint the cookie. */
-function deviceLinkPage({ host, title, heading, help, placeholder, submit, invalid }) {
+/** Shown when the PC answers 401: paste its phone link to mint the cookie. `look` is skin-overlay's nativePageLook. */
+function deviceLinkPage({ host, title, heading, help, placeholder, submit, invalid, look }) {
   const escape = (value) =>
     String(value)
       .replaceAll("&", "&amp;")
@@ -274,20 +274,20 @@ if(!re.test(key||"")){document.querySelector("p[role=alert]").hidden=false;retur
 location.assign("https://"+host+"/remote?key="+key);});`;
   return (
     "data:text/html;charset=utf-8," +
-    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="dark"><title>${escape(title)}</title>
-      <body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px system-ui,sans-serif">
-        <form style="max-width:440px;padding:32px;text-align:center"><h2 style="margin:0 0 10px;font-size:18px">${escape(heading)}</h2>
-        <p style="margin:0 0 20px;color:#a1a1aa;line-height:1.5;word-break:keep-all">${escape(help)}</p>
-        <input autofocus spellcheck="false" placeholder="${escape(placeholder)}" style="box-sizing:border-box;width:100%;border:1px solid #3f3f46;border-radius:9px;background:#18181b;color:#f5f5f5;padding:9px 12px;font:13px ui-monospace,monospace">
-        <p role="alert" hidden style="margin:10px 0 0;color:#f87171">${escape(invalid)}</p>
-        <button style="margin-top:16px;border:0;border-radius:9px;background:#fff;color:#111;padding:9px 14px;font-weight:600;cursor:pointer">${escape(submit)}</button></form>
+    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="${escape(look.scheme)}"><title>${escape(title)}</title>${look.style}<style>input::placeholder{color:${escape(look.symbolColor)};opacity:1}</style>
+      <body style="margin:0;display:grid;place-items:center;height:100vh;background:${escape(look.color)};color:${escape(look.symbolColor)};font-size:14px">
+        <form style="max-width:440px;padding:32px;text-align:center"><h2 style="margin:0 0 10px">${escape(heading)}</h2>
+        <p style="margin:0 0 20px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere">${escape(help)}</p>
+        <input autofocus spellcheck="false" placeholder="${escape(placeholder)}" style="box-sizing:border-box;width:100%;border:1px solid ${escape(look.symbolColor)}59;border-radius:9px;background:transparent;color:inherit;padding:9px 12px;font:13px ui-monospace,monospace">
+        <p role="alert" hidden style="margin:10px 0 0;color:${escape(look.dangerColor)}">${escape(invalid)}</p>
+        <button style="margin-top:16px;border:0;border-radius:9px;background:${escape(look.symbolColor)};color:${escape(look.color)};padding:9px 14px;font:inherit;font-weight:600;cursor:pointer">${escape(submit)}</button></form>
         <script>${script}</script>
       </body></html>`)
   );
 }
 
 /** Shown when the PC can't be reached; Retry reloads its own origin only. */
-function deviceUnreachablePage({ host, title, heading, help, retry, backgroundColor = "#070707", color = "#f5f5f5" }) {
+function deviceUnreachablePage({ host, title, heading, help, retry, look }) {
   const escape = (value) =>
     String(value)
       .replaceAll("&", "&amp;")
@@ -298,24 +298,34 @@ function deviceUnreachablePage({ host, title, heading, help, retry, backgroundCo
 document.querySelector("button").addEventListener("click",()=>location.assign("https://"+host+"/"));`;
   return (
     "data:text/html;charset=utf-8," +
-    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="dark"><title>${escape(title)}</title>
-      <body style="margin:0;display:grid;place-items:center;height:100vh;background:${escape(backgroundColor)};color:${escape(color)};font:14px system-ui,sans-serif">
-        <div style="max-width:440px;padding:32px;text-align:center"><h2 style="margin:0 0 ${help ? 10 : 20}px;font-size:18px">${escape(heading)}</h2>${help ? `<p style="margin:0 0 20px;color:${escape(color)};line-height:1.5;word-break:keep-all">${escape(help)}</p>` : ""}
-        ${retry ? `<button style="border:0;border-radius:9px;background:${escape(color)};color:${escape(backgroundColor)};padding:9px 14px;font-weight:600;cursor:pointer">${escape(retry)}</button>` : ""}</div>
+    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="${escape(look.scheme)}"><title>${escape(title)}</title>${look.style}
+      <body style="margin:0;display:grid;place-items:center;height:100vh;background:${escape(look.color)};color:${escape(look.symbolColor)};font-size:14px">
+        <div style="max-width:440px;padding:32px;text-align:center"><h2 style="margin:0 0 ${help ? 10 : 20}px">${escape(heading)}</h2>${help ? `<p style="margin:0 0 20px;color:${escape(look.symbolColor)};line-height:1.5;word-break:keep-all">${escape(help)}</p>` : ""}
+        ${retry ? `<button style="border:0;border-radius:9px;background:${escape(look.symbolColor)};color:${escape(look.color)};padding:9px 14px;font:inherit;font-weight:600;cursor:pointer">${escape(retry)}</button>` : ""}</div>
         ${retry ? `<script>${script}</script>` : ""}
       </body></html>`)
   );
 }
 
-function deviceConnectingPage({ title, heading, backgroundColor, color }) {
-  return deviceUnreachablePage({ host: "", title, heading, backgroundColor, color });
+function deviceConnectingPage({ title, heading, look }) {
+  return deviceUnreachablePage({ host: "", title, heading, look });
 }
 
 async function startDeviceWindow(win, loadingPage, url) {
+  let shown = false;
+  const reveal = () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    win.show();
+  };
+  // The connecting document is ready to show while Chromium finishes its font load.
+  const contents = win.webContents;
+  contents.once("dom-ready", reveal);
   await win.loadURL(loadingPage).catch(() => {});
   if (win.isDestroyed()) return;
-  win.show();
-  await win.loadURL(url).catch(() => {});
+  contents.removeListener("dom-ready", reveal);
+  reveal();
+  if (url) await win.loadURL(url).catch(() => {});
 }
 
 const LINKED_FILE_RE = /^\/api\/threads\/[\w-]+\/linked-file$/;

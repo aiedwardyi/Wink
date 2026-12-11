@@ -210,10 +210,88 @@ function savedOrSystemSkin(userDataDir, dark) {
   return readPersistedSkin(userDataDir) ?? systemSkin(dark);
 }
 
-function writePersistedSkin(userDataDir, skin) {
+// Family names only, so the value can sit in a style attribute or a <style> block of a native page.
+const UI_FONT_RE = /^[\w '",.-]{1,500}$/;
+
+function uiFont(raw) {
+  return Object.prototype.toString.call(raw) === "[object String]" && UI_FONT_RE.test(raw.trim()) ? raw.trim().replaceAll('"', "'") : null;
+}
+
+/** `font` is the face list the renderer shows for this skin, kept for the pages main paints before it loads. */
+function writePersistedSkin(userDataDir, skin, font) {
   if (typeof userDataDir !== "string" || !userDataDir || !isKnownSkin(skin)) return;
   fs.mkdirSync(userDataDir, { recursive: true });
-  fs.writeFileSync(preferencePath(userDataDir), `${JSON.stringify({ skin })}\n`, "utf8");
+  const ui = uiFont(font);
+  fs.writeFileSync(preferencePath(userDataDir), `${JSON.stringify(ui ? { skin, font: ui } : { skin })}\n`, "utf8");
+}
+
+/** The face list the renderer last reported for `skin`, or null when it reported none or wore another skin. */
+function readPersistedFont(userDataDir, skin) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(preferencePath(userDataDir), "utf8"));
+    return migrateSkin(parsed?.skin) === migrateSkin(skin) ? uiFont(parsed.font) : null;
+  } catch {
+    return null;
+  }
+}
+
+const NATIVE_FONT_SCHEME = "wink-font";
+const bundledFonts = new Map([
+  "Atkinson Hyperlegible Next", "Geist", "IBM Plex Sans", "JetBrains Mono", "Lexend",
+  "Literata", "Manrope", "Nunito", "Space Grotesk",
+].map((family) => [family, `${family.replaceAll(" ", "")}-Variable.woff2`]));
+const fontUrl = (file) => `${NATIVE_FONT_SCHEME}://bundle/${file}`;
+const fontFiles = new Map([...bundledFonts.values()].map((file) => [fontUrl(file), file]));
+const fontBytes = new Map();
+
+// Both window sessions can fetch the shipped faces from their opaque data: pages.
+function serveNativeFonts(protocol, fontsDir) {
+  if (protocol.isProtocolHandled(NATIVE_FONT_SCHEME)) return;
+  protocol.handle(NATIVE_FONT_SCHEME, async ({ url, method }) => {
+    const file = fontFiles.get(url);
+    if (!file || method !== "GET") return new Response(null, { status: 404 });
+    const fullPath = path.join(fontsDir, file);
+    if (!fontBytes.has(fullPath)) fontBytes.set(fullPath, fs.promises.readFile(fullPath).catch(() => null));
+    const bytes = await fontBytes.get(fullPath);
+    if (!bytes) return new Response(null, { status: 404 });
+    return new Response(bytes, { headers: { "Content-Type": "font/woff2", "Access-Control-Allow-Origin": "*" } });
+  });
+}
+
+function luminance(hex) {
+  return hex.slice(1).match(/../g).reduce((sum, channel, index) => {
+    const value = Number.parseInt(channel, 16) / 255;
+    const linear = value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    return sum + [0.2126, 0.7152, 0.0722][index] * linear;
+  }, 0);
+}
+
+function readableDanger(danger, { color, symbolColor }) {
+  if (typeof danger !== "string" || !/^#[\da-f]{6}$/i.test(danger)) return symbolColor;
+  const ground = luminance(color);
+  const ink = luminance(danger);
+  return (Math.max(ground, ink) + 0.05) / (Math.min(ground, ink) + 0.05) >= 4.5 ? danger : symbolColor;
+}
+
+/**
+ * How the window's own pages (boot, a PC's connecting, link and failure pages) look in `skin`: its ground and
+ * ink, the face list the app shows, and a <style> with that face and the app's dialog heading (20px semibold).
+ */
+function nativePageLook(skin, font, danger) {
+  const faces = font
+    .split(",")
+    .map((family) => family.trim().replace(/^'(.*)'$/, "$1"))
+    .filter((family) => bundledFonts.has(family))
+    .map((family) => `@font-face{font-family:'${family}';src:url(${fontUrl(bundledFonts.get(family))}) format('woff2');font-weight:1 1000;font-display:swap}`)
+    .join("");
+  const chrome = skinChrome(skin);
+  return {
+    ...chrome,
+    dangerColor: readableDanger(danger, chrome),
+    scheme: skinThemeSource(skin),
+    font,
+    style: `<style>${faces}body{font-family:${font}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em;overflow-wrap:anywhere}</style>`,
+  };
 }
 
 module.exports = {
@@ -225,6 +303,10 @@ module.exports = {
   skinThemeSource,
   extractOmbSkin,
   readPersistedSkin,
+  readPersistedFont,
+  NATIVE_FONT_SCHEME,
+  serveNativeFonts,
+  nativePageLook,
   savedOrSystemSkin,
   writePersistedSkin,
 };
