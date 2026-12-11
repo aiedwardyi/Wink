@@ -14,7 +14,7 @@ const descriptor = { driverKind: "codex", command: "npm install -g official", ne
 const encodedCommand = Buffer.from(`$ErrorActionPreference='Stop'\n$env:CODEX_NON_INTERACTIVE='1'; ${descriptor.command}`, "utf16le").toString("base64");
 const encodedSignIn = (script) => Buffer.from(script, "utf16le").toString("base64");
 
-function setup(trusted = true, opened = true) {
+function setup(trusted = true, opened = true, platform = "win32") {
   let handler;
   const contents = { isDestroyed: () => false, getURL: () => "http://localhost:5199/", mainFrame: { url: "http://localhost:5199/" } };
   const event = { sender: trusted ? contents : {}, senderFrame: contents.mainFrame };
@@ -25,7 +25,7 @@ function setup(trusted = true, opened = true) {
   const server = vi.fn(() => ({ port: 8799, token: "test-token" }));
   install.registerEngineInstall({ handle: (channel, fn) => { expect(channel).toBe("engine:install"); handler = fn; } }, {
     trusted: (caller) => trustedTerminalSender(caller, contents, "http://localhost:5199"),
-    server, fetch, copy, open, blank,
+    server, fetch, copy, open, blank, platform,
   });
   return { call: (id, ...rest) => handler(event, id, ...rest), server, fetch, copy, open, blank };
 }
@@ -142,6 +142,17 @@ describe("engine install IPC", () => {
     const script = terminal.buildInstallScript(d.open.mock.calls[0][0], "win32");
     expect(script.includes(encodedSignIn(descriptor.signInCommand))).toBe(signIn);
     expect(script).toContain(encodedCommand);
+  });
+
+  it.each([["win32", false], ["darwin", true]])("Windows install script for an engine with a login flow contains no auth login (%s signs in %s)", async (platform, signIn) => {
+    const d = setup(true, true, platform);
+    const claude = BUILT_IN_DRIVERS.find((driver) => driver.driverKind === "claudeAgent").install;
+    d.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ driverKind: "claudeAgent", command: claude.command.win32, signInCommand: claude.signInCommand, login: true }) });
+    expect(await d.call("claudeAgent")).toBe("running");
+    const children = terminal.buildInstallScript(d.open.mock.calls[0][0], "win32").split("\n").filter((line) => line.includes("-EncodedCommand"))
+      .map((line) => Buffer.from(line.split(" ").pop(), "base64").toString("utf16le"));
+    expect(children.some((child) => child.includes("auth login"))).toBe(signIn);
+    expect(children.some((child) => child.includes(claude.command.win32))).toBe(true);
   });
 
   it("refuses an untrusted sender before resolving commands", async () => {
@@ -286,9 +297,9 @@ describe("install terminal script", () => {
     expect(lines.join("\n")).not.toMatch(/winget|nodejs/i);
     expect(lines[0]).toBe("$ErrorActionPreference='Stop'");
     expect(lines[1]).toMatch(/^Write-Host 'Installing /);
-    expect(lines[2]).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn("$ErrorActionPreference='Stop'\nirm https://claude.ai/install.ps1 | iex")}`);
+    expect(lines[2]).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn("$ErrorActionPreference='Stop'\n$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; irm https://claude.ai/install.ps1 | iex")}`);
     expect(lines[3]).toMatch(/^if \(\$LASTEXITCODE -ne 0\) \{ Write-Host "[^"]+"; return \}$/);
-    expect(lines.at(-2)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
+    expect(lines.at(-3)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
   });
 
   it("refreshes registry PATH before the npm check", () => {
@@ -327,7 +338,7 @@ describe("install terminal script", () => {
     const plain = terminal.buildInstallScript({ ...descriptor, signInCommand: "official login" }, "win32").split("\n");
     const lines = terminal.buildInstallScript({ ...descriptor, signInCommand }, "win32").split("\n");
     expect(lines).toHaveLength(plain.length);
-    expect(lines.at(-2)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(signInCommand)}`);
+    expect(lines.at(-3)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(signInCommand)}`);
     expect(lines.join("\n")).not.toMatch(/whoami|Remove-Item/);
   });
 
@@ -358,11 +369,11 @@ describe("install terminal script", () => {
     expect(lines[first]).toContain("This can take 1-2 minutes...");
   });
 
-  it("signs Gemini in with Google straight from its window and ends on where to go next", () => {
+  it("signs Gemini in with Google straight from its window, then closes it", () => {
     const driver = BUILT_IN_DRIVERS.find((entry) => entry.driverKind === "antigravityAgent");
     const lines = terminal.buildInstallScript({ ...driver.install, command: driver.install.command.win32, driverKind: driver.driverKind }, "win32").split("\n");
-    expect(Buffer.from(lines.at(-2).split(" ").at(-1), "base64").toString("utf16le")).toBe("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy acp --login");
-    expect(lines.at(-1)).toBe('if ($LASTEXITCODE -eq 0) { Write-Host "Signed in. Go back to Wink; you can close this window." }');
+    expect(Buffer.from(lines.at(-3).split(" ").at(-1), "base64").toString("utf16le")).toBe("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy acp --login");
+    expect(lines.slice(-2)).toEqual(["if ($LASTEXITCODE -ne 0) { return }", "[System.Environment]::Exit(0)"]);
   });
 });
 
@@ -381,6 +392,20 @@ const posixInstalls = BUILT_IN_DRIVERS.filter((driver) => driver.install?.comman
   .map((driver) => [driver.driverKind, { ...driver.install, command: driver.install.command.darwin, driverKind: driver.driverKind }]);
 
 describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac install in %s", (shell) => {
+  it("keeps an install-only window open when curl fails before writing any bytes", () => {
+    const install = posixInstalls.find(([kind]) => kind === "claudeAgent")[1];
+    const script = terminal.buildInstallScript({ ...install, signInCommand: undefined }, "darwin");
+    const run = (curl) => spawnSync(shell, ["-c", `curl() { ${curl}; }\n${script}\necho still-open:$?`], {
+      encoding: "utf8", timeout: 30000, windowsHide: true,
+    });
+    const success = run("printf 'exit 0\\n'");
+    expect(success.status, success.stderr).toBe(0);
+    expect(success.stdout).not.toContain("still-open");
+    const failure = run("return 22");
+    expect(failure.status, failure.stderr).toBe(0);
+    expect(failure.stdout).toContain("still-open:22");
+  });
+
   it.each(posixInstalls)("%s installs and signs in with no Node on PATH", (_kind, install) => {
     const home = createFixtureHome("engine-install-home");
     const bin = createFixtureHome("engine-install-bin");
@@ -399,14 +424,17 @@ describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac insta
     }
     const system = process.platform === "win32" ? join(shell, "..") : tools;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|home)$/i.test(key)));
-    const run = (script) => spawnSync(shell, ["-c", script], {
+    const run = (script, stubs = bin, fixtureHome = home) => spawnSync(shell, ["-c", script], {
       encoding: "utf8", timeout: 30000, windowsHide: true,
-      env: { ...env, PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${system}`, HOME: home, LOG: log, STUBS: bin },
+      env: { ...env, PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${system}`, HOME: fixtureHome, LOG: log, STUBS: stubs },
     });
     expect(run("command -v npm node").stdout).toBe("");
-    const result = run(terminal.buildInstallScript(install, "darwin"));
+    const script = `${terminal.buildInstallScript(install, "darwin")}\necho still-open`;
+    const result = run(script);
     const [name] = INSTALLERS[install.command.match(/https:\/\/\S+/)?.[0]] ?? [];
     const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split(/\r?\n/).map((line) => line.trim()) : [];
     expect(calls, `${result.stdout}\n${result.stderr}`).toEqual([`curl ${install.command.match(/https:\/\/\S+/)?.[0]}`, `${name} ${install.signInCommand.split(" ").slice(1).join(" ")}`.trim()]);
+    expect(result.stdout).not.toContain("still-open");
+    expect(run(script, createFixtureHome("engine-install-no-stubs"), createFixtureHome("engine-install-home")).stdout).toContain("still-open");
   });
 });

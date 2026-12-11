@@ -658,6 +658,32 @@ describe("EnginesSettings friends Connections list", () => {
     }
   });
 
+  it("keeps checking after an install window opens, so the row turns installed without a trip back to Wink", async () => {
+    const restore = stage("codex", { snapshot: { state: "unavailable" }, install: { command: { win32: "install-codex" }, signInCommand: "codex login", login: { args: ["login"] } } });
+    const previous = window.ogb;
+    Object.assign(window, { ogb: { platform: "win32", openEngineInstall: vi.fn(async () => "running" as const) } });
+    refreshInstances.mockClear();
+    const { host, root, row } = await renderList();
+    vi.useFakeTimers();
+    try {
+      await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent === "More Engines")!.click());
+      await act(async () => vi.advanceTimersByTime(10000));
+      refreshInstances.mockClear();
+      await act(async () => [...row("codex").querySelectorAll("button")].find((node) => node.textContent === "Install")!.click());
+      await act(async () => vi.advanceTimersByTime(5000));
+      expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
+      // Once the engine reads installed, the checks stop.
+      mockInstances.find((entry) => entry.instanceId === "codex")!.snapshot = { state: "available", authenticated: false };
+      await act(async () => vi.advanceTimersByTime(15000));
+      expect(refreshInstances).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.unmount());
+      window.ogb = previous;
+      restore();
+    }
+  });
+
   it.each(["en", "ko"] as const)("shows a connected single-account engine's sign-in email under its name (%s)", async (locale) => {
     applyLocale(locale);
     const restores = [

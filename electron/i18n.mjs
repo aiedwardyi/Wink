@@ -72,7 +72,6 @@ const en = {
   "install.theEngine": "the engine",
   "install.gitFailed": "Git was skipped. Chat works without it; Git is only needed for code projects. Press G to ask for Git again, or any other key to go on.",
   "install.pathAdded": "Done: Wink added {folder} to your PATH.",
-  "install.signedIn": "Signed in. Go back to Wink; you can close this window.",
   "install.nodeFailed": "Node.js didn't install. Install Node.js LTS from https://nodejs.org, then try the install again in Wink.",
   "install.failed": "The install didn't finish. See the error above, then try the install again in Wink.",
 };
@@ -141,7 +140,6 @@ const ko = {
   "install.theEngine": "엔진",
   "install.gitFailed": "Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요. Git은 코드 작업에만 필요해요. Git을 다시 요청하려면 G, 계속하려면 다른 키를 누르세요.",
   "install.pathAdded": "완료: Wink가 {folder} 폴더를 PATH에 추가했어요.",
-  "install.signedIn": "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요.",
   "install.nodeFailed": "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
   "install.failed": "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
 };

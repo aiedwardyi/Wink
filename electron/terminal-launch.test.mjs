@@ -73,7 +73,6 @@ describe("install window language", () => {
       "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
       "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
       "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요.",
-      "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요.",
     ]);
   });
 
@@ -118,11 +117,12 @@ describe("sign-in right after an install", () => {
   it.each(engines)("finds %s on Windows the way the install window does", async (driverKind) => {
     const lines = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "win32").split("\n");
     const decode = (base64) => Buffer.from(base64, "base64").toString("utf16le");
-    expect(decode((await signedIn(driverKind, "win32")).at(-1))).toBe(`${lines.at(-3)}\n${decode(lines.at(-2).split(" ").at(-1))}`);
+    const signIn = lines.findLastIndex((line) => line.includes("-EncodedCommand"));
+    expect(decode((await signedIn(driverKind, "win32")).at(-1))).toBe(`${lines[signIn - 1]}\n${decode(lines[signIn].split(" ").at(-1))}`);
   });
 
   it.each(engines)("finds %s on macOS the way the install window does", async (driverKind) => {
-    const afterInstall = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "darwin").split("\n} && ")[1];
+    const afterInstall = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "darwin").split("\n) && ")[1].replace(/ && exit$/, "");
     expect((await signedIn(driverKind, "darwin")).join("\n")).toContain(`do script ${JSON.stringify(afterInstall)}`);
   });
 });
@@ -143,6 +143,12 @@ describe("install window after the engine installs", () => {
     expect(done).toBeLessThan(lines.findLastIndex((line) => line.includes("-EncodedCommand")));
   });
 
+  it("installer child for claudeAgent has ~/.local/bin on PATH", () => {
+    const child = (driverKind) => Buffer.from(script(driverKind).find((line) => line.startsWith("powershell.exe") && line.includes("-EncodedCommand")).split(" ").pop(), "base64").toString("utf16le");
+    expect(child("claudeAgent")).toBe("$ErrorActionPreference='Stop'\n$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; install");
+    expect(child("grokAgent")).toBe("$ErrorActionPreference='Stop'\ninstall");
+  });
+
   it("says the PATH line in Korean", () => {
     expect(script("grokAgent", { locale: "ko" })).toContain('try { if ((Test-Path -LiteralPath $winkDir) -and (Add-WinkUserPath $winkDir $winkUserPath)) { Write-Host "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요." } } catch {}');
   });
@@ -155,11 +161,34 @@ describe("install window after the engine installs", () => {
     expect(text).not.toMatch(/SetEnvironmentVariable|setx/i);
   });
 
-  it.each([["en", "Signed in. Go back to Wink; you can close this window."], ["ko", "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요."]])("ends a sign-in with where to go next (%s)", (locale, line) => {
-    const lines = script("claudeAgent", { locale });
-    expect(lines.at(-1)).toBe(`if ($LASTEXITCODE -eq 0) { Write-Host "${line}" }`);
-    expect(lines.at(-2)).toMatch(/-EncodedCommand \S+$/);
-    expect(script("claudeAgent", { signInCommand: undefined }).join("\n")).not.toContain(line);
+});
+
+describe("install window closes itself once the install worked", () => {
+  const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
+  const signIns = [["with", "engine login"], ["without", undefined]];
+
+  it.each(engines.flatMap((driverKind) => signIns.map(([label, signInCommand]) => [driverKind, label, signInCommand])))("%s, %s a sign-in, ends the Windows window only after every step passed", (driverKind, _label, signInCommand) => {
+    const lines = buildInstallScript({ driverKind, command: "install", needsNode: true, needsGit: true, signInCommand }, "win32").split("\n");
+    // -NoExit keeps the window after the script, and a plain `exit` only leaves the script.
+    expect(lines.at(-1)).toBe("[System.Environment]::Exit(0)");
+    expect(lines.filter((line) => line.includes("Exit("))).toHaveLength(1);
+    const steps = lines.filter((line) => line.startsWith("powershell.exe"));
+    expect(steps).toHaveLength(signInCommand ? 2 : 1);
+    // Each step's failure returns before the close, which leaves the window open on its error.
+    for (const step of steps) expect(lines[lines.indexOf(step) + 1]).toMatch(/^if \(\$LASTEXITCODE -ne 0\) \{ .*return \}$/);
+  });
+
+  it("keeps the window open on failure, and the file it opens ends by closing it", async () => {
+    const fake = launcher(["spawn"]);
+    expect(await openInstallTerminal({ driverKind: "codex", command: "install", signInCommand: "engine login" }, "win32", fake.run, { pathEnv: "", tempDir })).toBe(true);
+    expect(fake.calls[0].args).toContain("-NoExit");
+    expect(written(fake.calls[0]).trimEnd().split("\n").at(-1)).toBe("[System.Environment]::Exit(0)");
+  });
+
+  it.each(engines.flatMap((driverKind) => signIns.map(([label, signInCommand]) => [driverKind, label, signInCommand])))("%s, %s a sign-in, exits the macOS shell only when everything succeeded", (driverKind, _label, signInCommand) => {
+    const script = buildInstallScript({ driverKind, command: "a\nb", signInCommand }, "darwin");
+    expect(script).toMatch(/\n\(\nset -o pipefail\na\nb\n\).* && exit$/);
+    expect(script.match(/\bexit\b/g)).toHaveLength(1);
   });
 });
 
