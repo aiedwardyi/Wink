@@ -1256,7 +1256,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // own ListAgents look-alike shadows it and "@Bot" asks go nowhere
       if (turn.integrations?.agents) {
         const agents = experimentalAgents(turn.integrations.agents);
-        mcpServers.agents = { ...agents, env: { ...agents.env, OMB_WINK_TOOL_DEFER: "1" }, ...orbitOwned };
+        mcpServers.agents = { ...agents, env: { ...agents.env, OMB_WINK_TOOL_DEFER: "1", OMB_MERGE_ROUTINE_TOOLS: "1" }, ...orbitOwned };
         allowed.push(...builtinAllowed("agents"));
       }
       if (turn.integrations?.phone) {

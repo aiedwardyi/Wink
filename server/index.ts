@@ -6646,7 +6646,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           : "";
       const credentialPrompt = canMessage ? ` ${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}` : "";
       const routinePrompt = canMessage
-        ? " If the user explicitly asks to list or review, schedule, run, or change routines, use list_routines and propose_routine or propose_routine_action. A proposal is not applied until the user confirms its in-app card, so never claim the action completed before that confirmation. For a one-off later step in this chat, call wake_me instead of a countdown in a terminal pane."
+        ? ` If the user explicitly asks to list or review, schedule, run, or change routines, use list_routines and ${instance.driverKind === "claudeAgent" ? "propose_routine_request" : "propose_routine or propose_routine_action"}. A proposal is not applied until the user confirms its in-app card, so never claim the action completed before that confirmation. For a one-off later step in this chat, call wake_me instead of a countdown in a terminal pane.`
         : "";
       const taskStatePrompt = integrations.agents && !readOnly
         ? ` Keep the durable task record current with update_task_state after meaningful plan changes, completed milestones, new blockers, or created files. Record only verified progress, use it before long operations, and do not call it after every tool. If the user asks you to stop working or to wait while they switch models, call update_task_state with pause_automatic_wakes: true, then end your turn. ${TASK_ASKS_PROMPT}`
@@ -7878,7 +7878,7 @@ async function runClaimedGroupMemberTurn(
     canMessage && teamReports.prompt().trimStart(),
     canMessage && `${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}`,
     canMessage &&
-      "If the user explicitly asks to list or review, schedule, run, or change routines, use list_routines and propose_routine or propose_routine_action. A proposal is not applied until the user confirms its in-app card, so never claim the action completed before that confirmation.",
+      `If the user explicitly asks to list or review, schedule, run, or change routines, use list_routines and ${instance.driverKind === "claudeAgent" ? "propose_routine_request" : "propose_routine or propose_routine_action"}. A proposal is not applied until the user confirms its in-app card, so never claim the action completed before that confirmation.`,
     integrations.agents &&
       `Keep the durable task record current with update_task_state after meaningful plan changes, completed milestones, new blockers, or created files. Record only verified progress, use it before long operations, and do not call it after every tool. If the user asks you to stop working or to wait while they switch models, call update_task_state with pause_automatic_wakes: true, then end your turn. ${TASK_ASKS_PROMPT}`,
     // a read-only teammate turn still mounts react: a reaction is not a write

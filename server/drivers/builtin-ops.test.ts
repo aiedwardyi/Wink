@@ -53,7 +53,7 @@ describe("built-in operation table", () => {
   });
 
   it("preallows in Ask only what reads or stays in the chat", () => {
-    expect(askPreallowedOps("agents")).toEqual(expect.arrayContaining(["list_bots", "ask_user", "update_task_state", "ask_bot", "react", "show_image", "propose_routine", "wake_me"]));
+    expect(askPreallowedOps("agents")).toEqual(expect.arrayContaining(["list_bots", "ask_user", "update_task_state", "ask_bot", "react", "show_image", "propose_routine", "propose_routine_action", "propose_routine_request", "wake_me"]));
     expect(askPreallowedOps("agents")).not.toEqual(expect.arrayContaining(["generate_image"]));
     expect(askPreallowedOps("phone").sort()).toEqual(["list_apps", "read_screen", "screenshot", "status"]);
     expect(askPreallowedOps("terminal").sort()).toEqual(["terminal_playbook", "terminal_read"]);
