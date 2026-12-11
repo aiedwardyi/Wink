@@ -83,7 +83,7 @@ export function ShowCard({ threadId, path, pictureSrc, onOpen, bare = false }: {
         </span>
         {kind && <PanelRight data-show-icon size={15} aria-hidden="true" className="shrink-0 text-ink-secondary" />}
       </button>
-      <FileMenu at={menuAt} path={path} onOpen={() => pictureSrc ? openFile({ threadId, path, src: pictureSrc, picture: true }) : void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
+      <FileMenu at={menuAt} path={path} src={pictureSrc} onOpen={() => pictureSrc ? openFile({ threadId, path, src: pictureSrc, picture: true }) : void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
     </>
   );
 }

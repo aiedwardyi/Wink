@@ -642,7 +642,7 @@ function LinkedPicture({ threadId, path, src }: LinkedPictureTarget & { threadId
     <div data-linked-picture onContextMenu={menu}>
       {src ? <SavedMarkdownPicture src={src} badge={badge} /> : <ReadableImage src={linkedFileSrc(threadId, path)} loading="lazy"
         className="rounded-lg border border-hairline/30" onError={() => setFailed(true)} badge={badge} />}
-      <FileMenu at={menuAt} path={path} onOpen={() => src ? openFile({ threadId, path, src, picture: true }) : void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
+      <FileMenu at={menuAt} path={path} src={src} onOpen={() => src ? openFile({ threadId, path, src, picture: true }) : void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
     </div>
   );
 }
