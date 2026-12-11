@@ -86,6 +86,23 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
+  it("expires Settings load while snapshots stall and keeps Open enabled", async () => {
+    vi.useFakeTimers();
+    const { host, root } = await renderView(DEVICES, { b: { cpu: 91, memUsed: 81, memTotal: 100 } });
+    try {
+      const home = rows(host)[0]!;
+      vi.stubGlobal("fetch", vi.fn((path: string) => path === "/api/devices?load=1"
+        ? new Promise(() => {}) : Promise.resolve(Response.json({ devices: DEVICES }))));
+      await tick(179_999);
+      expect(home.querySelector("[data-pc-load]")).not.toBeNull();
+      await tick(1);
+      expect(home.querySelector("[data-pc-load]")).toBeNull();
+      expect(home.querySelector("button")?.disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("shows CPU and memory under each online PC and refreshes the meters every 30 seconds", async () => {
     vi.useFakeTimers();
     const GB = 1024 ** 3;

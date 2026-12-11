@@ -204,6 +204,25 @@ describe("DeviceSwitcher", () => {
     }
   });
 
+  it("expires menu load while snapshots stall and ordinary rosters still answer", async () => {
+    vi.useFakeTimers();
+    const open = setDesktop();
+    const devices = [device("home", { current: true }), device("work")];
+    const { host } = await renderView(devices, undefined, DeviceSwitcher, false, undefined, false, {
+      work: { cpu: 91, memUsed: 81, memTotal: 100 },
+    });
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await tick();
+    const row = document.querySelector('[data-device-id="work"]')!;
+    store.api.mockImplementation((path) => path === "/api/devices?load=1" ? new Promise(() => {}) : Promise.resolve({ devices }));
+    await tick(179_999);
+    expect(row.querySelector("[data-pc-load]")).not.toBeNull();
+    await tick(1);
+    expect(row.querySelector("[data-pc-load]")).toBeNull();
+    await act(async () => click(row));
+    expect(open).toHaveBeenCalledWith(devices[1].host, devices[1].name, undefined);
+  });
+
   it("waits for a new load snapshot when a PC comes back online in the menu", async () => {
     vi.useFakeTimers();
     setDesktop();

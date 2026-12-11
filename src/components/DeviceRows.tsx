@@ -101,7 +101,7 @@ export function YourPcs() {
       </Presence>
     </>}>
       {others.map((device) => {
-        const load = loads.get(device.deviceId);
+        const load = loads.get(device.deviceId)?.value;
         const online = !device.offline && !device.checking;
         const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : undefined;
         return <DeviceRow key={device.deviceId} name={device.name} sub={sub} ready={online ? t("settings.devices.online") : undefined}

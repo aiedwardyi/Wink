@@ -1,5 +1,5 @@
 // Per-PC presence records in the sync folder so a phone can jump between PCs.
-// Records carry only a name, a public tailnet or relay host, a timestamp and CPU and memory load: never a key or cookie.
+// Presence records can carry a public device key for peer checks.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -11,8 +11,10 @@ import { z } from "zod";
 import { labelFromHost } from "../shared/relay-protocol.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { pcLoadSchema, type createPcLoadReceipts, type PcLoad, type ReceivedPcLoad } from "./pc-load.ts";
+import { isSeatKey } from "./rooms/seat-key.ts";
 
 export const DEVICE_DIR = "devices";
+export const DEVICE_HEARTBEAT_MS = 5 * 60_000;
 export const DEVICE_STALE_MS = 15 * 60_000;
 const DEVICE_NAME_FILE = "device-name.json";
 const MAX_DEVICE_FILES = 64;
@@ -30,6 +32,7 @@ const deviceSchema = z.object({
   laptop: z.boolean().optional(),
   chatSync: z.literal(2).optional(),
   machine: z.string().regex(/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/).optional().catch(undefined),
+  loadKey: z.custom<string>(isSeatKey).optional().catch(undefined),
   /** PCs this PC removed from the list, by id, with when; one shows again once it runs Wink after that. */
   removed: z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), z.number().int().nonnegative())
     .refine((value) => Object.keys(value).length <= MAX_DEVICE_FILES).optional().catch(undefined),
@@ -59,7 +62,7 @@ export function namedDevicePeers<T extends { name: string; host: string }>(peers
 }
 
 export function writeDeviceRecord(folder: string, record: Omit<DeviceRecord, "lastSeen">, now: number): void {
-  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
+  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
   const directory = join(folder, DEVICE_DIR);
   mkdirSync(directory, { recursive: true });
   writeFileAtomic(join(directory, `${parsed.deviceId}.json`), `${JSON.stringify(parsed, null, 2)}\n`);

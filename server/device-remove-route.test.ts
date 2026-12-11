@@ -4,10 +4,13 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { writeDeviceRecord } from "./device-sync.ts";
+import { createDevicePresence } from "./device-presence.ts";
+import { listDevices, writeDeviceRecord } from "./device-sync.ts";
+import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "./pc-load.ts";
+import { seatKey } from "./rooms/seat-key.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
@@ -123,6 +126,32 @@ async function devices(port: number, token: string): Promise<string[]> {
 }
 
 describe("DELETE /api/devices/:id", () => {
+  it("leaves the synced device record untouched during 65 seconds of idle load sampling", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const setup = join(home, "idle-heartbeat.mjs");
+    writeFileSync(setup, `
+      import { mock } from "node:test";
+      process.on("message", (message) => {
+        if (message === "advance-heartbeat") {
+          mock.timers.tick(65_000);
+          process.send("heartbeat-advanced");
+        }
+      });
+      mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    `);
+    await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    const record = join(sync, "devices", "home.json");
+    const before = readFileSync(record, "utf8");
+    const server = child!;
+    await new Promise<void>((resolve) => {
+      server.on("message", (message) => { if (message === "heartbeat-advanced") resolve(); });
+      server.send("advance-heartbeat");
+    });
+    expect(readFileSync(record, "utf8")).toBe(before);
+    expect(JSON.parse(before)).not.toHaveProperty("load");
+  }, 120_000);
+
   it("removes an offline PC, even one that just went offline, and rewrites only this PC's record", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();
@@ -233,8 +262,39 @@ describe("GET /api/devices", () => {
     expect(roster.body).not.toContain('"load"');
     const snapshot = await call(port, "GET", "/api/devices?load=1", auth);
     expect(snapshot.status).toBe(200);
-    expect(JSON.parse(snapshot.body)).toEqual({ ...JSON.parse(roster.body), loads: { home: { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) } } });
+    expect(JSON.parse(snapshot.body)).toEqual({ ...JSON.parse(roster.body), loads: { home: { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) } }, loadTtlMs: { home: expect.any(Number) } });
     expect((await call(port, "GET", "/api/devices/load", auth)).status).toBe(404);
+  }, 120_000);
+
+  it("shares a live sample on health only with a synced peer that proves its identity", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const host = "home.tail1234.ts.net";
+    const work = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net" };
+    const viewer = createFixtureHome("pc-load-viewer-");
+    const auth = createPcLoadPeerAuth(viewer);
+    writeDeviceRecord(sync, { ...work, loadKey: seatKey(viewer) }, Date.now());
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: host });
+
+    const health = async (headers: Record<string, string> = {}) => {
+      const res = await call(port, "GET", "/api/health", { host, ...headers });
+      return Response.json(JSON.parse(res.body), { status: res.status });
+    };
+    const devices = listDevices(sync, "work", Date.now());
+    const remote = devices.find((device) => device.host === host)!;
+    expect(remote.loadKey).toBeDefined();
+    expect(JSON.parse(readFileSync(join(sync, "devices", "home.json"), "utf8"))).not.toHaveProperty("load");
+    expect((await call(port, "GET", "/api/devices", { authorization: `Bearer ${token}` })).body).not.toContain('"loadKey"');
+    expect(await (await health()).json()).not.toHaveProperty("load");
+    expect(await (await health(auth.headers("old", host, remote.loadKey!))).json()).not.toHaveProperty("load");
+    expect(await (await health({ [PC_LOAD_PROOF_HEADER]: `work.${"a".repeat(32)}.${"b".repeat(64)}` })).json()).not.toHaveProperty("load");
+
+    const presence = createDevicePresence(vi.fn((_url, options) => health(Object.fromEntries(new Headers(options?.headers)))), undefined,
+      (device) => auth.headers(work.deviceId, device.host, device.loadKey!));
+    presence([remote], work.host);
+    await expect.poll(() => presence.liveLoad(host, work.host)?.sample).toMatchObject({
+      cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number),
+    });
   }, 120_000);
 
   it.each([true, false])("withholds previous load when health recovers before the next sample (previous load requested: %s)", async (requested) => {

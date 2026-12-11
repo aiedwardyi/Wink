@@ -11,6 +11,7 @@ import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { api, useStoreDispatch } from "@/state/store";
+import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../../shared/pc-load";
 import { PcLoadLine, type PcLoad } from "./PcLoadBars";
 
 export interface DeviceItem {
@@ -30,8 +31,8 @@ const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: num
 
 const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
-const EMPTY_LOADS: ReadonlyMap<string, PcLoad> = new Map();
-const LOAD_MS = 30_000;
+type VisibleLoad = { value: PcLoad; expiresAt: number };
+const EMPTY_LOADS: ReadonlyMap<string, VisibleLoad> = new Map();
 
 function rosterOnly(devices: (DeviceItem & { load?: unknown })[]): DeviceItem[] {
   return devices.some((device) => "load" in device) ? devices.map(({ load, ...device }) => device) : devices;
@@ -58,15 +59,19 @@ function keepDevices(devices: DeviceItem[]) {
   }
 }
 
-function keepOnlineLoads(current: ReadonlyMap<string, PcLoad>, eligible: ReadonlySet<string>, snapshot?: Record<string, PcLoad>) {
-  const next = new Map<string, PcLoad>();
+function keepOnlineLoads(current: ReadonlyMap<string, VisibleLoad>, eligible: ReadonlySet<string>, snapshot?: ReadonlyMap<string, VisibleLoad>) {
+  const next = new Map<string, VisibleLoad>();
   let changed = false;
-  for (const [id, load] of snapshot ? Object.entries(snapshot) : current) {
+  for (const [id, load] of snapshot ?? current) {
     if (!eligible.has(id)) continue;
     const before = current.get(id);
-    const same = before && before.cpu === load.cpu && before.memUsed === load.memUsed && before.memTotal === load.memTotal;
-    next.set(id, same ? before : load);
-    changed ||= !same;
+    const value = load.value;
+    let entry = load;
+    if (before && before.value.cpu === value.cpu && before.value.memUsed === value.memUsed && before.value.memTotal === value.memTotal) {
+      entry = before.expiresAt === load.expiresAt ? before : { ...load, value: before.value };
+    }
+    next.set(id, entry);
+    changed ||= entry !== before;
   }
   return changed || next.size !== current.size ? next : current;
 }
@@ -109,12 +114,13 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
       if (controller) {
         cancelLoad();
         pending = controller;
-        loadDueAt = now + LOAD_MS;
+        loadDueAt = now + PC_LOAD_MS;
       }
+      const startedAt = performance.now();
       const request = ++requested;
       const active = () => watchingPage && document.visibilityState === "visible" && !controller?.signal.aborted;
       try {
-        const body: { devices: DeviceItem[]; loads?: Record<string, PcLoad> } = controller
+        const body: { devices: DeviceItem[]; loads?: Record<string, PcLoad>; loadTtlMs?: Record<string, number> } = controller
           ? await api("/api/devices?load=1", { signal: controller.signal }) : await api("/api/devices");
         if (!active() || (!withLoad && request <= applied)) return;
         const late = request <= applied;
@@ -139,7 +145,14 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
           applied = request;
           keepDevices(devices);
         }
-        const snapshot = withLoad ? body.loads ?? {} : undefined;
+        const snapshot = withLoad ? new Map<string, VisibleLoad>() : undefined;
+        if (snapshot) {
+          const receivedAt = performance.now();
+          for (const [id, value] of Object.entries(body.loads ?? {})) {
+            const expiresAt = startedAt + Math.min(body.loadTtlMs?.[id] ?? PC_LOAD_STALE_MS, PC_LOAD_STALE_MS);
+            if (expiresAt > receivedAt) snapshot.set(id, { value, expiresAt });
+          }
+        }
         setRoster((current) => ({ devices: late ? current.devices : devices, loads: keepOnlineLoads(current.loads, eligible, snapshot) }));
       } catch {
         if (active() && (withLoad || request > applied)) reset();
@@ -166,6 +179,16 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
       window.removeEventListener(DEVICES_CHANGE, refreshRoster);
     };
   }, [enabled, watching, includeCurrent]);
+
+  useEffect(() => {
+    if (!watching || !roster.loads.size) return;
+    const deadline = Math.min(...Array.from(roster.loads.values(), (load) => load.expiresAt));
+    const timer = window.setTimeout(() => {
+      const now = performance.now();
+      setRoster((current) => ({ ...current, loads: new Map([...current.loads].filter(([, load]) => load.expiresAt > now)) }));
+    }, Math.max(0, Math.ceil(deadline - performance.now())));
+    return () => window.clearTimeout(timer);
+  }, [watching, roster.loads]);
 
   return [roster.devices ?? [], reload, roster.devices !== null, watching ? roster.loads : EMPTY_LOADS] as const;
 }
@@ -252,7 +275,7 @@ export function DeviceSwitcher({
         style={pinned}
       >
             {devices.map((device) => {
-              const load = loads.get(device.deviceId);
+              const load = loads.get(device.deviceId)?.value;
               return device.current && renaming ? (
                 <li key={device.deviceId} className="flex items-center gap-1 px-2.5 py-1">
                   <input

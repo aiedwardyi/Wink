@@ -1,16 +1,17 @@
-// Each PC's CPU and memory load, sampled with os counters and carried in its presence record.
-import { randomBytes, randomInt } from "node:crypto";
+// Each PC's CPU and memory load, sampled with OS counters.
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cpus, freemem, homedir, totalmem } from "node:os";
 import { join } from "node:path";
 
 import { z } from "zod";
 
+import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { lateTick } from "./pc-wake.ts";
+import { deviceSharedKey, seatKey } from "./rooms/seat-key.ts";
 
-export const PC_LOAD_MS = 30_000;
-export const PC_LOAD_STALE_MS = 3 * 60_000;
+export { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 const GB = 1024 ** 3;
 
 const sessionSchema = z.string().regex(/^[0-9a-f]{16}$/);
@@ -34,6 +35,36 @@ export const pcLoadSchema = z.object({
 export type PcLoad = z.infer<typeof pcLoadSchema>;
 type PcLoadSample = PcLoad & { session: string; seq: number };
 export type ReceivedPcLoad = PcLoad & { receivedAt: number };
+
+export const PC_LOAD_PROOF_HEADER = "x-wink-pc-load";
+const loadProof = /^([A-Za-z0-9][A-Za-z0-9._-]{0,95})\.([a-f0-9]{32})\.([a-f0-9]{64})$/;
+
+export function createPcLoadPeerAuth(dataDir: string) {
+  const mac = (peerKey: string, host: string, claim: string) => {
+    const key = deviceSharedKey(dataDir, peerKey, "wink pc load v1");
+    return createHmac("sha256", key).update(`${host}\n${claim}`).digest();
+  };
+  return {
+    publicKey() {
+      try { return seatKey(dataDir); }
+      catch { return undefined; }
+    },
+    headers(deviceId: string, host: string, peerKey: string) {
+      const claim = `${deviceId}.${randomBytes(16).toString("hex")}`;
+      try { return { [PC_LOAD_PROOF_HEADER]: `${claim}.${mac(peerKey, host, claim).toString("hex")}` }; }
+      catch { return undefined; }
+    },
+    verifies(header: string, host: string, findPeerKey: (deviceId: string) => string | undefined) {
+      const match = loadProof.exec(header);
+      if (!match) return false;
+      const [, deviceId, nonce, signature] = match;
+      const key = findPeerKey(deviceId);
+      if (!key) return false;
+      try { return timingSafeEqual(Buffer.from(signature, "hex"), mac(key, host, `${deviceId}.${nonce}`)); }
+      catch { return false; }
+    },
+  };
+}
 
 const receiptSchema = z.object({ seq: seqSchema, receivedAt: z.number() });
 const receiptsSchema = z.record(z.string(), receiptSchema);

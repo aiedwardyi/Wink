@@ -31,7 +31,7 @@ function LoadMeter({ id, label, percent, detail }: { id: string; label: string; 
   );
 }
 
-/** A PC's CPU and memory, drawn like the Usage page's bars; its record brings a new sample every 30 s. */
+/** A PC's CPU and memory, drawn like the Usage page's bars. */
 export const PcLoadBars = memo(function PcLoadBars({ load }: { load: PcLoad }) {
   const { t } = useI18n();
   const gb = (bytes: number) => (bytes / GB).toFixed(1);

@@ -71,6 +71,28 @@ it("rechecks an offline PC, preserves live presence through Drive catch-up and u
   await vi.waitFor(() => expect(presence(items, local)[1]).toMatchObject({ name: "Studio", checking: false, offline: false }));
 });
 
+it.each([600_000, -600_000])("rejects a delayed sample from a session that started before the outage (clock offset %s)", async (skew) => {
+  let clock = 0;
+  let answer = Response.json(liveHealth);
+  const presence = createDevicePresence(vi.fn(async () => answer), () => clock);
+  const work = pc("work");
+  const read = () => presence([work], local)[0];
+  read();
+  await vi.waitFor(() => expect(read().checking).toBe(false));
+  clock = 2_000;
+  answer = Response.json({}, { status: 503 });
+  read();
+  await vi.waitFor(() => expect(read().offline).toBe(true));
+  clock = 4_000;
+  const session = "f0123456789abcde";
+  answer = Response.json({ ...liveHealth, session, sampleSeq: 102, sampleAgeMs: 2_100 });
+  read();
+  await vi.waitFor(() => expect(read().offline).toBe(false));
+  const delayed = { session, seq: 102, cpu: 86, memUsed: 76, memTotal: 100, at: 1_001_900 + skew };
+  expect(presence.allowsLoad(work.host, local, delayed)).toBe(false);
+  expect(presence.allowsLoad(work.host, local, { ...delayed, seq: 103, at: 1_004_000 + skew })).toBe(true);
+});
+
 it("does not probe relay hosts, unknown tailnets or another tailnet", () => {
   const request = vi.fn();
   const presence = createDevicePresence(request);
