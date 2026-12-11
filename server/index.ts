@@ -9314,10 +9314,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!bot || !threadId || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
         return json(res, 404, { error: "The wake chat is no longer available" });
       }
+      const openBefore = bot.threadId;
       const tail = await chatListPage(store, threadId, MESSAGE_PAGE_MAX);
       if (res.destroyed) return;
       if (!routines!.unseenWakeChat(run.id) || store.bot(bot.id) !== bot) {
         return json(res, 404, { error: "The wake chat is no longer available" });
+      }
+      if (bot.threadId !== openBefore && bot.threadId !== threadId) {
+        return json(res, 409, { error: "The bot's open chat changed" });
       }
       const working = turnStartClaims.get(bot.id) ?? bot.activeThreadId;
       if (working && working !== threadId) {

@@ -2001,11 +2001,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           closeGroupArchive();
           // a chat picked before hydrate drops a pending notification target
           pendingNotificationSwitch.current = null;
-          if (stateRef.current.workspaceOpen && stateRef.current.selectedId === action.id) break;
           const bot = stateRef.current.bots.find((b) => b.id === action.id);
           const group = stateRef.current.groups.find((g) => g.id === action.id);
           const wake = bot && unseenWakeChat(stateRef.current.routineRuns, bot);
-          if (bot && wake?.sourceThreadId && action.openWake) {
+          const openWake = Boolean(bot && wake?.sourceThreadId && action.openWake);
+          if (!openWake && stateRef.current.workspaceOpen && stateRef.current.selectedId === action.id) break;
+          if (bot && wake?.sourceThreadId && openWake) {
             if (wake.sourceThreadId !== bot.threadId) {
               dispatch({ type: "switchTask", botId: action.id, threadId: wake.sourceThreadId, wakeRunId: wake.id });
             } else {
@@ -3009,7 +3010,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const shownChat = routineChatOnScreen(state)
     ? (state.bots.find((b) => b.id === state.selectedId) ?? state.groups.find((g) => g.id === state.selectedId))
     : undefined;
-  const ringKey = shownChat ? unseenRunsInChat(state.routineRuns, shownChat.threadId).filter((run) => !run.wakeChat).map((run) => run.id).join(",") : "";
+  // a wake with a visible reply is settled by the transcript, once that reply is in view
+  const ringKey = shownChat ? unseenRunsInChat(state.routineRuns, shownChat.threadId)
+    .filter((run) => !run.wakeChat || (run.status === "completed" && !wakeReplyId(run, visibleMessages(shownChat))))
+    .map((run) => run.id).join(",") : "";
   // A /seen that never answers must not block the next open or refocus; runs before the settle below.
   useEffect(() => seenPostsRef.current.clear(), [shownChat?.threadId]);
   useEffect(() => {
