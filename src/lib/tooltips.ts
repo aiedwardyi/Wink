@@ -192,7 +192,10 @@ export function mountGlobalTooltips() {
 
   function onOver(e: Event) {
     if (!hovers(e)) return;
-    pointerX = (e as PointerEvent).clientX;
+    const p = e as PointerEvent;
+    // A pen held down is drawing or dragging, not hovering; Chromium hides its own tip then too.
+    if (p.pointerType === "pen" && p.buttons !== 0) return;
+    pointerX = p.clientX;
     // An engine mark shows its own account card, so a titled parent stays quiet.
     if (e.target instanceof Element && e.target.closest("[data-engine-hover]")) {
       teardown();

@@ -212,6 +212,18 @@ describe("pointer kinds", () => {
     expect(tip()).toBeNull();
   });
 
+  it("stays quiet when a pressed pen drags onto a target, then shows on a fresh pen hover", () => {
+    const el = document.body.appendChild(document.createElement("span"));
+    el.setAttribute("data-tooltip", "Double-click to rename");
+    over(el, { pointerType: "pen", buttons: 1 });
+    vi.advanceTimersByTime(400);
+    expect(tip()).toBeNull();
+    el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "pen", relatedTarget: null }));
+    over(el, { pointerType: "pen", buttons: 0 });
+    vi.advanceTimersByTime(400);
+    expect(tip()?.textContent).toBe("Double-click to rename");
+  });
+
   it("stays quiet for touch", () => {
     const el = document.body.appendChild(document.createElement("span"));
     el.setAttribute("data-tooltip", "Double-click to rename");
