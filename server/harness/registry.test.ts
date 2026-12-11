@@ -11,6 +11,7 @@ import * as procs from "../procs.ts";
 import type { ProviderInstance, ProviderSnapshot } from "../contracts.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ProviderRegistry } from "./registry.ts";
+import { replaceBrowserOpener } from "../engine-login.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { MuseAgentDriver } from "../drivers/acp/muse.ts";
 import { setWslGateForTests } from "../wsl-gate.ts";
@@ -525,6 +526,33 @@ describe("ProviderRegistry", () => {
     }
   });
 
+  it("opens Muse's sign-in link on this PC once, as the other engines' CLIs open theirs, and keeps the link and code shown", async () => {
+    const dir = mkdtempSync(join(testHome(), "login-muse-open-"));
+    const script = join(dir, "muse.cjs");
+    // muse 1.4 `login` on a pipe prints its link and code and opens no browser (Wink's captured output).
+    writeFileSync(script, `process.stderr.write(${JSON.stringify("Open this page to sign in:\n  https://auth.meta.com/oauth/device/?code=BBDN-DDKV\nconfirm this code matches:\n  BBDN-DDKV\n\nWaiting for approval…\n")});
+      setInterval(() => {}, 1000);`);
+    const opened = vi.fn();
+    replaceBrowserOpener(opened);
+    const registry = new ProviderRegistry([{ ...makeFakeDriver({ kind: "museAgent" }).driver,
+      defaultConfig: () => ({ cli: `"${process.execPath}" "${script}"` }), install: MuseAgentDriver.install }], { cacheDir: dir });
+    try {
+      await registry.load({ muse: { driver: "museAgent" } });
+      const shown = { url: "https://auth.meta.com/oauth/device/?code=BBDN-DDKV", code: "BBDN-DDKV" };
+      expect(await registry.startSignIn("muse", false, "pc:")).toEqual(shown);
+      expect(opened.mock.calls).toEqual([[shown.url]]);
+      // Joining the waiting sign-in opens nothing more.
+      expect(await registry.startSignIn("muse", false, "pc:")).toEqual(shown);
+      // A phone's code sign-in never opens the PC's browser.
+      expect(await registry.startSignIn("muse", true, "phone:x:")).toEqual(shown);
+      expect(opened).toHaveBeenCalledOnce();
+    } finally {
+      replaceBrowserOpener(undefined);
+      await registry.disposeAll();
+      removeTestData(dir);
+    }
+  });
+
   it.each([
     ["claudeAgent", ["auth", "login"], ["auth", "login", "--claudeai"], ["auth", "logout"]],
     ["codex", ["login"], ["login", "--device-auth"], ["logout"]],
@@ -573,7 +601,7 @@ describe("ProviderRegistry", () => {
     await registry.startSignIn("a", true, "pc:");
     expect(start).toHaveBeenCalledTimes(1);
     const [id, cli, args, env, hosts, options] = start.mock.calls[0];
-    expect([id, cli, args, hosts, options]).toEqual(["a", "custom-cli", ["device"], ["auth.example"], { scope: "fake", account: undefined, logExit: true, paste: true, mode: "code", owner: "pc:" }]);
+    expect([id, cli, args, hosts, options]).toEqual(["a", "custom-cli", ["device"], ["auth.example"], { scope: "fake", account: undefined, logExit: true, paste: true, mode: "code", owner: "pc:", openLink: false }]);
     expect(env?.TEST_ENV).toBe("yes");
     expect(env?.MUSE_LOGIN).toBe("0");
     expect(await registry.startSignIn("missing", false, "pc:")).toBeNull();

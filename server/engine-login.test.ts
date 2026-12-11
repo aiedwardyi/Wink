@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { removeTempDir } from "./testing/cleanup.ts";
-import { EngineLogin, signInOwner } from "./engine-login.ts";
+import { EngineLogin, replaceBrowserOpener, signInOwner } from "./engine-login.ts";
 import * as envPath from "./env-path.ts";
 import * as procs from "./procs.ts";
 
@@ -299,6 +299,26 @@ describe("EngineLogin", () => {
     ["claude", [], {}],
   ] as const)("captures the real %s login output", async (engine, hosts, expected) => {
     expect(await replay(engine, REAL_OUTPUT[engine], [...hosts])).toEqual(expected);
+  });
+
+  it("opens a printed link on the engine's auth host once, only when asked", async () => {
+    const opened = vi.fn();
+    replaceBrowserOpener(opened);
+    try {
+      const start = async (output: string, openLink: boolean) => {
+        const { manager, dir } = fixture(15000, 2500);
+        const file = join(dir, "output.txt");
+        const script = join(dir, "replay.cjs");
+        writeFileSync(file, output);
+        writeFileSync(script, "process.stdout.write(require('node:fs').readFileSync(process.argv[2], 'utf8')); setInterval(() => {}, 1000);");
+        return manager.start("muse", `"${process.execPath}" "${script}"`, [file], {}, ["auth.meta.com"], { ...ME, openLink });
+      };
+      expect(await start(REAL_OUTPUT.muse + REAL_OUTPUT.muse, true)).toEqual({ url: "https://auth.meta.com/oauth/device/?code=BBDN-DDKV", code: "BBDN-DDKV" });
+      expect(opened.mock.calls).toEqual([["https://auth.meta.com/oauth/device/?code=BBDN-DDKV"]]);
+      await start(REAL_OUTPUT.muse, false);
+      await start("Open this page to sign in:\n  https://auth.example/device\nCode: BBDN-DDKV\n", true);
+      expect(opened).toHaveBeenCalledOnce();
+    } finally { replaceBrowserOpener(undefined); }
   });
 
   it("drops ?code= URLs off the engine's auth hosts", async () => {

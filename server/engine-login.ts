@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
+import { shouldGuardTestData } from "../companion/src/test-profile.ts";
 import { augmentedPath, findCliCandidates, resolveCliSpawn } from "./env-path.ts";
 import { cliVersion, killCliTree } from "./procs.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
@@ -40,12 +42,37 @@ function logCliExit(code: string, reason?: LoginCapture["error"]): void {
   console.warn(`sign-in CLI exit code=${code} reason=${reason ?? "-"}`);
 }
 
+/** Opens a link in this PC's default browser, as the other engines' CLIs open their sign-in page. */
+export type BrowserOpener = (url: string) => void;
+
+function openSystemBrowser(url: string): void {
+  const [command, args] = process.platform === "win32"
+    ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), ["url.dll,FileProtocolHandler", url]]
+    : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
+  try {
+    const child = spawn(command, args, { stdio: "ignore", windowsHide: true, ...(process.platform === "win32" ? {} : { detached: true }) });
+    child.once("error", () => {});
+    child.unref();
+  } catch {}
+}
+
+let replacedOpener: BrowserOpener | undefined;
+
+/** Swaps the browser opener, for tests; undefined restores the default. */
+export function replaceBrowserOpener(opener: BrowserOpener | undefined): void {
+  replacedOpener = opener;
+}
+
+// No test process opens a browser on this PC, as none reaches its OS keyring.
+const browserOpener: BrowserOpener = (url) => (replacedOpener ?? (shouldGuardTestData() ? () => {} : openSystemBrowser))(url);
+
 const VERSION_PROBE_MS = 10_000;
 const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|Then paste the authorization code\b.*:)\s*$/;
 
 type LoginState = "pending" | "complete" | "failed" | "cancelled";
 export type SignInMode = "browser" | "code";
-type StartOptions = { scope?: string; account?: AccountContext; logExit?: boolean; paste?: boolean }
+/** `openLink`: the CLI prints its sign-in link and opens nothing (Muse), so Wink opens it on this PC, once, when it is printed on an auth host. */
+type StartOptions = { scope?: string; account?: AccountContext; logExit?: boolean; paste?: boolean; openLink?: boolean }
   & ({ mode: SignInMode; owner: string } | { mode: "sign-out"; owner?: never });
 interface LoginJob {
   scope: string;
@@ -58,6 +85,7 @@ interface LoginJob {
   changed: Set<() => void>;
   acknowledged: boolean;
   pasteBack: boolean;
+  openLink: boolean;
   mode: SignInMode | "sign-out";
   owner?: string;
 }
@@ -150,6 +178,7 @@ export class EngineLogin {
     if (job?.state !== "pending") {
       job = this.create(engine, scope, options.mode);
       job.pasteBack = options.paste === true;
+      job.openLink = options.openLink === true;
       job.owner = options.owner;
       try {
         // A cold Windows sign-in can beat the status check that selects the usable Claude binary.
@@ -227,7 +256,7 @@ export class EngineLogin {
     const job: LoginJob = {
       scope, mode,
       generation: ++this.nextGeneration,
-      capture: {}, state: "pending", changed: new Set(), acknowledged: false, pasteBack: false,
+      capture: {}, state: "pending", changed: new Set(), acknowledged: false, pasteBack: false, openLink: false,
       done: new Promise<void>((resolve) => { closed = resolve; }),
       finish: (state) => {
         if (job.state !== "pending") return;
@@ -289,7 +318,10 @@ export class EngineLogin {
             && parsed.searchParams.getAll("code").length === 1 && parsed.searchParams.get("code") === "true" && !parsed.hash;
           const secret = names.some((name) => ["access_token", "refresh_token", "id_token", "token"].includes(name))
             || (!authHosts.includes(parsed.hostname) && !authorization && names.includes("code"));
-          if (!parsed.username && !parsed.password && !secret) job.capture.url = parsed.href;
+          if (!parsed.username && !parsed.password && !secret) {
+            job.capture.url = parsed.href;
+            if (job.openLink && authHosts.includes(parsed.hostname)) browserOpener(parsed.href);
+          }
         } catch {}
       }
       if (code && !job.capture.code) job.capture.code = code[1];
