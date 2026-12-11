@@ -48,7 +48,6 @@ export function activityVisibleInChat(message: Message, showToolCalls: boolean):
         message.comm ||
         tool.name.startsWith("error:") ||
         tool.name === "memory.save" ||
-        OWNER_SEARCH.test(tool.name) ||
         isCommsNotice(tool.name)),
   );
 }
@@ -57,7 +56,7 @@ const ALWAYS_APPROVAL = /^auto-approved (.+?) \(always allowed\): ([\s\S]*)$/;
 const AUTO_APPROVAL = /^auto-approved ([^:]+): ([\s\S]*)$/;
 const REVIEW_APPROVAL = /^review approved ([^:]+): ([\s\S]*)$/;
 const BUSY_RETRY = /^Gemini is busy\. Retrying in (\d+) (sec|min)\.$/;
-// A room bot's search of its owner's 1:1: always shown, never folded into a work run.
+// A bot's search of its owner's 1:1: shown with work steps, never folded into a work run.
 const OWNER_SEARCH = /^Searched your 1:1: ([\s\S]+)$/;
 const RETRY_LINE = /^retrying \u2014 attempt \d+\/\d+ in \d+s \u2014 /;
 

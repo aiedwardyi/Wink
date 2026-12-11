@@ -151,6 +151,11 @@ describe("activityVisibleInChat", () => {
     expect(activityVisibleInChat(tool("memory.save"), false)).toBe(true);
     expect(activityVisibleInChat(running("memory.save"), false)).toBe(true);
   });
+
+  it("hides an owner-chat search row while work steps are off", () => {
+    expect(activityVisibleInChat(tool("Searched your 1:1: launch plan"), false)).toBe(false);
+    expect(activityVisibleInChat(tool("Searched your 1:1: launch plan"), true)).toBe(true);
+  });
 });
 
 describe("memory save stays out of a folded run", () => {
