@@ -25,7 +25,7 @@ import { isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
 import { canAnswerCard } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
-import { canOpenWakeChat, routineChatOnScreen, unseenRunsInChat, unseenWakeChat } from "@/lib/routine-ring";
+import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
 import { queueCancelled } from "@/lib/live-call/active";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
@@ -58,7 +58,7 @@ import { trackReplyText, trackStream } from "@/lib/usage-stats";
 import { trackAction } from "@/lib/usage-stats-actions";
 import { holdReload } from "@/lib/reload-hold";
 import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client";
-import { botDraftId, confirmUnconfirmedSend, hasComposerDraft, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft, unconfirmedSends } from "@/lib/drafts";
+import { botDraftId, confirmUnconfirmedSend, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft, unconfirmedSends } from "@/lib/drafts";
 import { hapticTick } from "@/lib/phone-swipe";
 import { bulletinSaved } from "@/lib/room-bulletin";
 import { isShownMessage } from "@/lib/shown-message";
@@ -1300,9 +1300,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const refreshGeneration = useRef(0);
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
-  const navigation = useRef(0);
-  const wakeNavigation = useRef(new Map<string, number>());
-  const wakeOpening = useRef<AbortController | null>(null);
   const searchLanding = useRef<{ id: string; threadId: string; request: AbortController } | null>(null);
   const pendingNotificationSwitch = useRef<NotificationTarget | null>(null);
   const pendingTaskResumes = useRef(new Map<string, (error: string | null, pending?: boolean) => void>());
@@ -1498,31 +1495,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => botPatchQueue.dispose();
   }, [botPatchQueue]);
 
-  const openWakeChat = useCallback((runId: string, botId: string, fromThreadId?: string) => {
-    const at = navigation.current;
-    const current = stateRef.current.bots.find(({ id }) => id === botId);
-    if (current && stateRef.current.selectedId === botId) {
-      window.dispatchEvent(new CustomEvent("orbit:opening-wake-chat", { detail: current.threadId }));
-    }
-    const automatic = fromThreadId === undefined ? null : new AbortController();
-    if (automatic) {
-      wakeOpening.current?.abort();
-      wakeOpening.current = automatic;
-    }
-    return api(`/api/routine-runs/${runId}/open`, {
-      method: "POST",
-      body: JSON.stringify({ fromThreadId }),
-      signal: automatic?.signal,
-    }).then(({ bot }: { bot: Bot }) => {
-      const current = stateRef.current.bots.find(({ id }) => id === botId);
-      if (at === navigation.current && current && current.threadId !== bot.threadId) {
-        rawDispatch({ type: "taskSwitched", bot });
-      }
-    }).finally(() => {
-      if (wakeOpening.current === automatic) wakeOpening.current = null;
-    });
-  }, []);
-
   const dispatch = useMemo(() => {
     const showError = errorBanner.show;
     // 409: the question settled elsewhere (a screen that missed the close), so show its row and send nothing
@@ -1564,10 +1536,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     const wrapped: React.Dispatch<Action> = (dispatched) => {
-      if (dispatched.type === "select" || dispatched.type === "switchTask" || dispatched.type === "switchGroupTask") {
-        navigation.current++;
-        wakeOpening.current?.abort();
-      }
       const rawAction: Action = dispatched.type === "send" ? stampSend(stateRef.current, dispatched, sendStamps.current) : dispatched.type === "sendGroup" ? stampGroupSend(stateRef.current, dispatched, sendStamps.current) : dispatched;
       const action =
         (rawAction.type === "send" || rawAction.type === "sendGroup") && !rawAction.sendId
@@ -2035,8 +2003,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const bot = stateRef.current.bots.find((b) => b.id === action.id);
           const group = stateRef.current.groups.find((g) => g.id === action.id);
           const wake = bot && unseenWakeChat(stateRef.current.routineRuns, bot);
-          if (wake && action.openWake) {
-            void openWakeChat(wake.id, action.id).catch(showError);
+          if (wake?.sourceThreadId && action.openWake) {
+            dispatch({ type: "switchTask", botId: action.id, threadId: wake.sourceThreadId, wakeRunId: wake.id });
           } else if (bot?.unread && !wake) {
             api(`/api/bots/${action.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
           } else if (group?.unread) {
@@ -2298,12 +2266,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         // tasks: the server answers with the bot AND the live transcript,
         // because switching changes which conversation is on screen
-        case "switchTask":
+        case "switchTask": {
           cancelSearchForTaskSwitch(action.botId, action.threadId);
-          api(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "POST" })
+          const path = action.wakeRunId
+            ? `/api/routine-runs/${action.wakeRunId}/open`
+            : `/api/bots/${action.botId}/tasks/${action.threadId}`;
+          api(path, { method: "POST" })
             .then((r: any) => r?.bot && dispatch({ type: "taskSwitched", bot: r.bot, generation: action.generation }))
             .catch(showError);
           break;
+        }
         case "notificationSwitchPending":
           pendingNotificationSwitch.current = action.target;
           break;
@@ -2330,7 +2302,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     return wrapped;
-  }, [botPatchQueue, errorBanner, openWakeChat]);
+  }, [botPatchQueue, errorBanner]);
 
   useEffect(() => {
     const target = pendingNotificationSwitch.current;
@@ -2765,33 +2737,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "routineDeleted", routineId: frame.routineId });
           break;
         case "routine.run":
-          if (frame.run.wake && !frame.replayed) {
-            if (frame.run.status === "queued" || frame.run.status === "running") {
-              if (!wakeNavigation.current.has(frame.run.id)) wakeNavigation.current.set(frame.run.id, navigation.current);
-            } else if (frame.run.status !== "waiting") {
-              wakeNavigation.current.delete(frame.run.id);
-            }
-          }
           rawDispatch({ type: "routineRunPatched", run: frame.run });
           break;
-        case "wake.chat": {
-          if (frame.replayed || document.visibilityState !== "visible" || !document.hasFocus()) break;
-          const { runId, botId, fromThreadId, threadId } = frame;
-          const queuedAt = wakeNavigation.current.get(runId);
-          requestAnimationFrame(() => {
-            if (!alive || document.visibilityState !== "visible" || !document.hasFocus() || currentCall() === botId) return;
-            const current = stateRef.current;
-            if (current.acceptedSends[fromThreadId]?.length || current.pendingQueued[fromThreadId]?.length) return;
-            const draft = hasComposerDraft(botDraftId(botId, fromThreadId));
-            // The offer itself confirms the source claimed the bot; a frame for
-            // the just-settled chat may still be waiting for React to paint.
-            const bots = current.bots.map((bot) => bot.id === botId ? { ...bot, workingThreadId: threadId } : bot);
-            if (canOpenWakeChat({ ...current, bots }, frame, draft, queuedAt !== navigation.current)) {
-              void openWakeChat(runId, botId, fromThreadId).catch(() => {});
-            }
-          });
-          break;
-        }
         case "runtime": {
           const event = frame.event;
           if (event.type !== "content.delta" && isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId)) {

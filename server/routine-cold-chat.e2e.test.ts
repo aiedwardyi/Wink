@@ -8,6 +8,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch as fetch, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { openSse } from "./testing/sse.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -41,10 +42,11 @@ async function boot(dir: string) {
     if (Date.now() > deadline || server.exitCode !== null) throw new Error(`server start: ${stderr.slice(-2000)}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return async (method: string, path: string, body?: Body): Promise<{ status: number; body: any }> => {
+  const api = async (method: string, path: string, body?: Body): Promise<{ status: number; body: any }> => {
     const res = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, body: await res.json() };
   };
+  return Object.assign(api, { events: () => openSse(`${base}/api/events`) });
 }
 
 function seed(file: string, threadId: string) {
@@ -116,12 +118,11 @@ type Api = Awaited<ReturnType<typeof boot>>;
 const wakeRun = async (api: Api) => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.routineId === "timer");
 const openChat = async (api: Api) => (await api("GET", "/api/bots?messages=10")).body.bots.find((bot: any) => bot.id === "bot");
 
-it("offers a committed source wake, opens it with a bounded page, and honors a newer manual switch", async () => {
+it("opens a committed wake with a bounded page after a manual request", async () => {
   const api = await boot(wakeProfile(Date.now(), "source", true));
   await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ id: "queued", wakeChat: true, status: "completed", sourceThreadId: "source" });
   expect(await openChat(api)).toMatchObject({ threadId: "open", unread: true });
   expect((await api("POST", "/api/bots/bot/tasks/other")).status).toBe(200);
-  expect((await api("POST", "/api/routine-runs/queued/open", { fromThreadId: "open" })).status).toBe(409);
   const opened = await api("POST", "/api/routine-runs/queued/open", {});
   expect(opened.status).toBe(200);
   expect(opened.body.bot).toMatchObject({ threadId: "source", messages: expect.any(Array) });
@@ -134,15 +135,23 @@ it("offers a committed source wake, opens it with a bounded page, and honors a n
 it("waits for the open chat's turn before making the source wake available", async () => {
   const dir = wakeProfile(Date.now() + 6_000);
   const api = await boot(dir);
-  expect((await api("POST", "/api/bots/bot/messages", { text: "hold:open-turn" })).status).toBe(202);
-  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "queued" });
-  expect(await openChat(api)).toMatchObject({ threadId: "open", busy: true });
-  writeFileSync(join(dir, "open-turn"), "");
-  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ wakeChat: true, sourceThreadId: "source", status: "completed" });
-  const run = await wakeRun(api);
-  const switched = await api("POST", `/api/routine-runs/${run.id}/open`, { fromThreadId: "open" });
-  expect(switched.status).toBe(200);
-  expect(await openChat(api)).toMatchObject({ threadId: "source" });
+  const events = await api.events();
+  try {
+    expect((await api("POST", "/api/bots/bot/messages", { text: "hold:open-turn" })).status).toBe(202);
+    await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "queued" });
+    expect(await openChat(api)).toMatchObject({ threadId: "open", busy: true });
+    writeFileSync(join(dir, "open-turn"), "");
+    await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ wakeChat: true, sourceThreadId: "source", status: "completed" });
+    const run = await wakeRun(api);
+    await events.until((frame) => frame.kind === "routine.run" && frame.run.id === run.id && frame.run.status === "completed");
+    expect(events.frames.some((frame) => frame.kind === "wake.chat")).toBe(false);
+    expect(await openChat(api)).toMatchObject({ threadId: "open", unread: true });
+    const switched = await api("POST", `/api/routine-runs/${run.id}/open`);
+    expect(switched.status).toBe(200);
+    expect(await openChat(api)).toMatchObject({ threadId: "source" });
+  } finally {
+    events.close();
+  }
 }, 35_000);
 
 it.each(["hosted room", "joined room", "deleted chat"])("keeps the open chat when the wake comes from a %s", async (kind) => {

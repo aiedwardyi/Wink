@@ -757,7 +757,7 @@ export type Action =
       /** Local UI recovery hook for voice flows. Never sent to the server. */
       onError?: (message: string) => void;
     }
-  | { type: "switchTask"; botId: string; threadId: string; generation?: number }
+  | { type: "switchTask"; botId: string; threadId: string; generation?: number; wakeRunId?: string }
   | { type: "notificationSwitchPending"; target: NotificationTarget }
   | { type: "taskSwitched"; bot: Bot; generation?: number }
   | { type: "taskPacket"; threadId: string; packet: TaskResumePacket }

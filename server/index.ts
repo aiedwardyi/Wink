@@ -5431,7 +5431,7 @@ type StartTurnOptions = {
   /** Routines run in detached tasks; pin the destination for the whole turn. */
   threadId?: string;
   /** The source chat of an accepted self-wake can be opened by its run ID. */
-  activateThread?: string;
+  wakeChatRunId?: string;
   /** Cloud routines run the whole agent inside the bot's Box VM instead
    * of merely mounting that VM's computer tools on the MAUS's provider. */
   runOn?: RoutineRunOn;
@@ -6310,10 +6310,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     store.settleTaskPacket(threadId);
     return startedTurn(userMessage, { cancelled: true });
   }
-  if (opts?.activateThread && bot.threadId !== threadId && routines?.commitWakeChat(opts.activateThread, threadId)) {
-    // The foreground composer and navigation live in the client. Let it accept
-    // this switch only while the chat it was offered for is still idle and open.
-    broadcast({ kind: "wake.chat", runId: opts.activateThread, botId: bot.id, fromThreadId: bot.threadId, threadId });
+  if (opts?.wakeChatRunId && bot.threadId !== threadId) {
+    routines?.commitWakeChat(opts.wakeChatRunId, threadId);
   }
   // a pane note, delegation, routine, or peer ask starting this turn is not
   // the user reading anything - only their own message should clear it
@@ -7087,7 +7085,7 @@ routines = new RoutineManager({
     }
     await startTurn(source.bot.id, line, {
       threadId: source.threadId,
-      activateThread: run.wake && run.runOn !== "cloud" && ownerChats(source.bot, notOwnerChats()).includes(source.threadId)
+      wakeChatRunId: run.wake && run.runOn !== "cloud" && ownerChats(source.bot, notOwnerChats()).includes(source.threadId)
         ? run.id : undefined,
       cardContinuation: true,
       automationSource,
@@ -9308,7 +9306,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     const wakeChatMatch = path.match(/^\/api\/routine-runs\/([\w-]+)\/open$/);
     if (wakeChatMatch && method === "POST") {
-      const { fromThreadId } = await readBody(req) ?? {};
       const run = routines!.unseenWakeChat(wakeChatMatch[1]);
       const bot = run && store.bot(run.botId);
       const threadId = run?.sourceThreadId;
@@ -9321,7 +9318,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 404, { error: "The wake chat is no longer available" });
       }
       const working = turnStartClaims.get(bot.id) ?? bot.activeThreadId;
-      if ((fromThreadId !== undefined && fromThreadId !== bot.threadId) || (working && working !== threadId)) {
+      if (working && working !== threadId) {
         return json(res, 409, { error: "The bot's open chat changed" });
       }
       if (bot.threadId !== threadId && !store.switchTask(bot.id, threadId, false)) {

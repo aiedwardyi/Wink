@@ -31,20 +31,6 @@ export function unseenRunsInChat(runs: readonly RoutineRun[], threadId: string):
   return runs.filter((run) => runThread(run) === threadId && (isRinging(run) || isUnseenWake(run)));
 }
 
-export function canOpenWakeChat(
-  view: Parameters<typeof routineChatOnScreen>[0] & {
-    selectedId: string | null;
-    bots: readonly { id: string; threadId: string; busy?: boolean; workingThreadId?: string | null }[];
-  },
-  offer: { botId: string; fromThreadId: string; threadId: string },
-  hasDraft: boolean,
-  navigated: boolean,
-): boolean {
-  const bot = view.bots.find(({ id }) => id === offer.botId);
-  return !hasDraft && !navigated && routineChatOnScreen(view) && view.selectedId === offer.botId &&
-    bot?.threadId === offer.fromThreadId && (!bot.busy || bot.workingThreadId === offer.threadId);
-}
-
 function runInChat(run: RingRun, threadId: string, tasks?: readonly { threadId: string }[]): boolean {
   if (!isRinging(run)) return false;
   const thread = runThread(run);

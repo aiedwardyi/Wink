@@ -6,7 +6,7 @@ import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
+import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref, type RefObject } from "react";
 import {
   AlertTriangle,
   Check,
@@ -994,7 +994,28 @@ export function PinnedBanner({
   );
 }
 
-const wakeScroll = new Map<string, { anchor: TranscriptAnchor; messageId: string }>();
+type ReadingPosition = { anchor: TranscriptAnchor; messageId: string };
+
+class TranscriptSwitch extends Component<{
+  threadId: string;
+  reading: boolean;
+  scroller: RefObject<HTMLDivElement | null>;
+  firstMessageId?: string;
+  positions: Map<string, ReadingPosition>;
+}> {
+  getSnapshotBeforeUpdate(before: Readonly<typeof this.props>): ReadingPosition | null {
+    if (before.threadId === this.props.threadId || !before.reading) return null;
+    const anchor = captureTranscriptAnchor(before.scroller.current);
+    const messageId = anchor?.attribute === "data-mid" ? anchor.id : before.firstMessageId;
+    return anchor && messageId ? { anchor, messageId } : null;
+  }
+
+  componentDidUpdate(before: Readonly<typeof this.props>, _state: unknown, position: ReadingPosition | null) {
+    if (position) before.positions.set(before.threadId, position);
+  }
+
+  render() { return null; }
+}
 
 export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
@@ -1241,33 +1262,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     followRef.current = next;
     setFollow(next);
   }, []);
-  const leavingForWake = useRef<string | null>(null);
-  useEffect(() => {
-    if (hidden || preview) return;
-    const save = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== bot.threadId) return;
-      leavingForWake.current = bot.threadId;
-      if (followRef.current) return;
-      const anchor = captureTranscriptAnchor(scrollRef.current);
-      const messageId = anchor?.attribute === "data-mid" ? anchor.id : windowAnchor.current.id;
-      if (anchor && messageId) wakeScroll.set(bot.threadId, { anchor, messageId });
-    };
-    window.addEventListener("orbit:opening-wake-chat", save);
-    return () => window.removeEventListener("orbit:opening-wake-chat", save);
-  }, [bot.threadId, hidden, preview]);
-  useEffect(() => {
-    if (hidden || preview) return;
-    if (leavingForWake.current && leavingForWake.current !== bot.threadId) {
-      leavingForWake.current = null;
-      setBottomFollow(true);
-    }
-    const saved = wakeScroll.get(bot.threadId);
-    if (!saved) return;
-    wakeScroll.delete(bot.threadId);
-    const focus = state.focusMessage;
-    if (focus?.threadId === bot.threadId && !focus.consumed) return;
-    dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
-  }, [bot.threadId, dispatch, hidden, preview, setBottomFollow]);
+  const [readingPositions] = useState(() => new Map<string, ReadingPosition>());
   // older rows mounting above a box mid-scroll would leave it short of view
   const [revealing, setRevealing] = useState(false);
   useEffect(() => onStopFollow(scrollRef.current, () => { setBottomFollow(false); setRevealing(true); }, () => setRevealing(false)), [setBottomFollow]);
@@ -1444,6 +1439,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
+  useEffect(() => {
+    if (hidden || preview) return;
+    const saved = readingPositions.get(bot.threadId);
+    if (!saved) return;
+    readingPositions.delete(bot.threadId);
+    const focus = state.focusMessage;
+    if (focus?.threadId === bot.threadId && !focus.consumed) return;
+    dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
+  }, [bot.threadId, dispatch, hidden, preview, readingPositions]);
 
   // A focus target may sit hundreds of rows before the mounted tail. Fit the
   // window to it first; useFocusMessage scrolls and flashes only once React
@@ -1843,6 +1847,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {arcadeBanner && (
         <PromptBanner key={transcriptKey} transcriptKey={`chat:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />
       )}
+      <TranscriptSwitch
+        threadId={bot.threadId}
+        reading={!follow && !hidden && !preview}
+        scroller={scrollRef}
+        firstMessageId={windowedMessages[0]?.id}
+        positions={readingPositions}
+      />
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
         ref={scrollRef}

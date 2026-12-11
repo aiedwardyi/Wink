@@ -7,7 +7,7 @@ import { api, useStore, type Action } from "@/state/store";
 import { findCurrentId, findRowSelector, revealFindMatch, subscribeFindCurrent } from "@/lib/chat-find";
 import { groupTaskTicket, showGroupTask } from "@/lib/group-archive";
 import type { SearchHit } from "@/lib/search-hit";
-import { restoreTranscriptAnchor } from "@/lib/bottom-follow";
+import { restoreTranscriptAnchor, transcriptAnchorRow, type TranscriptAnchor } from "@/lib/bottom-follow";
 
 interface SearchOwner {
   id: string;
@@ -42,7 +42,16 @@ export function scrollElementIntoContainer(
 
 /** Off-screen rows are 80px guesses until drawn: draw the target's neighbors before
  * measuring, then re-align once rows that scrolled into view have drawn. */
-export function landInTranscript(scroller: HTMLElement, wrapper: Element, target: Element | Range, frame: (run: () => void) => number = requestAnimationFrame): () => void {
+export function landInTranscript(
+  scroller: HTMLElement,
+  wrapper: Element,
+  target: Element | Range | TranscriptAnchor,
+  frame: (run: () => void) => number = requestAnimationFrame,
+): () => void {
+  const align = () => {
+    if ("attribute" in target) restoreTranscriptAnchor(scroller, target);
+    else scrollElementIntoContainer(scroller, target);
+  };
   const near = [wrapper];
   for (let row = wrapper.previousElementSibling, n = 0; row && n < LANDING_ROWS; row = row.previousElementSibling, n++) near.push(row);
   for (let row = wrapper.nextElementSibling, n = 0; row && n < LANDING_ROWS; row = row.nextElementSibling, n++) near.push(row);
@@ -52,12 +61,12 @@ export function landInTranscript(scroller: HTMLElement, wrapper: Element, target
     live = false;
     for (const row of near) row.removeAttribute("data-landing");
   };
-  scrollElementIntoContainer(scroller, target);
+  align();
   frame(() => {
     if (!live) return;
     frame(() => {
       if (!live) return;
-      scrollElementIntoContainer(scroller, target);
+      align();
       release();
     });
   });
@@ -152,9 +161,14 @@ export function useFocusMessage(threadId: string, ready: boolean) {
         return;
       }
       const scroller = target.closest("[data-orbit-transcript]");
-      if (focus.scrollAnchor && scroller instanceof HTMLElement && restoreTranscriptAnchor(scroller, focus.scrollAnchor)) {
-        dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
-        return;
+      const anchor = focus.scrollAnchor;
+      if (anchor && scroller instanceof HTMLElement) {
+        const row = transcriptAnchorRow(scroller, anchor);
+        if (row) {
+          unland = landInTranscript(scroller, row, anchor);
+          dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
+          return;
+        }
       }
       const match = scroller ? revealFindMatch(scroller, focus.messageId) : null;
       if (scroller instanceof HTMLElement) unland = landInTranscript(scroller, wrapper!, match ?? target);
