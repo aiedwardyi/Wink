@@ -1,3 +1,5 @@
+import { hostJobLine, type JobLine } from "../../shared/room-job-lines";
+export type { JobLine } from "../../shared/room-job-lines";
 // A group's bot jobs, read only from what the server did: the frame names the bots running or queued now, one row each,
 // and each bot row names the line its turn answered. A person's line never makes a job, and a row with no tie is not one.
 import { askWhyFits, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
@@ -6,20 +8,6 @@ import type { Message } from "@/state/store";
 import type { JoinedEntry } from "./team-rooms";
 
 export type GroupJobState = "queued" | "working" | "waiting" | "done" | "failed" | "cancelled" | "unreachable";
-
-export interface JobLine {
-  id: string;
-  at: number;
-  /** A bot row the host saved without its bot has id "". */
-  author: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
-  /** A bot row: the line its turn answered. */
-  tie?: string;
-  /** Part of a turn whose answer is another row: never an answer of its own. */
-  progress?: true;
-  end?: AskEnd;
-  /** Beside `end`: who stopped it, or why it failed. */
-  why?: string;
-}
 
 export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean; color?: string; mascotStyle?: string | null }
 
@@ -169,37 +157,7 @@ export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
     return { id: entry.id, at: entry.at, author: entry.author, ...(tie ? { tie } : {}), ...(end ? { end } : {}), ...(entry.askEnd && entry.askWhy ? { why: entry.askWhy } : {}) };
   });
 
-/** The host's thread as log lines. A turn's answer is the row it ended on, or posted to the room; its rows before are progress. */
+/** The host's thread as log lines. */
 export function hostJobLines(messages: readonly Message[], hostName: string): JobLine[] {
-  const out: JobLine[] = [];
-  for (const message of messages) {
-    if (message.role === "user" && message.kind === "text" && !message.placeholder) {
-      out.push({ id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName } });
-      continue;
-    }
-    if (message.role !== "bot") continue;
-    const own = !message.author;
-    const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
-    if (author.kind !== "bot") continue;
-    const ended = Boolean(message.roomEntryId || message.turnEnd);
-    const tied = message.turnLineId ?? message.replyToId;
-    const tie = tied ? { tie: tied } : {};
-    if (message.kind === "activity" && message.tool?.name.startsWith("error:")) {
-      out.push({ id: message.id, at: message.at, author, ...tie, end: "failed" });
-      continue;
-    }
-    if (message.kind === "screen") {
-      out.push({ id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) });
-      continue;
-    }
-    if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) continue;
-    const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
-    out.push({
-      id: message.id, at: message.at, author, ...tie,
-      ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
-      ...(end ? { end } : {}),
-      ...(message.askEnd && message.askWhy ? { why: message.askWhy } : {}),
-    });
-  }
-  return out;
+  return messages.flatMap((message) => hostJobLine(message, hostName) ?? []);
 }

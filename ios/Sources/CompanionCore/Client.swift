@@ -374,6 +374,7 @@ public struct CompanionClient: Sendable {
 
         var request = URLRequest(url: url)
         request.httpMethod = method
+        request.setValue("1", forHTTPHeaderField: "X-Thread-Facts")
         // Short on purpose. These are calls to a computer on the same
         // network; if it does not answer in twenty seconds it is not going
         // to. The default sixty leaves someone watching a spinner long
@@ -593,6 +594,11 @@ public struct CompanionClient: Sendable {
     public func fleet(messages: Int? = 50) async throws -> Fleet {
         let query = messages.map { [URLQueryItem(name: "messages", value: String($0))] } ?? []
         return try await send(try makeRequest("GET", "/api/bots", query: query), as: Fleet.self)
+    }
+
+    public func openThread(_ threadId: String) async throws -> ThreadPage {
+        let query = [URLQueryItem(name: "open", value: "1")]
+        return try await send(try makeRequest("GET", "/api/threads/\(threadId)/messages", query: query), as: ThreadPage.self)
     }
 
     /// Scrollback: the page before a message already held.

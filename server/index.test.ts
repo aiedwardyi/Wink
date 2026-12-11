@@ -3160,6 +3160,8 @@ describe("harness HTTP API", () => {
       expect(compactBot.body.bot.tasks).toHaveLength(1);
       expect(compactBot.body.bot).not.toHaveProperty("messages");
       expect(compactBot.body.bot).not.toHaveProperty("activeLeafId");
+      const fullBot = await fetch(`${BASE}/api/bots/${bot.id}/tasks/${botOriginal}`, { method: "POST" });
+      expect(await fullBot.text()).toBe(JSON.stringify({ bot: { ...compactBot.body.bot, messages: bot.messages, activeLeafId: bot.messages.at(-1)?.id ?? null } }));
 
       const roomOriginal = room.threadId;
       const roomTask = await api("POST", `/api/groups/${room.id}/tasks`, { title: "Second" });
@@ -3170,6 +3172,8 @@ describe("harness HTTP API", () => {
       expect(compactRoom.body.group.tasks).toHaveLength(2);
       expect(compactRoom.body.group).not.toHaveProperty("messages");
       expect(compactRoom.body.group).not.toHaveProperty("activeLeafId");
+      const fullRoom = await fetch(`${BASE}/api/groups/${room.id}/tasks/${roomOriginal}`, { method: "POST" });
+      expect(await fullRoom.text()).toBe(JSON.stringify({ group: { ...compactRoom.body.group, messages: room.messages, activeLeafId: room.messages.at(-1)?.id ?? null } }));
     } finally {
       await api("POST", `/api/groups/${room.id}/interrupt`, {});
       await api("DELETE", `/api/groups/${room.id}`);

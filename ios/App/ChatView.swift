@@ -57,7 +57,7 @@ struct ChatView: View {
     private var threadId: String { current.threadId }
 
     private var messages: [Message] {
-        session.state.visibleTranscript(forThread: threadId)
+        session.state.searchPage(forThread: threadId)?.messages ?? session.state.visibleTranscript(forThread: threadId)
     }
 
     /// Unread elsewhere — what the back pill's badge counts, like Messages.
@@ -71,6 +71,7 @@ struct ChatView: View {
         // array as a unit; repeatedly reaching through ObservableObject for
         // every row only recomputes the same value.
         let transcript = messages
+        let search = session.state.searchPage(forThread: threadId)
         // A VStack with the composer as a sibling, rather than a scroll view
         // with `.safeAreaInset`. The inset version sized itself to its
         // content, so a short transcript left the composer floating in the
@@ -91,7 +92,7 @@ struct ChatView: View {
                         // room for the floating face when scrolled to the top
                         Color.clear.frame(height: 72)
 
-                        if session.state.hasMore[threadId] == true {
+                        if (search == nil ? session.state.hasMore[threadId] : search?.hasMore) == true {
                             Button("Load earlier messages") {
                                 // keep the reader where they were: after older
                                 // messages are prepended, sit back on the one
@@ -133,16 +134,16 @@ struct ChatView: View {
                         // one arrives — the store clears it on the same frame
                         // that appends the message, so there is never a beat
                         // where both are on screen.
-                        if let live = session.state.streaming[threadId], !live.isEmpty {
+                        if search == nil, let live = session.state.streaming[threadId], !live.isEmpty {
                             StreamingBubble(text: live, reasoning: nil, color: current.color)
                                 .id(Self.liveBubbleId)
-                        } else if let thinking = session.state.reasoning[threadId], !thinking.isEmpty {
+                        } else if search == nil, let thinking = session.state.reasoning[threadId], !thinking.isEmpty {
                             // Only while there is no answer yet. Once tokens
                             // of the reply exist, the reasoning is behind us
                             // and showing both is just noise.
                             StreamingBubble(text: nil, reasoning: thinking, color: current.color)
                                 .id(Self.liveBubbleId)
-                        } else if current.busy {
+                        } else if search == nil, current.busy {
                             TypingIndicatorView(tintColor: MausPalette.color(current.color))
                                 .id(Self.liveBubbleId)
                                 .accessibilityLabel("\(current.name) is working")
@@ -151,6 +152,14 @@ struct ChatView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .safeAreaInset(edge: .bottom) {
+                    if search != nil {
+                        Button("Back to latest messages") {
+                            session.leaveSearch(inThread: threadId)
+                        }
+                        .font(.footnote)
+                    }
                 }
                 // The header lives in the scroll view's top safe area: the
                 // transcript starts below it and scrolls under it — that is
@@ -203,7 +212,7 @@ struct ChatView: View {
                 // starts on the newest message rather than the oldest.
                 .defaultScrollAnchor(.bottom)
                 .onChange(of: transcript.last?.id) { _, _ in
-                    guard let last = transcript.last else { return }
+                    guard search == nil, let last = transcript.last else { return }
                     withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
                 // Follow the text as it arrives. Keyed on length rather than
@@ -211,7 +220,7 @@ struct ChatView: View {
                 // animation — animating every token turns a smooth stream
                 // into a stutter, because each scroll interrupts the last.
                 .onChange(of: session.state.streaming[threadId]?.count ?? 0) { _, length in
-                    guard length > 0 else { return }
+                    guard search == nil, length > 0 else { return }
                     proxy.scrollTo(Self.liveBubbleId, anchor: .bottom)
                 }
                 .onChange(of: session.focusedMessageId) { _, messageId in
@@ -252,13 +261,19 @@ struct ChatView: View {
             if ProcessInfo.processInfo.arguments.contains("-open-profile") { showingProfile = true }
 #endif
         }
+        .task(id: session.state.needsOpeningPage(forThread: threadId) ? threadId : nil) {
+            await session.loadOpeningPage(threadId: threadId)
+        }
         .onChange(of: current.unread) { _, unread in
             // A message can arrive while this chat is already on screen. The
             // initial task above will not run again, so clear that new unread
             // bit here rather than leaving a badge on an open conversation.
             if unread { Task { await session.markRead(current) } }
         }
-        .onDisappear { dictation.stop() }
+        .onDisappear {
+            dictation.stop()
+            session.leaveSearch(inThread: threadId)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { dictation.stop() }
         }
@@ -737,8 +752,13 @@ struct MessageRow: View {
 
     private static let reactionChoices = ["👍", "👎", "❤️", "😂", "🎉", "👀"]
 
-    private var versions: [Message] {
-        session.state.versions(of: message, inThread: chat.threadId)
+    private var version: ThreadVersion? {
+        if let known = session.state.branchVersions[chat.threadId]?[message.id] { return known }
+        let versions = session.state.versions(of: message, inThread: chat.threadId)
+        guard versions.count > 1, let index = versions.firstIndex(where: { $0.id == message.id }) else { return nil }
+        return .init(index: index, count: versions.count,
+                     previous: index > 0 ? versions[index - 1].id : nil,
+                     next: index + 1 < versions.count ? versions[index + 1].id : nil)
     }
 
     var body: some View {
@@ -766,18 +786,17 @@ struct MessageRow: View {
                 }
             }
 
-            if versions.count > 1, let index = versions.firstIndex(where: { $0.id == message.id }),
-               case let .bot(bot) = chat {
+            if let version, version.versionCount > 1, case let .bot(bot) = chat {
                 HStack(spacing: 8) {
                     Button {
-                        Task { await session.switchVersion(to: versions[index - 1], for: bot) }
+                        if let id = version.prevVersionId { Task { await session.switchVersion(to: id, for: bot) } }
                     } label: { Image(systemName: "chevron.left") }
-                    .disabled(index == 0 || bot.busy == true)
-                    Text("\(index + 1) of \(versions.count)")
+                    .disabled(version.prevVersionId == nil || bot.busy == true)
+                    Text("\(version.versionIndex + 1) of \(version.versionCount)")
                     Button {
-                        Task { await session.switchVersion(to: versions[index + 1], for: bot) }
+                        if let id = version.nextVersionId { Task { await session.switchVersion(to: id, for: bot) } }
                     } label: { Image(systemName: "chevron.right") }
-                    .disabled(index + 1 >= versions.count || bot.busy == true)
+                    .disabled(version.nextVersionId == nil || bot.busy == true)
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.secondary)

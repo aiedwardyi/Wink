@@ -18,6 +18,7 @@ import { ChatOptionChips } from "./ChatOptionChips";
 import { PeerMessageBody } from "./PeerMessage";
 import { FOLD_FADE, FoldClip, FoldToggle } from "./FoldClip";
 import { webhookMessageView } from "@/lib/webhook-message";
+import { isVersion, versionFor } from "../../shared/thread-facts";
 import { editedMessageText, sentAttachments, splitAttachedImages } from "@/lib/composer-attachments";
 import { placeTooltip } from "@/lib/tooltip-position";
 import { PLAIN_TOOLTIP_CLASS } from "@/lib/tooltips";
@@ -260,21 +261,15 @@ function versionProps(messages: Message[], message: Message) {
   if (!byParent) {
     byParent = new Map();
     for (const m of messages) {
-      if (m.role !== "user" || m.kind !== "text") continue;
+      if (!isVersion(m)) continue;
       const parent = m.parentId ?? null;
       byParent.set(parent, [...(byParent.get(parent) ?? []), m]);
     }
     for (const list of byParent.values()) list.sort((a, b) => a.at - b.at);
     userVersions.set(messages, byParent);
   }
-  const versions = message.role === "user" && message.kind === "text" ? (byParent.get(message.parentId ?? null) ?? []) : [message];
-  const index = versions.findIndex((v) => v.id === message.id);
-  return {
-    versionIndex: index,
-    versionCount: versions.length,
-    prevVersionId: versions[index - 1]?.id,
-    nextVersionId: versions[index + 1]?.id,
-  };
+  const versions = isVersion(message) ? (byParent.get(message.parentId ?? null) ?? []) : [message];
+  return versionFor(versions, message);
 }
 
 const Bubble = memo(function Bubble({

@@ -1,4 +1,5 @@
 import type { Message } from "@/state/store";
+import { isMemoryReceipt } from "../../shared/thread-facts";
 
 const NOTED = /\s+\(noted (\d{4})-(\d{2})-(\d{2})\)\s*$/;
 
@@ -27,8 +28,8 @@ export function recentLines(text: string, messages: readonly Message[] = []): Ar
     return stamp ? [{ line, fact: memoryLineText(line), at: new Date(Number(stamp[1]), Number(stamp[2]) - 1, Number(stamp[3])) }] : [];
   }).reverse();
   for (const message of messages) {
-    const tool = message.tool;
-    if (message.kind !== "activity" || tool?.name !== "memory.save" || tool.tidy || tool.ok === false) continue;
+    if (!isMemoryReceipt(message)) continue;
+    const tool = message.tool!;
     const lines = tool.lines ?? (tool.spoken ? [memoryTargetLine(text, tool.spoken)].filter((line): line is string => Boolean(line)) : []);
     for (const line of lines) {
       const exact = file.find((candidate) => candidate === line.trimEnd());

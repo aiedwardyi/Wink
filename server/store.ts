@@ -17,6 +17,7 @@ import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
+import { threadFacts, type ThreadFacts } from "../shared/thread-facts.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
@@ -1414,10 +1415,17 @@ export class Store {
   /** Threads a running turn writes to; the cache keeps them. */
   private busyThreads(): Set<string> {
     const busy = new Set<string>();
+    if (this.openThread) busy.add(this.openThread);
     for (const bot of this.bots) if (bot.busy) busy.add(bot.activeThreadId ?? bot.threadId);
     for (const group of this.groups) if (group.busyBotId) busy.add(group.threadId);
     for (const threadId of this.heldThreads()) busy.add(threadId);
     return busy;
+  }
+
+  private openThread?: string;
+
+  pinThread(threadId: string | undefined): void {
+    this.openThread = threadId;
   }
 
   /** Driver turns survive Stop's cancel grace. Call trimThreadCache after a driver releases its thread. */
@@ -1454,6 +1462,56 @@ export class Store {
   /** Whether the transcript is in memory; the chat list reads an unloaded one's tail instead. */
   loaded(threadId: string): boolean {
     return this.threads.has(threadId);
+  }
+
+  threadOver(threadId: string, limit: number): boolean {
+    const loaded = this.threads.peek(threadId);
+    return loaded ? loaded.messages.length > limit : mdb.threadOver(threadId, limit);
+  }
+
+  hasThreadFacts(threadId: string): boolean {
+    return this.threads.peek(threadId)?.bounded === true;
+  }
+
+  isBranchAppend(threadId: string, row: Message): boolean {
+    const facts = this.threads.peek(threadId)?.facts;
+    return Boolean(facts && row.parentId !== facts.leafId);
+  }
+
+  factsFor(threadId: string, readAt?: number, linear = false): ThreadFacts<Message> {
+    const state = this.thread(threadId);
+    state.bounded = true;
+    const { messages, activeLeafId, facts } = state;
+    if (facts) {
+      let leaf = facts.leafId;
+      let count = facts.count;
+      while (count < messages.length && (linear || messages[count]!.parentId === leaf)) {
+        leaf = messages[count++]!.id;
+      }
+      if (count === messages.length && (linear || leaf === activeLeafId)) {
+        for (let index = facts.count; index < count; index++) {
+          const row = messages[index]!;
+          facts.scan.appendPath(row);
+          facts.scan.appendAttention(row);
+        }
+        facts.count = count;
+        facts.leafId = activeLeafId;
+        return facts.scan.snapshot(readAt);
+      }
+      if (facts.leafId === activeLeafId) {
+        const appended = messages.slice(facts.count);
+        if (!appended.some((row) => row.id === facts.missingAncestor)) {
+          for (const row of appended) facts.scan.appendOffPath(row);
+          facts.count = messages.length;
+          return facts.scan.snapshot(readAt);
+        }
+      }
+    }
+    const path = linear ? messages : this.activePath(threadId);
+    const scan = threadFacts(path, messages);
+    const missingAncestor = linear ? undefined : path.length ? path[0]!.parentId ?? undefined : activeLeafId ?? undefined;
+    state.facts = { leafId: activeLeafId, count: messages.length, missingAncestor, scan };
+    return scan.snapshot(readAt);
   }
 
   /** Stable projection of replace-on-write rows from the root to the active leaf. */
@@ -1679,12 +1737,15 @@ export class Store {
   setActiveLeaf(threadId: string, messageId: string): string | null {
     const t = this.thread(threadId);
     if (!t.messages.some((m) => m.id === messageId)) return null;
-    let cur = messageId;
-    for (;;) {
-      const children = t.messages.filter((m) => m.parentId === cur);
-      if (!children.length) break;
-      cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
+    const newestChild = new Map<string, Message>();
+    for (const message of t.messages) {
+      const parentId = message.parentId;
+      if (parentId == null) continue;
+      const previous = newestChild.get(parentId);
+      if (!previous || message.at >= previous.at) newestChild.set(parentId, message);
     }
+    let cur = messageId;
+    for (let child = newestChild.get(cur); child; child = newestChild.get(cur)) cur = child.id;
     t.activeLeafId = cur;
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "head", value: cur }], () => mdb.setActiveLeaf(threadId, cur));

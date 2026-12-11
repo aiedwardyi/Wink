@@ -74,7 +74,8 @@ import { RoomPicture } from "./RoomPicture";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { GroupArchiveBar } from "./GroupArchiveBar";
 import { PersonLabel, RoomJoinLine } from "./GroupPeople";
-import { useGroupArchive } from "@/lib/group-archive";
+import { prependGroupArchive, useGroupArchive } from "@/lib/group-archive";
+import { factOr, withLastShown } from "@/lib/thread-facts";
 import { placeJoins } from "@/lib/room-joins";
 import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
@@ -467,6 +468,7 @@ export const Transcript = memo(function Transcript({
           ) : isAskUserCard(m) ? (
             <div className="flex justify-start empty:hidden">
               <AskUserRecord
+                facts={group.facts}
                 message={m}
                 transcript={transcript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
@@ -993,9 +995,13 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const compactWindow = preview || phone;
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
-  const group = useMemo(() => (archive ? { ...live, threadId: archive.threadId, messages: archive.messages, hasMore: false } : live), [archive, live]);
+  const group = useMemo(() => (archive ? { ...live, ...archive } : live), [archive, live]);
   const { t } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
+  const dispatchPage: typeof dispatch = useCallback((action) => {
+    if (action.type === "olderMessages" && prependGroupArchive(action)) return;
+    dispatch(action);
+  }, [dispatch]);
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const [emptyIntro, setEmptyIntro] = useState<HTMLDivElement | null>(null);
@@ -1108,15 +1114,19 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // a sent line shows at once, as in a 1:1 chat, while the server still holds it
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
-  const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
+  const messages = useMemo(() => {
+    const rows = withAcceptedMessages(group.messages, accepted);
+    return withLastShown(hosted ? rows : inSendOrder(rows), group.facts?.lastShown, (row) => messageVisible(row, showToolCalls, showActivities));
+  }, [hosted, group.messages, group.facts?.lastShown, accepted, showToolCalls, showActivities]);
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
-  const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
+  const jump = useJumpWindow(dispatchPage, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
-  const workers = useMemo(() => workerRuns(group.messages).map((run) => ({ run, state: shownState(run, null) })), [group.messages]);
+  const workerRows = factOr(group, (facts) => facts.workerRows, () => group.messages);
+  const workers = useMemo(() => workerRuns(workerRows).map((run) => ({ run, state: shownState(run, null) })), [workerRows]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
-  const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, jump.messages).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers]);
+  const rowWorkers = useMemo(() => jump.messages && !group.facts ? workerRuns(group.messages, jump.messages).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers, group.facts]);
   const renders = useCallback(
     (index: number) => messageVisible(messages[index], showToolCalls, showActivities),
     [messages, showToolCalls, showActivities],
@@ -1150,7 +1160,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     });
   }
   // The window is index-based, so an older page landing on top shifts it.
-  const loadOlder = useOlderMessages(dispatch, group.threadId, group.messages[0]?.id, group.hasMore);
+  const loadOlder = useOlderMessages(dispatchPage, group.threadId, group.olderCursor ?? group.messages[0]?.id, group.hasMore);
   const revealOlder = useRef(false);
   const head = shown[0]?.id;
   const [windowHead, setWindowHead] = useState(head);
@@ -1223,9 +1233,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const open = needsYou(group);
     return {
       ...readMembers(),
-      lines: hostJobLines(group.messages, hostName),
+      lines: group.facts?.roomJobLines ?? hostJobLines(group.messages, hostName),
       queued: group.waitingBotIds,
-      needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
+      needs: new Set([...open.questions, ...factOr(group, (facts) => facts.requests, () => group.messages.filter(isOpenRequest))].flatMap((message) => message.from?.botId ?? [])),
     };
   }, [group, hostName, readMembers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
@@ -1354,7 +1364,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     setTranscriptWindow((w) => ({ ...w, size, start: tailWindowStart(messages.length, size, renders) }));
   }, [peekSettled, windowSize, startIndex, messages.length, renders, jump.messages, transcriptWindow, underfilled]);
   const fillPaging =
-    Boolean(group.hasMore) && !jump.messages && !jump.pending && transcriptWindow.end === null && !transcriptWindow.expanded && transcriptWindow.start <= tailStart && (windowSize >= TRANSCRIPT_WINDOW_SIZE || startIndex === 0);
+    !group.facts && Boolean(group.hasMore) && !jump.messages && !jump.pending && transcriptWindow.end === null && !transcriptWindow.expanded && transcriptWindow.start <= tailStart && (windowSize >= TRANSCRIPT_WINDOW_SIZE || startIndex === 0);
   useEffect(() => {
     const el = scrollRef.current;
     if (!preview && fillPaging && el && transcriptUnderfilled(el)) loadOlder();

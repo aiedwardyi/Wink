@@ -7,6 +7,8 @@ import App from "./App";
 import { closeVerifyWatch } from "@/lib/verify-watch";
 import { SIDEBAR_COLLAPSED_KEY } from "@/lib/sidebar-preferences";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
+import { VerifyCard } from "@/components/VerifyCard";
+import type { VerifyCardData } from "../shared/live-verify";
 
 vi.mock("../shared/live-verify", async importOriginal => ({ ...await importOriginal<typeof import("../shared/live-verify")>(), LIVE_VERIFY_V0: true }));
 
@@ -59,4 +61,18 @@ it("watches the older of two episode cards from the same owner", async () => {
   await act(async () => host.querySelectorAll<HTMLButtonElement>("button[data-verify-watch]")[0]!.click());
   for (let i = 0; i < 100 && !host.querySelector(".verify-watch-url"); i++) await act(() => new Promise<void>(resolve => setTimeout(resolve, 20)));
   expect(host.querySelector(".verify-watch-url")?.textContent).toBe("older/index.html");
+});
+
+it("finding 9 watches the exact historical Check clicked in a detached result", async () => {
+  const older = { ...cards[0], runId: "older", site: "older/index.html", replay: ["older"] } as VerifyCardData;
+  const newer = { ...older, runId: "newer", site: "newer/index.html", replay: ["newer"] };
+  const snapshot = JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!);
+  snapshot.groups[0].messages = [];
+  snapshot.groups[0].facts = { check: { id: "newer", kind: "note", verify: newer }, questions: [], questionStatuses: {}, requests: [], workerRows: [], memoryReceipts: [] };
+  localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(snapshot));
+  await act(async () => root.render(createElement("div", null,
+    createElement(App), createElement(VerifyCard, { threadId: "gt1", messageId: "older", card: older }),
+  )));
+  await act(async () => host.querySelector<HTMLButtonElement>("button[data-verify-watch]")!.click());
+  await vi.waitFor(() => expect(host.querySelector(".verify-watch-url")?.textContent).toBe("older/index.html"));
 });

@@ -1,4 +1,5 @@
 import type { Message } from "@/state/store";
+import { quoteAskId } from "../../shared/thread-facts";
 
 /** Answers whose ask is not the text row right above them, mapped to that ask so the answer can quote it.
  * One pass with an id index: the transcript is the whole active branch, which a big chat holds by the hundred thousand. */
@@ -8,7 +9,7 @@ export function quickAskQuotes(transcript: readonly Message[]): Map<string, Mess
   let prev: Message | undefined;
   for (const message of transcript) {
     if (message.kind !== "text") continue;
-    const askId = message.quick?.state === "answer" ? message.quick.askId : undefined;
+    const askId = quoteAskId(message);
     if (askId) {
       if (!byId) {
         byId = new Map();

@@ -4,7 +4,9 @@
 // sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
 import { isShownMessage } from "./shown-message";
-import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, type AskState } from "../../shared/open-question";
+import { answerPrefix, answerText, askStates, isAskUserCard, isOpenRequest, isSentByPerson, type AskState } from "../../shared/open-question";
+import type { ThreadFacts } from "../../shared/thread-facts";
+import { factOr } from "./thread-facts";
 
 export { ANSWERED_IN_CHAT, shownAnswer } from "../../shared/open-question";
 export { isAskUserCard, isSentByPerson };
@@ -23,13 +25,18 @@ export interface OpenedChat {
   messages: readonly Message[];
   pageHead?: string;
   hasMore?: boolean;
+  facts?: ThreadFacts<Message>;
 }
 
 const NONE: NeedsYou = { question: null, questions: [], request: false };
 const cache = new WeakMap<readonly Message[], { head?: string; more: boolean; result: NeedsYou }>();
 
 /** What in this chat is waiting on the person, memoized per message array. */
-export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): NeedsYou {
+export function needsYou(chat: OpenedChat): NeedsYou {
+  return factOr(chat, (facts) => ({ questions: facts.questions, question: facts.questions.at(-1) ?? null, request: facts.hasRequest }), () => deriveNeedsYou(chat));
+}
+
+function deriveNeedsYou({ messages, pageHead, hasMore = false }: OpenedChat): NeedsYou {
   if (!messages.length) return NONE;
   const cached = cache.get(messages);
   if (cached && cached.head === pageHead && cached.more === hasMore) return cached.result;
@@ -59,7 +66,7 @@ function isOpenApproval(message: Message): boolean {
 /** The question pinned above the composer. `visible` is the shown branch,
  * where an approval waits; the question comes from the whole chat. */
 export function pinnedQuestion(chat: OpenedChat, visible: readonly Message[] = chat.messages): Message | null {
-  return visible.some(isOpenApproval) ? null : openQuestion(chat);
+  return factOr(chat, (facts) => facts.requests, () => visible).some(isOpenApproval) ? null : openQuestion(chat);
 }
 
 /** The chat moved on from `question`: the person sent a message after it (a queued line landing by itself is not one), or its asker replied. */
@@ -92,7 +99,9 @@ export type AskUserStatus = Exclude<AskState, { state: "answered" }> | { state: 
 const statuses = new WeakMap<readonly Message[], Map<string, AskState>>();
 
 /** How a marked card reads in the transcript. */
-export function askUserStatus(messages: readonly Message[], message: Message): AskUserStatus {
+export function askUserStatus(messages: readonly Message[], message: Message, facts?: ThreadFacts<Message>): AskUserStatus {
+  const known = facts?.questionStatuses[message.id];
+  if (known) return known;
   let states = statuses.get(messages);
   if (!states) statuses.set(messages, (states = new Map([...askStates(messages)].map(([card, state]) => [card.id, state]))));
   const status = states.get(message.id) ?? askStates([message]).get(message)!;
@@ -103,6 +112,14 @@ export function askUserStatus(messages: readonly Message[], message: Message): A
 export function canAnswerCard(messages: readonly Message[], messageId: string): boolean {
   const message = messages.find((candidate) => candidate.id === messageId);
   return !message || !isAskUserCard(message) || askUserStatus(messages, message).state === "waiting";
+}
+
+export function questionRow(chat: OpenedChat, id: string): Message | undefined {
+  return chat.messages.find((row) => row.id === id) ?? chat.facts?.questions.find((row) => row.id === id) ?? chat.facts?.requests.find((row) => row.id === id);
+}
+
+export function answerInChat(chat: OpenedChat, question: Message, answer: string): string {
+  return factOr(chat, (facts) => facts.latestQuestionId === question.id ? answer : `${answerPrefix(question)}${answer}`, () => answerText(chat.messages, question, answer));
 }
 
 /** For the control hiding the rows (drawer button, collapsed sidebar or

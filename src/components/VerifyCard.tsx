@@ -8,7 +8,8 @@ import { revealInChat } from "@/lib/reveal-on-open";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { lazyView } from "@/lib/stale-build";
 import { useIsPhone } from "@/lib/use-phone-swipe";
-import { openVerifyWatch, rerunVerify, toggleVerifyWatch, useVerifyShowing, useVerifyWatch, verifyCardAction, verifyCardIn } from "@/lib/verify-watch";
+import { openVerifyWatch, rerunVerify, toggleVerifyWatch, useVerifyShowing, useVerifyWatch, verifyCardAction, verifyCardForChat } from "@/lib/verify-watch";
+import type { ThreadFacts } from "../../shared/thread-facts";
 import type { Message } from "@/state/store";
 import { Fold } from "./Fold";
 import { LazyView } from "./LazyView";
@@ -135,7 +136,7 @@ function VerifyPageCard({ card, threadId, messageId, fixerRunning = false }: { c
   };
   const watch = () => {
     if (phone) setInline(!inline);
-    else openVerifyWatch({ threadId, owner: card.owner, messageId, live: action === "live" });
+    else openVerifyWatch({ threadId, owner: card.owner, messageId, card: messageId && action === "watch" ? card : undefined, live: action === "live" });
   };
   return (
     <section ref={ref} className="verify-card" data-active={moving || waiting || undefined} aria-label={title} data-verify-card>
@@ -188,11 +189,11 @@ function VerifyPageCard({ card, threadId, messageId, fixerRunning = false }: { c
 }
 
 /** Chat top bar: the click-cursor mark while the chat's card can be watched; a dot while it streams. */
-export function VerifyWatchIcon({ messages, threadId }: { messages: readonly Message[]; threadId: string }) {
+export function VerifyWatchIcon({ messages, threadId, facts }: { messages: readonly Message[]; threadId: string; facts?: ThreadFacts<Message> }) {
   const { locale } = useI18n();
   const open = useVerifyWatch();
   const checking = useCheckThread();
-  const card = useReplaysHere(useMemo(() => LIVE_VERIFY_V0 ? verifyCardIn(messages) : undefined, [messages]), threadId);
+  const card = useReplaysHere(useMemo(() => LIVE_VERIFY_V0 ? verifyCardForChat(messages, facts) : undefined, [messages, facts]), threadId);
   if (!card || (!card.live && !card.replay?.length)) return null;
   const label = copy[locale].watchCheck;
   return (

@@ -51,3 +51,19 @@ it("says 7 workers with seven panes open", async () => {
     expect(host.textContent).not.toContain(">_");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("finding 8 keeps a completed worker idle when its launch and report are off-page", async () => {
+  const launch: Message = { id: "launch", at: 1, role: "bot", kind: "launch", text: "Launched REVIEW | script\nSession: aaaaaaaa-1" };
+  const done: Message = { id: "done", at: 2, role: "bot", kind: "note", text: "[pane aaaaaaaa] [REVIEW | script] from A (a): DONE REVIEW branch=x sha=y dirty=no" };
+  const bot = {
+    id: "a", name: "A", threadId: "thread", messages: [],
+    facts: { workerRows: [launch, done], questions: [], requests: [] },
+  } as unknown as Bot;
+  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalPanes: { a: ["REVIEW | script"] }, routineRuns: [], selectedId: "a" };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
+    expect(host.querySelector("[data-sidebar-worker-status]")).toBeNull();
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

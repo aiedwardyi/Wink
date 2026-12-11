@@ -51,6 +51,33 @@ describe("thread cache", () => {
     expect(store.activePath(threadId)).toEqual([replacement]);
   });
 
+  it("selects a version with one pass over its child links and keeps the last inserted tie", () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const count = 25_001;
+    let reads = 0;
+    const rows: Message[] = Array.from({ length: count }, (_, index) => ({
+      id: `m${index}`,
+      at: index,
+      role: "bot",
+      kind: "text",
+      get parentId() {
+        reads += 1;
+        return index ? `m${index - 1}` : null;
+      },
+    }));
+    rows.push(
+      { id: "earlier-tie", parentId: "m25000", at: count, role: "bot", kind: "text" },
+      { id: "last-tie", parentId: "m25000", at: count, role: "bot", kind: "text" },
+      { id: "older-child", parentId: "m25000", at: count - 1, role: "bot", kind: "text" },
+    );
+    store.adopt(threadId, { messages: rows, activeLeafId: "m25000", chars: 0 });
+    reads = 0;
+
+    expect(store.setActiveLeaf(threadId, "m23000")).toBe("last-tie");
+    expect(reads).toBeLessThanOrEqual(rows.length);
+  });
+
   it("finds a synced ancestor that lands after its child's path was read", () => {
     const store = new Store(selection);
     const bot = store.createBot({}, { seedMessages: false });
@@ -98,6 +125,21 @@ describe("thread cache", () => {
     const store = new Store(selection, { threadCacheChars: size(bigs[0]!) / 2 });
     for (const threadId of [...bigs, b!, c!]) store.messagesFor(threadId);
     expect(bigs.map((threadId) => store.loaded(threadId))).toEqual([...Array(7).fill(false), true]);
+  });
+
+  it("keeps an open oversized chat when another oversized chat is loaded", () => {
+    const [open, bigger] = chats(2, 3, (index) => `${index}${"x".repeat(32_768)}`);
+    const later = chats(2, 1);
+    const store = new Store(selection, { threadCacheChars: size(open!) / 2 });
+    store.pinThread(open);
+    for (const id of [open!, bigger!, ...later]) store.messagesFor(id);
+    expect(store.loaded(open!)).toBe(true);
+    expect(store.loaded(bigger!)).toBe(true);
+
+    store.pinThread(undefined);
+    store.trimThreadCache();
+    expect(store.loaded(open!)).toBe(false);
+    expect(store.loaded(bigger!)).toBe(true);
   });
 
   it("keeps small chats that fit beside a chat bigger than the whole budget", () => {

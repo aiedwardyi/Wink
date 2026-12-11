@@ -7,6 +7,7 @@ import { forgetMemory } from "@/lib/memory-last";
 import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale } from "@/lib/i18n";
+import { isOpenRequest } from "../../shared/open-question";
 import {
   createContext,
   useCallback,
@@ -22,8 +23,7 @@ import {
 } from "react";
 import { sameModelSelection } from "../../shared/model-selection";
 import { isVoiceLine } from "../../shared/live-call";
-import { answerText } from "../../shared/open-question";
-import { canAnswerCard } from "@/lib/open-question";
+import { answerInChat, canAnswerCard, questionRow } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
 import { ringingRuns, routineChatOnScreen } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
@@ -262,6 +262,26 @@ function freshMessagePage(messages: Message[], hasMore?: boolean, pageHead?: str
   return { messages, hasMore, pageHead };
 }
 
+function mergeFacts(facts: Bot["facts"], patch: Extract<Action, { type: "messageAdded" }>["facts"]): Bot["facts"] {
+  if (!facts || !patch) return facts;
+  if (patch.workerRows && patch.memoryReceipts && patch.requests) {
+    return { ...patch, versions: facts.versions, quickQuotes: facts.quickQuotes } as NonNullable<Bot["facts"]>;
+  }
+  return { ...facts, ...patch, ...(patch.quickQuotes ? { quickQuotes: { ...facts.quickQuotes, ...patch.quickQuotes } } : {}) };
+}
+
+function factsWithRequest(facts: Bot["facts"], patch: Extract<Action, { type: "messageAdded" }>["facts"], row: Message, onPath: boolean): Bot["facts"] {
+  const merged = mergeFacts(facts, patch);
+  if (!merged || patch?.requests || !row.card?.requestId) return merged;
+  const held = merged.requests.some(({ id }) => id === row.id);
+  const open = isOpenRequest(row);
+  if (!held && (!open || !onPath)) return merged;
+  const requests = held
+    ? merged.requests.flatMap((request) => request.id === row.id ? (open ? [row] : []) : [request])
+    : [...merged.requests, row];
+  return { ...merged, requests, hasRequest: requests.length > 0 || (merged.hasRequest && !held) };
+}
+
 function setPreSwitchMessageIds(state: AppState, botId: string, ids?: ReadonlySet<string>): AppState {
   if (!ids && !state.preSwitchMessageIds[botId]) return state;
   const preSwitchMessageIds = { ...state.preSwitchMessageIds };
@@ -293,9 +313,28 @@ function mergeTaskPage(
     ),
   );
   const pageHead = !preSwitchIds && bot.pageHead && snapshotIds.has(bot.pageHead) ? bot.pageHead : undefined;
+  if (frame.facts) {
+    if (choseBranchSince && bot.facts && liveLeaf) {
+      return { ...freshMessagePage(bot.messages, bot.hasMore, bot.pageHead), activeLeafId: bot.activeLeafId,
+        facts: bot.facts, olderCursor: bot.olderCursor, versions: bot.versions, quickQuotes: bot.quickQuotes };
+    }
+    const sameBranch = Boolean(snapshotLeaf && (liveLeaf?.id === snapshotLeaf.id || (keepLiveLeaf && liveLeaf && messageIsAncestor(messages, liveLeaf.id, snapshotLeaf.id))));
+    const prefixEnd = !preSwitchIds && sameBranch ? held.findIndex((row) => row.id === snapshot[0]?.id) : -1;
+    const prefix = prefixEnd > 0 ? held.slice(0, prefixEnd) : [];
+    const tail = keepLiveLeaf && sameBranch && liveLeaf ? held.slice(held.findIndex((row) => row.id === snapshotLeaf!.id) + 1).filter((row) => !snapshotIds.has(row.id) && (row.id === liveLeaf.id || messageIsAncestor(messages, liveLeaf.id, row.id))) : [];
+    return {
+      ...freshMessagePage([...prefix, ...snapshot.map((row) => live.get(row.id) ?? row), ...tail], prefix.length ? bot.hasMore : frame.hasMore, pageHead),
+      activeLeafId: sameBranch && keepLiveLeaf ? bot.activeLeafId : frame.activeLeafId,
+      facts: sameBranch && keepLiveLeaf && liveLeaf?.id !== snapshotLeaf?.id ? bot.facts ?? frame.facts : frame.facts,
+      olderCursor: prefix.length ? bot.olderCursor : frame.olderCursor,
+      versions: prefix.length ? { ...bot.facts?.versions, ...bot.versions } : undefined,
+      quickQuotes: prefix.length ? { ...bot.facts?.quickQuotes, ...bot.quickQuotes } : undefined,
+    };
+  }
   return {
     ...freshMessagePage(messages, frame.hasMore, pageHead),
     activeLeafId: keepLiveLeaf ? bot.activeLeafId : frame.activeLeafId,
+    facts: undefined, olderCursor: undefined, versions: undefined, quickQuotes: undefined,
   };
 }
 
@@ -362,12 +401,18 @@ export function reducer(state: AppState, action: Action): AppState {
       const patches = state.olderPatches[action.threadId] ?? {};
       let landed = false;
       const prepend = <T extends Bot | Group>(conversation: T): T => {
-        if (conversation.threadId !== action.threadId || conversation.messages[0]?.id !== action.before) return conversation;
+        if (conversation.threadId !== action.threadId || (conversation.olderCursor ?? conversation.messages[0]?.id) !== action.before) return conversation;
         landed = true;
         const held = new Set(conversation.messages.map((message) => message.id));
         const older = action.messages.filter((message) => !held.has(message.id)).map((message) => patches[message.id] ?? message);
         const pageHead = conversation.pageHead && held.has(conversation.pageHead) ? conversation.pageHead : action.before;
-        return { ...conversation, messages: [...older, ...conversation.messages], hasMore: action.hasMore, pageHead };
+        return {
+          ...conversation, messages: [...older, ...conversation.messages], hasMore: action.hasMore, pageHead,
+          ...(action.olderCursor !== undefined || conversation.olderCursor !== undefined ? {
+            olderCursor: action.olderCursor ?? (action.hasMore ? older[0]?.id ?? action.before : null),
+            versions: { ...conversation.versions, ...action.versions }, quickQuotes: { ...conversation.quickQuotes, ...action.quickQuotes },
+          } : {}),
+        };
       };
       const bots = state.bots.map(prepend);
       const groups = state.groups.map(prepend);
@@ -407,10 +452,19 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!before && !(patch.threadId && patch.memberIds)) return state;
       const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
       const pageHead = before?.pageHead;
-      const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
-      const page = messages && freshMessagePage(messages, hasMore, keepHead ? pageHead : undefined);
+      const overlap = before && !switchedThread && patch.facts && messages?.length
+        ? before.messages.findIndex(({ id }) => id === messages[0]!.id) : -1;
+      const prefix = overlap > 0 ? before!.messages.slice(0, overlap) : [];
+      const overlapEnd = before && !switchedThread && patch.facts && messages?.length
+        ? before.messages.findIndex(({ id }) => id === messages.at(-1)?.id) : -1;
+      const tail = overlapEnd >= 0 ? before!.messages.slice(overlapEnd + 1) : [];
+      const keepHead = !switchedThread && pageHead && (prefix.length || messages?.some((message) => message.id === pageHead));
+      const page = messages && {
+        ...freshMessagePage([...prefix, ...messages, ...tail], prefix.length ? before!.hasMore : hasMore, keepHead ? pageHead : undefined),
+        ...(prefix.length ? { olderCursor: before!.olderCursor, versions: before!.versions, quickQuotes: before!.quickQuotes } : {}),
+      };
       const groups = before
-        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...patch, ...page } : g)
+        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...(switchedThread || page && !patch.facts ? { facts: undefined, olderCursor: undefined, versions: undefined, quickQuotes: undefined } : {}), ...patch, ...page } : g)
         : [{ ...(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }, ...state.groups];
       const patchedGroup = groups.find((group) => group.id === patch.id);
       if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
@@ -464,7 +518,7 @@ export function reducer(state: AppState, action: Action): AppState {
     // optimistic card settle; the server's message.patch confirms it later
     case "answerCard": {
       const bot = state.bots.find((candidate) => candidate.id === action.botId);
-      const card = bot?.messages.find((message) => message.id === action.messageId)?.card;
+      const card = bot && questionRow(bot, action.messageId)?.card;
       if (bot && !canAnswerCard(visibleMessages(bot), action.messageId)) return state;
       const patch: Partial<OptionCardData> = { answered: action.answer };
       // talking past the first-run quiz hides it; live asks stay until
@@ -598,14 +652,14 @@ export function reducer(state: AppState, action: Action): AppState {
       const snapshot = Array.isArray(messages) ? messages : undefined;
       const page = snapshot && (switchedThread
         ? freshMessagePage(snapshot, hasMore)
-        : preSwitchIds && mergeTaskPage(before, snapshot, action.bot, preSwitchIds));
+        : (preSwitchIds || action.bot.facts) && mergeTaskPage(before, snapshot, action.bot, preSwitchIds));
       let tracked = next;
       if (page) tracked = setPreSwitchMessageIds(next, patch.id);
       else if (switchedThread) {
         // Keep the old transcript mounted until the full switch snapshot arrives.
         tracked = setPreSwitchMessageIds(next, patch.id, new Set(before.messages.map((message) => message.id)));
       }
-      const patched = updateBot(tracked, patch.id, (b) => ({ ...b, ...patch, ...page }));
+      const patched = updateBot(tracked, patch.id, (b) => ({ ...b, ...(switchedThread ? { facts: undefined, olderCursor: undefined, versions: undefined, quickQuotes: undefined } : {}), ...patch, ...page }));
       const reconciled = page ? reconcileSnapshotQueues(patched, [action.bot]) : patched;
       const patchedThread =
         typeof action.bot.threadId === "string" ? action.bot.threadId : before.threadId;
@@ -627,18 +681,21 @@ export function reducer(state: AppState, action: Action): AppState {
         // room thread: plain linear append, no branching/mascot machinery
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
-        if (group.messages.some((m) => m.id === action.message.id)) return state;
+        const held = group.messages.some((m) => m.id === action.message.id);
+        if (held && !action.facts) return state;
         return {
           ...state,
           groups: state.groups.map((g) =>
-            g.id === group.id ? { ...g, messages: [...g.messages, action.message] } : g,
+            g.id === group.id ? { ...g, messages: held ? g.messages : [...g.messages, action.message], facts: factsWithRequest(g.facts, action.facts, action.message, true) } : g,
           ),
         };
       }
       // The POST response and the canonical SSE frame may arrive in either
       // order. A repeated message is already folded; moving the active leaf
       // back to it can hide a newer assistant reply that won the race.
-      if (bot.messages.some((message) => message.id === action.message.id)) return state;
+      if (bot.messages.some((message) => message.id === action.message.id) || (bot.facts && action.imported)) {
+        return action.facts && bot.facts ? updateBot(state, bot.id, (b) => ({ ...b, facts: mergeFacts(b.facts, action.facts) })) : state;
+      }
       const next = updateBot(state, bot.id, (b) => {
         const appended = [...b.messages, action.message];
         const messages = action.message.kind === "screen" ? keepNewestScreenFrames(appended) : appended;
@@ -653,7 +710,7 @@ export function reducer(state: AppState, action: Action): AppState {
             (action.message.at < currentLeaf.at && parentId !== currentLeafId)
           ),
         );
-        return { ...b, messages, activeLeafId: keepCurrentLeaf ? b.activeLeafId : action.message.id };
+        return { ...b, messages, facts: factsWithRequest(b.facts, action.facts, action.message, !keepCurrentLeaf), activeLeafId: keepCurrentLeaf ? b.activeLeafId : action.message.id };
       });
       const motion =
         action.message.kind === "options"
@@ -679,7 +736,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...holdOlderPatch(state, group, action.message),
           groups: state.groups.map((g) =>
             g.id === group.id
-              ? { ...g, messages: g.messages.map((m) => (m.id === action.message.id ? action.message : m)) }
+              ? { ...g, facts: factsWithRequest(g.facts, action.facts, action.message, false), messages: g.messages.map((m) => (m.id === action.message.id ? action.message : m)) }
               : g,
           ),
         };
@@ -696,6 +753,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = motion ? withMascotMotion(held, bot.id, motion) : held;
       return updateBot(next, bot.id, (b) => ({
         ...b,
+        facts: factsWithRequest(b.facts, action.facts, action.message, false),
         messages: b.messages.map((m) => (m.id === action.message.id ? action.message : m)),
       }));
     }
@@ -831,8 +889,11 @@ export function reducer(state: AppState, action: Action): AppState {
     case "threadActive": {
       const bot = state.bots.find((b) => b.threadId === action.threadId);
       if (!bot) return state;
+      if (bot.facts && !action.window && !bot.messages.some((row) => row.id === action.activeLeafId)) return state;
       return updateBot(state, bot.id, (b) => ({
         ...b,
+        ...action.window,
+        ...(action.window ? { versions: action.window.versions, quickQuotes: action.window.quickQuotes } : {}),
         activeLeafId: action.activeLeafId,
       }));
     }
@@ -849,7 +910,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const generation = state.taskSwitches[action.botId];
       const chosen =
         generation === undefined ? state : { ...state, branchChoices: { ...state.branchChoices, [action.botId]: generation } };
-      return updateBot(chosen, action.botId, (b) => ({ ...b, activeLeafId: cur }));
+      return bot.facts ? chosen : updateBot(chosen, action.botId, (b) => ({ ...b, activeLeafId: cur }));
     }
     // optimistic room edits; the server's group frame confirms them later
     case "patchGroup":
@@ -1083,7 +1144,7 @@ export function reducer(state: AppState, action: Action): AppState {
         const page = bot.threadId === action.bot.threadId
           ? mergeTaskPage(bot, snapshot, action.bot, preSwitchIds, choseBranchSince)
           : freshMessagePage(snapshot, action.bot.hasMore);
-        return { ...bot, ...action.bot, ...page };
+        return { ...bot, ...(bot.threadId !== action.bot.threadId ? { facts: undefined, olderCursor: undefined, versions: undefined, quickQuotes: undefined } : {}), ...action.bot, ...page };
       });
       return reconcileSnapshotQueues(switched, [action.bot]);
     }
@@ -1395,11 +1456,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!threadId || !messageId) return;
     streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
   };
-  const appendStreamRow = (threadId: string, message: Message) => {
+  const appendStreamRow = (threadId: string, message: Message, facts?: Partial<NonNullable<Bot["facts"]>>, imported?: boolean) => {
     const carriesStream = message.kind === "launch" || message.quick?.state === "answer" ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
-    rawDispatch({ type: "messageAdded", threadId, message });
+    rawDispatch({ type: "messageAdded", threadId, message, facts, imported });
     noteStreamTail(threadId, message.id);
     if (fromTail !== undefined && fromTail !== message.id) retargetStream(threadId, fromTail, message.id);
   };
@@ -1809,7 +1870,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "answerCard": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
+          const asked = bot && questionRow(bot, action.messageId);
+          const card = asked?.card;
           if (card?.requestId) {
             const behavior =
               action.answer === "Allow" ? "allow" : action.answer === "Deny" ? "deny" : "answer";
@@ -1822,8 +1884,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }),
             }).catch(showError);
           } else if (!bot || canAnswerCard(visibleMessages(bot), action.messageId)) {
-            const asked = bot?.messages.find((m) => m.id === action.messageId);
-            const body = JSON.stringify({ text: card?.askUser && asked ? answerText(bot!.messages, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, answered: card?.askUser ? action.answer : undefined, actedAt: Date.now() });
+            const body = JSON.stringify({ text: card?.askUser && asked ? answerInChat(bot!, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, answered: card?.askUser ? action.answer : undefined, actedAt: Date.now() });
             if (card?.askUser) {
               // the server records the choice only with the answer it accepts, so a lost send leaves the question open here too
               const reopen = () => {
@@ -1852,7 +1913,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "dismissCard": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
+          const card = bot && questionRow(bot, action.messageId)?.card;
           if (card?.requestId) {
             api(`/api/bots/${action.botId}/respond`, {
               method: "POST",
@@ -1867,8 +1928,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const room = stateRef.current.groups.find((group) => group.id === action.groupId);
           const messages = room?.messages ?? [];
           if (!canAnswerCard(messages, action.messageId)) break;
-          const asked = messages.find((m) => m.id === action.messageId);
-          const text = asked ? answerText(messages, asked, action.answer) : action.answer;
+          const asked = room && questionRow(room, action.messageId);
+          const text = asked ? answerInChat(room!, asked, action.answer) : action.answer;
           const send = stampGroupSend(stateRef.current, { type: "sendGroup", groupId: action.groupId, text, threadId: room?.threadId, cardId: action.messageId }, sendStamps.current);
           void holdReload(persistGroupCard(action.groupId, action.messageId, { answered: action.answer })
             .then((open) => { if (open) wrapped(send); }));
@@ -2600,7 +2661,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "message": {
           viewedReplies.current.note(stateRef.current, frame.threadId, frame.message, document.visibilityState === "visible" && document.hasFocus());
           if (frame.message) {
-            appendStreamRow(frame.threadId, frame.message);
+            appendStreamRow(frame.threadId, frame.message, frame.facts, frame.imported);
             updateOrigin({ threadId: frame.threadId, event: { type: "row", row: frame.message, now } });
           }
           // the sidebar's one-shot arrival glow; per-chat, store state untouched
@@ -2638,12 +2699,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "message.patch": {
           // read before the patch lands: the glow needs the card's old status
           const arrivalId = arrivalChatForRoutinePatch(frame, stateRef.current);
-          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message });
+          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message, facts: frame.facts });
           if (arrivalId) noteArrival(arrivalId);
           break;
         }
         case "thread":
-          rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId });
+          rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId, window: frame.window });
           // a rewind also invalidates any half-streamed text from the old branch
           clearStream(frame.threadId, "rewound");
           if (frame.activeLeafId) noteStreamTail(frame.threadId, frame.activeLeafId);
@@ -2838,6 +2899,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     const stopLive = openLiveEvents({
+      threadFacts: true,
       wakeQuietMs: window.ogb ? 0 : LIVE_EVENTS_WAKE_QUIET_MS,
       onServerTime: noteServerTime,
       onOpen: () => {
@@ -3029,6 +3091,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => saveSnapshotCache(stateRef.current), 1500);
     return () => clearTimeout(timer);
   }, [state.hydrated, state.selectedId]);
+
+  const selectedBot = state.bots.find(({ id }) => id === state.selectedId);
+  const selectedGroup = state.groups.find(({ id }) => id === state.selectedId);
+  const selectedChat = selectedBot ?? selectedGroup;
+  const threadToOpen = state.hydrated && selectedChat?.boundedHistory && !selectedChat.facts ? selectedChat.threadId : undefined;
+  useEffect(() => {
+    if (!threadToOpen) return;
+    const controller = new AbortController();
+    api(`/api/threads/${threadToOpen}/messages?open=1`, { signal: controller.signal }).then((page) => {
+      if (controller.signal.aborted || !page?.facts) return;
+      const current = stateRef.current;
+      const bot = current.bots.find(({ id }) => id === current.selectedId);
+      const group = current.groups.find(({ id }) => id === current.selectedId);
+      const chat = bot ?? group;
+      if (chat?.threadId !== threadToOpen || chat.facts) return;
+      if (bot) rawDispatch({ type: "taskSwitched", bot: { ...bot, ...page } });
+      else if (group) rawDispatch({ type: "groupPatched", group: { id: group.id, threadId: threadToOpen, ...page } });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [threadToOpen]);
 
   // A phone keeps these for its next open; the desktop app loads them from its own PC.
   const faces = [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");

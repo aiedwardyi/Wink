@@ -1,9 +1,10 @@
-import { isShownMessage } from "./shown-message";
-import { isVoiceLine, type CallTag } from "../../shared/live-call";
+import { isUnreadReply, unreadReplyCountBack } from "../../shared/thread-facts";
 import { listedGroups } from "./sidebar-order";
 import type { Message } from "../state/store-types";
+import type { ThreadFacts } from "../../shared/thread-facts";
+import { factOr } from "./thread-facts";
 
-type CountedRoom = { dm?: boolean; unread?: boolean; hosted?: { roomId: string }; readAt?: number; messages?: ReadonlyArray<Message> };
+type CountedRoom = { dm?: boolean; unread?: boolean; hosted?: { roomId: string }; readAt?: number; messages?: ReadonlyArray<Message>; facts?: ThreadFacts<Message> };
 type CountedJoinedRoom = { roomId: string; unread?: number };
 
 export function unreadConversationCount(
@@ -12,7 +13,7 @@ export function unreadConversationCount(
   joined: ReadonlyArray<CountedJoinedRoom> = [],
 ): number {
   return bots.filter((bot) => !bot.hidden && bot.unread).length
-    + listedGroups(groups).reduce((count, group) => count + (group.hosted ? unreadReplyCount(group.unread, group.readAt, group.messages ?? []) : Number(Boolean(group.unread))), 0)
+    + listedGroups(groups).reduce((count, group) => count + (group.hosted ? unreadChatCount(group) : Number(Boolean(group.unread))), 0)
     + joined.reduce((count, room) => count + (room.unread ?? 0), 0);
 }
 
@@ -30,31 +31,20 @@ export function collapsedUnreadCount(
   );
 }
 
-type CountedMessage = { role?: string; kind?: string; summarized?: boolean; at?: number; call?: CallTag; author?: { kind: string } };
+export const unreadReplyCount = unreadReplyCountBack;
+type CountedMessage = Parameters<typeof isUnreadReply>[0];
 
-const isReply = (message: CountedMessage) => (message.role === "bot" || message.author?.kind === "person") && message.kind === "text" && !isVoiceLine(message) && isShownMessage(message);
-
-/** Shown replies since the chat was last read (since your last message for records without readAt); unread with none still shows 1. */
-export function unreadReplyCount(
-  unread: boolean | undefined,
-  readAt: number | undefined,
-  messages: ReadonlyArray<CountedMessage>,
-): number {
-  if (!unread) return 0;
-  let count = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (readAt === undefined ? message.role === "user" && message.author?.kind !== "person" : (message.at ?? Infinity) <= readAt) break;
-    if (isReply(message)) count += 1;
-  }
-  return Math.max(1, count);
+export function unreadChatCount(chat: CountedRoom, messages: ReadonlyArray<Message> = chat.messages ?? []): number {
+  if (!chat.unread) return 0;
+  const derive = () => unreadReplyCount(true, chat.readAt, messages);
+  return factOr(chat, (facts) => facts.readAt === chat.readAt ? facts.unread : derive(), derive);
 }
 
 /** Just before the last reply, so Mark as Unread counts 1. */
 export function markUnreadReadAt(messages: ReadonlyArray<CountedMessage>): number | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const at = messages[i].at;
-    if (isReply(messages[i]) && at !== undefined) return at - 1;
+    if (isUnreadReply(messages[i]) && at !== undefined) return at - 1;
   }
   return undefined;
 }

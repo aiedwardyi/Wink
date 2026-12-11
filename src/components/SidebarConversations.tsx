@@ -20,7 +20,7 @@ import { sidebarPriorityFor } from "@/lib/sidebar-order";
 import { sidebarConversationRowTone } from "@/lib/sidebar-row";
 import { chatNeedsYou } from "@/lib/open-question";
 import { routineRinging } from "@/lib/routine-ring";
-import { formatCollapsedUnreadBadge, unreadReplyCount } from "@/lib/unread";
+import { formatCollapsedUnreadBadge, unreadChatCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { sidebarWorkerStatus } from "@/lib/worker-status";
@@ -126,7 +126,7 @@ function GroupListItem({
   const last = group.messages.filter(isShownMessage).at(-1);
   const question = chatNeedsYou(group);
   const asking = question || routineRinging(state.routineRuns, group.threadId, group.tasks);
-  const unreadCount = useMemo(() => unread ?? unreadReplyCount(group.unread, group.readAt, group.messages), [unread, group.unread, group.readAt, group.messages]);
+  const unreadCount = useMemo(() => unread ?? unreadChatCount(group), [unread, group]);
   const lastAt = at ?? last?.at;
   const iconLabel = [asking ? t(question ? "ask.rowHasQuestion" : "routine.rowRang", { name: group.name }) : group.name, unreadCount ? t("chrome.unreadReplies", { count: unreadCount }) : null].filter(Boolean).join(" · ");
   const select = () => {
@@ -325,7 +325,8 @@ function BotListItem({
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
   const paneLabels = state.terminalPanes[bot.id];
-  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t), [visible, paneLabels, t]);
+  const workerHistory = bot.facts?.workerRows ?? visible;
+  const workerStatus = useMemo(() => sidebarWorkerStatus(workerHistory, paneLabels ?? [], t), [workerHistory, paneLabels, t]);
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(
     () => turnElsewhere(bot, state.groups, state.routineRuns, joinedRooms),
@@ -333,7 +334,7 @@ function BotListItem({
   );
   const question = chatNeedsYou(bot);
   const asking = question || routineRinging(state.routineRuns, bot.threadId, bot.tasks);
-  const unreadCount = useMemo(() => unreadReplyCount(bot.unread, bot.readAt, visible), [bot.unread, bot.readAt, visible]);
+  const unreadCount = useMemo(() => unreadChatCount(bot, visible), [bot, visible]);
   const keepGoing = keepGoingMarkState(bot);
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMark" : "bot.keepGoingPausedMark") : undefined;
   const rowClass = cn(

@@ -103,6 +103,7 @@ import { RainbowRing } from "./RainbowRing";
 import { useI18n } from "@/lib/i18n";
 import { useChatPreview } from "@/lib/chat-preview";
 import { chatMovedOn, openQuestions, pinnedQuestion, questionJumpId } from "@/lib/open-question";
+import { factOr } from "@/lib/thread-facts";
 import { usePresence } from "@/lib/use-presence";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -296,7 +297,8 @@ export function Composer({
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
   const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
-  const approvals = useMemo(() => pendingApprovals(threadMessages), [threadMessages]);
+  const facts = (group ?? bot)?.facts;
+  const approvals = useMemo(() => pendingApprovals(factOr({ facts }, (value) => value.requests, () => threadMessages)), [facts, threadMessages]);
   const approval = approvals[0];
   const repliedTo = (id?: string) => (id && threadMessages.find((message) => message.id === id)) || null;
   // A bot's open ask_user question pins above the composer but never locks
@@ -304,15 +306,15 @@ export function Composer({
   const chatMessages = group ? group.messages : (bot?.messages ?? []);
   const pageHead = (group ?? bot)?.pageHead;
   const hasMore = (group ?? bot)?.hasMore;
-  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore }, threadMessages), [chatMessages, pageHead, hasMore, threadMessages]);
-  const questions = pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore }) : [];
+  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore, facts }, threadMessages), [chatMessages, pageHead, hasMore, facts, threadMessages]);
+  const questions = pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore, facts }) : [];
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
   const [questionPick, setQuestionPick] = useState<{ id: string; newest: string } | null>(null);
   const pickHidden = useQuestionHidden(questionPick?.id ?? "");
   const question = ((!pickHidden || questionPick?.newest === pinned?.id) && questions.find((open) => open.id === questionPick?.id)) || pinned;
   const questionIndex = question ? questions.indexOf(question) : -1;
   const jumpId = question ? questionJumpId(threadMessages, question, pinned, Boolean(group ? group.hasMore : bot?.hasMore)) : null;
-  const questionMovedOn = useMemo(() => question ? chatMovedOn(chatMessages, question) : false, [chatMessages, question]);
+  const questionMovedOn = useMemo(() => question ? chatMovedOn(chatMessages, chatMessages.find((row) => row.id === question.id) ?? question) : false, [chatMessages, question]);
   const dismissQuestion = () => {
     if (!question) return;
     if (group) dispatch({ type: "dismissGroupCard", groupId: group.id, messageId: question.id });

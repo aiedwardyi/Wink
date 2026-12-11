@@ -8,10 +8,10 @@ import { attachedFilePreview } from "@/lib/composer-attachments";
 import { t, type Translate } from "@/lib/i18n";
 import { notePreview } from "@/lib/pane-note";
 import { isShownMessage } from "@/lib/shown-message";
-import { previewMessages, type Bot, type Group, type OptionCardData } from "@/state/store";
+import { previewMessages, type Bot, type Group, type Message, type OptionCardData } from "@/state/store";
 import { parsePaneNote } from "../../shared/pane-note";
 
-export type PreviewBot = Pick<Bot, "activity" | "busy" | "messages" | "activeLeafId">;
+export type PreviewBot = Pick<Bot, "activity" | "busy" | "messages" | "activeLeafId" | "facts">;
 
 const ROUTINE_SETTLED_KEY = {
   create: "approval.routineScheduled",
@@ -44,8 +44,8 @@ export function transcriptIdleAfterOnboarding(messages: PreviewBot["messages"]):
   return messages.every(isIgnoredOnboardingCard);
 }
 
-function messagePreview(last: PreviewBot["messages"][number], translate: Translate, showToolCalls: boolean): string {
-  if (!isShownMessage(last)) return "";
+function messagePreview(last: Message | undefined, translate: Translate, showToolCalls: boolean): string {
+  if (!last || !isShownMessage(last)) return "";
   if (last.kind === "options" && last.card) {
     if (shouldHideOnboardingCard(last)) return last.card.answered || "";
     if (last.card.requestId && last.card.tool && last.card.answered) return settledApproval(last.card, translate);
@@ -70,10 +70,10 @@ export function conversationPreview(
     const text = messagePreview(visible[i], translate, showToolCalls);
     if (text) return text;
   }
-  return "";
+  return messagePreview(bot.facts?.lastShown, translate, showToolCalls);
 }
 
-export type PreviewGroup = Pick<Group, "busyBotId" | "working" | "messages">;
+export type PreviewGroup = Pick<Group, "busyBotId" | "working" | "messages" | "facts">;
 
 /** Room roster line. Same Show tool calls gate as the 1:1 preview — a
  * finished `use_tool` chip must not become `Skye: use_tool` when the
@@ -89,10 +89,10 @@ export function roomConversationPreview(
       name: bots.find((b) => b.id === group.busyBotId)?.name ?? translate("chrome.aBot"),
     });
   }
-  for (let i = group.messages.length - 1; i >= 0; i--) {
-    const last = group.messages[i];
+  for (let i = group.messages.length - 1; i >= -1; i--) {
+    const last = i < 0 ? group.facts?.lastShown : group.messages[i];
     const text = messagePreview(last, translate, showToolCalls);
-    if (!text) continue;
+    if (!last || !text) continue;
     if (last.author?.kind === "person") return translate("chrome.speakerPrefix", { name: last.author.name, text });
     if (last.role === "user") return translate("chrome.youPrefix", { text });
     return last.from ? translate("chrome.speakerPrefix", { name: last.from.name, text }) : text;

@@ -17,7 +17,7 @@ type TeamRouteDeps = {
   store: Store;
   routines: RoutineManager;
   defaultSelection: () => Promise<ModelSelection>;
-  publicBot: (bot: BotRecord) => Record<string, unknown>;
+  publicBot: (bot: BotRecord) => Record<string, unknown> | Promise<Record<string, unknown>>;
   publicGroupState: (group: GroupRecord) => Record<string, unknown>;
   broadcast: (payload: Record<string, unknown>) => void;
 };
@@ -299,11 +299,11 @@ export function createTeamRoutes(deps: TeamRouteDeps) {
         // Archive only after the complete new structure exists. A package
         // that fails validation or persistence never disturbs the current
         // workspace.
-        const archivedBots = archived.flatMap(({ id }) => {
+        const archivedBots = await Promise.all(archived.flatMap(({ id }) => {
           const bot = store.patchBot(id, { hidden: true, chiefOfStaff: false });
           return bot ? [publicBot(bot)] : [];
-        });
-        const publicBots = importedBots.map((bot) => publicBot(store.bot(bot.id)!));
+        }));
+        const publicBots = await Promise.all(importedBots.map((bot) => publicBot(store.bot(bot.id)!)));
         for (const bot of archivedBots) broadcast({ kind: "bot", bot });
         for (const bot of publicBots) broadcast({ kind: "bot", bot });
 

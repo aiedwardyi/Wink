@@ -86,6 +86,131 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(state.hasMore["t1"], true)
     }
 
+    func testFinding10RootSearchKeepsLiveScrollbackAndItsCursor() throws {
+        var state = try hydrated()
+        var bot = try XCTUnwrap(state.bots.first)
+        let tail = (3001...3200).map { index -> Message in
+            var row = message("m\(index)", at: Double(index))
+            row.parentId = "m\(index - 1)"
+            return row
+        }
+        bot.messages = tail
+        bot.activeLeafId = "m3200"
+        bot.hasMore = true
+        bot.olderCursor = "m3001"
+        bot.facts = ThreadAttention(requests: [])
+        state.apply(.bot(bot))
+
+        let root = (0..<200).map { message("m\($0)", at: Double($0)) }
+        state.merge(ThreadPage(messages: root, hasMore: false), intoThread: bot.threadId)
+        XCTAssertEqual(state.visibleTranscript(forThread: bot.threadId).map(\.id), tail.map(\.id))
+        XCTAssertEqual(state.hasMore[bot.threadId], true)
+        XCTAssertEqual(state.olderCursors[bot.threadId], "m3001")
+        XCTAssertEqual(state.transcript(forThread: bot.threadId).first?.id, "m3001")
+    }
+
+    func testDisconnectedSearchDisplaysTheHitAndCanReturnToTheLiveTail() {
+        var state = CompanionState()
+        state.messages["t1"] = [message("m3001", at: 3001)]
+        state.merge(ThreadPage(messages: [message("m20", at: 20)], hasMore: false), intoThread: "t1")
+        XCTAssertEqual(state.searchPage(forThread: "t1")?.messages.map(\.id), ["m20"])
+        state.leaveSearch(inThread: "t1")
+        XCTAssertNil(state.searchPage(forThread: "t1"))
+        XCTAssertEqual(state.transcript(forThread: "t1").first?.id, "m3001")
+    }
+
+    func testLegacyBranchSelectionKeepsThePreviousViewUntilTheMissingLeafLoads() throws {
+        var state = try hydrated()
+        let threadId = try XCTUnwrap(state.bots.first).threadId
+        let previous = message("m600", at: 600)
+        state.apply(.message(threadId: threadId, message: previous))
+        state.messages[threadId] = [previous]
+        state.hasMore[threadId] = true
+
+        let wire = Data("""
+        {"kind":"thread","threadId":"\(threadId)","activeLeafId":"m1"}
+        """.utf8)
+        state.apply(try JSONDecoder().decode(Frame.self, from: wire))
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, previous.id)
+        XCTAssertEqual(state.visibleTranscript(forThread: threadId).map(\.id), [previous.id])
+
+        let root = message("m0", at: 0)
+        var leaf = message("m1", at: 1)
+        leaf.parentId = root.id
+        state.installReloadedBranch(threadId: threadId, leafId: leaf.id, rows: [root, leaf, previous], replacing: previous.id)
+
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, leaf.id)
+        XCTAssertEqual(state.visibleTranscript(forThread: threadId).map(\.id), [root.id, leaf.id])
+        XCTAssertEqual(state.hasMore[threadId], false)
+    }
+
+    func testLegacyBranchReloadDoesNotReplaceANewerSelection() throws {
+        var state = try hydrated()
+        let threadId = try XCTUnwrap(state.bots.first).threadId
+        let newer = message("m601", at: 601)
+        state.apply(.message(threadId: threadId, message: newer))
+        state.installReloadedBranch(threadId: threadId, leafId: "m1", rows: [message("m1")], replacing: "m600")
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, newer.id)
+        XCTAssertTrue(state.transcript(forThread: threadId).contains { $0.id == newer.id })
+    }
+
+    func testBranchWindowInstallsOnlyWhenItContainsTheSelectedLeaf() throws {
+        var state = try hydrated()
+        let threadId = try XCTUnwrap(state.bots.first).threadId
+        let previous = message("m600", at: 600)
+        state.apply(.message(threadId: threadId, message: previous))
+        let root = message("m350", at: 350)
+        var leaf = message("m351", at: 351)
+        leaf.parentId = root.id
+        let incomplete = ThreadPage(messages: [root], hasMore: true)
+        XCTAssertTrue(state.needsBranchReload(threadId: threadId, leafId: leaf.id, window: incomplete))
+        state.apply(.thread(threadId: threadId, activeLeafId: leaf.id, window: incomplete))
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, previous.id)
+
+        state.installReloadedBranch(threadId: threadId, leafId: leaf.id, rows: [root, leaf], hasMore: true, replacing: previous.id)
+        XCTAssertEqual(state.visibleTranscript(forThread: threadId).map(\.id), [root.id, leaf.id])
+        XCTAssertEqual(state.hasMore[threadId], true)
+    }
+
+    func testBoundedBotFrameKeepsLoadedScrollbackAndOffPageApproval() throws {
+        var state = try hydrated()
+        var bot = try XCTUnwrap(state.bots.first)
+        let earlier = message("m50", at: 50)
+        let tail = message("m600", at: 600)
+        state.messages[bot.threadId] = [earlier, tail]
+        state.hasMore[bot.threadId] = true
+        let pending = try JSONDecoder().decode(Message.self, from: Data("""
+        {"id":"approval","role":"bot","kind":"options","at":20,"card":{"title":"Allow?","subtitle":"Approval","options":["Allow","Deny"],"requestId":"permission","tool":"shell"}}
+        """.utf8))
+        bot.messages = [tail]
+        bot.hasMore = true
+        bot.facts = ThreadAttention(requests: [pending])
+        state.apply(.bot(bot))
+
+        XCTAssertEqual(state.transcript(forThread: bot.threadId).map(\.id), [earlier.id, tail.id])
+        XCTAssertEqual(state.pendingApprovals.filter { $0.threadId == bot.threadId }.map { $0.message.id }, [pending.id])
+        state.apply(.messagePatch(threadId: bot.threadId, message: pending, facts: ThreadAttention(requests: [])))
+        XCTAssertTrue(state.pendingApprovals.filter { $0.threadId == bot.threadId }.isEmpty)
+    }
+
+    func testFinding2UpdatesFoldsAnApprovalAndItsPatchWithNoFacts() throws {
+        var state = try hydrated()
+        var bot = try XCTUnwrap(state.bots.first)
+        bot.messages = [message("tail")]
+        bot.facts = ThreadAttention(requests: [])
+        state.apply(.bot(bot))
+
+        let approval = try JSONDecoder().decode(Message.self, from: Data("""
+        {"id":"new-approval","role":"bot","kind":"options","at":20,"parentId":"tail","card":{"title":"Allow?","subtitle":"Approval","options":["Allow","Deny"],"requestId":"permission","tool":"shell"}}
+        """.utf8))
+        state.apply(.message(threadId: bot.threadId, message: approval))
+        XCTAssertEqual(state.pendingApprovals.filter { $0.threadId == bot.threadId }.map { $0.message.id }, [approval.id])
+        var settled = approval
+        settled.card?.answered = "Allow"
+        state.apply(.messagePatch(threadId: bot.threadId, message: settled))
+        XCTAssertTrue(state.pendingApprovals.filter { $0.threadId == bot.threadId }.isEmpty)
+    }
+
     // MARK: - Bots
 
     func testABotFrameMergesRatherThanWipingTheTranscript() throws {

@@ -17,9 +17,9 @@ export interface CachedSnapshot {
   profile?: ConfigStatus["profile"];
 }
 
-export const SNAPSHOT_CACHE_KEY = "omb-snapshot-v2";
-/** Held user messages unredacted; dropped on the next read. */
-const LEGACY_SNAPSHOT_CACHE_KEY = "omb-snapshot";
+export const SNAPSHOT_CACHE_KEY = "omb-snapshot-v3";
+/** Older snapshots could contain unredacted user messages or transcript facts. */
+const LEGACY_SNAPSHOT_CACHE_KEYS = ["omb-snapshot", "omb-snapshot-v2"];
 
 /** A private window or blocked site data throws on access. */
 function store(explicit?: Storage): Storage | undefined {
@@ -49,7 +49,7 @@ const isProfile = (value: unknown) =>
 export function readSnapshotCache(explicit?: Storage): CachedSnapshot | null {
   try {
     const storage = store(explicit);
-    storage?.removeItem(LEGACY_SNAPSHOT_CACHE_KEY);
+    for (const key of LEGACY_SNAPSHOT_CACHE_KEYS) storage?.removeItem(key);
     const raw = storage?.getItem(SNAPSHOT_CACHE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
@@ -101,7 +101,8 @@ let dropped = false;
 export function dropSnapshotCache(explicit?: Storage): void {
   dropped = true;
   try {
-    store(explicit)?.removeItem(SNAPSHOT_CACHE_KEY);
+    const storage = store(explicit);
+    for (const key of [SNAPSHOT_CACHE_KEY, ...LEGACY_SNAPSHOT_CACHE_KEYS]) storage?.removeItem(key);
   } catch {
     /* blocked site data holds nothing to forget */
   }
@@ -118,10 +119,14 @@ function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
 
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
   if (dropped) return;
+  // The live snapshot rebuilds transcript facts and navigation.
+  const cachedChat = <T extends Bot | Group>({
+    facts: _facts, quickQuotes: _quickQuotes, versions: _versions, olderCursor: _cursor, ...chat
+  }: T) => ({ ...chat, messages: redactMessages(chat.messages) });
   const redacted: CachedSnapshot = {
     ...snapshot,
-    bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
-    groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
+    bots: snapshot.bots.map(cachedChat),
+    groups: snapshot.groups.map(cachedChat),
   };
   for (const keep of TRIMS) {
     try {

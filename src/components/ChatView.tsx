@@ -127,6 +127,8 @@ import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
+import { factOr, promptForAnswer, withLastShown } from "@/lib/thread-facts";
+import { isRegenerableAnswer } from "../../shared/thread-facts";
 import { isRinging } from "@/lib/routine-ring";
 import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
@@ -698,7 +700,12 @@ const MessagesList = memo(function MessagesList({
     return at < 0 ? -1 : items.findLastIndex((item) => (order.get(item.kind === "message" ? item.message.id : item.messages[0].id) ?? Infinity) <= at);
   }, [whatsNewAnchor, messages, items]);
   // answers whose ask is not the text row right above them quote it
-  const quickAsks = useMemo(() => quickAskQuotes(transcript), [transcript]);
+  const quickAsks = useMemo(() => {
+    const quotes = quickAskQuotes(transcript);
+    for (const [id, ask] of Object.entries(bot.facts?.quickQuotes ?? {})) quotes.set(id, ask);
+    for (const [id, ask] of Object.entries(bot.quickQuotes ?? {})) quotes.set(id, ask);
+    return quotes;
+  }, [transcript, bot.facts?.quickQuotes, bot.quickQuotes]);
   const { replies: peerReplies, pending: pendingPeerReply } = useMemo(() => {
     const replies = new Map<string, NonNullable<Message["comm"]>>();
     let comm: Message["comm"];
@@ -828,6 +835,7 @@ const MessagesList = memo(function MessagesList({
                 const pinned = pinnedQuestion(bot, visibleMessages(bot))?.id === m.id;
                 return (
                   <AskUserRecord
+                    facts={bot.facts}
                     message={m}
                     transcript={transcript}
                     askerName={bot.name}
@@ -898,7 +906,7 @@ const MessagesList = memo(function MessagesList({
               return (
                 <Bubble
                   {...bubble}
-                  {...versionProps(bot.messages, m)}
+                  {...(bot.versions?.[m.id] ?? bot.facts?.versions?.[m.id] ?? versionProps(bot.messages, m))}
                   pinned={bot.pinnedMessageId === m.id}
                   message={m}
                   laterAnswer={laterAnswers.get(m.id)}
@@ -1077,13 +1085,19 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // only the active branch is rendered; forks stay reachable via ‹ › nav
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
+  const skin = useSkin();
+  const showToolCalls = showToolCallsEnabled(state.config);
+  const showActivities = showToolCalls || isTerminalToolSkin(skin);
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
-    () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
-    [canonicalMessages, accepted, pending, canSteer],
+    () => {
+      const rows = inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer));
+      return withLastShown(rows, bot.facts?.lastShown, (row) => messageVisible(row, { showToolCalls, showActivities, transcript: rows }));
+    },
+    [canonicalMessages, accepted, pending, canSteer, bot.facts?.lastShown, showToolCalls, showActivities],
   );
 
   // Windowed transcript: only a tail of the thread mounts (screenshots make
@@ -1094,8 +1108,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const transcriptKey = `${bot.id}:${bot.threadId}`;
   // an old jump shows its own window; the live pages below keep taking arrivals
   const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
+  const displayedBot = useMemo(() => jump.versions || jump.quickQuotes ? { ...bot, versions: { ...bot.versions, ...jump.versions }, quickQuotes: { ...bot.quickQuotes, ...jump.quickQuotes } } : bot, [bot, jump.versions, jump.quickQuotes]);
   const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
-  const runs = useMemo(() => workerRuns(messages), [messages]);
+  const workerRows = factOr(bot, (facts) => facts.workerRows, () => messages);
+  const runs = useMemo(() => workerRuns(workerRows), [workerRows]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
   const workers = useMemo(() => runs.map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })), [runs, livePanes, bot.id]);
@@ -1123,13 +1139,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       if (idle !== undefined) window.cancelIdleCallback(idle);
     };
   }, [bot.threadId, bot.busy, preview, hidden, paneMap, paneWorkerTab]);
-  const rowWorkers = useMemo(() => jump.messages ? workerRuns(messages, jump.messages).map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })) : workers, [messages, jump.messages, livePanes, workers, bot.id]);
-  const skin = useSkin();
+  const rowWorkers = useMemo(() => jump.messages && !bot.facts ? workerRuns(messages, jump.messages).map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.facts]);
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
   const terminal = isTerminalSkin(skin);
-  const showToolCalls = showToolCallsEnabled(state.config);
-  const showActivities = showToolCalls || isTerminalToolSkin(skin);
   const renders = useCallback(
     (index: number) => messageVisible(messages[index], { showToolCalls, showActivities, transcript: messages }),
     [messages, showToolCalls, showActivities],
@@ -1164,7 +1177,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     });
   }
   // The window is index-based, so an older page landing on top shifts it.
-  const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.messages[0]?.id, bot.hasMore);
+  const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.olderCursor ?? bot.messages[0]?.id, bot.hasMore);
   const revealOlder = useRef(false);
   // the window's first row, so a snapshot that replaces the head can re-anchor by id
   const windowAnchor = useRef<{ id?: string; index: number }>({ index: 0 });
@@ -1223,7 +1236,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const sendsNext = composerIsBusy(Boolean(bot.busy), accepted);
 
   const lastBotTextId = useMemo(
-    () => [...messages].reverse().find((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && isShownMessage(m) && m.quick?.state !== "answer")?.id,
+    () => messages.findLast(isRegenerableAnswer)?.id,
     [messages],
   );
 
@@ -1287,23 +1300,21 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   };
   const submitEdit = useCallback((messageId: string, text: string) => submitEditLatest.current(messageId, text), []);
   const lastUserMessage = useMemo(
-    () => [...canonicalMessages].reverse().find((m) => m.role === "user" && m.kind === "text"),
-    [canonicalMessages],
+    () => factOr(bot, (facts) => facts.lastPrompt, () => [...canonicalMessages].reverse().find((m) => m.role === "user" && m.kind === "text")),
+    [canonicalMessages, bot.facts],
   );
   // The selected leaf, or the prompt behind a long tool run, can sit on an
   // older page. Page back until the leaf lands; the prompt gets a few pages.
-  const leafPaging = !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
+  const leafPaging = !bot.facts && !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
   // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
-  const answeredMessage = useMemo(() => {
-    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
-    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find((m) => m.role === "user" && m.kind === "text");
-  }, [canonicalMessages, lastBotTextId]);
+  const answeredMessage = useMemo(() => promptForAnswer(canonicalMessages, lastBotTextId, bot.facts),
+    [canonicalMessages, lastBotTextId, bot.facts]);
   const answerUnprompted = useMemo(
     () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
     [answeredMessage, canonicalMessages, lastBotTextId],
   );
-  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
-  const joinPaging = editJoin?.key === transcriptKey && Boolean(bot.hasMore) && !bot.messages.some((message) => message.id === editJoin.parentId);
+  const promptPaging = !bot.facts && !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
+  const joinPaging = !bot.facts && editJoin?.key === transcriptKey && Boolean(bot.hasMore) && !bot.messages.some((message) => message.id === editJoin.parentId);
   // another view's join is kept; it resumes when its conversation is shown again
   if (editJoin?.key === transcriptKey && !joinPaging) setEditJoin(null);
   const promptPages = useRef({ key: transcriptKey, cursors: new Set<string>() });
@@ -1531,7 +1542,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     setTranscriptWindow((w) => ({ ...w, size, start: tailWindowStart(messages.length, size, renders) }));
   }, [peekSettled, windowSize, startIndex, messages.length, renders, jump.messages, transcriptWindow, underfilled]);
   const fillPaging =
-    Boolean(bot.hasMore) && !jump.messages && !jump.pending && transcriptWindow.end === null && !transcriptWindow.expanded && transcriptWindow.start <= tailStart && (windowSize >= TRANSCRIPT_WINDOW_SIZE || startIndex === 0);
+    !bot.facts && Boolean(bot.hasMore) && !jump.messages && !jump.pending && transcriptWindow.end === null && !transcriptWindow.expanded && transcriptWindow.start <= tailStart && (windowSize >= TRANSCRIPT_WINDOW_SIZE || startIndex === 0);
   useEffect(() => {
     const el = scrollRef.current;
     if (!preview && fillPaging && el && transcriptUnderfilled(el)) loadOlder();
@@ -1727,7 +1738,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
               />
             </button>
           )}
-          <VerifyWatchIcon messages={messages} threadId={bot.threadId} />
+          <VerifyWatchIcon messages={messages} facts={bot.facts} threadId={bot.threadId} />
           {showChatHeaderFind() && (
           <button
             onClick={() => find.toggleFind()}
@@ -1926,7 +1937,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
           )}
           <MessagesList
             key={`${transcriptKey}:${jump.messages ? `jump:${jump.messages.at(-1)?.id}` : "live"}`}
-            bot={bot}
+            bot={displayedBot}
             messages={listed}
             transcript={shown}
             editingId={editingId}
@@ -1996,7 +2007,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             <div key={m.id} className="contents" data-mid={m.id}>
               <Bubble
                 {...bubbleBot(bot)}
-                {...versionProps(bot.messages, m)}
+                {...(bot.versions?.[m.id] ?? bot.facts?.versions?.[m.id] ?? versionProps(bot.messages, m))}
                 pinned={bot.pinnedMessageId === m.id}
                 message={m}
                 editing={false}
@@ -2081,7 +2092,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
           onClearReply={clearReply}
           onConsumeReply={consumeReply}
           onRestoreReply={restoreReply}
-          onEditLast={lastUserMessage && !bot.busy ? () => setEditingId(lastUserMessage.id) : undefined}
+          onEditLast={lastUserMessage && !bot.busy ? () => {
+            if (bot.facts && !bot.messages.some((row) => row.id === lastUserMessage.id)) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: lastUserMessage.id });
+            setEditingId(lastUserMessage.id);
+          } : undefined}
           {...calls.composer}
         />
         {terminal && <TermStatusLine bot={bot} engine={engine} hidden={hidden || preview} cwd={activeTask?.cwd === undefined ? bot.cwd : activeTask.cwd} />}

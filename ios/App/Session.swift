@@ -446,7 +446,11 @@ final class Session: ObservableObject {
                         refreshConnectionMetadata(using: client)
                         continue
                     }
-                    state.apply(frame)
+                    if case let .thread(threadId, activeLeafId, window) = frame.frame {
+                        try await applyBranchSelection(threadId: threadId, leafId: activeLeafId, window: window, using: client)
+                    } else {
+                        state.apply(frame)
+                    }
                     if case let .notify(notification) = frame.frame {
                         NotificationCoordinator.shared.deliver(notification, sequence: frame.seq)
                     }
@@ -485,6 +489,34 @@ final class Session: ObservableObject {
         log.info("hydrated \(fleet.bots.count, privacy: .public) bots, \(fleet.groups.count, privacy: .public) rooms")
         state.hydrate(fleet)
         NotificationCoordinator.shared.setBadge(state.unreadCount)
+    }
+
+    private func applyBranchSelection(threadId: String, leafId: String?, window: ThreadPage? = nil, using client: CompanionClient) async throws {
+        guard let leafId, state.needsBranchReload(threadId: threadId, leafId: leafId, window: window) else {
+            state.apply(.thread(threadId: threadId, activeLeafId: leafId, window: window))
+            return
+        }
+        let previousLeaf = state.bot(forThread: threadId)?.activeLeafId
+        if let window {
+            let page = try await client.messages(threadId: threadId, around: leafId)
+            try Task.checkCancellation()
+            state.installReloadedBranch(threadId: threadId, leafId: leafId, rows: page.messages, hasMore: page.hasMore ?? false,
+                                        olderCursor: page.olderCursor, facts: window.facts, versions: page.versions, replacing: previousLeaf)
+            return
+        }
+        // An older server sends only the selected leaf. Reload this transcript
+        // through its existing scrollback route while the previous branch stays visible.
+        var pages: [[Message]] = []
+        var before: String?
+        while true {
+            let page = try await client.messages(threadId: threadId, before: before, limit: 200)
+            try Task.checkCancellation()
+            pages.append(page.messages)
+            if page.hasMore != true { break }
+            guard let oldest = page.messages.first?.id, oldest != before else { throw URLError(.cannotParseResponse) }
+            before = oldest
+        }
+        state.installReloadedBranch(threadId: threadId, leafId: leafId, rows: pages.reversed().flatMap { $0 }, replacing: previousLeaf)
     }
 
     // MARK: - Which address to dial
@@ -718,13 +750,29 @@ final class Session: ObservableObject {
     }
 
     func loadOlder(threadId: String) async {
-        guard let client, let oldest = state.transcript(forThread: threadId).first else { return }
+        if let search = state.searchPage(forThread: threadId) {
+            guard let client, let before = search.olderCursor ?? search.messages.first?.id else { return }
+            do {
+                let page = try await client.messages(threadId: threadId, before: before, limit: 50)
+                state.prependSearch(page, inThread: threadId, before: before)
+            } catch { actionError = error.localizedDescription }
+            return
+        }
+        guard let client, let before = state.olderCursors[threadId] ?? state.transcript(forThread: threadId).first?.id else { return }
         do {
-            let page = try await client.messages(threadId: threadId, before: oldest.id, limit: 50)
+            let page = try await client.messages(threadId: threadId, before: before, limit: 50)
+            guard before == (state.olderCursors[threadId] ?? state.transcript(forThread: threadId).first?.id) else { return }
             state.prepend(page, toThread: threadId)
         } catch {
             actionError = error.localizedDescription
         }
+    }
+
+    func loadOpeningPage(threadId: String) async {
+        guard let client, state.needsOpeningPage(forThread: threadId) else { return }
+        let previousTail = state.transcript(forThread: threadId).last?.id
+        guard let page = try? await client.openThread(threadId), !Task.isCancelled else { return }
+        state.installOpeningPage(page, forThread: threadId, replacingTail: previousTail)
     }
 
     func image(threadId: String, messageId: String) async -> Data? {
@@ -753,7 +801,7 @@ final class Session: ObservableObject {
                 }
                 if !hit.onActivePath {
                     let leaf = try await client.setActiveBranch(botId: bot.id, messageId: hit.messageId)
-                    state.apply(.thread(threadId: hit.threadId, activeLeafId: leaf))
+                    try await applyBranchSelection(threadId: hit.threadId, leafId: leaf, using: client)
                 }
                 let page = try await client.messages(threadId: hit.threadId, around: hit.messageId)
                 state.merge(page, intoThread: hit.threadId)
@@ -777,6 +825,10 @@ final class Session: ObservableObject {
 
     func consumeFocus(_ messageId: String) {
         if focusedMessageId == messageId { focusedMessageId = nil }
+    }
+
+    func leaveSearch(inThread threadId: String) {
+        state.leaveSearch(inThread: threadId)
     }
 
     func createTask(for bot: Bot, title: String?) async {
@@ -1038,11 +1090,14 @@ final class Session: ObservableObject {
         await perform { try await $0.edit(botId: bot.id, messageId: message.id, text: text) }
     }
 
-    func switchVersion(to message: Message, for bot: Bot) async {
+    func switchVersion(to messageId: String, for bot: Bot) async {
         guard let client else { return }
         do {
-            let leaf = try await client.setActiveBranch(botId: bot.id, messageId: message.id)
-            state.apply(.thread(threadId: bot.threadId, activeLeafId: leaf))
+            let leaf = try await client.setActiveBranch(botId: bot.id, messageId: messageId)
+            // A bounded server announces the window on the stream. The task's
+            // existing branch stays visible until that frame lands.
+            if bot.facts != nil && state.needsBranchReload(threadId: bot.threadId, leafId: leaf) { return }
+            try await applyBranchSelection(threadId: bot.threadId, leafId: leaf, using: client)
         } catch { actionError = error.localizedDescription }
     }
 

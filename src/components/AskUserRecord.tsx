@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import { Check, CircleHelp, X } from "lucide-react";
 import type { Message } from "@/state/store";
+import type { ThreadFacts } from "../../shared/thread-facts";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { ANSWERED_IN_CHAT, askUserStatus } from "@/lib/open-question";
@@ -12,6 +13,7 @@ import { AskChoices, ChoiceRows, useChoiceFocusAcrossWidth } from "./PendingQues
 export function AskUserRecord({
   message,
   transcript,
+  facts,
   askerName,
   pinned = false,
   onPick,
@@ -19,6 +21,7 @@ export function AskUserRecord({
   message: Message;
   /** the chat's messages, to see whether it was answered or asked again */
   transcript: readonly Message[];
+  facts?: ThreadFacts<Message>;
   askerName?: string;
   /** the composer pins this question, so the record need not repeat it */
   pinned?: boolean;
@@ -31,7 +34,7 @@ export function AskUserRecord({
   useChoiceFocusAcrossWidth(phone, record);
   const card = message.card;
   if (!card) return null;
-  const status = askUserStatus(transcript, message);
+  const status = askUserStatus(transcript, message, facts);
   const waiting = status.state === "waiting";
   if (waiting && pinned) return null;
   return (

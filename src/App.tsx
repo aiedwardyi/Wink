@@ -41,7 +41,8 @@ import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
-import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
+import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardForChat, verifyCardForWatch } from "@/lib/verify-watch";
+import { useGroupArchive } from "@/lib/group-archive";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
@@ -360,13 +361,16 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const timelineThread = useTimelineThread();
   const toolsThread = useToolsThread();
   const joinedChat = useMemo(() => joinedId ? { threadId: joinedSelection(joinedId), hasMore: false } : undefined, [joinedId]);
-  const watchChat = group ?? bot ?? joinedChat;
+  const openArchive = useGroupArchive(group?.id ?? "");
+  const watchedArchive = openArchive?.facts ? openArchive : null;
+  const watchChat = watchedArchive ?? group ?? bot ?? joinedChat;
   const room = group && isTeamRoom(group) ? group : undefined;
-  const chatMessages = useMemo(() => group ? group.messages : bot ? visibleMessages(bot) : [], [group, bot]);
+  const chatMessages = useMemo(() => watchedArchive?.messages ?? (group ? group.messages : bot ? visibleMessages(bot) : []), [watchedArchive, group, bot]);
+  const facts = (watchedArchive ?? group ?? bot)?.facts;
   const watchCard = useReplaysHere(LIVE_VERIFY_V0 && watch && watchChat && watch.threadId === watchChat.threadId
-    ? verifyCardIn(chatMessages, watch.owner, watch.messageId)
+    ? verifyCardForWatch(chatMessages, facts, watch)
     : undefined, watchChat?.threadId);
-  const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardIn(chatMessages) : undefined, watchChat?.threadId);
+  const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardForChat(chatMessages, facts) : undefined, watchChat?.threadId);
   const withWatch = Boolean(bot || joinedId || group && (isTeamRoom(group) || LIVE_VERIFY_V0));
   const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread, terminalThread];
   // A chat left on its Terminal tab gets it back, as the docked terminal stayed with its bot; the tab never follows to another chat.
