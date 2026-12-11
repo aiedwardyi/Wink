@@ -196,6 +196,48 @@ describe("DeviceSwitcher", () => {
     }
   });
 
+  it("waits for a new load snapshot when a PC comes back online in the menu", async () => {
+    vi.useFakeTimers();
+    setDesktop();
+    const home = device("home", { current: true });
+    const work = device("work");
+    const oldLoad = { cpu: 91, memUsed: 81, memTotal: 100 };
+    const freshLoad = { cpu: 14, memUsed: 32, memTotal: 100 };
+    const { host, root } = await renderView([home, work], undefined, DeviceSwitcher, false, undefined, false, {
+      home: freshLoad, work: oldLoad,
+    });
+    try {
+      await act(async () => click(host.querySelector("button[aria-expanded]")!));
+      const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
+      expect(row.textContent).toContain("CPU 91%·Memory 81%");
+
+      let offline = false;
+      const snapshots: Array<(body: { loads: Record<string, PcLoad> }) => void> = [];
+      store.api.mockImplementation((path) => path === "/api/devices/load"
+        ? new Promise((resolve) => snapshots.push(resolve))
+        : Promise.resolve({ devices: [home, { ...work, offline }] }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(snapshots).toHaveLength(1);
+      offline = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(row.textContent).toBe("workOffline");
+
+      offline = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(row.textContent).toBe("work");
+      expect(row.disabled).toBe(false);
+      expect(host.querySelector('[data-device-id="home"] [data-pc-load]')).not.toBeNull();
+      expect(snapshots).toHaveLength(2);
+
+      await act(async () => snapshots[1]!({ loads: { home: freshLoad, work: freshLoad } }));
+      await act(async () => snapshots[0]!({ loads: { home: freshLoad, work: oldLoad } }));
+      expect(row.textContent).toBe("workCPU 14%·Memory 32%");
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it("paints the saved PCs and removes all legacy load before either endpoint answers", async () => {
     setDesktop();
     const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() };

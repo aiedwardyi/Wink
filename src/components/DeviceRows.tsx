@@ -60,7 +60,7 @@ export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00
 export function YourPcs() {
   const { t } = useI18n();
   const [devices, reload, known] = useDevices(true, true, true);
-  const loads = useDeviceLoads(true);
+  const loads = useDeviceLoads(true, devices);
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);

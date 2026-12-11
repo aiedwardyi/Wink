@@ -131,6 +131,52 @@ describe("Your PCs", () => {
     }
   });
 
+  it("shows Open for a returning PC in Settings while waiting for its new load snapshot", async () => {
+    vi.useFakeTimers();
+    const oldLoad = { cpu: 91, memUsed: 81, memTotal: 100 };
+    const freshLoad = { cpu: 14, memUsed: 32, memTotal: 100 };
+    const { host, root } = await renderView(DEVICES, { b: oldLoad });
+    try {
+      const [home] = rows(host);
+      const labels = () => [...home!.querySelectorAll("[data-load]")].map((meter) => meter.getAttribute("aria-label"));
+      expect(labels()).toEqual(["CPU: 91% in use", "Memory: 81% in use"]);
+
+      let offline = true;
+      let laptopOnline = false;
+      let answer: ((body: Response) => void) | undefined;
+      vi.mocked(window.fetch).mockImplementation((url) => url === "/api/devices/load"
+        ? new Promise((resolve) => { answer = resolve; })
+        : Promise.resolve(Response.json({ devices: DEVICES.map((pc) => ({
+          ...pc,
+          offline: pc.deviceId === "b" ? offline : pc.offline && !laptopOnline,
+        })) })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(home!.textContent).toBe("HomeOfflineRemove");
+      expect(labels()).toEqual([]);
+      expect(answer).toBeUndefined();
+
+      offline = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(home!.textContent).toBe("HomeOpen");
+      expect(home!.querySelector("button")?.disabled).toBe(false);
+      expect(answer).toBeDefined();
+      await act(async () => answer!(Response.json({ loads: { b: freshLoad } })));
+      expect(labels()).toEqual(["CPU: 14% in use", "Memory: 32% in use"]);
+
+      answer = undefined;
+      laptopOnline = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      const [, laptop] = rows(host);
+      expect(laptop!.textContent).toBe("LaptopOpen");
+      expect(answer).toBeDefined();
+      await act(async () => answer!(Response.json({ loads: { b: freshLoad, c: freshLoad } })));
+      expect(laptop!.querySelector('[data-load="cpu"]')?.getAttribute("aria-label")).toBe("CPU: 14% in use");
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it("names memory in Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
     const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3 };

@@ -137,7 +137,7 @@ export function DeviceSwitcher({
   const visible = labeled || Boolean(deviceWindow) || (!window.ogb && !isPhone());
   const [open, setOpen] = useState(false);
   const [devices, reload] = useDevices(visible, open, true);
-  const loads = useDeviceLoads(visible && open);
+  const loads = useDeviceLoads(visible && open, devices);
   // The drawer is transformed, so a phone menu pinned inside it would clip. Portal it instead.
   const [pinned, setPinned] = useState<CSSProperties>();
   const [renaming, setRenaming] = useState(false);
