@@ -106,20 +106,28 @@ export class ThreadCache {
     return entry.state.messages as Message[];
   }
 
-  private total(): number {
+  /** The newest chat over the whole budget, held outside it: it can never fit, and dropping the open one re-reads every row next touch. */
+  private outside(): string | undefined {
+    let outside: string | undefined;
+    for (const [id, entry] of this.entries) if (entry.chars > this.chars) outside = id;
+    return outside;
+  }
+
+  private total(outside = this.outside()): number {
     let total = 0;
-    for (const entry of this.entries.values()) total += entry.chars;
+    for (const [id, entry] of this.entries) if (id !== outside) total += entry.chars;
     return total;
   }
 
   trim(): void {
-    let total = this.total();
+    const outside = this.outside();
+    let total = this.total(outside);
     if (total <= this.chars) return;
     const keep = new Set([...this.entries.keys()].slice(-KEEP_NEWEST));
     const busy = this.busy();
     for (const [id, entry] of this.entries) {
       if (total <= this.chars) break;
-      if (keep.has(id) || busy.has(id)) continue;
+      if (keep.has(id) || busy.has(id) || id === outside) continue;
       this.entries.delete(id);
       total -= entry.chars;
     }
