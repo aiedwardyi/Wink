@@ -18,7 +18,7 @@ import App from "./App";
 
 const claude = (snapshot: InstanceInfo["snapshot"]): InstanceInfo => ({
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot, models: { default: "default", options: [] },
-  install: { command: { win32: "install-claude" }, signInCommand: "claude auth login", login: { args: ["auth", "login"] } },
+  install: { command: { win32: "install-claude", darwin: "install-claude" }, signInCommand: "claude auth login", login: { args: ["auth", "login"] } },
 });
 
 const bot: Bot = {
@@ -26,14 +26,14 @@ const bot: Bot = {
   unread: false, busy: false, activity: "idle", messages: [], modelSelection: { instanceId: "claude", model: "default" },
 };
 
-// Install Claude from the first screen; its window installs, then goes on to sign in.
-async function installThenSignInPending(bots: Bot[]) {
+// Install Claude from the first screen; on a Mac its window installs, then goes on to sign in.
+async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   localStorage.setItem("omb-onboarding-done", "true");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const fetchMock = vi.fn((url: string) => url.includes("/sign-in") ? Promise.resolve(Response.json({})) : new Promise<Response>(() => {}));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
-  Object.assign(window, { ogb: { platform: "win32", openEngineInstall: vi.fn(async () => "running") } });
+  Object.assign(window, { ogb: { platform, openEngineInstall: vi.fn(async () => "running") } });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(App)));
@@ -51,6 +51,8 @@ async function installThenSignInPending(bots: Bot[]) {
   expect(window.ogb!.openEngineInstall).toHaveBeenCalledWith("claude");
   await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: false })] }));
   const cleanup = async () => {
+    // The pending window sign-in is module state; finishing it keeps it out of the next test.
+    await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
     await act(async () => root.unmount());
     host.remove();
     vi.restoreAllMocks();
@@ -94,6 +96,21 @@ describe("a sign-in the install window already opened", () => {
       expect(card.textContent).toContain("Finish in the window that opened.");
       expect(card.querySelector("[data-sign-in]")).toBeNull();
       expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/sign-in"))).toEqual([]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("on Windows leaves the sign-in to the chat's one-click button", async () => {
+    const { host, cleanup } = await installThenSignInPending([bot], "win32");
+    try {
+      const card = await vi.waitFor(() => {
+        const found = host.querySelector("[data-sign-in-card]");
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(card.textContent).not.toContain("Finish in the window that opened.");
+      expect(card.querySelector("[data-sign-in]")).not.toBeNull();
     } finally {
       await cleanup();
     }

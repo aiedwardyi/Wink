@@ -424,7 +424,7 @@ export class ProviderRegistry {
     const install = driver?.install;
     const command = install?.command?.[process.platform as "win32" | "darwin" | "linux"];
     if (command) this.holdIdentity(instanceId, "install");
-    return command ? { driverKind: driver!.driverKind, command, needsNode: Boolean(install?.needsNode), signInCommand: install?.signInCommand } : null;
+    return command ? { driverKind: driver!.driverKind, command, needsNode: Boolean(install?.needsNode), signInCommand: install?.signInCommand, login: install?.login ? true : undefined } : null;
   }
 
   private loginConfig(instanceId: InstanceId) {

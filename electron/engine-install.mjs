@@ -1,6 +1,6 @@
 import { openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
 
-export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, open = openInstallTerminal, blank = openBlankTerminal }) {
+export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, open = openInstallTerminal, blank = openBlankTerminal, platform = process.platform }) {
   const inFlight = new Map();
   ipcMain.handle("engine:install", async (event, instanceId, installOnly) => {
     if (!trusted(event)) throw new Error("Untrusted install caller");
@@ -22,7 +22,8 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
         const install = await response.json();
         if (!install?.command) throw new Error("Unknown engine install");
         try {
-          running = await open(installOnly === true ? { ...install, signInCommand: undefined } : install);
+          // On Windows an engine with an in-app sign-in signs in from Wink after the install, not in this window.
+          running = await open(installOnly === true || (platform === "win32" && install.login) ? { ...install, signInCommand: undefined } : install);
           if (running) return "running";
         } catch (error) {
           console.error("[engine-install] terminal launch failed:", error);

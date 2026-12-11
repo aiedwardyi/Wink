@@ -11,6 +11,7 @@ import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEn
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { useEngineInstall } from "@/lib/use-engine-install";
 import { shownLogin } from "../../shared/usage-identity";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Fold } from "./Fold";
@@ -21,7 +22,7 @@ export function isEngineConnected(instance: Pick<InstanceInfo, "snapshot">): boo
   return instance.snapshot.state === "available" && instance.snapshot.authenticated === true;
 }
 
-export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, savedKey = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; keyMode?: boolean; savedKey?: boolean }) {
+export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyMode = false, savedKey = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; onInstalling?: () => void; keyMode?: boolean; savedKey?: boolean }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const dispatch = useOptionalStoreDispatch();
@@ -77,7 +78,9 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
     setBusy(true);
     setInstallStatus(null);
     try {
-      setInstallStatus(await openEngineInstallOrCopy(current.instanceId, installCommand));
+      const status = await openEngineInstallOrCopy(current.instanceId, installCommand);
+      setInstallStatus(status);
+      if (status !== "copied") onInstalling?.();
     } catch { setInstallStatus("failed"); }
     finally { setBusy(false); }
   };
@@ -138,6 +141,8 @@ export function EnginesSettings() {
   const { state, refreshInstances } = useStore();
   const groups = groupAccounts(state.instances);
   const reload = refreshInstances;
+  // The install window closes itself when done, which may not hand focus back to Wink; check until the row is installed.
+  const { begin } = useEngineInstall(state.instances, () => refreshInstances("passive"), false);
   const [showAll, setShowAll] = useState(false);
   const more = useRef<HTMLDivElement>(null);
   // Same guard as the store's focus probe: a rescan can flash a window that
@@ -189,7 +194,7 @@ export function EnginesSettings() {
           className={cn(ROW_BUTTON, "self-start")}>{t("engines.moreEngines")}</button>
         <Fold open={showAll} onOpened={() => revealOnOpen(more.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
           <div ref={more} className="flex min-w-0 flex-col gap-4">
-            {missing.map((instance) => <EngineRow key={instance.instanceId} instance={instance} />)}
+            {missing.map((instance) => <EngineRow key={instance.instanceId} instance={instance} onInstalling={() => begin(instance.instanceId)} />)}
           </div>
         </Fold>
       </>}

@@ -220,11 +220,11 @@ describe("ProviderRegistry", () => {
     const fake = makeFakeDriver();
     const command = "official install";
     const registry = new ProviderRegistry([{ ...fake.driver, install: {
-      command: { [process.platform]: command }, needsNode: true, signInCommand: "official login",
+      command: { [process.platform]: command }, needsNode: true, signInCommand: "official login", login: { args: ["login"] },
     } }]);
     try {
       await registry.load({ a: { driver: "fake", config: { cli: "untrusted", command: "untrusted" } } });
-      expect(registry.install("a")).toEqual({ driverKind: "fake", command, needsNode: true, signInCommand: "official login" });
+      expect(registry.install("a")).toEqual({ driverKind: "fake", command, needsNode: true, signInCommand: "official login", login: true });
       expect(registry.install("missing")).toBeNull();
     } finally { await registry.disposeAll(); }
   });

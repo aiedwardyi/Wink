@@ -100,10 +100,12 @@ const installingLine = (driverKind, locale, needsGit) => translate(locale, needs
 // Wink's own PATH predates any install, so each sign-in looks again: the registry PATH on Windows, and on macOS the native installers' dirs.
 const REFRESH_PATH = "$env:Path=$env:Path+';'+[Environment]::GetEnvironmentVariable('Path', 'Machine')+';'+[Environment]::GetEnvironmentVariable('Path', 'User')";
 const POSIX_PATH = 'export PATH="$HOME/.local/bin:$HOME/.grok/bin:$PATH"';
+// Claude's installer and sign-in both check PATH for ~/.local/bin before the user PATH has it.
+const CLAUDE_PATH = "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ";
 
 function signInEnv(driverKind, platform) {
   if (driverKind === "antigravityAgent") return platform === "win32" ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; " : "AGY_CLI_DISABLE_AUTO_UPDATE=true ";
-  return platform === "win32" && driverKind === "claudeAgent" ? "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; " : "";
+  return platform === "win32" && driverKind === "claudeAgent" ? CLAUDE_PATH : "";
 }
 
 /** Terminal opens at 80x24, which hides agy's sign-in code box below the fold. */
@@ -129,11 +131,15 @@ export async function openSignInTerminal({ command, driverKind }, platform = pro
   return false;
 }
 
+// Every step that fails returns and leaves the window open on its error. Success closes it, so the user is back on Wink;
+// the window runs under -NoExit, where a plain `exit` only leaves the script, so this ends the process.
+const CLOSE_WINDOW = "[System.Environment]::Exit(0)";
+
 export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
   if (platform === "win32") {
     // The Codex installer otherwise ends on a "Start Codex now?" prompt the sign-in step would wait behind.
-    const installEnv = driverKind === "codex" ? "$env:CODEX_NON_INTERACTIVE='1'; " : "";
+    const installEnv = driverKind === "codex" ? "$env:CODEX_NON_INTERACTIVE='1'; " : driverKind === "claudeAgent" ? CLAUDE_PATH : "";
     return [
       "$ErrorActionPreference='Stop'",
       `Write-Host '${installingLine(driverKind, locale, needsGit)}'`,
@@ -161,11 +167,12 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
       REFRESH_PATH,
       ...(signIn ? [
         `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`,
-        `if ($LASTEXITCODE -eq 0) { Write-Host "${translate(locale, "install.signedIn")}" }`,
+        "if ($LASTEXITCODE -ne 0) { return }",
       ] : []),
+      CLOSE_WINDOW,
     ].join("\n");
   }
-  return `echo '${installingLine(driverKind, locale)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;
+  return `echo '${installingLine(driverKind, locale)}'\n(\nset -o pipefail\n${command}\n)${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""} && exit`;
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {

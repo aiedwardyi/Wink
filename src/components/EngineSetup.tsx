@@ -83,7 +83,9 @@ export async function openInstallTerminalOrCopy(
   return opened ? "opened" : "copied";
 }
 
+/** Whether the install window goes on to sign in; on Windows an engine with an in-app sign-in leaves that to Wink. */
 export function installSignsIn(install: EngineInstall | undefined): boolean {
+  if (install?.login && window.ogb?.platform === "win32") return false;
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
