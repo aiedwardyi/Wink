@@ -2,6 +2,21 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.328] - 2026-12-11
+
+### Changed
+- The engines list button reads “Fewer Engines” while the full list is open.
+
+### Fixed
+- Very large chats stay responsive when you switch chats or open a quick-ask reply.
+- Engine setup windows close when setup succeeds and stay open when a step fails.
+- The storage cleanup button stays available after a storage status check fails.
+- Clicking another PC in Wink opens it in the app when that PC supports app sign-in.
+- Muse sign-in opens your browser automatically.
+- The sign-in page on a PC browser lets you paste the link from Settings → Devices if the sign-in check fails.
+- Installing Muse on Windows uses Meta’s Windows installer.
+- Wink removes an offline PC only when it can save the removal in its own device record.
+
 ## [1.0.327] - 2026-12-11
 
 ### Added
