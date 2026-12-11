@@ -10,9 +10,8 @@ import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
-import { useDeviceLoads } from "@/lib/use-device-loads";
 import { api, useStoreDispatch } from "@/state/store";
-import { PcLoadLine } from "./PcLoadBars";
+import { PcLoadLine, type PcLoad } from "./PcLoadBars";
 
 export interface DeviceItem {
   deviceId: string;
@@ -23,6 +22,7 @@ export interface DeviceItem {
   offline: boolean;
   checking?: boolean;
   laptop?: boolean;
+  presence?: number;
 }
 
 const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: number; className?: string }) =>
@@ -30,6 +30,8 @@ const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: num
 
 const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
+const EMPTY_LOADS: ReadonlyMap<string, PcLoad> = new Map();
+const LOAD_MS = 30_000;
 
 function rosterOnly(devices: (DeviceItem & { load?: unknown })[]): DeviceItem[] {
   return devices.some((device) => "load" in device) ? devices.map(({ load, ...device }) => device) : devices;
@@ -56,53 +58,116 @@ function keepDevices(devices: DeviceItem[]) {
   }
 }
 
-/** `saved` starts from the last answer (null until one exists), so a list paints before the PC replies. Every caller's answer is saved, whatever `saved` says: the sidebar's boot fetch keeps it fresh. */
-export function useDevices(enabled: boolean, watching = false, saved = false) {
-  const [roster, setRoster] = useState(() => ({ devices: saved ? savedDevices() : null, confirmed: false }));
-  const live = useRef(true);
-  const requested = useRef(0);
-  const applied = useRef(0);
-  const load = useCallback(
-    () => {
-      const request = ++requested.current;
-      return api("/api/devices")
-        .then((body: { devices: DeviceItem[] }) => {
-          if (!live.current || request <= applied.current) return;
-          applied.current = request;
-          const devices = rosterOnly(body.devices ?? []);
-          keepDevices(devices);
-          setRoster({ devices, confirmed: true });
-        })
-        .catch(() => {});
-    },
-    [],
-  );
+function keepOnlineLoads(current: ReadonlyMap<string, PcLoad>, eligible: ReadonlySet<string>, snapshot?: Record<string, PcLoad>) {
+  const next = new Map<string, PcLoad>();
+  let changed = false;
+  for (const [id, load] of snapshot ? Object.entries(snapshot) : current) {
+    if (!eligible.has(id)) continue;
+    const before = current.get(id);
+    const same = before && before.cpu === load.cpu && before.memUsed === load.memUsed && before.memTotal === load.memTotal;
+    next.set(id, same ? before : load);
+    changed ||= !same;
+  }
+  return changed || next.size !== current.size ? next : current;
+}
 
-  const poll = useCallback(() => {
-    if (document.visibilityState !== "visible") return;
-    void load();
-  }, [load]);
+/** Saved roster rows paint before the PC replies. Load is held only for the visible list. */
+export function useDevices(enabled: boolean, watching = false, saved = false, includeCurrent = true) {
+  const [roster, setRoster] = useState(() => ({ devices: saved ? savedDevices() : null, loads: EMPTY_LOADS }));
+  const wasWatching = useRef(false);
+  const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
+  const reload = useCallback(async () => { await refresh.current?.(); }, []);
 
   useEffect(() => {
-    live.current = true;
+    const closed = wasWatching.current && !watching;
+    wasWatching.current = watching;
+    const clearLoads = () => setRoster((current) => current.loads.size ? { ...current, loads: EMPTY_LOADS } : current);
+    clearLoads();
     if (!enabled) return;
-    void load();
-    document.addEventListener("visibilitychange", poll);
-    window.addEventListener(DEVICES_CHANGE, load);
-    return () => {
-      live.current = false;
-      document.removeEventListener("visibilitychange", poll);
-      window.removeEventListener(DEVICES_CHANGE, load);
+    let watchingPage = true;
+    let requested = 0;
+    let applied = 0;
+    let online = new Map<string, string>();
+    let loadDueAt = 0;
+    let pending: AbortController | undefined;
+    const cancelLoad = () => {
+      pending?.abort();
+      pending = undefined;
     };
-  }, [enabled, load, poll]);
+    const reset = () => {
+      applied = requested;
+      online = new Map();
+      loadDueAt = 0;
+      cancelLoad();
+      clearLoads();
+    };
+    const load = async (polling = false) => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      const withLoad = polling && online.size > 0 && now >= loadDueAt;
+      const controller = withLoad ? new AbortController() : undefined;
+      if (controller) {
+        cancelLoad();
+        pending = controller;
+        loadDueAt = now + LOAD_MS;
+      }
+      const request = ++requested;
+      const active = () => watchingPage && document.visibilityState === "visible" && !controller?.signal.aborted;
+      try {
+        const body: { devices: DeviceItem[]; loads?: Record<string, PcLoad> } = controller
+          ? await api("/api/devices?load=1", { signal: controller.signal }) : await api("/api/devices");
+        if (!active() || (!withLoad && request <= applied)) return;
+        const late = request <= applied;
+        const devices = rosterOnly(body.devices ?? []);
+        const eligible = new Set<string>();
+        if (watching) {
+          const next = new Map(devices.filter((device) => (includeCurrent || !device.current) && !device.offline && !device.checking)
+            .map((device) => [device.deviceId, `${device.host}/${device.presence ?? ""}`]));
+          let connected = false;
+          for (const [id, presence] of next) {
+            // A late snapshot can fill in a row only if the newer roster still has the same live connection.
+            if ((withLoad && !late) || online.get(id) === presence) eligible.add(id);
+            if (online.get(id) !== presence) connected = true;
+          }
+          if (connected && !withLoad) {
+            loadDueAt = 0;
+            cancelLoad();
+          }
+          if (!late) online = next;
+        }
+        if (!late) {
+          applied = request;
+          keepDevices(devices);
+        }
+        const snapshot = withLoad ? body.loads ?? {} : undefined;
+        setRoster((current) => ({ devices: late ? current.devices : devices, loads: keepOnlineLoads(current.loads, eligible, snapshot) }));
+      } catch {
+        if (active() && (withLoad || request > applied)) reset();
+      } finally {
+        if (pending === controller) pending = undefined;
+      }
+    };
+    const visibility = () => {
+      reset();
+      void load();
+    };
+    const refreshRoster = () => load();
+    refresh.current = refreshRoster;
+    if (!closed) void load();
+    const timer = watching ? window.setInterval(() => { void load(true); }, 1_000) : undefined;
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener(DEVICES_CHANGE, refreshRoster);
+    return () => {
+      watchingPage = false;
+      cancelLoad();
+      refresh.current = undefined;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener(DEVICES_CHANGE, refreshRoster);
+    };
+  }, [enabled, watching, includeCurrent]);
 
-  useEffect(() => {
-    if (!enabled || !watching) return;
-    const timer = window.setInterval(poll, 1_000);
-    return () => window.clearInterval(timer);
-  }, [enabled, watching, poll]);
-
-  return [roster.devices ?? [], load, roster.devices !== null, roster.confirmed] as const;
+  return [roster.devices ?? [], reload, roster.devices !== null, watching ? roster.loads : EMPTY_LOADS] as const;
 }
 
 type Navigate = (url: string) => void;
@@ -136,8 +201,7 @@ export function DeviceSwitcher({
   const remoteWindow = !window.ogb && /\bElectron\//.test(navigator.userAgent);
   const visible = labeled || Boolean(deviceWindow) || (!window.ogb && !isPhone());
   const [open, setOpen] = useState(false);
-  const [devices, reload, , confirmed] = useDevices(visible, open, true);
-  const loads = useDeviceLoads(visible && open && confirmed, devices);
+  const [devices, , , loads] = useDevices(visible, open, true);
   // The drawer is transformed, so a phone menu pinned inside it would clip. Portal it instead.
   const [pinned, setPinned] = useState<CSSProperties>();
   const [renaming, setRenaming] = useState(false);
@@ -313,7 +377,6 @@ export function DeviceSwitcher({
             setPinned({ right: row.right - Math.min(Math.max(row.right, min + menuWidth), max) });
           }
           setOpen(true);
-          reload();
         }}
         aria-expanded={open}
         aria-label={tip ?? t("chrome.devices")}

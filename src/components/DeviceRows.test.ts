@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
-import type { PcLoad } from "@/lib/use-device-loads";
+import type { PcLoad } from "./PcLoadBars";
 import { YourPcs } from "./DeviceRows";
 
 const DEVICES = [
@@ -18,13 +18,17 @@ afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
+  vi.useRealTimers();
 });
 
+const tick = (ms = 1_000) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
 async function renderView(devices = DEVICES, loads: Record<string, PcLoad> = {}) {
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url === "/api/devices/load" ? { loads } : { devices })));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({ devices, ...(url === "/api/devices?load=1" && { loads }) })));
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+  if (Object.keys(loads).length) await tick();
   return { host, root };
 }
 
@@ -116,12 +120,13 @@ describe("Your PCs", () => {
       const fetch = vi.mocked(window.fetch);
       const [home] = rows(host);
       expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
-      fetch.mockClear().mockImplementation(async (url) => url === "/api/devices/load" ? Response.json({}, { status: 503 }) : Response.json({ devices: DEVICES }));
+      fetch.mockClear().mockImplementation(async (url) => url === "/api/devices?load=1" ? Response.json({}, { status: 503 }) : Response.json({ devices: DEVICES }));
       await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
       expect(fetch).toHaveBeenCalledWith("/api/devices", expect.anything());
       expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(fetch).toHaveBeenCalledWith("/api/devices/load", expect.anything());
+      expect(fetch).toHaveBeenCalledWith("/api/devices?load=1", expect.anything());
+      expect(fetch).toHaveBeenCalledTimes(30);
       expect(home!.querySelector("[data-pc-load]")).toBeNull();
       expect(home!.textContent).toBe("HomeOpen");
       expect(home!.querySelector("button")?.disabled).toBe(false);
@@ -144,12 +149,10 @@ describe("Your PCs", () => {
       let offline = true;
       let laptopOnline = false;
       let answer: ((body: Response) => void) | undefined;
-      vi.mocked(window.fetch).mockImplementation((url) => url === "/api/devices/load"
+      const roster = () => DEVICES.map((pc) => ({ ...pc, offline: pc.deviceId === "b" ? offline : pc.offline && !laptopOnline }));
+      vi.mocked(window.fetch).mockImplementation((url) => url === "/api/devices?load=1"
         ? new Promise((resolve) => { answer = resolve; })
-        : Promise.resolve(Response.json({ devices: DEVICES.map((pc) => ({
-          ...pc,
-          offline: pc.deviceId === "b" ? offline : pc.offline && !laptopOnline,
-        })) })));
+        : Promise.resolve(Response.json({ devices: roster() })));
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(home!.textContent).toBe("HomeOfflineRemove");
       expect(labels()).toEqual([]);
@@ -160,7 +163,7 @@ describe("Your PCs", () => {
       expect(home!.textContent).toBe("HomeOpen");
       expect(home!.querySelector("button")?.disabled).toBe(false);
       expect(answer).toBeDefined();
-      await act(async () => answer!(Response.json({ loads: { b: freshLoad } })));
+      await act(async () => answer!(Response.json({ devices: roster(), loads: { b: freshLoad } })));
       expect(labels()).toEqual(["CPU: 14% in use", "Memory: 32% in use"]);
 
       answer = undefined;
@@ -168,8 +171,9 @@ describe("Your PCs", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       const [, laptop] = rows(host);
       expect(laptop!.textContent).toBe("LaptopOpen");
+      await tick();
       expect(answer).toBeDefined();
-      await act(async () => answer!(Response.json({ loads: { b: freshLoad, c: freshLoad } })));
+      await act(async () => answer!(Response.json({ devices: roster(), loads: { b: freshLoad, c: freshLoad } })));
       expect(laptop!.querySelector('[data-load="cpu"]')?.getAttribute("aria-label")).toBe("CPU: 14% in use");
     } finally {
       await act(async () => root.unmount());
@@ -178,6 +182,7 @@ describe("Your PCs", () => {
   });
 
   it("names memory in Korean", async () => {
+    vi.useFakeTimers();
     localStorage.setItem("omb-locale", "ko");
     const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3 };
     const { host, root } = await renderView(DEVICES, { b: load });
@@ -332,7 +337,7 @@ describe("Your PCs", () => {
     vi.stubGlobal("fetch", fetch);
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    const loadRequests = () => fetch.mock.calls.filter(([path]) => path === "/api/devices/load");
+    const loadRequests = () => fetch.mock.calls.filter(([path]) => path === "/api/devices?load=1");
     try {
       await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
       const [home] = rows(host);
@@ -348,6 +353,8 @@ describe("Your PCs", () => {
       roster = Response.json({ devices: DEVICES });
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(home!.textContent).toBe("HomeOpen");
+      expect(loadRequests()).toHaveLength(0);
+      await tick();
       expect(loadRequests()).toHaveLength(1);
     } finally {
       await act(async () => root.unmount());

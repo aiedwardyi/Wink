@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -162,26 +162,79 @@ describe("DELETE /api/devices/:id", () => {
 });
 
 describe("GET /api/devices", () => {
-  it("keeps load out of the roster and serves only fresh online loads to an authenticated picker", async () => {
+  it.each([
+    [false, false, -600_000], [false, true, 600_000],
+    [true, false, 600_000], [true, true, -600_000],
+  ])("rejects delayed pre-disconnect load (restart: %s, delivered after return: %s, skew: %d)", async (restart, afterReturn, skew) => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const peer = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net" };
+    const status = join(home, "peer-health");
+    const setup = join(home, "peer-health.mjs");
+    const session = "0123456789abcdef";
+    const nextSession = restart ? "fedcba9876543210" : session;
+    const health = (online: boolean, metadata = {}) => writeFileSync(status, JSON.stringify({ online, ...metadata }));
+    writeFileSync(setup, `
+      import { readFileSync } from "node:fs";
+      const fetch = globalThis.fetch;
+      globalThis.fetch = (input, options) => {
+        if (input === "https://${peer.host}/api/health") {
+          const { online, ...metadata } = JSON.parse(readFileSync(${JSON.stringify(status)}, "utf8"));
+          return Promise.resolve(Response.json({ app: "openmausbot", ...metadata }, { status: online ? 200 : 503 }));
+        }
+        if (input === "https://old.tail1234.ts.net/api/health") return Promise.resolve(Response.json({}, { status: 503 }));
+        return fetch(input, options);
+      };
+    `);
+    health(true, { session, sampleSeq: 101, sampleAgeMs: 100 });
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    const auth = { authorization: `Bearer ${token}` };
+    const get = async (path: string) => JSON.parse((await call(port, "GET", path, auth)).body);
+    const presence = async () => (await get("/api/devices")).devices.find((pc: { deviceId: string }) => pc.deviceId === peer.deviceId);
+    const load = async () => (await get("/api/devices?load=1")).loads?.work;
+    const at = Date.now() + skew;
+    const publish = (cpu: number, seq: number, boot = session) => {
+      writeDeviceRecord(sync, { ...peer, load: { cpu, memUsed: cpu, memTotal: 100, at, session: boot, seq } }, Date.now() + skew);
+    };
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
+    publish(91, 100);
+    expect(await load()).toMatchObject({ cpu: 91 });
+    health(false);
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: true });
+    if (!afterReturn) publish(86, 101);
+    health(true, restart ? { session: nextSession, sampleSeq: 200, sampleAgeMs: 100 } : { session, sampleSeq: 101, sampleAgeMs: 15_000 });
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false });
+    if (afterReturn) publish(86, 101);
+    expect(await load()).toBeUndefined();
+    publish(14, restart ? 200 : 102, nextSession);
+    expect(await load()).toMatchObject({ cpu: 14 });
+  }, 30_000);
+
+  it("keeps readings out of the plain roster and serves only the current PC without live peer barriers", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();
     const token = await start(home, port, {});
     const auth = { authorization: `Bearer ${token}` };
     const now = Date.now();
     const metrics = { cpu: 91, memUsed: 81, memTotal: 100 };
-    for (const [deviceId, lastSeen] of [["work", now], ["stale", now], ["old", now - HOUR]] as const) {
-      writeDeviceRecord(sync, { deviceId, name: deviceId, host: `${deviceId}.tail1234.ts.net`, load: { ...metrics, at: now + 600_000 } }, lastSeen);
-    }
-    const past = (now - 240_000) / 1000;
-    utimesSync(join(sync, "devices", "stale.json"), past, past);
-    expect((await call(port, "GET", "/api/devices/load")).status).toBe(401);
+    const publish = (deviceId: string, lastSeen: number) => writeDeviceRecord(sync, {
+      deviceId, name: deviceId, host: `${deviceId}.tail1234.ts.net`, load: { ...metrics, at: now + 600_000, session: "0123456789abcdef", seq: 101 },
+    }, lastSeen);
+    publish("work", now);
+    publish("old", now - HOUR);
+    expect((await call(port, "GET", "/api/devices?load=1")).status).toBe(401);
+    const empty = await call(port, "GET", "/api/devices?load=1", auth);
+    expect(empty.status).toBe(200);
+    expect(empty.body).toBe((await call(port, "GET", "/api/devices", auth)).body);
+    publish("home", now);
     const roster = await call(port, "GET", "/api/devices", auth);
     expect(roster.status).toBe(200);
-    expect(roster.body).toContain('"deviceId":"stale"');
+    expect(roster.body).toContain('"deviceId":"work"');
     expect(roster.body).not.toContain('"load"');
-    const snapshot = await call(port, "GET", "/api/devices/load", auth);
+    const snapshot = await call(port, "GET", "/api/devices?load=1", auth);
     expect(snapshot.status).toBe(200);
-    expect(JSON.parse(snapshot.body)).toEqual({ loads: { work: metrics } });
+    expect(JSON.parse(snapshot.body)).toEqual({ ...JSON.parse(roster.body), loads: { home: { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) } } });
+    expect((await call(port, "GET", "/api/devices/load", auth)).status).toBe(404);
   }, 120_000);
 
   it.each([true, false])("withholds previous load when health recovers before the next sample (previous load requested: %s)", async (requested) => {
@@ -195,8 +248,8 @@ describe("GET /api/devices", () => {
       const fetch = globalThis.fetch;
       globalThis.fetch = (input, options) => {
         if (input === "https://${peer.host}/api/health") {
-          const online = readFileSync(${JSON.stringify(status)}, "utf8") === "online";
-          return Promise.resolve(Response.json({ app: "openmausbot" }, { status: online ? 200 : 503 }));
+          const state = readFileSync(${JSON.stringify(status)}, "utf8");
+          return Promise.resolve(Response.json({ app: "openmausbot", session: "0123456789abcdef", sampleSeq: 101, sampleAgeMs: 15_000 }, { status: state === "online" ? 200 : 503 }));
         }
         if (input === "https://old.tail1234.ts.net/api/health") return Promise.resolve(Response.json({}, { status: 503 }));
         return fetch(input, options);
@@ -206,7 +259,8 @@ describe("GET /api/devices", () => {
     const skew = 600_000;
     const old = { cpu: 91, memUsed: 81, memTotal: 100 };
     const at = Date.now() + skew;
-    writeDeviceRecord(sync, { ...peer, load: { ...old, at } }, at);
+    const identity = { session: "0123456789abcdef", seq: 101 };
+    writeDeviceRecord(sync, { ...peer, load: { ...old, at, ...identity } }, at);
     const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
     const auth = { authorization: `Bearer ${token}` };
     const get = async (path: string) => {
@@ -214,21 +268,21 @@ describe("GET /api/devices", () => {
       expect(response.status).toBe(200);
       return JSON.parse(response.body);
     };
-    const load = async () => (await get("/api/devices/load")).loads.work;
+    const load = async () => (await get("/api/devices?load=1")).loads?.work;
     const presence = async () => (await get("/api/devices")).devices.find((device: { deviceId: string }) => device.deviceId === peer.deviceId);
     await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
     if (requested) expect(await load()).toEqual(old);
 
     writeFileSync(status, "offline");
     await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: true });
-    writeDeviceRecord(sync, { ...peer, load: { ...old, at } }, Date.now() + skew);
+    writeDeviceRecord(sync, { ...peer, load: { ...old, at, ...identity } }, Date.now() + skew);
     writeFileSync(status, "online");
     await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
     expect(await load()).toBeUndefined();
 
     const fresh = { cpu: 14, memUsed: 32, memTotal: 100 };
     const returnedAt = Date.now() + skew;
-    writeDeviceRecord(sync, { ...peer, load: { ...fresh, at: returnedAt } }, returnedAt);
+    writeDeviceRecord(sync, { ...peer, load: { ...fresh, ...identity, seq: 102, at: returnedAt } }, returnedAt);
     expect(await load()).toEqual(fresh);
   }, 30_000);
 

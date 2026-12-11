@@ -1,4 +1,4 @@
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -25,10 +25,25 @@ describe("pc load sampler", () => {
     expect(sampler.latest()).toBeUndefined();
     at += 30_000;
     // 300 busy of 1,100 spent: 27%.
-    expect(sampler.sample()).toEqual({ cpu: 27, memUsed: 8 * GB, memTotal: 32 * GB, at: NOW + 30_000 });
+    const first = sampler.sample();
+    expect(first).toMatchObject({ cpu: 27, memUsed: 8 * GB, memTotal: 32 * GB, at: NOW + 30_000 });
     free = 0;
     expect(sampler.latest()?.cpu).toBe(27);
-    expect(sampler.sample()).toMatchObject({ cpu: 0, memUsed: 32 * GB });
+    expect(sampler.sample()).toMatchObject({ cpu: 0, memUsed: 32 * GB, session: first.session, seq: first.seq + 1 });
+  });
+
+  it("ages samples on a monotonic clock and rotates the session after sleep", () => {
+    let at = NOW;
+    let mono = 0;
+    const sampler = createPcLoadSampler(undefined, () => at, () => mono);
+    const first = sampler.sample();
+    at -= 600_000;
+    mono = 1_000;
+    expect(sampler.health()).toEqual({ session: first.session, sampleSeq: first.seq, sampleAgeMs: 1_000 });
+    at = NOW + 91_000;
+    const wake = sampler.sample();
+    expect(wake.session).not.toBe(first.session);
+    expect(sampler.health()).toEqual({ session: wake.session, sampleSeq: wake.seq, sampleAgeMs: 0 });
   });
 
   it("stays within 0 to 100 when a core comes or goes between samples", () => {
@@ -52,25 +67,28 @@ describe("pc load sampler", () => {
 describe("pc load in the presence record", () => {
   it.each([-600_000, 600_000])("expires skewed load after local receipt even across republishes and restart (%d ms)", (skew) => {
     const folder = temps.make(join(tmpdir(), "orbit-pc-load-"));
-    const record = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net", load: load(91, NOW + skew) };
+    const record = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net", load: { ...load(91, NOW + skew), session: "0123456789abcdef", seq: 100 } };
     const receipt = createPcLoadReceipts(folder);
     const path = join(folder, DEVICE_DIR, "work.json");
     const publish = (at: number) => {
       writeDeviceRecord(folder, record, at + skew);
-      utimesSync(path, at / 1000, at / 1000);
     };
     const read = (now: number, track = receipt) => listDevices(folder, "home", now, undefined, undefined, track)[0]?.load;
     publish(NOW);
     recordDeviceLoad(path, receipt, NOW);
     publish(NOW + 30_000);
-    expect(read(NOW + 30_000)).toEqual(received(91, NOW, NOW + skew));
+    expect(read(NOW + 30_000)).toEqual({ ...record.load, receivedAt: NOW });
     expect(read(NOW + PC_LOAD_STALE_MS - 1)?.cpu).toBe(91);
     expect(read(NOW + PC_LOAD_STALE_MS)).toBeUndefined();
     expect(read(NOW + PC_LOAD_STALE_MS, createPcLoadReceipts(folder))).toBeUndefined();
     expect(listDevices(folder, "home", NOW + PC_LOAD_STALE_MS)[0]).not.toHaveProperty("load");
-    record.load = load(43, NOW + skew + 240_000);
+    const old = record.load;
+    record.load = { ...old, ...load(43, NOW + skew + 240_000), seq: old.seq + 1 };
     publish(NOW + 240_000);
     expect(read(NOW + 240_000)?.cpu).toBe(43);
+    record.load = old;
+    publish(NOW + 245_000);
+    expect(read(NOW + 245_000, createPcLoadReceipts(folder))).toBeUndefined();
   });
 
   it("keeps a record whose load it cannot read, without the load", () => {

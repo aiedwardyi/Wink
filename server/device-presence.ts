@@ -1,11 +1,18 @@
+import { randomInt } from "node:crypto";
+
 import type { DeviceListItem } from "./device-sync.ts";
+import { PC_LOAD_MS, PC_LOAD_STALE_MS, pcLoadHealthSchema, type PcLoad } from "./pc-load.ts";
 
 const CACHE_MS = 2_000;
 const TIMEOUT_MS = 1_500;
 const TAILNET_HOST = /^[a-z0-9-]+\.([a-z0-9-]+\.ts\.net)$/;
 
-export function createDevicePresence(request: typeof fetch = fetch, now: () => number = Date.now) {
-  const peers = new Map<string, { online?: boolean; timedOut?: boolean; at: number; pending: boolean }>();
+type LoadBarrier = { session: string; sampleSeq: number; sampleAgeMs: number; minSeq: number; revision: number };
+type Peer = { online?: boolean; timedOut?: boolean; at: number; pending: boolean; unavailableAt?: number; load?: LoadBarrier; verified?: boolean };
+
+export function createDevicePresence(request: typeof fetch = fetch, now = () => performance.now()) {
+  const peers = new Map<string, Peer>();
+  let revision = randomInt(1, 2 ** 32);
   let active = 0;
   const queue: (() => Promise<void>)[] = [];
   const drain = () => {
@@ -25,17 +32,35 @@ export function createDevicePresence(request: typeof fetch = fetch, now: () => n
       state.pending = true;
       queue.push(async () => {
         const signal = AbortSignal.timeout(TIMEOUT_MS);
+        const startedAt = now();
         try {
           const response = await request(`https://${item.host}/api/health`, { signal, redirect: "error" });
           const body = await response.json() as { app?: unknown } | null;
           state.online = response.ok && body?.app === "openmausbot";
           state.timedOut = false;
+          const metadata = state.online ? pcLoadHealthSchema.safeParse(body).data : undefined;
+          state.verified = metadata !== undefined;
+          if (metadata) {
+            const before = state.load;
+            const sameSession = before?.session === metadata.session;
+            let minSeq = sameSession ? before.minSeq : 0;
+            if (state.unavailableAt !== undefined && (!before || sameSession)) {
+              // Compare elapsed time on the two PCs. Allow only the newest sample if it followed the last failure.
+              const sampledAfterFailure = metadata.sampleAgeMs <= startedAt - state.unavailableAt;
+              minSeq = Math.max(minSeq, metadata.sampleSeq + (sampledAfterFailure ? 0 : 1));
+            }
+            const unchanged = sameSession && state.unavailableAt === undefined;
+            state.load = { ...metadata, minSeq, revision: unchanged ? before.revision : ++revision };
+            state.unavailableAt = undefined;
+          }
         } catch {
           // A slow answer from a PC whose record is fresh is no answer yet, not offline.
           state.timedOut = signal.aborted && !item.offline;
           if (!state.timedOut) state.online = false;
+          state.verified = false;
         } finally {
           state.at = now();
+          if (!state.verified) state.unavailableAt = state.at;
           state.pending = false;
         }
       });
@@ -61,5 +86,17 @@ export function createDevicePresence(request: typeof fetch = fetch, now: () => n
     const tailnet = TAILNET_HOST.exec(localHost ?? "")?.[1];
     for (const item of items) if (tailnet && !item.current && TAILNET_HOST.exec(item.host)?.[1] === tailnet) health(item);
   };
-  return Object.assign(read, { probe });
+  const barrier = (host: string, localHost: string | undefined) => {
+    const tailnet = TAILNET_HOST.exec(localHost ?? "")?.[1];
+    if (!tailnet || TAILNET_HOST.exec(host)?.[1] !== tailnet) return undefined;
+    const peer = peers.get(host);
+    if (!peer?.online || !peer.verified || !peer.load) return undefined;
+    return peer.load.sampleAgeMs + now() - peer.at < PC_LOAD_STALE_MS ? peer.load : undefined;
+  };
+  const allowsLoad = (host: string, localHost: string | undefined, sample: PcLoad) => {
+    const live = barrier(host, localHost);
+    return live && sample.session === live.session && sample.seq !== undefined && sample.seq >= live.minSeq
+      && live.sampleSeq - sample.seq < Math.ceil(PC_LOAD_STALE_MS / PC_LOAD_MS);
+  };
+  return Object.assign(read, { probe, barrier, allowsLoad });
 }

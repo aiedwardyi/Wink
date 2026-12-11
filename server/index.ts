@@ -154,7 +154,7 @@ import { nextUsageOrder, parseUsageOrderBody, usageOrderStatus } from "./usage-o
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, museCheckModel, usageRefreshResponse, usageReportWithAge } from "./usage-refresh.ts";
 import { createUsageSwapRefresh } from "./usage-swap-refresh.ts";
 import { usageStatusText } from "./usage-status.ts";
-import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, PC_LOAD_STALE_MS, pcLoadText } from "./pc-load.ts";
+import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, pcLoadText, type ReceivedPcLoad } from "./pc-load.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
@@ -385,7 +385,6 @@ import {
   remoteLinkSetup,
 } from "./remote-access.ts";
 import {
-  DEVICE_DIR,
   detectLaptop,
   deviceDisplayName,
   deviceNameSchema,
@@ -398,6 +397,7 @@ import {
   pickerDevices,
   saveDeviceName,
   writeDeviceRecord,
+  type DeviceListItem,
 } from "./device-sync.ts";
 import { PhoneAccess } from "./phone-access.ts";
 import { createDevicePresence } from "./device-presence.ts";
@@ -2516,13 +2516,6 @@ const deviceMachine = machineKey(DATA_DIR);
 const pcLoad = createPcLoadSampler();
 const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
 const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
-const recordOfflineLoad = (deviceId: string, now: number) => {
-  const folder = syncedDeviceFolder();
-  if (folder) recordDeviceLoad(join(folder, DEVICE_DIR, `${deviceId}.json`), pcLoadReceipt, now);
-};
-const trackPickerLoadPresence = pcLoadReceipt.trackPresence(recordOfflineLoad);
-const trackRelayLoadPresence = pcLoadReceipt.trackPresence(recordOfflineLoad);
-const trackOwnerLoadPresence = pcLoadReceipt.trackPresence(recordOfflineLoad);
 
 function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
@@ -2567,16 +2560,18 @@ const serverServing = new Promise<void>((resolve) => { markServerServing = resol
 
 /** Tailnet detection and the relay both call this; the heartbeat starts once. */
 function startDevicePresence(): void {
-  pcLoad.sample();
+  currentPcLoad();
   publishDeviceRecord();
   void serverServing.then(() => devicePresence.probe(syncedDevices(), REMOTE_HOST));
   if (devicePresenceStarted) return;
   devicePresenceStarted = true;
   // The heartbeat carries this PC's load, so Your PCs and pc_load see it within a sync pass.
-  setInterval(() => {
-    pcLoad.sample();
+  const heartbeat = () => {
+    currentPcLoad();
     publishDeviceRecord();
-  }, PC_LOAD_MS).unref();
+    setTimeout(heartbeat, Math.max(1, PC_LOAD_MS - pcLoad.sampleAgeMs())).unref();
+  };
+  setTimeout(heartbeat, PC_LOAD_MS).unref();
   void serverServing.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1_000))).then(detectLaptop).then((laptop) => {
     deviceLaptop = laptop;
     if (laptop) publishDeviceRecord();
@@ -2584,6 +2579,26 @@ function startDevicePresence(): void {
 }
 
 const devicePresence = createDevicePresence();
+function currentPcLoad(now = Date.now()) {
+  const latest = pcLoad.latest();
+  return latest && latest.at <= now && now - latest.at < PC_LOAD_MS && pcLoad.sampleAgeMs() < PC_LOAD_MS
+    ? latest : pcLoad.sample();
+}
+
+function resolveDeviceLoads(devices: readonly DeviceListItem[], now: number, localHost: string | undefined) {
+  const loads = new Map<string, ReceivedPcLoad>();
+  for (const device of devices) {
+    if (device.offline || device.checking) continue;
+    if (device.current) {
+      const load = currentPcLoad(now);
+      loads.set(device.deviceId, { ...load, receivedAt: load.at });
+    } else if (device.load && devicePresence.allowsLoad(device.host, localHost, device.load)) {
+      loads.set(device.deviceId, device.load);
+    }
+  }
+  return loads;
+}
+
 const syncedDevices = (withLoad = false, now = Date.now()) => {
   // A joining PC lists the other PCs as their records land, before the join finishes.
   const folder = syncedDeviceFolder();
@@ -9086,12 +9101,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
         const now = Date.now();
-        const latest = pcLoad.latest();
-        const load = latest && latest.at <= now && now - latest.at < PC_LOAD_MS ? latest : pcLoad.sample();
-        const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load: { ...load, receivedAt: load.at } };
+        const here = { deviceId: profileSyncSettings.deviceId, name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, lastSeen: now };
         const others = devicePresence(syncedDevices(true, now), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
-        trackOwnerLoadPresence(others, now);
-        return json(res, 200, { text: pcLoadText([here, ...others], now, {
+        const devices = [here, ...others];
+        const loads = resolveDeviceLoads(devices, now, REMOTE_HOST);
+        return json(res, 200, { text: pcLoadText(devices.map((device) => ({ ...device, load: loads.get(device.deviceId) })), now, {
           panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,
           hosts: loadRemoteHosts(),
         }) });
@@ -9495,25 +9509,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "GET" && path === BOARD_ROUTES.list) return boardRoutes.list(res);
     if (method === "POST" && path === BOARD_ROUTES.reply) return await boardRoutes.reply(req, res);
     if (method === "POST" && path === BOARD_ROUTES.remove) return await boardRoutes.remove(req, res);
-    if (method === "GET" && (path === "/api/devices" || path === "/api/devices/load")) {
-      const withLoad = path === "/api/devices/load";
+    if (method === "GET" && path === "/api/devices") {
+      const withLoad = url.searchParams.get("load") === "1";
       const now = Date.now();
       const listed = syncedDevices(withLoad, now);
-      const devices = pickerDevices(relay ? listed : devicePresence(listed, REMOTE_HOST, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
-      (relay ? trackRelayLoadPresence : trackPickerLoadPresence)(devices, now);
-      if (withLoad) {
-        const latest = pcLoad.latest();
-        const here = latest && latest.at <= now && now - latest.at < PC_LOAD_STALE_MS ? latest : undefined;
-        const loads = Object.fromEntries(devices.flatMap((device) => {
-          const load = device.current ? here : device.load;
-          if (!load || device.offline || device.checking) return [];
-          const { cpu, memUsed, memTotal } = load;
-          return [[device.deviceId, { cpu, memUsed, memTotal }]];
-        }));
-        res.setHeader("Cache-Control", "no-store");
-        return json(res, 200, { loads });
-      }
-      return json(res, 200, { devices });
+      const localHost = relay ? undefined : REMOTE_HOST;
+      const picked = pickerDevices(relay ? listed : devicePresence(listed, localHost, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
+      // The picker uses the live connection revision to drop an old reading even if no poll saw the PC offline.
+      const devices = picked.map(({ load: _load, machine: _machine, removed: _removed, chatSync: _chatSync, ...device }) => ({
+        ...device,
+        presence: devicePresence.barrier(device.host, localHost)?.revision,
+      }));
+      if (!withLoad) return json(res, 200, { devices });
+      res.setHeader("Cache-Control", "no-store");
+      const readings = resolveDeviceLoads(picked, now, localHost);
+      const loads = Object.fromEntries([...readings].map(([id, { cpu, memUsed, memTotal }]) => [id, { cpu, memUsed, memTotal }]));
+      return json(res, 200, { devices, ...(readings.size > 0 && { loads }) });
     }
     if (method === "DELETE" && path.startsWith("/api/devices/")) {
       if (!credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Manage devices on this PC" });
@@ -10120,7 +10131,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // child proves it is OURS by echoing its pid (a stray dev server has
     // the same API shape but a different pid)
     if (method === "GET" && path === "/api/health") {
-      return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR) });
+      if (!relay) currentPcLoad();
+      return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), ...(!relay && pcLoad.health()) });
     }
 
     // ── inspector: a thread's runtime events + native protocol tee ──

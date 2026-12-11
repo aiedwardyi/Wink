@@ -341,9 +341,8 @@ describe("harness HTTP API", () => {
   it("identifies itself on /api/health", async () => {
     const { status, body } = await api("GET", "/api/health");
     expect(status).toBe(200);
-    expect(body.app).toBe("openmausbot");
-    expect(typeof body.pid).toBe("number");
-    expect(body.static).toBe(true);
+    expect(body).toEqual({ app: "openmausbot", pid: expect.any(Number), static: true,
+      session: expect.stringMatching(/^[0-9a-f]{16}$/), sampleSeq: expect.any(Number), sampleAgeMs: expect.any(Number) });
   });
 
   it("serves packaged UI assets and preserves API 404s", async () => {
@@ -930,7 +929,7 @@ describe("harness HTTP API", () => {
         expect(res.status).toBe(200);
         return z.object({ text: z.string() }).parse(await res.json()).text;
       };
-      const now = Date.now();
+      const now = Date.now() + PC_LOAD_MS;
       writeFileSync(clockFile, `=${now}`);
       expect(await readLoad()).toMatch(/^- .+ \(this PC\): CPU \d{1,3}%, memory \d{1,3}% \(\d+\.\d of \d+\.\d GB\), sampled 0s ago/m);
       writeFileSync(clockFile, `=${now + 1_000}`);

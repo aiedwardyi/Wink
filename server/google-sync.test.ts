@@ -467,9 +467,9 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     work.sync = boot(work, { device: (path) => recordDeviceLoad(path, receipt, Date.now()) });
     work.sync.resume();
     const at = Date.now() + 600_000;
-    const sample = { cpu: 42, memUsed: 8 * 1024 ** 3, memTotal: 32 * 1024 ** 3, at };
+    const sample = { cpu: 42, memUsed: 8 * 1024 ** 3, memTotal: 32 * 1024 ** 3, at, session: "0123456789abcdef", seq: 100 };
     const seen = (now: number) => listDevices(work.folder!, work.deviceId, now, undefined, undefined, receipt).find((item) => item.deviceId === home.deviceId)?.load;
-    for (const load of [sample, { ...sample, cpu: 7, memUsed: 12 * 1024 ** 3, at: at + 30_000 }]) {
+    for (const load of [sample, { ...sample, cpu: 7, memUsed: 12 * 1024 ** 3, at: at + 30_000, seq: 101 }]) {
       writeDeviceRecord(home.folder!, { deviceId: home.deviceId, name: home.name, host: "home.example.ts.net", chatSync: 2, load }, load.at);
       await settle(home);
       await settle(work);

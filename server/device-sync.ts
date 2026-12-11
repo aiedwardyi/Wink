@@ -2,7 +2,7 @@
 // Records carry only a name, a public tailnet or relay host, a timestamp and CPU and memory load: never a key or cookie.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname, platform, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 
@@ -39,19 +39,14 @@ const deviceSchema = z.object({
 export type DeviceRecord = z.infer<typeof deviceSchema>;
 export type DeviceListItem = Omit<DeviceRecord, "load"> & { current: boolean; offline: boolean; checking?: boolean; unreachable?: boolean; load?: ReceivedPcLoad };
 
-function readDeviceRecord(path: string, readLoad?: (deviceId: string, sample: PcLoad, mtimeMs: number) => ReceivedPcLoad | undefined) {
-  const fd = openSync(path, "r");
-  try {
-    const { load: sample, ...device } = deviceSchema.parse(JSON.parse(readFileSync(fd, "utf8")));
-    const load = sample && readLoad?.(device.deviceId, sample, fstatSync(fd).mtimeMs);
-    return { ...device, ...(load && { load }) };
-  } finally {
-    closeSync(fd);
-  }
+function readDeviceRecord(path: string, readLoad?: (deviceId: string, sample: PcLoad) => ReceivedPcLoad | undefined) {
+  const { load: sample, ...device } = deviceSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+  const load = sample && readLoad?.(device.deviceId, sample);
+  return { ...device, ...(load && { load }) };
 }
 
 export function recordDeviceLoad(path: string, receipt: ReturnType<typeof createPcLoadReceipts>, now: number) {
-  try { readDeviceRecord(path, (deviceId, sample, mtimeMs) => receipt(deviceId, sample, mtimeMs, now)); } catch { /* Presence can change during sync. */ }
+  try { readDeviceRecord(path, (deviceId, sample) => receipt(deviceId, sample, now)); } catch { /* Presence can change during sync. */ }
 }
 
 export function namedDevicePeers<T extends { name: string; host: string }>(peers: T[], devices: { name: string; host: string; relayHost?: string }[], teamBase: string | null = null): (T & { relayHost?: string })[] {
@@ -121,7 +116,7 @@ export function listDevices(folder: string, currentId: string, now: number, limi
   } catch {
     return [];
   }
-  const readLoad = receipt && ((deviceId: string, sample: PcLoad, mtimeMs: number) => deviceId === currentId ? undefined : receipt(deviceId, sample, mtimeMs, now));
+  const readLoad = receipt && ((deviceId: string, sample: PcLoad) => deviceId === currentId ? undefined : receipt(deviceId, sample, now));
   const items: DeviceListItem[] = [];
   for (const name of names.filter((value) => value.endsWith(".json")).sort().slice(0, limit)) {
     try {

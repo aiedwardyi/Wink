@@ -7,7 +7,7 @@ const store = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn(), useStoreDispa
 vi.mock("@/state/store", () => store);
 
 import { I18nProvider } from "@/lib/i18n";
-import type { PcLoad } from "@/lib/use-device-loads";
+import type { PcLoad } from "./PcLoadBars";
 import { DeviceSwitcher, DeviceTag, type DeviceItem } from "./DeviceSwitcher";
 
 const roots = new Set<Root>();
@@ -43,6 +43,7 @@ afterEach(async () => {
   delete window.ogb;
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 async function renderView(
@@ -54,7 +55,7 @@ async function renderView(
   iconOnly = false,
   loads: Record<string, PcLoad> = {},
 ) {
-  store.api.mockImplementation(async (path) => path === "/api/devices/load" ? { loads } : { devices });
+  store.api.mockImplementation(async (path) => ({ devices, ...(path === "/api/devices?load=1" && { loads }) }));
   const host = document.createElement("div");
   document.body.append(host);
   const root = renderRoot(host);
@@ -72,10 +73,12 @@ function setDesktop() {
 }
 
 const click = (target: Element) => target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+const tick = (ms = 1_000) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
 
 describe("DeviceSwitcher", () => {
   it("puts each online PC's CPU and memory under its name, warm when busy", async () => {
+    vi.useFakeTimers();
     setDesktop();
     const GB = 1024 ** 3;
     const { host } = await renderView([
@@ -86,6 +89,7 @@ describe("DeviceSwitcher", () => {
       laptop: { cpu: 5, memUsed: GB, memTotal: 8 * GB },
     });
     await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await tick();
     const line = (id: string) => document.querySelector(`[data-device-id="${id}"] [data-pc-load]`);
     expect(line("home")?.textContent).toBe("CPU 12%·Memory 25%");
     expect([...line("work")!.querySelectorAll("[data-load]")].map((figure) => figure.getAttribute("aria-label"))).toEqual(["CPU: 91% in use", "Memory: 81% in use"]);
@@ -95,12 +99,14 @@ describe("DeviceSwitcher", () => {
   });
 
   it.each([false, true])("puts the current PC badge beside the name and the load below both (phone %s)", async (phone) => {
+    vi.useFakeTimers();
     if (phone) setPhone(true); else setDesktop();
     const { host } = await renderView([
       device("home", { name: "Main workstation", current: true }),
       device("work"),
     ], vi.fn(), DeviceSwitcher, phone, undefined, false, { home: { cpu: 34, memUsed: 57, memTotal: 100 } });
     await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await tick();
     const load = document.querySelector('[data-device-id="home"] [data-pc-load]')!;
     expect(load.previousElementSibling?.textContent).toBe("Main workstationThis PC");
   });
@@ -174,17 +180,19 @@ describe("DeviceSwitcher", () => {
       });
       try {
         await act(async () => click(host.querySelector("button[aria-expanded]")!));
+        await tick();
         const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
         expect(row.querySelector("[data-pc-load]")).not.toBeNull();
         store.api.mockClear().mockImplementation(async (path) => {
-          if (path === "/api/devices/load") throw new Error("Device load refresh failed");
+          if (path === "/api/devices?load=1") throw new Error("Device load refresh failed");
           return { devices };
         });
         await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
         expect(store.api.mock.calls).toEqual(Array.from({ length: 29 }, () => ["/api/devices"]));
         expect(row.querySelector("[data-pc-load]")).not.toBeNull();
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-        expect(store.api).toHaveBeenCalledWith("/api/devices/load", expect.anything());
+        expect(store.api).toHaveBeenCalledWith("/api/devices?load=1", expect.anything());
+        expect(store.api).toHaveBeenCalledTimes(30);
         expect(row.querySelector("[data-pc-load]")).toBeNull();
         expect(row.textContent).toBe("work");
         expect(row.disabled).toBe(false);
@@ -208,12 +216,13 @@ describe("DeviceSwitcher", () => {
     });
     try {
       await act(async () => click(host.querySelector("button[aria-expanded]")!));
+      await tick();
       const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
       expect(row.textContent).toContain("CPU 91%·Memory 81%");
 
       let offline = false;
-      const snapshots: Array<(body: { loads: Record<string, PcLoad> }) => void> = [];
-      store.api.mockImplementation((path) => path === "/api/devices/load"
+      const snapshots: Array<(body: { devices: DeviceItem[]; loads: Record<string, PcLoad> }) => void> = [];
+      store.api.mockImplementation((path) => path === "/api/devices?load=1"
         ? new Promise((resolve) => snapshots.push(resolve))
         : Promise.resolve({ devices: [home, { ...work, offline }] }));
       await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
@@ -227,10 +236,11 @@ describe("DeviceSwitcher", () => {
       expect(row.textContent).toBe("work");
       expect(row.disabled).toBe(false);
       expect(host.querySelector('[data-device-id="home"] [data-pc-load]')).not.toBeNull();
+      await tick();
       expect(snapshots).toHaveLength(2);
 
-      await act(async () => snapshots[1]!({ loads: { home: freshLoad, work: freshLoad } }));
-      await act(async () => snapshots[0]!({ loads: { home: freshLoad, work: oldLoad } }));
+      await act(async () => snapshots[1]!({ devices: [home, work], loads: { home: freshLoad, work: freshLoad } }));
+      await act(async () => snapshots[0]!({ devices: [home, work], loads: { home: freshLoad, work: oldLoad } }));
       expect(row.textContent).toBe("workCPU 14%·Memory 32%");
     } finally {
       await act(async () => root.unmount());
@@ -266,7 +276,7 @@ describe("DeviceSwitcher", () => {
     store.api.mockRejectedValue(new Error("Unavailable"));
     const host = document.body.appendChild(document.createElement("div"));
     const root = renderRoot(host);
-    const loadRequests = () => store.api.mock.calls.filter(([path]) => path === "/api/devices/load");
+    const loadRequests = () => store.api.mock.calls.filter(([path]) => path === "/api/devices?load=1");
     try {
       await act(async () => root.render(createElement(I18nProvider, null, createElement(DeviceSwitcher))));
       await act(async () => click(host.querySelector("button[aria-expanded]")!));
@@ -284,12 +294,67 @@ describe("DeviceSwitcher", () => {
       store.api.mockResolvedValue({ devices: saved });
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(work.textContent).toBe("work");
+      expect(loadRequests()).toHaveLength(0);
+      await tick();
       expect(loadRequests()).toHaveLength(1);
     } finally {
       await act(async () => root.unmount());
       roots.delete(root);
       vi.useRealTimers();
     }
+  });
+
+  it.each(["reopen", "resume"])("only requests a roster on %s while presence is unavailable", async (action) => {
+    vi.useFakeTimers();
+    setDesktop();
+    const devices = [device("home", { current: true }), device("work")];
+    const loads = { work: { cpu: 91, memUsed: 81, memTotal: 100 } };
+    const { host, root } = await renderView(devices, undefined, DeviceSwitcher, false, undefined, false, loads);
+    const button = host.querySelector("button[aria-expanded]")!;
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      store.api.mockImplementation(async (path) => ({ devices, ...(path.includes("load") && { loads }) }));
+      await act(async () => click(button));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(host.querySelector("[data-pc-load]")).not.toBeNull();
+      if (action === "reopen") await act(async () => click(button));
+      else await act(async () => {
+        visibility.mockReturnValue("hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      store.api.mockClear().mockRejectedValue(new Error("Unavailable"));
+      if (action === "reopen") await act(async () => click(button));
+      else await act(async () => {
+        visibility.mockReturnValue("visible");
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      expect(store.api.mock.calls.filter(([path]) => path.includes("load"))).toHaveLength(0);
+      expect(host.querySelector("[data-pc-load]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      roots.delete(root);
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears an old session's reading even when both roster replies show the PC online", async () => {
+    vi.useFakeTimers();
+    setDesktop();
+    const home = device("home", { current: true });
+    const work = device("work", { presence: 100 });
+    const { host } = await renderView([home, work], undefined, DeviceSwitcher, false, undefined, false, {
+      work: { cpu: 91, memUsed: 81, memTotal: 100 },
+    });
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await tick();
+    const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
+    expect(row.textContent).toContain("CPU 91%");
+    store.api.mockResolvedValue({ devices: [home, { ...work, presence: 101 }] });
+    await tick();
+    expect(row.textContent).toBe("work");
+    expect(row.disabled).toBe(false);
   });
 
   it("opens Devices from the final Connect a Device row", async () => {
@@ -466,13 +531,13 @@ describe("DeviceSwitcher", () => {
     expect(input.value).toBe("EDWARD-PC");
     await act(async () => key(input, "Escape"));
     expect(document.querySelector("input")).toBeNull();
-    expect(store.api.mock.calls.filter(([path]) => path !== "/api/devices/load")).toHaveLength(2);
+    expect(store.api).toHaveBeenCalledTimes(2);
 
     await act(async () => click(document.querySelector("button[aria-label='Rename this PC']")!));
     input = document.querySelector("input")!;
     input.value = "   ";
     await act(async () => key(input, "Enter"));
-    expect(store.api.mock.calls.filter(([path]) => path !== "/api/devices/load")).toHaveLength(2);
+    expect(store.api).toHaveBeenCalledTimes(2);
 
     store.api.mockResolvedValueOnce({ name: "Home" });
     store.api.mockResolvedValue({ devices: [device("home", { current: true, name: "Home" }), device("work")] });

@@ -2,8 +2,14 @@ import { memo } from "react";
 
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import type { PcLoad } from "@/lib/use-device-loads";
 import { Cells } from "./UsageBars";
+
+/** CPU busy share and memory in use, sampled on that PC. */
+export interface PcLoad {
+  cpu: number;
+  memUsed: number;
+  memTotal: number;
+}
 
 const GB = 1024 ** 3;
 

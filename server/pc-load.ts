@@ -1,5 +1,5 @@
 // Each PC's CPU and memory load, sampled with os counters and carried in its presence record.
-import { createHash } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cpus, freemem, homedir, totalmem } from "node:os";
 import { join } from "node:path";
@@ -7,22 +7,35 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { lateTick } from "./pc-wake.ts";
 
 export const PC_LOAD_MS = 30_000;
 export const PC_LOAD_STALE_MS = 3 * 60_000;
 const GB = 1024 ** 3;
+
+const sessionSchema = z.string().regex(/^[0-9a-f]{16}$/);
+const seqSchema = z.number().int().positive();
+
+export const pcLoadHealthSchema = z.object({
+  session: sessionSchema,
+  sampleSeq: seqSchema,
+  sampleAgeMs: z.number().int().nonnegative(),
+});
 
 export const pcLoadSchema = z.object({
   cpu: z.number().int().min(0).max(100),
   memUsed: z.number().int().nonnegative(),
   memTotal: z.number().int().positive(),
   at: z.number().int().nonnegative(),
+  session: sessionSchema.optional(),
+  seq: seqSchema.optional(),
 });
 
 export type PcLoad = z.infer<typeof pcLoadSchema>;
+type PcLoadSample = PcLoad & { session: string; seq: number };
 export type ReceivedPcLoad = PcLoad & { receivedAt: number };
 
-const receiptSchema = z.object({ sample: z.string().optional(), receivedAt: z.number().optional(), offlineAt: z.number().optional() });
+const receiptSchema = z.object({ seq: seqSchema, receivedAt: z.number() });
 const receiptsSchema = z.record(z.string(), receiptSchema);
 
 export function createPcLoadReceipts(dataDir: string) {
@@ -33,48 +46,26 @@ export function createPcLoadReceipts(dataDir: string) {
       receipts = new Map();
       try {
         receipts = new Map(Object.entries(receiptsSchema.parse(JSON.parse(readFileSync(path, "utf8")))));
-      } catch { /* The local mirror supplies the initial receipt. */ }
+      } catch { /* Start with the next observed sample. */ }
     }
     return receipts;
   };
-  const save = (deviceId: string, receipt: z.infer<typeof receiptSchema>) => {
+  return (deviceId: string, load: PcLoad, now: number): ReceivedPcLoad | undefined => {
+    if (load.session === undefined || load.seq === undefined) return undefined;
     const entries = read();
-    entries.delete(deviceId);
-    entries.set(deviceId, receipt);
-    if (entries.size > 128) entries.delete(entries.keys().next().value!);
-    try { writeFileAtomic(path, JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 }); } catch { /* Keep the receipt in memory. */ }
-  };
-  const receive = (deviceId: string, load: PcLoad, mtimeMs: number, now: number): ReceivedPcLoad | undefined => {
-    const sample = createHash("sha256").update(JSON.stringify(load)).digest("hex");
-    const receipt = read().get(deviceId);
-    let receivedAt = receipt?.sample === sample ? receipt.receivedAt : undefined;
-    if (receivedAt === undefined) {
-      // Drive writes a local file on download. Republishing presence can rewrite it without a new sample.
-      receivedAt = Math.min(mtimeMs, now);
-      save(deviceId, { ...receipt, sample, receivedAt });
+    const key = `${deviceId}:${load.session}`;
+    const previous = entries.get(key);
+    if (previous && load.seq < previous.seq) return undefined;
+    const receivedAt = previous?.seq === load.seq ? previous.receivedAt : now;
+    if (previous?.seq !== load.seq) {
+      entries.delete(key);
+      entries.set(key, { seq: load.seq, receivedAt });
+      if (entries.size > 128) entries.delete(entries.keys().next().value!);
+      try { writeFileAtomic(path, JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 }); } catch { /* Keep the receipt in memory. */ }
     }
-    if (receipt?.offlineAt !== undefined && receivedAt <= receipt.offlineAt) return undefined;
     const age = now - receivedAt;
     return age >= 0 && age < PC_LOAD_STALE_MS ? { ...load, receivedAt } : undefined;
   };
-  const trackPresence = (recordSample: (deviceId: string, now: number) => void) => {
-    let offline = new Set<string>();
-    return (devices: readonly { deviceId: string; current: boolean; offline: boolean }[], now: number) => {
-      const next = new Set<string>();
-      for (const device of devices) {
-        if (device.current || !device.offline) continue;
-        const id = device.deviceId;
-        next.add(id);
-        if (!offline.has(id)) {
-          // Keep the receipt for the mirrored sample even if only the roster was read.
-          recordSample(id, now);
-          save(id, { ...read().get(id), offlineAt: now });
-        }
-      }
-      offline = next;
-    };
-  };
-  return Object.assign(receive, { trackPresence });
 }
 
 type OsCounters = { cpus: typeof cpus; freemem: typeof freemem; totalmem: typeof totalmem };
@@ -90,12 +81,23 @@ function cpuTimes(list: ReturnType<typeof cpus>) {
 }
 
 /** CPU is the share of busy time across all cores since the last sample. */
-export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }, now: () => number = Date.now) {
+export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }, now: () => number = Date.now, monotonicNow = () => performance.now()) {
   let last = cpuTimes(os.cpus());
-  let latest: PcLoad | undefined;
+  let latest: PcLoadSample | undefined;
+  let sampledAt = 0;
+  let session = randomBytes(8).toString("hex");
+  const sequenceStart = () => randomInt(1, 2 ** 32);
+  let seq = sequenceStart();
+  const age = () => Math.max(0, Math.round(monotonicNow() - sampledAt));
   return {
-    sample(): PcLoad {
+    sample(): PcLoadSample {
+      const at = now();
       const next = cpuTimes(os.cpus());
+      if (latest && lateTick(latest.at + PC_LOAD_MS, PC_LOAD_MS, at)) {
+        session = randomBytes(8).toString("hex");
+        seq = sequenceStart();
+        last = next;
+      }
       const busy = next.busy - last.busy;
       const spent = busy + next.idle - last.idle;
       last = next;
@@ -104,11 +106,14 @@ export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }
         cpu: spent > 0 ? Math.min(100, Math.max(0, Math.round((100 * busy) / spent))) : 0,
         memUsed: Math.min(total, Math.max(0, Math.round(total - os.freemem()))),
         memTotal: total,
-        at: now(),
+        at, session, seq: ++seq,
       };
+      sampledAt = monotonicNow();
       return latest;
     },
     latest: () => latest,
+    sampleAgeMs: age,
+    health: () => latest && { session, sampleSeq: seq, sampleAgeMs: age() },
   };
 }
 

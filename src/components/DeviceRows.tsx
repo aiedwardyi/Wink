@@ -6,7 +6,6 @@ import { onThisPc } from "@/lib/devices-setup";
 import { useI18n } from "@/lib/i18n";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Presence } from "@/lib/use-presence";
-import { useDeviceLoads } from "@/lib/use-device-loads";
 import { api } from "@/state/store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StepMark } from "./DeviceSetupParts";
@@ -59,8 +58,7 @@ export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00
 /** The picker's other PCs; this one leads the page as This PC. */
 export function YourPcs() {
   const { t } = useI18n();
-  const [devices, reload, known, confirmed] = useDevices(true, true, true);
-  const loads = useDeviceLoads(confirmed, devices);
+  const [devices, reload, known, loads] = useDevices(true, true, true, false);
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);

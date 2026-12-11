@@ -6,6 +6,8 @@ const pc = (deviceId: string, extra: Partial<DeviceListItem> = {}): DeviceListIt
   deviceId, name: deviceId, host: `${deviceId}.tail1234.ts.net`, lastSeen: 0, current: false, offline: false, ...extra,
 });
 const local = "home.tail1234.ts.net";
+const session = "0123456789abcdef";
+const liveHealth = { app: "openmausbot", session, sampleSeq: 101, sampleAgeMs: 1_000 };
 afterEach(() => vi.useRealTimers());
 
 it("reports unknown at launch, then each PC as soon as its health settles", async () => {
@@ -14,12 +16,45 @@ it("reports unknown at launch, then each PC as soon as its health settles", asyn
   const presence = createDevicePresence(request as typeof fetch);
   const items = [pc("home", { current: true }), pc("work", { offline: true, checking: true }), pc("laptop")];
   expect(presence(items, local).map(({ checking }) => checking)).toEqual([false, true, true]);
-  resolvers.get("work.tail1234.ts.net")!(Response.json({ app: "openmausbot" }));
+  resolvers.get("work.tail1234.ts.net")!(Response.json(liveHealth));
   await vi.waitFor(() => expect(presence(items, local)[1]).toMatchObject({ offline: false, checking: false }));
   expect(presence(items, local)[2].checking).toBe(true);
   resolvers.get("laptop.tail1234.ts.net")!(Response.json({}, { status: 503 }));
   await vi.waitFor(() => expect(presence(items, local)[2]).toMatchObject({ offline: true, checking: false }));
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("allows normal sync lag, then advances the floor when a sample has landed since the last failure", async () => {
+  let clock = 0;
+  let answer = () => Response.json(liveHealth);
+  const request = vi.fn(async () => answer());
+  const presence = createDevicePresence(request, () => clock);
+  const work = pc("work");
+  const sample = (seq: number) => ({ session, seq, cpu: 12, memUsed: 1, memTotal: 2, at: 0 });
+  const allows = (seq: number) => presence.allowsLoad(work.host, local, sample(seq));
+  const revision = () => presence.barrier(work.host, local)?.revision;
+  presence([work], local);
+  await vi.waitFor(() => expect(allows(100)).toBe(true));
+  const initial = revision();
+  clock = 2_000;
+  answer = () => Response.json({ ...liveHealth, sampleSeq: 102 });
+  presence([work], local);
+  await vi.waitFor(() => expect(presence.barrier(work.host, local)?.sampleSeq).toBe(102));
+  expect(allows(101)).toBe(true);
+  expect(revision()).toBe(initial);
+  expect(allows(96)).toBe(false);
+  expect(presence.allowsLoad(work.host, undefined, sample(102))).toBeFalsy();
+
+  clock = 4_000;
+  answer = () => Response.json({}, { status: 503 });
+  presence([work], local);
+  await vi.waitFor(() => expect(allows(101)).toBeFalsy());
+  clock = 6_000;
+  answer = () => Response.json({ ...liveHealth, sampleSeq: 103 });
+  presence([work], local);
+  await vi.waitFor(() => expect(allows(103)).toBe(true));
+  expect(allows(102)).toBe(false);
+  expect(revision()).not.toBe(initial);
 });
 
 it("rechecks an offline PC, preserves live presence through Drive catch-up and uses its new name", async () => {
@@ -70,7 +105,7 @@ it("answers on the first read once the local tailnet name has landed", async () 
   const presence = createDevicePresence(request, now);
   const items = [pc("home", { current: true }), pc("work", { checking: true })];
   presence.probe(items, local);
-  await vi.waitFor(() => expect(now).toHaveBeenCalled());
+  await vi.waitFor(() => expect(now).toHaveBeenCalledTimes(2));
   expect(presence(items, local)[1]).toMatchObject({ checking: false, offline: false });
   expect(request).toHaveBeenCalledTimes(1);
 });
