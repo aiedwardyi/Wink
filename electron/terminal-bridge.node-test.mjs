@@ -501,8 +501,9 @@ test("storage sizes and Clean up answer only the storage grant", async () => {
   assert.equal((await fetch(`${connection.url}/v1/storage`, { method: "POST", headers })).status, 405);
   assert.equal((await fetch(`${connection.url}/v1/storage/clean`, { headers })).status, 405);
   assert.deepEqual(calls, []);
-  assert.deepEqual(await storageResponse(connection, false), { status: 200, body: report });
-  assert.deepEqual(await storageResponse(connection, true), { status: 200, body: { ...report, cleaning: true } });
+  // A desktop from before failed measures were reported reads as one whose measure did not fail.
+  assert.deepEqual(await storageResponse(connection, false), { status: 200, body: { ...report, failed: false } });
+  assert.deepEqual(await storageResponse(connection, true), { status: 200, body: { ...report, cleaning: true, failed: false } });
   assert.deepEqual(calls, ["storage", "clean"]);
   assert.deepEqual(await storageResponse(null, false), { status: 503, body: { error: "storage unavailable" } });
   await bridge.close();

@@ -2509,6 +2509,21 @@ test("Clean up removes what the sweep would and says why each other folder staye
   assert.deepEqual(f.warnings, []);
 });
 
+test("a measure that throws settles as failed instead of measuring again on every ask", async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.home, ".orbit"), { recursive: true });
+  // A closed row whose label is not text stops the measure partway.
+  fs.writeFileSync(path.join(f.home, ".orbit", "pane-ledger.json"), JSON.stringify([{ id: "unreadable", cwd: f.home, tempRoot: f.tempRoot, label: 5, closedAt: 1 }]));
+  const cleanup = createPaneCleanup(f.options);
+  t.after(() => cleanup.dispose());
+  assert.equal(cleanup.storage().measuring, true);
+  const settled = await cleanup.measure();
+  assert.deepEqual([settled.measuring, settled.failed], [false, true]);
+  const asked = cleanup.storage();
+  assert.deepEqual([asked.measuring, asked.failed], [false, true]);
+  assert.equal(f.warnings.length, 1);
+});
+
 test("Settings reaches the sizes and Clean up through the cleanup worker", async (t) => {
   const f = fixture(t);
   const worker = createPaneCleanupWorker({ home: f.home, tempRoot: f.tempRoot, worktreeRoot: f.worktreeRoot, dataDir: path.join(f.home, ".orbit"), instance: "app", warn: (error) => f.warnings.push(error) });

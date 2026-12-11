@@ -4,6 +4,8 @@ import { z } from "zod";
 export const storageReportSchema = z.object({
   measuring: z.boolean(),
   cleaning: z.boolean(),
+  // The last measure threw; a desktop from before this field never says so.
+  failed: z.boolean().default(false),
   at: z.number().nullable(),
   total: z.number().nonnegative(),
   bots: z.array(z.object({ botId: z.string().nullable(), bytes: z.number().nonnegative(), folders: z.number().int().nonnegative() })),
