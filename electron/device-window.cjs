@@ -274,12 +274,12 @@ if(!re.test(key||"")){document.querySelector("p[role=alert]").hidden=false;retur
 location.assign("https://"+host+"/remote?key="+key);});`;
   return (
     "data:text/html;charset=utf-8," +
-    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="${escape(look.scheme)}"><title>${escape(title)}</title>${look.style}
+    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="${escape(look.scheme)}"><title>${escape(title)}</title>${look.style}<style>input::placeholder{color:${escape(look.symbolColor)};opacity:1}</style>
       <body style="margin:0;display:grid;place-items:center;height:100vh;background:${escape(look.color)};color:${escape(look.symbolColor)};font-size:14px">
         <form style="max-width:440px;padding:32px;text-align:center"><h2 style="margin:0 0 10px">${escape(heading)}</h2>
-        <p style="margin:0 0 20px;line-height:1.5;word-break:keep-all">${escape(help)}</p>
+        <p style="margin:0 0 20px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere">${escape(help)}</p>
         <input autofocus spellcheck="false" placeholder="${escape(placeholder)}" style="box-sizing:border-box;width:100%;border:1px solid ${escape(look.symbolColor)}59;border-radius:9px;background:transparent;color:inherit;padding:9px 12px;font:13px ui-monospace,monospace">
-        <p role="alert" hidden style="margin:10px 0 0;color:#f87171">${escape(invalid)}</p>
+        <p role="alert" hidden style="margin:10px 0 0;color:${escape(look.dangerColor)}">${escape(invalid)}</p>
         <button style="margin-top:16px;border:0;border-radius:9px;background:${escape(look.symbolColor)};color:${escape(look.color)};padding:9px 14px;font:inherit;font-weight:600;cursor:pointer">${escape(submit)}</button></form>
         <script>${script}</script>
       </body></html>`)
@@ -312,10 +312,20 @@ function deviceConnectingPage({ title, heading, look }) {
 }
 
 async function startDeviceWindow(win, loadingPage, url) {
+  let shown = false;
+  const reveal = () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    win.show();
+  };
+  // The connecting document is ready to show while Chromium finishes its font load.
+  const contents = win.webContents;
+  contents.once("dom-ready", reveal);
   await win.loadURL(loadingPage).catch(() => {});
   if (win.isDestroyed()) return;
-  win.show();
-  await win.loadURL(url).catch(() => {});
+  contents.removeListener("dom-ready", reveal);
+  reveal();
+  if (url) await win.loadURL(url).catch(() => {});
 }
 
 const LINKED_FILE_RE = /^\/api\/threads\/[\w-]+\/linked-file$/;

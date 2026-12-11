@@ -149,7 +149,7 @@ contextBridge.exposeInMainWorld("ogb", {
   openExternal: (url) => invoke("desktop:open-external", url),
   /** Tell the window which skin the page wears and the face list it shows, so the native chrome the
    * renderer cannot paint (the Windows caption-button overlay, the window's own pages) matches. */
-  applySkin: (skin, font) => invoke("desktop:skin", skin, font),
+  applySkin: (skin, font, danger) => invoke("desktop:skin", skin, font, danger),
   setModelPickerBackground: (view) => invoke("desktop:model-picker-background", view),
   /** Installed app version, from the main process. */
   getAppVersion: () => invoke("desktop:app-version"),

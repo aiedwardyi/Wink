@@ -8,7 +8,7 @@ export const BOOT_FAILED = "failed";
 
 const BOOT_MARKER = (phase) => `data-orbit-boot="${phase}"`;
 
-/** `style` is skin-overlay's nativePageLook().style: the skin's bundled face, which a data: page cannot fetch. */
+/** `style` is skin-overlay's nativePageLook().style, with a local URL for the skin's bundled face. */
 export function buildConnectingPage({ locale, fontStack, style = "", backgroundColor, message, color, captionInset = 0 }) {
   const lang = escapeHtml(String(locale ?? "en"));
   const font = escapeHtml(String(fontStack ?? "system-ui,sans-serif"));

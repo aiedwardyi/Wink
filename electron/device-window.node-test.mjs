@@ -6,7 +6,6 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -169,8 +168,21 @@ test("paints the named connecting page before showing or contacting the PC", asy
   assert.ok(html.includes("Connecting to Studio"));
   assert.ok(html.includes("background:#22272e"));
   const steps = [];
-  const win = { isDestroyed: () => false, show: () => steps.push("show"), loadURL: async (url) => steps.push(url) };
-  await startDeviceWindow(win, loading, URL_);
+  const webContents = new EventEmitter();
+  const { promise: loadingDone, resolve: finishLoading } = Promise.withResolvers();
+  const win = {
+    webContents, isDestroyed: () => false, show: () => steps.push("show"),
+    loadURL: async (url) => {
+      steps.push(url);
+      if (url === loading) await loadingDone;
+    },
+  };
+  const start = startDeviceWindow(win, loading, URL_);
+  assert.deepEqual(steps, [loading]);
+  webContents.emit("dom-ready");
+  assert.deepEqual(steps, [loading, "show"]);
+  finishLoading();
+  await start;
   assert.deepEqual(steps, [loading, "show", URL_]);
   const failure = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "Wink", heading: "Offline", retry: "Retry", look: nativePageLook("github-dimmed", "sans-serif", "") }));
   assert.ok(failure.includes("background:#22272e"));
@@ -180,6 +192,7 @@ test("shows the window and loads the PC after the connecting load rejects", asyn
   const { startDeviceWindow } = require("./device-window.cjs");
   const steps = [];
   const win = {
+    webContents: new EventEmitter(),
     isDestroyed: () => false,
     show: () => steps.push("show"),
     loadURL: async (url) => {
@@ -508,11 +521,16 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     deviceLoads: new Map(),
     deviceWindowTitle, deviceLinkPage, deviceUnreachablePage, sameDesktopViewerOrigin,
     nativeLook: () => LOOK, app: { getPath: () => "" },
+    serveNativeFonts: () => {}, FONTS_DIR: "",
     BrowserWindow: function () { return win; }, desktopViewerWindowOptions: () => ({}),
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key) => key,
     setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
     watchDeviceLoad: () => ({}), slog: (line) => void logs.push(line), deviceConnectingPage: () => "",
-    startDeviceWindow: (window, _loading, url) => window.loadURL(url), uiLocale: () => "ko",
+    startDeviceWindow: async (window, loading, url) => {
+      await window.loadURL(url ?? loading);
+      if (!url) window.show();
+    },
+    uiLocale: () => "ko",
   });
   async function complete(statusCode, url = "https://home.tail1234.ts.net/api/bots") {
     listener?.({ statusCode, url, resourceType: "xhr", webContentsId: 1 });
@@ -1054,21 +1072,30 @@ test("unreachable help is escaped and preserves the retry destination", () => {
 });
 
 test("PC pages wear the app's skin: its face, ground and ink", () => {
-  const fonts = new URL("../public/fonts", import.meta.url);
-  const look = nativePageLook("github-dimmed", "Geist, Inter, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif", fileURLToPath(fonts));
+  const look = nativePageLook("github-dimmed", "Geist, Inter, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif");
   const pages = {
     connecting: deviceConnectingPage({ title: "Wink - 5090", heading: "Connecting to 5090", look }),
     unreachable: deviceUnreachablePage({ host: "home.tail1234.ts.net", title: "Wink", heading: "Can't reach 5090", help: "Check Tailscale", retry: "Retry", look }),
     link: deviceLinkPage({ host: "home.tail1234.ts.net", title: "Wink", heading: "Wink - 5090", help: "h", placeholder: "p", submit: "s", invalid: "i", look }),
   };
   for (const [name, href] of Object.entries(pages)) {
+    assert.ok(href.length < 4096, `${name} keeps the font out of the document URL`);
     const html = decodeURIComponent(href);
     assert.ok(html.includes("body{font-family:Geist, Inter, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif}"), name);
-    assert.ok(html.includes("@font-face{font-family:'Geist';src:url(data:font/woff2;base64,"), name);
-    assert.ok(html.includes("h2{font-size:20px;font-weight:600;letter-spacing:-0.02em}"), name);
+    assert.match(html, /url\(wink-font:\/\/bundle\/Geist-Variable\.woff2\)/, name);
+    assert.match(html, /h2\{font-size:20px;font-weight:600;letter-spacing:-0.02em;/, name);
     assert.ok(html.includes("background:#22272e") && html.includes("color:#adbac7"), name);
     assert.doesNotMatch(html, /system-ui|#070707|#f5f5f5|#a1a1aa|#18181b|#3f3f46|font-size:18px/, name);
   }
+});
+
+test("PC headings can wrap long unbroken names on all three pages", () => {
+  const look = nativePageLook("github-dimmed", "sans-serif", "");
+  const data = { title: "Wink", heading: "W".repeat(64), host: "home.ts.net", look };
+  for (const page of [deviceConnectingPage, deviceUnreachablePage, deviceLinkPage]) {
+    assert.match(decodeURIComponent(page(data)), /h2\{[^}]*overflow-wrap:anywhere/, page.name);
+  }
+  assert.match(decodeURIComponent(deviceLinkPage({ ...data, help: data.heading })), /<p style="[^"]*overflow-wrap:anywhere"/);
 });
 
 test("main process sandboxes PC windows without the app preload", () => {

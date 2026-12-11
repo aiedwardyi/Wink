@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
+import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -94,7 +94,7 @@ import {
   withoutManagedCompanionTunnelAccess,
 } from "./managed-companion-tunnel.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
-import { isKnownSkin, nativePageLook, readPersistedFont, savedOrSystemSkin, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
+import { isKnownSkin, nativePageLook, NATIVE_FONT_SCHEME, readPersistedFont, savedOrSystemSkin, serveNativeFonts, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
 import { setModelPickerBackground } from "./picker-background.mjs";
 import {
   readPreference as readLocalePreference,
@@ -159,11 +159,12 @@ function startSkin() {
 
 // Vite copies public/ into the shipped ui/.
 const FONTS_DIR = app.isPackaged ? path.join(process.resourcesPath, "ui", "fonts") : path.join(__dirname, "..", "public", "fonts");
+protocol.registerSchemesAsPrivileged([{ scheme: NATIVE_FONT_SCHEME, privileges: { standard: true, secure: true, corsEnabled: true } }]);
+let nativeDanger;
 
 // The saved skin's look for the pages main paints, in the face the renderer last showed for it.
-function nativeLook() {
-  const skin = startSkin();
-  return nativePageLook(skin, readPersistedFont(app.getPath("userData"), skin) ?? uiFontStack(), FONTS_DIR);
+function nativeLook(skin = startSkin()) {
+  return nativePageLook(skin, readPersistedFont(app.getPath("userData"), skin) ?? uiFontStack(), nativeDanger?.skin === skin ? nativeDanger.color : undefined);
 }
 
 function deliverNotificationTarget(win, target = pendingNotificationTarget) {
@@ -1399,6 +1400,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       });
     }
     const devices = win.webContents.session;
+    serveNativeFonts(devices.protocol, FONTS_DIR);
     const linkedFile = (target) => handleDeviceLinkedFile(target, url.origin, { createWindow: (options) => new BrowserWindow(verifyProbe ? verifyProbe.windowOptions(options) : options), webContents: win.webContents, openFile: (href, name) => openDeviceLinkedFile(devices, href, name), log: slog });
     setDevicePermissions(devices, { origin: deviceOrigin, micAllowed });
     // One listener per session: route device-origin 401s and main-frame 403s to their window.
@@ -1476,10 +1478,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       log: slog,
     }));
     if (pairNow) {
-      void win.loadURL(connectingPage).catch(() => {}).then(() => {
-        if (win.isDestroyed()) return;
-        win.show();
-        void devicePairing.get(win)?.();
+      void startDeviceWindow(win, connectingPage).then(() => {
+        if (!win.isDestroyed()) void devicePairing.get(win)?.();
       });
     } else void startDeviceWindow(win, connectingPage, url.toString()).catch(() => {});
     return win;
@@ -1699,15 +1699,16 @@ function createWindow() {
   }
 
   if (app.isPackaged) {
-    win.loadURL(packagedWindowHref(chrome.color));
+    serveNativeFonts(win.webContents.session.protocol, FONTS_DIR);
+    win.loadURL(packagedWindowHref(chrome.color, persistedSkin));
   } else {
     win.loadURL(DEV_URL);
   }
   return win;
 }
 
-function connectingPageHref(backgroundColor, key = "packaged.connecting") {
-  const look = nativeLook();
+function connectingPageHref(backgroundColor, key = "packaged.connecting", skin) {
+  const look = nativeLook(skin);
   return buildConnectingPage({
     locale: uiLocale(),
     fontStack: look.font,
@@ -1719,11 +1720,10 @@ function connectingPageHref(backgroundColor, key = "packaged.connecting") {
   });
 }
 
-function packagedWindowHref(backgroundColor) {
+function packagedWindowHref(backgroundColor, skin) {
   if (packagedBootPhase === BOOT_READY) return `http://127.0.0.1:${SERVER_PORT}`;
   if (packagedBootPhase === BOOT_FAILED) return buildErrorPage({ allPortsOccupied: serverStartConflictOnly, keptStopping: serverKeptStopping });
-  const persistedSkin = startSkin();
-  return connectingPageHref(backgroundColor ?? skinChrome(persistedSkin).color);
+  return connectingPageHref(backgroundColor, undefined, skin);
 }
 
 function livePackagedWindow(win) {
@@ -2027,11 +2027,12 @@ ipcMain.handle("desktop:start-fresh", (event) => {
 });
 
 // Renderer skin -> nativeTheme + window ground + Windows titleBarOverlay.
-ipcMain.handle("desktop:skin", (event, skin, font) => {
+ipcMain.handle("desktop:skin", (event, skin, font, danger) => {
   if (!isKnownSkin(skin)) return false;
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win || win !== mainWindow || win.isDestroyed()) return false;
   writePersistedSkin(app.getPath("userData"), skin, font);
+  nativeDanger = { skin, color: danger };
   nativeTheme.themeSource = skinThemeSource(skin);
   const chrome = skinChrome(skin);
   win.setBackgroundColor(chrome.color);

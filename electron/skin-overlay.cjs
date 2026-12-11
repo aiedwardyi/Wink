@@ -235,39 +235,62 @@ function readPersistedFont(userDataDir, skin) {
   }
 }
 
-const fontFaces = new Map();
+const NATIVE_FONT_SCHEME = "wink-font";
+const bundledFonts = new Map([
+  "Atkinson Hyperlegible Next", "Geist", "IBM Plex Sans", "JetBrains Mono", "Lexend",
+  "Literata", "Manrope", "Nunito", "Space Grotesk",
+].map((family) => [family, `${family.replaceAll(" ", "")}-Variable.woff2`]));
+const fontUrl = (file) => `${NATIVE_FONT_SCHEME}://bundle/${file}`;
+const fontFiles = new Map([...bundledFonts.values()].map((file) => [fontUrl(file), file]));
+const fontBytes = new Map();
 
-// A bundled face (public/fonts/<Family>-Variable.woff2), inlined: a data: page can load no app file.
-function bundledFontFace(family, fontsDir) {
-  const file = path.join(fontsDir, `${family.replaceAll(" ", "")}-Variable.woff2`);
-  if (!fontFaces.has(file)) {
-    let face = "";
-    try {
-      face = `@font-face{font-family:'${family}';src:url(data:font/woff2;base64,${fs.readFileSync(file).toString("base64")}) format('woff2');font-weight:1 1000}`;
-    } catch {
-      /* a system face */
-    }
-    fontFaces.set(file, face);
-  }
-  return fontFaces.get(file);
+// Both window sessions can fetch the shipped faces from their opaque data: pages.
+function serveNativeFonts(protocol, fontsDir) {
+  if (protocol.isProtocolHandled(NATIVE_FONT_SCHEME)) return;
+  protocol.handle(NATIVE_FONT_SCHEME, async ({ url, method }) => {
+    const file = fontFiles.get(url);
+    if (!file || method !== "GET") return new Response(null, { status: 404 });
+    const fullPath = path.join(fontsDir, file);
+    if (!fontBytes.has(fullPath)) fontBytes.set(fullPath, fs.promises.readFile(fullPath).catch(() => null));
+    const bytes = await fontBytes.get(fullPath);
+    if (!bytes) return new Response(null, { status: 404 });
+    return new Response(bytes, { headers: { "Content-Type": "font/woff2", "Access-Control-Allow-Origin": "*" } });
+  });
+}
+
+function luminance(hex) {
+  return hex.slice(1).match(/../g).reduce((sum, channel, index) => {
+    const value = Number.parseInt(channel, 16) / 255;
+    const linear = value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    return sum + [0.2126, 0.7152, 0.0722][index] * linear;
+  }, 0);
+}
+
+function readableDanger(danger, { color, symbolColor }) {
+  if (typeof danger !== "string" || !/^#[\da-f]{6}$/i.test(danger)) return symbolColor;
+  const ground = luminance(color);
+  const ink = luminance(danger);
+  return (Math.max(ground, ink) + 0.05) / (Math.min(ground, ink) + 0.05) >= 4.5 ? danger : symbolColor;
 }
 
 /**
  * How the window's own pages (boot, a PC's connecting, link and failure pages) look in `skin`: its ground and
  * ink, the face list the app shows, and a <style> with that face and the app's dialog heading (20px semibold).
  */
-function nativePageLook(skin, font, fontsDir) {
+function nativePageLook(skin, font, danger) {
   const faces = font
     .split(",")
     .map((family) => family.trim().replace(/^'(.*)'$/, "$1"))
-    .filter((family) => /^[\w -]+$/.test(family))
-    .map((family) => bundledFontFace(family, fontsDir))
+    .filter((family) => bundledFonts.has(family))
+    .map((family) => `@font-face{font-family:'${family}';src:url(${fontUrl(bundledFonts.get(family))}) format('woff2');font-weight:1 1000;font-display:swap}`)
     .join("");
+  const chrome = skinChrome(skin);
   return {
-    ...skinChrome(skin),
+    ...chrome,
+    dangerColor: readableDanger(danger, chrome),
     scheme: skinThemeSource(skin),
     font,
-    style: `<style>${faces}body{font-family:${font}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em}</style>`,
+    style: `<style>${faces}body{font-family:${font}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em;overflow-wrap:anywhere}</style>`,
   };
 }
 
@@ -281,6 +304,8 @@ module.exports = {
   extractOmbSkin,
   readPersistedSkin,
   readPersistedFont,
+  NATIVE_FONT_SCHEME,
+  serveNativeFonts,
   nativePageLook,
   savedOrSystemSkin,
   writePersistedSkin,
