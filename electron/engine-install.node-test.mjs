@@ -123,6 +123,7 @@ test("powershell.exe runs the install window's file as written, Korean included,
 for (const [outcome, code] of [["succeeds", 0], ["fails", 7]]) {
   test(`the install window Wink opens ${outcome === "succeeds" ? "closes itself" : "stays open"} when the install ${outcome}`, { skip: process.platform !== "win32" }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "wink-engine-install-"));
+    let window;
     try {
       let args;
       const run = (_file, argv) => {
@@ -134,7 +135,7 @@ for (const [outcome, code] of [["succeeds", 0], ["fails", 7]]) {
       assert.equal(await terminal.openInstallTerminal({ driverKind: "stubAgent", command: `cmd /c exit ${code}` }, "win32", run, { pathEnv: "", tempDir: dir }), true);
       // The window's own shell and flags (-NoExit -File), hidden; open stdin is the user who has not typed yet.
       assert.deepEqual(args.slice(0, 3), ["/c", "start", ""]);
-      const window = spawn(args[3], args.slice(4), { windowsHide: true, stdio: "pipe" });
+      window = spawn(args[3], args.slice(4), { windowsHide: true, stdio: "pipe" });
       let out = "";
       const ended = await new Promise((resolve, reject) => {
         const guard = setTimeout(() => reject(new Error(`neither closed nor prompted:\n${out}`)), 30000);
@@ -142,9 +143,8 @@ for (const [outcome, code] of [["succeeds", 0], ["fails", 7]]) {
         window.stdout.on("data", (chunk) => { out += chunk; if (/^PS [^\n]*> $/m.test(out)) done("prompt"); });
         window.once("exit", (status) => done(`exit ${status}`));
       });
-      window.kill();
       assert.equal(ended, code === 0 ? "exit 0" : "prompt", out);
       if (code !== 0) assert.match(out, /The install didn't finish\./);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { window?.kill(); rmSync(dir, { recursive: true, force: true }); }
   });
 }
