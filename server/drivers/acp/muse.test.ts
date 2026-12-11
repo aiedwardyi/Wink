@@ -192,7 +192,7 @@ describe("Meta Muse driver catalog", () => {
   });
 
   it("installs the native Windows launcher with PowerShell", () => {
-    expect(MuseAgentDriver.install?.command?.win32).toBe('powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://api.meta.ai/muse-launcher.ps1 | iex"');
+    expect(MuseAgentDriver.install?.command?.win32).toBe('powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://dev.meta.ai/install.ps1 | iex"');
   });
 
   it("retries a bare CLI override through WSL instead of asking for a filepath", () => {
