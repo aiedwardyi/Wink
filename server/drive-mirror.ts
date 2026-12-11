@@ -42,6 +42,8 @@ const kindsSchema = z.object({
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 5 * 60 * 1_000;
 const TRANSFERS_AT_ONCE = 8;
+// Pictures and chats: a join leaves them to the passes after it.
+const BULK = /^(?:pictures|threads[^/]*)\//;
 type Table = z.infer<typeof tableSchema>;
 type Binding = z.infer<typeof bindingSchema>;
 type ContentFile = DriveFile & { md5Checksum: string; size: string };
@@ -60,7 +62,7 @@ export interface DriveMirrorSummary {
 
 /** Local md5s by path, trusted while size and mtime hold; outlives one mirror so later passes skip rehashing. */
 export type DriveHashes = Map<string, { size: bigint; mtimeNs: bigint; md5: string }>;
-type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
+type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; bulk?: boolean; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
 const passes = new Set<string>();
 const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
@@ -102,10 +104,12 @@ export function drivePathRule(path: string, ids: DriveOwnIds): DrivePathRule {
   return "unknown";
 }
 
-function priority(path: string, rule: DrivePathRule, chatFirst = false, openThread?: string | null): number {
+function priority(path: string, rule: DrivePathRule, chatFirst = false, openThread?: string | null, bulk = true): number {
   // This PC's presence goes first: its record waiting behind a catch-up reads as Offline to the others.
   if (rule === "own" && path.startsWith("devices/")) return -1;
   if (path === "workspace.json") return 0;
+  // A joining PC shows the bots and the other PCs as soon as these land.
+  if (!bulk && (path.startsWith("changes/") || path.startsWith("devices/"))) return 0;
   if (path.startsWith("assets/")) return 1;
   const chat = chatPart(path);
   // Other chats share one tier so each shows once its own files land; each() holds a head until its segments do.
@@ -714,7 +718,7 @@ export function createDriveMirror(options: Options) {
     // One priority tier at a time; a throw still waits for the rest in flight so no save lands after the pass.
     async function each(items: Iterable<string>): Promise<void> {
       const list = [...items];
-      const ranks = new Map(list.map((path) => [path, priority(path, drivePathRule(path, ids), options.chatFirst, options.openThread)]));
+      const ranks = new Map(list.map((path) => [path, priority(path, drivePathRule(path, ids), options.chatFirst, options.openThread, options.bulk)]));
       const rank = (path: string) => ranks.get(path)!;
       const active = new Map<string, number>();
       for (const path of list) {
@@ -773,7 +777,8 @@ export function createDriveMirror(options: Options) {
         if (stopped) return;
       }
     }
-    await each(paths);
+    const wanted = (path: string) => options.bulk !== false || !BULK.test(path);
+    await each([...paths].filter(wanted));
     if (stopped) return summary;
     if (fullList && summary.failed.length === 0) {
       const page = await drive(() => client.listChanges(cursor)).catch((error) => { options.listed?.(null); throw error; });
@@ -786,11 +791,12 @@ export function createDriveMirror(options: Options) {
       }
       cursor = page.newStartPageToken;
       notifyListed();
-      await each(new Set(again));
+      await each(new Set(again.filter(wanted)));
       if (stopped) return summary;
     }
     function remember(token: string): void {
-      if (summary.retryAfterMs !== null || !token) return;
+      // A pass that left pictures and chats out keeps listing them until one takes them.
+      if (summary.retryAfterMs !== null || !token || options.bulk === false) return;
       if (summary.failed.length > 0) {
         if (table!.changeToken !== undefined) {
           delete table!.changeToken;

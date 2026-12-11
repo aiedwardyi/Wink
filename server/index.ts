@@ -2512,16 +2512,20 @@ let deviceLaptop = false;
 const removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
 
-function publishDeviceRecord(): void {
+function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
-  if (!folder) return;
+  if (!folder) return false;
   try {
+    const now = Date.now();
     const relayHost = phoneAccess.presenceHost() ?? undefined;
-    const own = listDevices(folder, profileSyncSettings.deviceId, Date.now()).find((record) => record.current);
+    const own = listDevices(folder, profileSyncSettings.deviceId, now).find((record) => record.current);
     const previous = REMOTE_HOST ? undefined : own;
     // A relay-only PC repeats its relay host as host, so older PCs still read the record.
     const host = REMOTE_HOST ?? (previous?.host !== previous?.relayHost ? previous?.host : undefined) ?? relayHost;
-    if (!host) return;
+    if (!host) return false;
+    const removal = removing === undefined ? {} : { [removing]: now };
+    const removed = heldRemovals(folder, { ...own?.removed, ...removedPcs, ...removal });
+    if (removing !== undefined && removed[removing] !== now) return false;
     writeDeviceRecord(
       folder,
       {
@@ -2532,12 +2536,15 @@ function publishDeviceRecord(): void {
         laptop: deviceLaptop,
         chatSync: 2,
         machine: deviceMachine,
-        removed: heldRemovals(folder, { ...own?.removed, ...removedPcs }),
+        removed,
       },
-      Date.now(),
+      now,
     );
+    Object.assign(removedPcs, removal);
+    return true;
   } catch (error) {
     console.warn("device sync: publish failed", error);
+    return false;
   }
 }
 
@@ -2559,7 +2566,11 @@ function startDevicePresence(): void {
 }
 
 const devicePresence = createDevicePresence();
-const syncedDevices = () => profileSyncSettings.folder ? listDevices(profileSyncSettings.folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [];
+const syncedDevices = () => {
+  // A joining PC lists the other PCs as their records land, before the join finishes.
+  const folder = profileSyncSettings.folder ?? googleSync.joinMirror();
+  return folder ? listDevices(folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [];
+};
 const remoteRetry = remoteHostRetry(process.env, PORT, (host) => {
   if (host === REMOTE_HOST) return;
   ({ host: REMOTE_HOST, key: REMOTE_KEY } = initRemoteAccess(process.env, DATA_DIR, console.log, host));
@@ -9457,10 +9468,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const shown = devicePresence(syncedDevices(), REMOTE_HOST, remoteRetry.status().state === "checking").find((device) => device.deviceId === deviceId);
       if (!shown) return json(res, 409, { error: "PC is no longer listed", code: "pc-gone" });
       if (shown.current || !shown.offline || shown.checking) return json(res, 409, { error: "Only an offline PC can be removed", code: "pc-online" });
-      removedPcs[deviceId] = Date.now();
-      publishDeviceRecord();
-      // A PC with no tailnet or relay host has no record of its own to hold the removal.
-      if (syncedDevices().some((device) => device.deviceId === deviceId)) return json(res, 409, { error: "This PC cannot hold a removal yet", code: "no-own-record" });
+      if (!publishDeviceRecord(deviceId)) return json(res, 409, { error: "This PC cannot hold a removal yet", code: "no-own-record" });
       return json(res, 200, { ok: true });
     }
     if (method === "PUT" && path === "/api/devices/name") {

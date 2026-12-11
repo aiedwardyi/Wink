@@ -96,7 +96,7 @@ async function start(home: string, port: number, extra: Record<string, string>) 
   return token;
 }
 
-const call = (port: number, method: string, path: string, headers: Record<string, string> = {}) =>
+const call = (port: number, method: string, path: string, headers: Record<string, string> = {}, body?: object) =>
   new Promise<{ status: number; body: string }>((resolve, reject) => {
     const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
       let text = "";
@@ -104,7 +104,7 @@ const call = (port: number, method: string, path: string, headers: Record<string
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
     });
     req.on("error", reject);
-    req.end();
+    req.end(body === undefined ? undefined : JSON.stringify(body));
   });
 
 const snapshot = (folder: string) => Object.fromEntries(readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
@@ -142,13 +142,21 @@ describe("DELETE /api/devices/:id", () => {
     expect(await devices(port, token)).toEqual(["home"]);
   }, 120_000);
 
-  it("refuses with a reason when this PC has no host to hold the removal", async () => {
-    const { home } = makeHome();
+  it("never publishes a rejected removal when this PC later has a record", async () => {
+    const { home, sync } = makeHome();
     const port = await freePort();
     const token = await start(home, port, {});
-    const reply = await call(port, "DELETE", "/api/devices/old", { authorization: `Bearer ${token}` });
+    const auth = { authorization: `Bearer ${token}` };
+    const reply = await call(port, "DELETE", "/api/devices/old", auth);
     expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-record" });
     expect(await devices(port, token)).toEqual(["old", "work"]);
+
+    writeDeviceRecord(sync, { deviceId: "home", name: "Home", host: "home.tail1234.ts.net" }, Date.now());
+    expect((await call(port, "PUT", "/api/devices/name", { ...auth, "content-type": "application/json" }, { name: "Renamed" })).status).toBe(200);
+    const record = JSON.parse(readFileSync(join(sync, "devices/home.json"), "utf8"));
+    expect(record.name).toBe("Renamed");
+    expect(record.removed).toBeUndefined();
+    expect(await devices(port, token)).toEqual(["home", "old", "work"]);
   }, 120_000);
 });
 
