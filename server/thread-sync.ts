@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
-import { publishThreadPictures } from "./picture-sync.ts";
+import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures } from "./picture-sync.ts";
 import type { Message } from "./store.ts";
 
 export const THREAD_SYNC_FORMAT = "orbit.thread-sync" as const;
@@ -44,7 +44,9 @@ export const fileSchema = z.object({
   stamps: z.record(z.string(), z.string().regex(STAMP)).optional(),
 }).strict();
 
+const pendingPicturesSchema = z.object({ folder: z.string(), botSyncId: ID });
 const ledgerEntrySchema = z.object({
+  picturesPending: pendingPicturesSchema.optional(),
   syncedRevision: z.number().int().nonnegative(),
   syncedWriter: ID.optional(),
   dirty: z.boolean(),
@@ -86,6 +88,7 @@ interface ThreadSyncEntry {
   /** Writer of the copy this PC last wrote or imported; equal revisions from another writer diverged. */
   syncedWriter?: string;
   dirty: boolean;
+  picturesPending?: z.infer<typeof pendingPicturesSchema>;
 }
 
 export type ThreadSyncLedger = Record<string, ThreadSyncEntry>;
@@ -420,6 +423,11 @@ export function deleteSyncedThread(host: ThreadSyncHost, botSyncId: string, thre
   rmSync(rowsPath(host, threadId), { force: true });
   delete host.ledger[threadId];
   host.saveLedger();
+  try {
+    dropPendingThreadPictures(host.dataDir, threadId);
+  } catch (error) {
+    console.warn("picture sync: delete cleanup failed", error);
+  }
 }
 
 /** Deletes the local copy of a tombstoned thread once no turn runs on it; work the deleting PC never saw is parked as a conflict file first. */
@@ -447,6 +455,11 @@ function applyTombstone(host: ThreadSyncHost, botId: string, botSyncId: string, 
   rmSync(rowsPath(host, threadId), { force: true });
   delete host.ledger[threadId];
   host.saveLedger();
+  try {
+    dropPendingThreadPictures(host.dataDir, threadId);
+  } catch (error) {
+    console.warn("picture sync: delete cleanup failed", error);
+  }
   return "deleted";
 }
 
@@ -470,14 +483,26 @@ export function uploadThread(host: ThreadSyncHost, botSyncId: string, threadId: 
   const file = toFile(host, threadId, local, revision, remote, priorRows);
   writeThreadFile(path, file);
   writeRows(host, threadId, { seen: file.seen, stamps: file.stamps, origins: fileOrigins(host, file, remote, priorRows) });
-  host.ledger[threadId] = { syncedRevision: revision, syncedWriter: host.deviceId, dirty: false };
+  const picturesPending = file.messages.some(hasThreadPictures) ? { folder: host.folder, botSyncId } : undefined;
+  host.ledger[threadId] = { syncedRevision: revision, syncedWriter: host.deviceId, dirty: false, ...(picturesPending && { picturesPending }) };
   host.saveLedger();
+  if (picturesPending) setImmediate(() => publishPendingPictures(host, threadId, picturesPending)).unref();
+  return "written";
+}
+
+function publishPendingPictures(host: ThreadSyncHost, threadId: string, pending: NonNullable<ThreadSyncEntry["picturesPending"]>): void {
+  const entry = host.ledger[threadId];
+  if (entry?.picturesPending !== pending || pending.folder !== host.folder || host.running(threadId)) return;
   try {
-    publishThreadPictures({ folder: host.folder, dataDir: host.dataDir, messages: file.messages, now: file.updatedAt });
+    const current = host.local(threadId);
+    if (!current || existsSync(tombstonePath(threadSyncDir(host.folder, pending.botSyncId), threadId))) return;
+    if (publishThreadPictures({ folder: host.folder, dataDir: host.dataDir, threadId, messages: shared(current).messages, now: host.now?.() ?? Date.now() })) {
+      delete entry.picturesPending;
+      host.saveLedger();
+    }
   } catch (error) {
     console.warn("picture sync: publish failed", error);
   }
-  return "written";
 }
 
 export function pullThread(host: ThreadSyncHost, botId: string, botSyncId: string, threadId: string): ThreadSyncResult {
@@ -631,7 +656,16 @@ export function createThreadSyncPoll(
   const missing = new Set<string>();
   let timer: ReturnType<typeof setInterval> | undefined;
   const scanTarget = (target: ThreadSyncTargets | null, full: boolean) => {
-    for (const bot of target?.bots ?? []) scanBotThreads(target!.host, bot.botId, bot.botSyncId, seen, missing, full);
+    if (!target) return;
+    for (const bot of target.bots) scanBotThreads(target.host, bot.botId, bot.botSyncId, seen, missing, full);
+    const { host } = target;
+    const botSyncIds = new Set(target.bots.map(({ botSyncId }) => botSyncId));
+    for (const [threadId, entry] of Object.entries(host.ledger)) {
+      if (entry.picturesPending && botSyncIds.has(entry.picturesPending.botSyncId)) {
+        const pending = entry.picturesPending;
+        setImmediate(() => publishPendingPictures(host, threadId, pending)).unref();
+      }
+    }
   };
   const scan = (full: boolean) => {
     const pending = targets();

@@ -217,7 +217,8 @@ function want(src: string, clip: boolean, done: (url: string) => void): () => vo
 
 /** Undefined while the preview is being made or `wait`s; a clip's preview is its first frame. */
 export function useThumb(src: string, clip = false, wait = false): string | undefined {
-  const [url, setUrl] = useState(() => ready(src));
-  useEffect(() => url === undefined && !wait ? want(src, clip, setUrl) : undefined, [src, clip, url, wait]);
+  const [preview, setPreview] = useState(() => ({ src, url: ready(src) }));
+  const url = preview.src === src ? preview.url : ready(src);
+  useEffect(() => url === undefined && !wait ? want(src, clip, (url) => setPreview({ src, url })) : undefined, [src, clip, url, wait]);
   return url;
 }

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createServer, get } from "node:http";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -1766,4 +1767,72 @@ describe("relative file links", () => {
       expect(await click(undefined, { pending: true, locale })).toBe(line);
     });
   });
+});
+
+it("renders the workspace-link chip through its saved attachment with the original filename", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const oldBridge = window.ogb;
+  window.ogb = {} as NonNullable<typeof window.ogb>;
+  try {
+    await act(async () => root.render(createElement(ChatMarkdown, {
+      threadId: "marketing",
+      text: "[full 562-563.png](<C:/Home/workspace/full 562-563.png>)",
+      savedPictures: { "C:/Home/workspace/full%20562-563.png": "published-picture.png" },
+    })));
+    const card = host.querySelector("[data-show-card]");
+    expect(card?.textContent).toContain("full 562-563.png");
+    expect(card?.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/published-picture.png");
+  } finally {
+    await act(async () => root.unmount());
+    window.ogb = oldBridge;
+  }
+});
+
+it("GATE-C #4 makes zero extra image requests for unrelated picture arrivals", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url!);
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("expected a loopback listener");
+  const { port } = address;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const href = "/api/attachments/waiting-picture.png";
+  const seen = new Set<string>();
+  // Happy DOM does not load lazy images. Follow the rendered src and send the image its HTTP result.
+  async function requestRenderedImage(): Promise<void> {
+    const img = host.querySelector("img")!;
+    const src = img.getAttribute("src")!;
+    if (seen.has(src)) return;
+    seen.add(src);
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const request = get({ host: "127.0.0.1", port, path: src }, (response) => {
+        response.resume();
+        response.on("end", () => resolve(response.statusCode));
+      });
+      request.on("error", reject);
+    });
+    await act(async () => img.dispatchEvent(new Event(status === 200 ? "load" : "error")));
+  }
+  try {
+    await act(async () => root.render(createElement(ChatMarkdown, { text: `![waiting](${href})`, savedPictures: { [href]: "waiting-picture.png" } })));
+    await requestRenderedImage();
+    for (const name of ["other.png", "unrelated.gif", "also-unrelated.png"]) {
+      await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: name })));
+      await requestRenderedImage();
+    }
+    expect(requests).toEqual([href]);
+    await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "waiting-picture.png" })));
+    await requestRenderedImage();
+    expect(requests).toEqual([href, `${href}?retry=1`]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });

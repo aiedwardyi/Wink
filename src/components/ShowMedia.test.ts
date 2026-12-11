@@ -804,3 +804,19 @@ it("clicking an open folder's link again draws the fresh listing, even behind an
   expect(tiles()).toHaveLength(3);
   expect(calls.filter((url) => url.includes("/linked-folder?"))).toEqual([]);
 });
+
+it("GATE-C #1 updates a mounted Media grid when a new reply reuses the workspace path", async () => {
+  const text = "[result.png](C:/workspace/result.png)";
+  const href = "C:/workspace/result.png";
+  const first = { ...reply, text, at: NOVEMBER, pictures: { [href]: "first-revision.png" } };
+  const second = { ...first, id: "b2", at: NOVEMBER + DAY, pictures: { [href]: "second-revision.png" } };
+  await act(async () => showMedia("t1"));
+  await render({ threadId: "t1", messages: [first] });
+  await settle();
+  expect(thumbs()).toEqual(["/api/attachments/first-revision.png"]);
+  await render({ threadId: "t1", messages: [first, second] });
+  await settle();
+  expect(thumbs()).toEqual(["/api/attachments/second-revision.png", "/api/attachments/first-revision.png"]);
+  await click(host.querySelector('[data-media-key="/api/attachments/second-revision.png"]'));
+  expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe("/api/attachments/second-revision.png");
+});

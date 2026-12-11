@@ -45,7 +45,7 @@ function hostFor(dataDir: string, folder: string, threads: Map<string, LocalThre
 }
 
 describe("picture sync", () => {
-  it("copies a picture once and leaves the thread JSON byte-identical", () => {
+  it("copies a picture once and leaves the thread JSON byte-identical", async () => {
     const folder = temp("pic-sync-");
     const dataDir = temp("pic-a-");
     const attachments = join(dataDir, "attachments");
@@ -69,6 +69,7 @@ describe("picture sync", () => {
     });
     const host = hostFor(dataDir, folder, threads);
     expect(uploadThread(host, BOT, "t1")).toBe("written");
+    await new Promise<void>((resolve) => setImmediate(resolve));
     const threadPath = join(folder, "threads", BOT, "t1.json");
     const threadBytes = readFileSync(threadPath);
     expect(threadBytes.includes(shownBytes)).toBe(false);
@@ -78,13 +79,13 @@ describe("picture sync", () => {
 
     writeFileSync(join(attachments, shown), Buffer.from("rewritten-pixels"));
     const again = threads.get("t1")!;
-    publishThreadPictures({ folder, dataDir, messages: again.messages, now: 1_700_000_000_500 });
+    publishThreadPictures({ folder, dataDir, threadId: "t1", messages: again.messages, now: 1_700_000_000_500 });
     expect(readFileSync(threadPath).equals(threadBytes)).toBe(true);
     expect(readFileSync(join(folder, PICTURES_DIR, shown)).equals(shownBytes)).toBe(true);
     expect(statSync(join(dataDir, "attachments", shown)).isFile()).toBe(true);
   });
 
-  it("serves a synced picture on a second PC after a local miss", () => {
+  it("serves a synced picture on a second PC after a local miss", async () => {
     const folder = temp("pic-share-");
     const dataA = temp("pic-pc-a-");
     const attachmentsA = join(dataA, "attachments");
@@ -100,6 +101,7 @@ describe("picture sync", () => {
       messages: [{ id: "m1", role: "bot", kind: "screen", image: name, shown: true, at: 1_700_000_000_000, parentId: null }],
     });
     expect(uploadThread(hostFor(dataA, folder, threads), BOT, "t1")).toBe("written");
+    await new Promise<void>((resolve) => setImmediate(resolve));
 
     const dataB = temp("pic-pc-b-");
     const attachmentsB = join(dataB, "attachments");
@@ -116,6 +118,7 @@ describe("picture sync", () => {
     const name = "44444444-4444-4444-8444-444444444444.png";
     writeFileSync(join(attachments, name), Buffer.alloc(PICTURE_MAX_BYTES + 1, 7));
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: 1_700_000_000_000,
@@ -145,12 +148,14 @@ describe("picture sync", () => {
     writeFileSync(join(attachments, keptName), keptBytes);
     const t0 = 1_700_000_000_000;
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: t0,
       messages: [{ image: oldName, at: t0 }],
     });
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: t0 + 2 * 24 * 60 * 60 * 1000,
@@ -180,7 +185,7 @@ describe("picture sync", () => {
     const name = "dddddddd-dddd-4ddd-8ddd-dddddddddddd.png";
     writeFileSync(join(attachments, name), Buffer.from("locked"));
     const t0 = 1_700_000_000_000;
-    publishThreadPictures({ folder, dataDir, now: t0, messages: [{ image: name, at: t0 }] });
+    publishThreadPictures({ folder, dataDir, threadId: "t1", now: t0, messages: [{ image: name, at: t0 }] });
     const dest = join(folder, PICTURES_DIR, name);
     rmSync(dest);
     mkdirSync(dest);
@@ -204,6 +209,7 @@ describe("picture sync", () => {
     writeFileSync(join(attachments, oldName), Buffer.from("old-picture"));
     writeFileSync(join(attachments, freshName), Buffer.from("fresh-picture"));
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: t0,
@@ -211,6 +217,7 @@ describe("picture sync", () => {
     });
     expect(readFileSync(join(folder, PICTURES_DIR, oldName)).equals(Buffer.from("old-picture"))).toBe(true);
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: t0 + 31 * day,
@@ -225,6 +232,7 @@ describe("picture sync", () => {
     expect(oldGone).toBe(true);
     expect(readFileSync(join(dataDir, "picture-sync.json"), "utf8").includes(oldName)).toBe(false);
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: t0 + 29 * day,
@@ -233,7 +241,7 @@ describe("picture sync", () => {
     expect(readFileSync(join(folder, PICTURES_DIR, freshName)).equals(Buffer.from("fresh-picture"))).toBe(true);
   });
 
-  it("publishes a recent picture from a clean synced thread once", () => {
+  it("publishes a recent picture from a clean synced thread once", async () => {
     const folder = temp("pic-backfill-");
     const dataDir = temp("pic-backfill-a-");
     const attachments = join(dataDir, "attachments");
@@ -251,12 +259,14 @@ describe("picture sync", () => {
     });
     const host = hostFor(dataDir, folder, threads);
     expect(uploadThread(host, BOT, "t1")).toBe("written");
+    await new Promise<void>((resolve) => setImmediate(resolve));
     const threadPath = join(folder, "threads", BOT, "t1.json");
     const threadBytes = readFileSync(threadPath);
     rmSync(join(folder, PICTURES_DIR), { recursive: true, force: true });
     rmSync(join(dataDir, "picture-sync.json"), { force: true });
     let reads = 0;
     const pass = () => publishUnsyncedPictures({
+      rowFor: () => undefined,
       folder,
       dataDir,
       now,
@@ -275,7 +285,7 @@ describe("picture sync", () => {
     expect(readFileSync(threadPath).equals(threadBytes)).toBe(true);
   });
 
-  it("retries a picture the next pass after publish fails", () => {
+  it("retries a picture the next pass after publish fails", async () => {
     const folder = temp("pic-retry-");
     const dataDir = temp("pic-retry-a-");
     const attachments = join(dataDir, "attachments");
@@ -289,6 +299,7 @@ describe("picture sync", () => {
     threads.set("t1", { title: "Pics", createdAt: now, activeLeafId: "m1", messages });
     const host = hostFor(dataDir, folder, threads);
     expect(uploadThread(host, BOT, "t1")).toBe("written");
+    await new Promise<void>((resolve) => setImmediate(resolve));
     const threadPath = join(folder, "threads", BOT, "t1.json");
     const threadBytes = readFileSync(threadPath);
     rmSync(join(folder, PICTURES_DIR), { recursive: true, force: true });
@@ -300,6 +311,7 @@ describe("picture sync", () => {
       now,
       threadIds: ["t1"],
       messagesFor: () => messages,
+      rowFor: () => messages[0],
     };
     publishUnsyncedPictures(input);
     let blocked = true;
@@ -325,10 +337,11 @@ describe("picture sync", () => {
     const bytes = Buffer.from("dirty-retry-pixels");
     writeFileSync(join(attachments, name), bytes);
     const now = 1_700_000_000_500;
-    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => [] };
+    const row = { id: "m1", image: name, at: now };
+    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => [], rowFor: () => row };
     publishUnsyncedPictures(input);
     writeFileSync(join(folder, PICTURES_DIR), "blocked");
-    publishThreadPictures({ folder, dataDir, now, messages: [{ image: name, at: now }] });
+    publishThreadPictures({ folder, dataDir, threadId: "t1", now, messages: [row] });
     rmSync(join(folder, PICTURES_DIR), { force: true });
     publishUnsyncedPictures({ ...input, messagesFor: () => { throw new Error("scanned twice"); } });
     expect(readFileSync(join(folder, PICTURES_DIR, name)).equals(bytes)).toBe(true);
@@ -348,6 +361,7 @@ describe("picture sync", () => {
       now,
       threadIds: ["t1"],
       messagesFor: () => [{ image: name, at: 1_700_000_000_000 }],
+      rowFor: () => undefined,
     });
     let published = true;
     try {
@@ -374,6 +388,7 @@ describe("picture sync", () => {
     const path = join(wink, "big.jpg");
     writeFileSync(path, Buffer.from("big-file-bytes"));
     publishThreadPictures({
+      threadId: "t1",
       folder,
       dataDir,
       now: 1_700_000_000_000,

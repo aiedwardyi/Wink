@@ -1,5 +1,7 @@
 // What a chat's messages hand over as pictures and files: the Media tab's live tail and the server's index of a whole chat.
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { decodeHref, localFilePath } from "../../shared/markdown-file-target.ts";
+import { markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures.ts";
 
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments.ts";
 import { isShownMessage } from "./shown-message.ts";
@@ -49,6 +51,7 @@ export function localLinks(text: string): string[] {
 }
 
 export interface MediaMessage {
+  pictures?: Record<string, string>;
   role: string;
   kind: string;
   text?: string;
@@ -58,9 +61,9 @@ export interface MediaMessage {
   roomFiles?: ReadonlyArray<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
 }
 
-/** a: a saved attachment picture, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
+/** a: an uploaded picture, s: a captured reply picture, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
 export interface MediaRef {
-  kind: "a" | "u" | "l" | "f" | "r";
+  kind: "a" | "s" | "u" | "l" | "f" | "r";
   name: string;
   /** the URL or path; empty for `a`, whose name is its address */
   ref: string;
@@ -122,19 +125,41 @@ function ownRefs(message: MediaMessage): MediaRef[] {
     for (const file of files) refs.push({ kind: "f", name: file.name, ref: file.path, size: file.size });
     return refs;
   }
+  if (message.pictures) {
+    const savedPaths = new Set<string>();
+    for (const { href, image, alt } of markdownPictureTargets(text)) {
+      const saved = savedPictureName(message.pictures, href);
+      if (!saved) {
+        if (image) addImage(refs, href, alt ?? "");
+        continue;
+      }
+      const path = localFilePath(href);
+      if (path) savedPaths.add(path);
+      const name = showName(path ?? decodeHref(href.replace(/[#?].*$/, ""))) || alt || saved;
+      refs.push({ kind: "s", name, ref: `/api/attachments/${saved}` });
+    }
+    for (const path of localLinks(text)) {
+      if (!savedPaths.has(path)) addLocalLink(refs, path);
+    }
+    return refs;
+  }
   // Only a picture needs the markdown parse, and every picture starts with "![".
   if (text.includes("![")) {
-    for (const [url, alt] of markdownImages(text)) {
-      if (!url || !safeImageUrl(url)) continue;
-      const [path = "", query] = url.split(/[?#]/);
-      const name = attachmentBasename(path.endsWith("/linked-file") ? new URLSearchParams(query).get("path") ?? path : path);
-      refs.push({ kind: "u", name: name || alt || url, ref: url });
-    }
+    for (const [url, alt] of markdownImages(text)) addImage(refs, url, alt);
   }
-  for (const path of localLinks(text)) {
-    const name = showName(path);
-    // No extension reads as a folder, which the folder sheet lists instead.
-    if (/\.\w+$/.test(name)) refs.push({ kind: "l", name, ref: path });
-  }
+  for (const path of localLinks(text)) addLocalLink(refs, path);
   return refs;
+}
+
+function addImage(refs: MediaRef[], url: string, alt: string): void {
+  if (!url || !safeImageUrl(url)) return;
+  const [path = "", query] = url.split(/[?#]/);
+  const name = attachmentBasename(path.endsWith("/linked-file") ? new URLSearchParams(query).get("path") ?? path : path);
+  refs.push({ kind: "u", name: name || alt || url, ref: url });
+}
+
+function addLocalLink(refs: MediaRef[], path: string): void {
+  const name = showName(path);
+  // No extension reads as a folder, which the folder sheet lists instead.
+  if (/\.\w+$/.test(name)) refs.push({ kind: "l", name, ref: path });
 }

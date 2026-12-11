@@ -484,7 +484,8 @@ import {
   uploadThread,
   type ThreadSyncHost,
 } from "./thread-sync.ts";
-import { publishUnsyncedPictures, pullSyncedPicture, pruneSyncedPictures } from "./picture-sync.ts";
+import { captureReplyPictures } from "./reply-pictures.ts";
+import { dropPendingThreadPictures, publishUnsyncedPictures, pullSyncedPicture, pruneSyncedPictures } from "./picture-sync.ts";
 import { createThreadSyncV2Store, migrationCutoverAt } from "./thread-sync-v2-store.ts";
 import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { disconnectSyncFolder, hasJoinedSync } from "./sync-history.ts";
@@ -2199,6 +2200,13 @@ store.onChange((change) => {
       broadcast({ kind: "thread", threadId: change.threadId, activeLeafId: change.activeLeafId });
       break;
     case "thread.deleted":
+      if (!threadSyncV2) {
+        try {
+          dropPendingThreadPictures(DATA_DIR, change.threadId);
+        } catch (error) {
+          console.warn("picture sync: delete cleanup failed", error);
+        }
+      }
       routines?.forgetRoutineRequestReceiptsForThread(change.threadId);
       forgetTurnThread(change.threadId);
       break;
@@ -2370,21 +2378,25 @@ const threadSyncPoll = createThreadSyncPoll(() => {
   if (!profileSyncSettings.syncChats || !folder) return null;
   const pending = syncProfiles();
   const list = () => {
-    try {
-      pruneSyncedPictures(folder, DATA_DIR);
-    } catch (error) {
-      console.warn("picture sync: prune failed", error);
-    }
-    try {
-      publishUnsyncedPictures({
-        folder,
-        dataDir: DATA_DIR,
-        threadIds: store.bots.flatMap((bot) => store.tasks(bot.id).map((task) => task.threadId)).filter((threadId) => threadSyncTarget(threadId)),
-        messagesFor: (threadId) => store.messagesFor(threadId),
-      });
-    } catch (error) {
-      console.warn("picture sync: backfill failed", error);
-    }
+    setImmediate(() => {
+      if (threadSyncGate.enabled || !profileSyncSettings.syncChats || profileSyncSettings.folder !== folder) return;
+      try {
+        pruneSyncedPictures(folder, DATA_DIR);
+      } catch (error) {
+        console.warn("picture sync: prune failed", error);
+      }
+      try {
+        publishUnsyncedPictures({
+          folder,
+          dataDir: DATA_DIR,
+          threadIds: store.bots.flatMap((bot) => store.tasks(bot.id).map((task) => task.threadId)).filter((threadId) => threadSyncTarget(threadId)),
+          messagesFor: (threadId) => store.messagesFor(threadId),
+          rowFor: (threadId, rowId) => store.row(threadId, rowId),
+        });
+      } catch (error) {
+        console.warn("picture sync: backfill failed", error);
+      }
+    }).unref();
     return {
       host: threadSyncHost(folder),
       bots: store.bots.flatMap((bot) => {
@@ -4254,8 +4266,21 @@ bus.subscribe((event: RuntimeEvent) => {
 
   const pushMessage = (m: Omit<Message, "id" | "at">) => {
     const turn = roomTurnLines.get(event.threadId);
-    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: turn?.from, ...(turn?.turnLineId ? { turnLineId: turn.turnLineId } : {}) } : m);
-    return message;
+    const reply = group && m.role === "bot" ? { ...m, from: turn?.from, ...(turn?.turnLineId ? { turnLineId: turn.turnLineId } : {}) } : m;
+    if (reply.role === "bot" && reply.kind === "text" && reply.text) {
+      const author = bot ?? (speaker && store.bot(speaker.botId));
+      const pinned = group ? store.groupTaskByThread(group.id, event.threadId)?.pinnedCwd : author && store.taskByThread(author.id, event.threadId)?.cwd;
+      const baseDir = group ? (pinned === undefined ? group.cwd : pinned) ?? author?.cwd : pinned === undefined ? author?.cwd : pinned;
+      const roots = author ? botOutputRoots(author, event.threadId, group?.id) : [];
+      if (baseDir) roots.push(baseDir);
+      try {
+        const pictures = captureReplyPictures(redactBotAuthored(reply), { baseDir, roots, attachmentsDir: ATTACHMENTS_DIR });
+        if (pictures) reply.pictures = pictures;
+      } catch (error) {
+        console.warn("picture capture failed", error);
+      }
+    }
+    return store.appendMessage(event.threadId, reply);
   };
 
   switch (event.type) {

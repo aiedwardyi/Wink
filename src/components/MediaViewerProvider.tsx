@@ -65,13 +65,16 @@ export function useMediaViewer() {
 }
 
 /** `onOpen` takes the click in place of the viewer; `badge` is drawn over the picture, inside its button. */
-export function ReadableImage({ src, alt = "", onOpen, badge, ...props }: { src?: string; alt?: string; className?: string; loading?: "lazy"; "data-phone-media"?: string; onOpen?: () => void; onError?: () => void; badge?: ReactNode }) {
+export function ReadableImage({ src, displaySrc = src, retryPicture, alt = "", onOpen, badge, ...props }: { src?: string; displaySrc?: string; retryPicture?: boolean; alt?: string; className?: string; loading?: "lazy"; "data-phone-media"?: string; onOpen?: () => void; onError?: () => void; badge?: ReactNode }) {
   const { t } = useI18n();
   const viewer = useMediaViewer();
   const ref = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState(false);
   const [linked, setLinked] = useState(false);
-  const image = useMemo(() => markdownImage(src, alt), [src, alt]);
+  const image = useMemo(() => {
+    const found = markdownImage(src, alt);
+    return found && retryPicture ? { ...found, retryPicture: true } : found;
+  }, [src, alt, retryPicture]);
   useLayoutEffect(() => {
     if (ref.current?.closest("a, [data-file-link]")) setLinked(true);
   }, []);
@@ -80,12 +83,12 @@ export function ReadableImage({ src, alt = "", onOpen, badge, ...props }: { src?
     if (!viewer || !image || !messageId || linked) return;
     return viewer.register({ ...image, messageId, id: `${messageId}:${image.src}` });
   }, [viewer, image, linked]);
-  if (!image || linked) return <img src={src} alt={alt} {...props} style={chatImageBox(src)} onLoad={rememberChatImage} />;
+  if (!image || linked) return <img src={displaySrc} alt={alt} {...props} style={chatImageBox(src)} onLoad={rememberChatImage} />;
   return <>
     <button ref={ref} type="button" style={CHAT_IMAGE} className={`${badge ? "relative " : ""}inline-block rounded-lg text-left focus-visible:outline-2 focus-visible:outline-accent`}
       aria-label={t("viewer.open", { name: image.name })}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); if (onOpen) onOpen(); else if (viewer) viewer.open(image, event.currentTarget); else { event.currentTarget.focus({ preventScroll: true }); setSelected(true); } }}>
-      <img src={src} alt={alt} {...props} style={chatImageBox(src)} onLoad={rememberChatImage} />
+      <img src={displaySrc} alt={alt} {...props} style={chatImageBox(src)} onLoad={rememberChatImage} />
       {badge}
     </button>
     {selected && <MediaViewer image={image} onClose={() => setSelected(false)} />}

@@ -1,4 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures";
+import { decodeHref } from "../../shared/markdown-file-target";
 import { defaultUrlTransform } from "react-markdown";
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments";
 import { isShownMessage } from "./shown-message";
@@ -8,6 +10,7 @@ export interface PreviewImage {
   name: string;
   caption?: string;
   video?: boolean;
+  retryPicture?: boolean;
 }
 
 export interface MediaReference extends PreviewImage {
@@ -21,6 +24,7 @@ export interface MediaMessage {
   kind: string;
   text?: string;
   image?: string;
+  pictures?: Record<string, string>;
 }
 
 export function previewImage(path: string): PreviewImage | null {
@@ -59,7 +63,17 @@ export function mediaList(messages: readonly MediaMessage[], rendered: readonly 
     }
     if (message.kind === "text" && message.text) {
       if (message.role === "user") splitAttachedImages(message.text).images.forEach((path) => add(previewImage(path)));
-      else {
+      else if (message.pictures) {
+        for (const { href, image, alt } of markdownPictureTargets(message.text)) {
+          const name = savedPictureName(message.pictures, href);
+          if (name) {
+            const filename = attachmentBasename(decodeHref(href.replace(/[#?].*$/, "")));
+            add({ src: `/api/attachments/${name}`, name: filename || name, caption: alt, retryPicture: true });
+          } else if (image) {
+            add(markdownImage(href, alt));
+          }
+        }
+      } else {
         const tree = fromMarkdown(message.text);
         const definitions = new Map<string, string>();
         const visit = (node: typeof tree | (typeof tree.children)[number], images: boolean) => {

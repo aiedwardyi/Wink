@@ -5,6 +5,7 @@ import { formatSize } from "@/lib/composer-attachments";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
 import { FILE_ROW, GAP, HEAD, PAD, monthAt, useMediaGrid, type GridLayout, type GridMonth } from "@/lib/media-grid";
 import { heldMedia, loadMedia, mediaMonths, pickKind, pickedKind, withLive, type MediaKind } from "@/lib/media-index";
+import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useThumb } from "@/lib/media-thumbs";
 import { openFile } from "@/lib/open-file";
 import { chatMedia, type MediaFile, type MediaSource } from "@/lib/show-media";
@@ -119,7 +120,7 @@ export function MediaFiles({ files, room = null, pickFor, roomId, empty = "show.
         <MediaScrollThumb scroller={scroller} layout={layout} viewport={viewport} />
       </div>
       {open && (
-        <MediaViewer image={{ src: open.src!, name: open.name, video: open.video }} onClose={() => setOpenKey(null)} previous={at > 0} next={at < images.length - 1}
+        <MediaViewer image={{ src: open.src!, name: open.name, video: open.video, retryPicture: open.retryPicture }} onClose={() => setOpenKey(null)} previous={at > 0} next={at < images.length - 1}
           onNavigate={(step) => setOpenKey(images[at + step]?.key ?? open.key)} />
       )}
       <MediaMenu frame={scroller} files={files} roomId={roomId} readOnly={Boolean(room?.error)} />
@@ -152,14 +153,25 @@ const MediaMonthRows = memo(function MediaMonthRows({ month, layout, from, to, d
 
 function MediaCell({ file, top, left, size, onOpen }: { file: MediaFile; top: number; left: number; size: number; onOpen: (file: MediaFile) => void }) {
   const { t } = useI18n();
-  const thumb = useThumb(file.src!);
-  const [loaded, setLoaded] = useState(false);
+  const src = file.src!;
   return (
     <button type="button" data-media-key={file.key} title={file.name} aria-label={t("viewer.open", { name: file.name })} onClick={() => onOpen(file)} style={{ top, left, width: size, height: size }}
       className="absolute overflow-hidden rounded-lg bg-raised focus-visible:outline-2 focus-visible:outline-accent">
-      {thumb && <img src={thumb} alt="" decoding="async" data-loaded={loaded || undefined} onLoad={() => setLoaded(true)} className="size-full object-cover" />}
+      {file.retryPicture ? <AttachmentMediaThumb key={src} src={src} /> : <MediaThumb key={src} src={src} />}
     </button>
   );
+}
+
+function AttachmentMediaThumb({ src }: { src: string }) {
+  const retry = usePictureRetry(src);
+  return <MediaThumb src={retry.src} onError={retry.onError} />;
+}
+
+function MediaThumb({ src, onError }: { src: string; onError?: () => void }) {
+  const thumb = useThumb(src);
+  const [loaded, setLoaded] = useState("");
+  return thumb && <img src={thumb} alt="" decoding="async" data-loaded={loaded === thumb || undefined}
+    onLoad={() => setLoaded(thumb)} onError={onError} className="size-full object-cover" />;
 }
 
 /** Stands in for the hidden scrollbar: a drag shows the month it is passing in a bubble beside it. */

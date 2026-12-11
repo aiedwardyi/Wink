@@ -1,8 +1,9 @@
 // Saved paths resolve through the attachment route before loading.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ImageOff, Maximize2 } from "lucide-react";
 import { CHAT_IMAGE, chatImageBox, rememberChatImage } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
+import { usePictureRetry } from "@/lib/use-picture-retry";
 import { usePresence } from "@/lib/use-presence";
 import { previewImage, type PreviewImage } from "@/lib/media-viewer";
 import { MediaViewer } from "./MediaViewer";
@@ -10,60 +11,6 @@ import { useMediaViewer } from "./MediaViewerProvider";
 
 export { previewImage, type PreviewImage };
 export const AttachmentPreviewDialog = MediaViewer;
-
-const PICTURE_RETRY_MS = [5_000, 15_000, 45_000];
-
-function pictureSrc(src: string, attempt: number): string {
-  if (attempt <= 0) return src;
-  return `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}`;
-}
-
-function usePictureRetry(src: string) {
-  const [attempt, setAttempt] = useState(0);
-  const [waiting, setWaiting] = useState(false);
-  const [seen, setSeen] = useState(src);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const landed = useRef(false);
-  if (seen !== src) {
-    landed.current = false;
-    setSeen(src);
-    setAttempt(0);
-    setWaiting(false);
-  }
-  useLayoutEffect(() => () => clearTimeout(timer.current), [src]);
-  const onError = () => {
-    clearTimeout(timer.current);
-    // The file landed while this request was still out, so its failure is stale.
-    if (landed.current) {
-      landed.current = false;
-      setAttempt((current) => current + 1);
-      return;
-    }
-    const delay = PICTURE_RETRY_MS[attempt];
-    setWaiting(true);
-    if (delay === undefined) return;
-    timer.current = setTimeout(() => {
-      setWaiting(false);
-      setAttempt((current) => current + 1);
-    }, delay);
-  };
-  const retryNow = () => {
-    clearTimeout(timer.current);
-    setWaiting(false);
-    setAttempt((current) => current + 1);
-  };
-  // The other PC's picture can land long after its message: the server says when the file is here.
-  useEffect(() => {
-    const onLanded = (event: Event) => {
-      if (!(event instanceof CustomEvent && src.split("?")[0]!.endsWith(`/${event.detail}`))) return;
-      if (waiting) retryNow();
-      else landed.current = true;
-    };
-    window.addEventListener("orbit:picture-landed", onLanded);
-    return () => window.removeEventListener("orbit:picture-landed", onLanded);
-  }, [src, waiting, retryNow]);
-  return { src: pictureSrc(src, attempt), failed: waiting, onError, retryNow };
-}
 
 function Thumbnail({ image, onPreview }: { image: PreviewImage; onPreview: (opener: HTMLElement) => void }) {
   const retry = usePictureRetry(image.src);

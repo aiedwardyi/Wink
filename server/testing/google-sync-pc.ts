@@ -16,11 +16,12 @@ import {
   writeSyncOperation, type ProfileSyncState,
 } from "../profile-sync.ts";
 import { ensureMemorySyncDevice, loadMemorySyncLedger, saveMemorySyncLedger, syncBotMemory } from "../memory-sync.ts";
+import { captureReplyPictures } from "../reply-pictures.ts";
 import { pullSyncedPicture, pruneSyncedPictures } from "../picture-sync.ts";
 import { importRooms, publishRooms, roomEdited, roomRemoved, type RoomSyncHost } from "../room-sync.ts";
 import { createRoomThreads } from "../room-thread-sync.ts";
 import { RoutineManager } from "../routines.ts";
-import { Store, type BotRecord } from "../store.ts";
+import { Store, type BotRecord, type Message } from "../store.ts";
 import { ensureSyncV2Identity } from "../thread-sync-v2-engine.ts";
 import { createThreadSyncV2Store } from "../thread-sync-v2-store.ts";
 import { workspaceDir } from "../workspace.ts";
@@ -32,9 +33,9 @@ export interface ReportBot { name: string; syncId: string | null; chats: string[
 export interface PlaceBot { id: string; syncId: string | null; name: string; chats: string[]; memory: string | null; files: number; daysLeft?: number }
 export interface Places { bots: PlaceBot[]; trash: PlaceBot[] }
 export interface PlaceRoom { id: string; threadId: string; name: string; members: string[]; dm: boolean; setup: boolean }
-export interface RoomRow { id: string; role: string; text?: string; from?: string; parentId?: string | null }
+export interface RoomRow { id: string; role: string; at: number; kind: string; text?: string; from?: string; parentId?: string | null; pictures?: Message["pictures"] }
 export interface RoomChat { active: string; busy: boolean; threads: Array<{ id: string; title: string; rows: RoomRow[] }>; written: string[] }
-export interface TestArgs { bots?: BotSpec[]; bot?: string; to?: string; text?: string; chat?: ChatSpec; folder?: string | null; thread?: string; busy?: boolean; skew?: number; old?: boolean; room?: string; members?: string[]; dm?: boolean; hosted?: boolean; title?: string }
+export interface TestArgs { bots?: BotSpec[]; bot?: string; to?: string; text?: string; chat?: ChatSpec; folder?: string | null; thread?: string; busy?: boolean; skew?: number; old?: boolean; room?: string; members?: string[]; dm?: boolean; hosted?: boolean; title?: string; captureFrom?: string; pictureName?: string }
 export type TestResult = ReportBot[] | Places | PlaceRoom[] | RoomChat | Record<string, string> | string | number | boolean | undefined;
 
 const { dataDir } = z.object({ dataDir: z.string() }).parse(workerData);
@@ -247,7 +248,7 @@ function roomChat(name: string): RoomChat {
     busy: Boolean(group.busyBotId),
     threads: threads.map((task) => ({
       id: task.threadId, title: task.title,
-      rows: store.messagesFor(task.threadId).map(({ id, role, text, from, parentId }) => ({ id, role, text, from: from?.botId, parentId })),
+      rows: store.messagesFor(task.threadId).map(({ id, role, at, kind, text, from, parentId, pictures }) => ({ id, role, at, kind, text, from: from?.botId, parentId, pictures })),
     })),
     written: [...written].filter((id) => threads.some((task) => store.messagesFor(task.threadId).some((message) => message.id === id))),
   };
@@ -389,6 +390,12 @@ async function run(method: string, args: TestArgs): Promise<TestResult> {
       return;
     case "rooms":
       return rooms();
+    case "readPicture": {
+      const name = args.pictureName!;
+      const path = join(attachments, name);
+      if (!existsSync(path) && settings.folder) pullSyncedPicture(settings.folder, attachments, name);
+      return existsSync(path) ? readFileSync(path).toString("base64") : undefined;
+    }
     case "roomSay": {
       // `bot` is a member's name, or any other id to send as a bot this PC lacks; `to` adds a channel chip
       const group = room(args.room!);
@@ -398,8 +405,12 @@ async function run(method: string, args: TestArgs): Promise<TestResult> {
       if (args.to) {
         const comm = { groupId: group.id, withBotId: live(args.to).id, withName: args.to, withColor: "#3366ff" };
         store.appendMessage(threadId, { role: "bot", kind: "text", text: args.text!, from, comm });
-      } else if (from) store.appendMessage(threadId, { role: "bot", kind: "text", text: args.text!, from });
-      else store.appendMessage(threadId, { role: "user", kind: "text", text: args.text! });
+      } else if (from) {
+        const reply = { role: "bot", kind: "text", text: args.text!, from } as const;
+        const baseDir = args.captureFrom;
+        const pictures = baseDir ? captureReplyPictures(reply, { baseDir, roots: [baseDir], attachmentsDir: attachments }) : undefined;
+        store.appendMessage(threadId, pictures ? { ...reply, pictures } : reply);
+      } else store.appendMessage(threadId, { role: "user", kind: "text", text: args.text! });
       return;
     }
     case "exchange": {

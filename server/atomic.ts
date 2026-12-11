@@ -22,7 +22,7 @@ export function renameRetrying(from: string, to: string): void {
 }
 
 /** keep: the file this replaces stays there, linked just before the rename, so the caller can see a save that landed in it; none to replace throws. */
-export function writeFileAtomic(path: string, data: string, options: { mode?: number; keep?: string } = {}): void {
+export function writeFileAtomic(path: string, data: string | Uint8Array, options: { mode?: number; keep?: string } = {}): void {
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   let fd: number | null = null;
   try {

@@ -8,7 +8,7 @@ import { isVoiceLine } from "../shared/live-call.ts";
 import type { BootRows } from "./boot-reads.ts";
 import { lastMessageAt, withMessageTransaction } from "./message-db.ts";
 import { soonAfterWake, wakeClock } from "./pc-wake.ts";
-import { publishThreadPictures } from "./picture-sync.ts";
+import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures, publishUnsyncedPictures } from "./picture-sync.ts";
 import { isRoomScope, type RoomThreads } from "./room-thread-sync.ts";
 import type { Message, Store } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
@@ -195,6 +195,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
               .run(metadata.title, metadata.createdAt, task.threadId);
           } else if (change.kind === "delete") {
             db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(task.threadId);
+            db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ?").run(task.threadId);
             task.deleted = 1;
           }
         }
@@ -346,12 +347,22 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     });
   }
 
+  const stopPictureCleanup = host.store.onChange((change) => {
+    if (change.type !== "thread.deleted") return;
+    try {
+      dropPendingThreadPictures(host.dataDir, change.threadId);
+    } catch (error) {
+      console.warn("picture sync: delete cleanup failed", error);
+    }
+  });
+
   host.store.setSyncWriter((threadId, mutations, write) => {
     if (host.store.importingSync) {
       withMessageTransaction((db) => {
         write();
         if (mutations.some((mutation) => mutation.kind === "delete")) {
           db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(threadId);
+          db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ?").run(threadId);
         }
       });
       return;
@@ -388,7 +399,8 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
               .run(mutation.value.title, mutation.value.createdAt, threadId);
           } else if (mutation.kind === "delete") {
             db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(threadId);
-          } else if (mutation.kind === "row" && (mutation.value.image || mutation.value.text?.includes("<attached-image"))) {
+            db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ?").run(threadId);
+          } else if (mutation.kind === "row" && hasThreadPictures(mutation.value)) {
             db.prepare("INSERT INTO sync_v2_pictures(thread, json) VALUES (?, ?)").run(threadId, JSON.stringify(mutation.value));
           }
         }
@@ -427,15 +439,30 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     const transport = await client();
     if (!transport) return "skipped";
     if (host.running(threadId)) return "running";
-    for (;;) {
-      const pictures = withMessageTransaction((db) => z.array(z.object({ id: z.number(), json: z.string() })).parse(
-        db.prepare("SELECT id, json FROM sync_v2_pictures WHERE thread = ? ORDER BY id LIMIT 128").all(threadId)));
-      if (!pictures.length) break;
-      publishThreadPictures({ folder: workerFolder!, dataDir: host.dataDir, messages: pictures.map((row): Message => JSON.parse(row.json)) });
-      withMessageTransaction((db) => db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ? AND id <= ?").run(threadId, pictures.at(-1)!.id));
-    }
+    const folder = workerFolder!;
     bytesPublished += (await transport.flush(task, undefined, engine.seen(task.threadId)[writer] ?? 0)).bytesWritten;
+    setImmediate(() => {
+      if (closed || !host.enabled() || host.folder() !== folder) return;
+      try {
+        flushPictures(threadId, folder);
+      } catch (error) {
+        console.warn("picture sync: publish failed", error);
+      }
+    }).unref();
     return "written";
+  }
+
+  function flushPictures(threadId: string, folder: string): void {
+    if (stored(threadId)?.deleted || !host.target(threadId)) return;
+    for (;;) {
+      const queued = withMessageTransaction((db) => z.array(z.object({ id: z.number(), json: z.string() })).parse(
+        db.prepare("SELECT id, json FROM sync_v2_pictures WHERE thread = ? ORDER BY id LIMIT 128").all(threadId)));
+      if (!queued.length) return;
+      const rows = new Set(queued.map(({ json }) => (JSON.parse(json) as Message).id));
+      const messages = [...rows].flatMap((id) => host.store.row(threadId, id) ?? []);
+      if (!publishThreadPictures({ folder, dataDir: host.dataDir, threadId, messages })) return;
+      withMessageTransaction((db) => db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ? AND id <= ?").run(threadId, queued.at(-1)!.id));
+    }
   }
 
   function publish(threadId: string): Promise<"running" | "written" | "skipped"> {
@@ -668,10 +695,17 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     if (!scanned) followBotIds();
     const tasks = withMessageTransaction((db) => {
       db.prepare("UPDATE sync_v2_threads SET cut = 0").run();
-      return z.array(z.object({ threadId: z.string() })).parse(db.prepare("SELECT threadId FROM sync_v2_store WHERE eligible = 1").all());
+      return z.array(z.object({ threadId: z.string() })).parse(db.prepare("SELECT threadId FROM sync_v2_store WHERE eligible = 1 AND deleted = 0").all());
     });
     for (const { threadId } of tasks) {
-      publishThreadPictures({ folder, dataDir: host.dataDir, messages: host.store.messagesFor(threadId) });
+      setImmediate(() => {
+        if (closed || !host.enabled() || host.folder() !== folder || stored(threadId)?.deleted || !host.target(threadId)) return;
+        try {
+          publishThreadPictures({ folder, dataDir: host.dataDir, threadId, messages: host.store.messagesFor(threadId) });
+        } catch (error) {
+          console.warn("picture sync: republish failed", error);
+        }
+      }).unref();
       republishing++;
       void flushNow(threadId).then((result) => {
         if (result === "running") schedule(threadId);
@@ -720,6 +754,27 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
         if (threadId !== openThread || !openTarget) await pull(threadId, target);
       }
     }
+    const folder = workerFolder!;
+    if (!host.enabled() || host.folder() !== folder) return;
+    const queued = withMessageTransaction((db) => z.array(z.object({ thread: z.string() })).parse(
+      db.prepare("SELECT DISTINCT thread FROM sync_v2_pictures").all()
+    ));
+    for (const { thread } of queued) schedule(thread);
+    setImmediate(() => {
+      if (closed || !host.enabled() || host.folder() !== folder) return;
+      try {
+        const threadIds = withMessageTransaction((db) => z.array(z.object({ threadId: z.string() })).parse(
+          db.prepare("SELECT threadId FROM sync_v2_store WHERE eligible = 1 AND deleted = 0").all()
+        )).map(({ threadId }) => threadId).filter((threadId) => host.target(threadId));
+        publishUnsyncedPictures({
+          folder, dataDir: host.dataDir, threadIds,
+          messagesFor: (threadId) => host.store.messagesFor(threadId),
+          rowFor: (threadId, rowId) => host.store.row(threadId, rowId),
+        });
+      } catch (error) {
+        console.warn("picture sync: backfill failed", error);
+      }
+    }).unref();
   }
 
   return {
@@ -794,6 +849,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     async close(): Promise<void> {
       closed = true;
       this.stop();
+      stopPictureCleanup();
       host.store.setSyncWriter(undefined);
       await queue;
       await worker?.close();
