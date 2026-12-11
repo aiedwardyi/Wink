@@ -45,7 +45,7 @@ const SITES = {
   "server/drivers/codex.ts": { launches: 4 },
   "server/drivers/msp/runtime.ts": { launches: 2 },
   "server/drivers/phone-proxy.ts": { launches: 1 },
-  "server/engine-login.ts": { launches: 1 },
+  "server/engine-login.ts": { launches: 2 },
   "server/env-path.ts": { launches: 2 },
   "server/kill-cli-tree.ts": { launches: 1 },
   "server/map-git-queue.ts": { launches: 1 },
