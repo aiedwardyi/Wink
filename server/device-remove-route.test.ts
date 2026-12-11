@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimes
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -55,9 +55,10 @@ function makeHome() {
   return { home, sync, device };
 }
 
-async function start(home: string, port: number, extra: Record<string, string>) {
+async function start(home: string, port: number, extra: Record<string, string>, preload?: string) {
   stderr = "";
-  child = spawnTestNode(process.execPath, [join(root, "server/index.ts")], {
+  const args = preload ? ["--import", pathToFileURL(preload).href] : [];
+  child = spawnTestNode(process.execPath, [...args, join(root, "server/index.ts")], {
     cwd: root,
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
@@ -182,6 +183,54 @@ describe("GET /api/devices", () => {
     expect(snapshot.status).toBe(200);
     expect(JSON.parse(snapshot.body)).toEqual({ loads: { work: metrics } });
   }, 120_000);
+
+  it.each([true, false])("withholds previous load when health recovers before the next sample (previous load requested: %s)", async (requested) => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const peer = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net" };
+    const status = join(home, "peer-health");
+    const setup = join(home, "peer-health.mjs");
+    writeFileSync(setup, `
+      import { readFileSync } from "node:fs";
+      const fetch = globalThis.fetch;
+      globalThis.fetch = (input, options) => {
+        if (input === "https://${peer.host}/api/health") {
+          const online = readFileSync(${JSON.stringify(status)}, "utf8") === "online";
+          return Promise.resolve(Response.json({ app: "openmausbot" }, { status: online ? 200 : 503 }));
+        }
+        if (input === "https://old.tail1234.ts.net/api/health") return Promise.resolve(Response.json({}, { status: 503 }));
+        return fetch(input, options);
+      };
+    `);
+    writeFileSync(status, "online");
+    const skew = 600_000;
+    const old = { cpu: 91, memUsed: 81, memTotal: 100 };
+    const at = Date.now() + skew;
+    writeDeviceRecord(sync, { ...peer, load: { ...old, at } }, at);
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    const auth = { authorization: `Bearer ${token}` };
+    const get = async (path: string) => {
+      const response = await call(port, "GET", path, auth);
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body);
+    };
+    const load = async () => (await get("/api/devices/load")).loads.work;
+    const presence = async () => (await get("/api/devices")).devices.find((device: { deviceId: string }) => device.deviceId === peer.deviceId);
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
+    if (requested) expect(await load()).toEqual(old);
+
+    writeFileSync(status, "offline");
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: true });
+    writeDeviceRecord(sync, { ...peer, load: { ...old, at } }, Date.now() + skew);
+    writeFileSync(status, "online");
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
+    expect(await load()).toBeUndefined();
+
+    const fresh = { cpu: 14, memUsed: 32, memTotal: 100 };
+    const returnedAt = Date.now() + skew;
+    writeDeviceRecord(sync, { ...peer, load: { ...fresh, at: returnedAt } }, returnedAt);
+    expect(await load()).toEqual(fresh);
+  }, 30_000);
 
   it("lists a reinstalled PC once with a renamed tailnet host or an older record", async () => {
     const { home, sync } = makeHome();

@@ -322,4 +322,36 @@ describe("Your PCs", () => {
     expect(host.querySelector(".animate-spin, .animate-pulse")).toBeNull();
     await act(async () => root.unmount());
   });
+
+  it("waits for live online presence before polling load for saved PCs", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem("omb-devices", JSON.stringify(DEVICES));
+    let roster: Response | undefined;
+    const fetch = vi.fn(async (url: string) => url === "/api/devices" && roster
+      ? roster.clone() : Response.json({}, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const loadRequests = () => fetch.mock.calls.filter(([path]) => path === "/api/devices/load");
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      const [home] = rows(host);
+      expect(home!.textContent).toBe("HomeOpen");
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      expect(loadRequests()).toHaveLength(0);
+
+      roster = Response.json({ devices: DEVICES.map((pc) => ({ ...pc, offline: true, checking: false })) });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(home!.textContent).toBe("HomeOfflineRemove");
+      expect(loadRequests()).toHaveLength(0);
+
+      roster = Response.json({ devices: DEVICES });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(home!.textContent).toBe("HomeOpen");
+      expect(loadRequests()).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
 });

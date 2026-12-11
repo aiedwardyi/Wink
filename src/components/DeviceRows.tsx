@@ -59,8 +59,8 @@ export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00
 /** The picker's other PCs; this one leads the page as This PC. */
 export function YourPcs() {
   const { t } = useI18n();
-  const [devices, reload, known] = useDevices(true, true, true);
-  const loads = useDeviceLoads(true, devices);
+  const [devices, reload, known, confirmed] = useDevices(true, true, true);
+  const loads = useDeviceLoads(confirmed, devices);
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);

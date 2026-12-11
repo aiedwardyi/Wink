@@ -258,6 +258,40 @@ describe("DeviceSwitcher", () => {
     expect(localStorage.getItem("omb-devices")).not.toContain('"load"');
   });
 
+  it("waits for live online presence before polling load for saved PCs", async () => {
+    vi.useFakeTimers();
+    setDesktop();
+    const saved = [device("home", { current: true }), device("work")];
+    localStorage.setItem("omb-devices", JSON.stringify(saved));
+    store.api.mockRejectedValue(new Error("Unavailable"));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = renderRoot(host);
+    const loadRequests = () => store.api.mock.calls.filter(([path]) => path === "/api/devices/load");
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(DeviceSwitcher))));
+      await act(async () => click(host.querySelector("button[aria-expanded]")!));
+      const work = host.querySelector('[data-device-id="work"]')!;
+      expect(work.textContent).toBe("work");
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      expect(loadRequests()).toHaveLength(0);
+
+      const offline = saved.map((pc) => ({ ...pc, offline: true }));
+      store.api.mockResolvedValue({ devices: offline });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(work.textContent).toBe("workOffline");
+      expect(loadRequests()).toHaveLength(0);
+
+      store.api.mockResolvedValue({ devices: saved });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(work.textContent).toBe("work");
+      expect(loadRequests()).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+      roots.delete(root);
+      vi.useRealTimers();
+    }
+  });
+
   it("opens Devices from the final Connect a Device row", async () => {
     setDesktop();
     const { host, root } = await renderView([device("home", { current: true }), device("work")]);

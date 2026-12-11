@@ -58,7 +58,7 @@ function keepDevices(devices: DeviceItem[]) {
 
 /** `saved` starts from the last answer (null until one exists), so a list paints before the PC replies. Every caller's answer is saved, whatever `saved` says: the sidebar's boot fetch keeps it fresh. */
 export function useDevices(enabled: boolean, watching = false, saved = false) {
-  const [devices, setDevices] = useState<DeviceItem[] | null>(() => (saved ? savedDevices() : null));
+  const [roster, setRoster] = useState(() => ({ devices: saved ? savedDevices() : null, confirmed: false }));
   const live = useRef(true);
   const requested = useRef(0);
   const applied = useRef(0);
@@ -71,7 +71,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
           applied.current = request;
           const devices = rosterOnly(body.devices ?? []);
           keepDevices(devices);
-          setDevices(devices);
+          setRoster({ devices, confirmed: true });
         })
         .catch(() => {});
     },
@@ -102,7 +102,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
     return () => window.clearInterval(timer);
   }, [enabled, watching, poll]);
 
-  return [devices ?? [], load, devices !== null] as const;
+  return [roster.devices ?? [], load, roster.devices !== null, roster.confirmed] as const;
 }
 
 type Navigate = (url: string) => void;
@@ -136,8 +136,8 @@ export function DeviceSwitcher({
   const remoteWindow = !window.ogb && /\bElectron\//.test(navigator.userAgent);
   const visible = labeled || Boolean(deviceWindow) || (!window.ogb && !isPhone());
   const [open, setOpen] = useState(false);
-  const [devices, reload] = useDevices(visible, open, true);
-  const loads = useDeviceLoads(visible && open, devices);
+  const [devices, reload, , confirmed] = useDevices(visible, open, true);
+  const loads = useDeviceLoads(visible && open && confirmed, devices);
   // The drawer is transformed, so a phone menu pinned inside it would clip. Portal it instead.
   const [pinned, setPinned] = useState<CSSProperties>();
   const [renaming, setRenaming] = useState(false);

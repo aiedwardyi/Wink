@@ -385,6 +385,7 @@ import {
   remoteLinkSetup,
 } from "./remote-access.ts";
 import {
+  DEVICE_DIR,
   detectLaptop,
   deviceDisplayName,
   deviceNameSchema,
@@ -2514,6 +2515,14 @@ const removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
 const pcLoad = createPcLoadSampler();
 const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
+const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
+const recordOfflineLoad = (deviceId: string, now: number) => {
+  const folder = syncedDeviceFolder();
+  if (folder) recordDeviceLoad(join(folder, DEVICE_DIR, `${deviceId}.json`), pcLoadReceipt, now);
+};
+const trackPickerLoadPresence = pcLoadReceipt.trackPresence(recordOfflineLoad);
+const trackRelayLoadPresence = pcLoadReceipt.trackPresence(recordOfflineLoad);
+const trackOwnerLoadPresence = pcLoadReceipt.trackPresence(recordOfflineLoad);
 
 function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
@@ -2577,7 +2586,7 @@ function startDevicePresence(): void {
 const devicePresence = createDevicePresence();
 const syncedDevices = (withLoad = false, now = Date.now()) => {
   // A joining PC lists the other PCs as their records land, before the join finishes.
-  const folder = profileSyncSettings.folder ?? googleSync.joinMirror();
+  const folder = syncedDeviceFolder();
   return folder ? listDevices(folder, profileSyncSettings.deviceId, now, undefined, googleSync.deviceKnown, withLoad ? pcLoadReceipt : undefined) : [];
 };
 const remoteRetry = remoteHostRetry(process.env, PORT, (host) => {
@@ -9081,6 +9090,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const load = latest && latest.at <= now && now - latest.at < PC_LOAD_MS ? latest : pcLoad.sample();
         const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load: { ...load, receivedAt: load.at } };
         const others = devicePresence(syncedDevices(true, now), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
+        trackOwnerLoadPresence(others, now);
         return json(res, 200, { text: pcLoadText([here, ...others], now, {
           panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,
           hosts: loadRemoteHosts(),
@@ -9490,6 +9500,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const now = Date.now();
       const listed = syncedDevices(withLoad, now);
       const devices = pickerDevices(relay ? listed : devicePresence(listed, REMOTE_HOST, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
+      (relay ? trackRelayLoadPresence : trackPickerLoadPresence)(devices, now);
       if (withLoad) {
         const latest = pcLoad.latest();
         const here = latest && latest.at <= now && now - latest.at < PC_LOAD_STALE_MS ? latest : undefined;

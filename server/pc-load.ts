@@ -22,31 +22,59 @@ export const pcLoadSchema = z.object({
 export type PcLoad = z.infer<typeof pcLoadSchema>;
 export type ReceivedPcLoad = PcLoad & { receivedAt: number };
 
-const receiptsSchema = z.record(z.string(), z.object({ sample: z.string(), receivedAt: z.number() }));
+const receiptSchema = z.object({ sample: z.string().optional(), receivedAt: z.number().optional(), offlineAt: z.number().optional() });
+const receiptsSchema = z.record(z.string(), receiptSchema);
 
 export function createPcLoadReceipts(dataDir: string) {
   const path = join(dataDir, "pc-load-receipts.json");
-  let receipts: Map<string, { sample: string; receivedAt: number }> | undefined;
-  return (deviceId: string, load: PcLoad, mtimeMs: number, now: number): ReceivedPcLoad | undefined => {
+  let receipts: Map<string, z.infer<typeof receiptSchema>> | undefined;
+  const read = () => {
     if (!receipts) {
       receipts = new Map();
       try {
         receipts = new Map(Object.entries(receiptsSchema.parse(JSON.parse(readFileSync(path, "utf8")))));
       } catch { /* The local mirror supplies the initial receipt. */ }
     }
-    const sample = createHash("sha256").update(JSON.stringify(load)).digest("hex");
-    let receipt = receipts.get(deviceId);
-    if (receipt?.sample !== sample) {
-      // Drive writes a local file on download. Republishing presence can rewrite it without a new sample.
-      receipt = { sample, receivedAt: Math.min(mtimeMs, now) };
-      receipts.delete(deviceId);
-      receipts.set(deviceId, receipt);
-      if (receipts.size > 128) receipts.delete(receipts.keys().next().value!);
-      try { writeFileAtomic(path, JSON.stringify(Object.fromEntries(receipts)), { mode: 0o600 }); } catch { /* Keep the receipt in memory. */ }
-    }
-    const age = now - receipt.receivedAt;
-    return age >= 0 && age < PC_LOAD_STALE_MS ? { ...load, receivedAt: receipt.receivedAt } : undefined;
+    return receipts;
   };
+  const save = (deviceId: string, receipt: z.infer<typeof receiptSchema>) => {
+    const entries = read();
+    entries.delete(deviceId);
+    entries.set(deviceId, receipt);
+    if (entries.size > 128) entries.delete(entries.keys().next().value!);
+    try { writeFileAtomic(path, JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 }); } catch { /* Keep the receipt in memory. */ }
+  };
+  const receive = (deviceId: string, load: PcLoad, mtimeMs: number, now: number): ReceivedPcLoad | undefined => {
+    const sample = createHash("sha256").update(JSON.stringify(load)).digest("hex");
+    const receipt = read().get(deviceId);
+    let receivedAt = receipt?.sample === sample ? receipt.receivedAt : undefined;
+    if (receivedAt === undefined) {
+      // Drive writes a local file on download. Republishing presence can rewrite it without a new sample.
+      receivedAt = Math.min(mtimeMs, now);
+      save(deviceId, { ...receipt, sample, receivedAt });
+    }
+    if (receipt?.offlineAt !== undefined && receivedAt <= receipt.offlineAt) return undefined;
+    const age = now - receivedAt;
+    return age >= 0 && age < PC_LOAD_STALE_MS ? { ...load, receivedAt } : undefined;
+  };
+  const trackPresence = (recordSample: (deviceId: string, now: number) => void) => {
+    let offline = new Set<string>();
+    return (devices: readonly { deviceId: string; current: boolean; offline: boolean }[], now: number) => {
+      const next = new Set<string>();
+      for (const device of devices) {
+        if (device.current || !device.offline) continue;
+        const id = device.deviceId;
+        next.add(id);
+        if (!offline.has(id)) {
+          // Keep the receipt for the mirrored sample even if only the roster was read.
+          recordSample(id, now);
+          save(id, { ...read().get(id), offlineAt: now });
+        }
+      }
+      offline = next;
+    };
+  };
+  return Object.assign(receive, { trackPresence });
 }
 
 type OsCounters = { cpus: typeof cpus; freemem: typeof freemem; totalmem: typeof totalmem };
