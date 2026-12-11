@@ -2587,7 +2587,7 @@ function resolveDeviceLoads(devices: readonly DeviceListItem[], now: number, loc
     if (device.offline || device.checking) continue;
     if (device.current) {
       const load = currentPcLoad(now);
-      loads.set(device.deviceId, { ...load, receivedAt: load.at, ttlMs: PC_LOAD_STALE_MS - pcLoad.sampleAgeMs() });
+      if (load) loads.set(device.deviceId, { ...load, receivedAt: load.at, ttlMs: PC_LOAD_STALE_MS - pcLoad.sampleAgeMs() });
     } else {
       const live = devicePresence.liveLoad(device.host, localHost);
       if (live) {

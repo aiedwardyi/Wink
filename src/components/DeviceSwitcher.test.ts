@@ -223,6 +223,25 @@ describe("DeviceSwitcher", () => {
     expect(open).toHaveBeenCalledWith(devices[1].host, devices[1].name, undefined);
   });
 
+  it("polls only the roster while replies stall after an online reading", async () => {
+    vi.useFakeTimers();
+    setDesktop();
+    const devices = [device("home", { current: true }), device("work")];
+    const { host } = await renderView(devices, undefined, DeviceSwitcher, false, undefined, false, {
+      work: { cpu: 91, memUsed: 81, memTotal: 100 },
+    });
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await tick(2_000);
+    expect(host.querySelector('[data-device-id="work"] [data-pc-load]')).not.toBeNull();
+    store.api.mockClear().mockImplementation(() => new Promise(() => {}));
+    await tick(100_000);
+    expect(store.api.mock.calls.map(([path]) => path)).toEqual(Array<string>(100).fill("/api/devices"));
+
+    store.api.mockClear().mockResolvedValue({ devices });
+    await tick(2_000);
+    expect(store.api.mock.calls.map(([path]) => path)).toEqual(["/api/devices", "/api/devices?load=1"]);
+  });
+
   it("waits for a new load snapshot when a PC comes back online in the menu", async () => {
     vi.useFakeTimers();
     setDesktop();

@@ -291,8 +291,10 @@ describe("GET /api/devices", () => {
 
     const presence = createDevicePresence(vi.fn((_url, options) => health(Object.fromEntries(new Headers(options?.headers)))), undefined,
       (device) => auth.headers(work.deviceId, device.host, device.loadKey!));
-    presence([remote], work.host);
-    await expect.poll(() => presence.liveLoad(host, work.host)?.sample).toMatchObject({
+    await expect.poll(() => {
+      presence([remote], work.host);
+      return presence.liveLoad(host, work.host)?.sample;
+    }, { timeout: 6_000 }).toMatchObject({
       cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number),
     });
   }, 120_000);

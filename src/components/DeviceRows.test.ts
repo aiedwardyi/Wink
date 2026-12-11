@@ -103,6 +103,21 @@ describe("Your PCs", () => {
     }
   });
 
+  it("polls only the roster while replies stall after an online reading", async () => {
+    vi.useFakeTimers();
+    const { host, root } = await renderView(DEVICES, { b: { cpu: 91, memUsed: 81, memTotal: 100 } });
+    try {
+      expect(rows(host)[0]?.querySelector("[data-pc-load]")).not.toBeNull();
+      await tick();
+      const request = vi.fn((_path: string) => new Promise<Response>(() => {}));
+      vi.stubGlobal("fetch", request);
+      await tick(100_000);
+      expect(request.mock.calls.map(([path]) => path)).toEqual(Array<string>(100).fill("/api/devices"));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("shows CPU and memory under each online PC and refreshes the meters every 30 seconds", async () => {
     vi.useFakeTimers();
     const GB = 1024 ** 3;

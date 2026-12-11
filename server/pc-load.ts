@@ -101,19 +101,28 @@ export function createPcLoadReceipts(dataDir: string) {
 
 type OsCounters = { cpus: typeof cpus; freemem: typeof freemem; totalmem: typeof totalmem };
 
-function cpuTimes(list: ReturnType<typeof cpus>) {
+function cpuDelta(previous: ReturnType<typeof cpus>, current: ReturnType<typeof cpus>) {
+  if (previous.length !== current.length) return undefined;
   let busy = 0;
   let idle = 0;
-  for (const { times } of list) {
-    busy += times.user + times.nice + times.sys + times.irq;
-    idle += times.idle;
+  for (const [index, { times }] of current.entries()) {
+    const before = previous[index].times;
+    const user = times.user - before.user;
+    const nice = times.nice - before.nice;
+    const sys = times.sys - before.sys;
+    const irq = times.irq - before.irq;
+    const idleDelta = times.idle - before.idle;
+    if (user < 0 || nice < 0 || sys < 0 || irq < 0 || idleDelta < 0) return undefined;
+    busy += user + nice + sys + irq;
+    idle += idleDelta;
   }
   return { busy, idle };
 }
 
 /** CPU is the share of busy time across all cores since the last sample. */
 export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }, now: () => number = Date.now, monotonicNow = () => performance.now()) {
-  let last = cpuTimes(os.cpus());
+  let last = os.cpus();
+  let lastAt = now();
   let latest: PcLoadSample | undefined;
   let sampledAt = 0;
   let session = randomBytes(8).toString("hex");
@@ -121,20 +130,23 @@ export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }
   let seq = sequenceStart();
   const age = () => Math.max(0, Math.round(monotonicNow() - sampledAt));
   return {
-    sample(): PcLoadSample {
+    sample(): PcLoadSample | undefined {
       const at = now();
-      const next = cpuTimes(os.cpus());
-      if (latest && lateTick(latest.at + PC_LOAD_MS, PC_LOAD_MS, at)) {
+      const next = os.cpus();
+      const delta = lateTick(lastAt + PC_LOAD_MS, PC_LOAD_MS, at) ? undefined : cpuDelta(last, next);
+      last = next;
+      lastAt = at;
+      latest = undefined;
+      if (!delta) {
         session = randomBytes(8).toString("hex");
         seq = sequenceStart();
-        last = next;
+        return;
       }
-      const busy = next.busy - last.busy;
-      const spent = busy + next.idle - last.idle;
-      last = next;
+      const spent = delta.busy + delta.idle;
+      if (spent <= 0) return;
       const total = Math.max(1, Math.round(os.totalmem()));
       latest = {
-        cpu: spent > 0 ? Math.min(100, Math.max(0, Math.round((100 * busy) / spent))) : 0,
+        cpu: Math.round((100 * delta.busy) / spent),
         memUsed: Math.min(total, Math.max(0, Math.round(total - os.freemem()))),
         memTotal: total,
         at, session, seq: ++seq,

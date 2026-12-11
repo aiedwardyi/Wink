@@ -92,6 +92,8 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
     let watchingPage = true;
     let requested = 0;
     let applied = 0;
+    let lastPollRoster = 0;
+    let lastRosterAt = -Infinity;
     let online = new Map<string, string>();
     let loadDueAt = 0;
     let pending: AbortController | undefined;
@@ -108,15 +110,17 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
     };
     const load = async (polling = false) => {
       if (document.visibilityState !== "visible") return;
-      const now = Date.now();
-      const withLoad = polling && online.size > 0 && now >= loadDueAt;
+      const now = performance.now();
+      // Require a new reply since the previous poll so a stalled roster cannot trigger load.
+      const withLoad = polling && online.size > 0 && applied > lastPollRoster
+        && now - lastRosterAt < PC_LOAD_MS && now >= loadDueAt;
+      if (polling) lastPollRoster = applied;
       const controller = withLoad ? new AbortController() : undefined;
       if (controller) {
         cancelLoad();
         pending = controller;
         loadDueAt = now + PC_LOAD_MS;
       }
-      const startedAt = performance.now();
       const request = ++requested;
       const active = () => watchingPage && document.visibilityState === "visible" && !controller?.signal.aborted;
       try {
@@ -143,13 +147,14 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
         }
         if (!late) {
           applied = request;
+          lastRosterAt = performance.now();
           keepDevices(devices);
         }
         const snapshot = withLoad ? new Map<string, VisibleLoad>() : undefined;
         if (snapshot) {
           const receivedAt = performance.now();
           for (const [id, value] of Object.entries(body.loads ?? {})) {
-            const expiresAt = startedAt + Math.min(body.loadTtlMs?.[id] ?? PC_LOAD_STALE_MS, PC_LOAD_STALE_MS);
+            const expiresAt = now + Math.min(body.loadTtlMs?.[id] ?? PC_LOAD_STALE_MS, PC_LOAD_STALE_MS);
             if (expiresAt > receivedAt) snapshot.set(id, { value, expiresAt });
           }
         }

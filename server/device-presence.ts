@@ -35,7 +35,7 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
         const signal = AbortSignal.timeout(TIMEOUT_MS);
         const startedAt = now();
         try {
-          const headers = !state.live || startedAt - state.live.sampledAt >= PC_LOAD_MS ? loadHeaders?.(item) : undefined;
+          const headers = state.verified && (!state.live || startedAt - state.live.sampledAt >= PC_LOAD_MS) ? loadHeaders?.(item) : undefined;
           const response = await request(`https://${item.host}/api/health`, { signal, redirect: "error", headers });
           const body = await response.json() as { app?: unknown; load?: unknown } | null;
           state.online = response.ok && body?.app === "openmausbot";

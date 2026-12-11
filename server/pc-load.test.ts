@@ -17,8 +17,37 @@ const load = (cpu: number, at = NOW): PcLoad => ({ cpu, memUsed: 8 * GB, memTota
 const received = (cpu: number, receivedAt = NOW, at = receivedAt) => ({ ...load(cpu, at), receivedAt });
 
 describe("pc load sampler", () => {
+  it("withholds CPU after sleep until a new interval has elapsed", () => {
+    const ticks = [[core(0, 0)], [core(27_000, 3_000)], [core(113_400, 12_600)], [core(140_400, 15_600)]];
+    let at = NOW;
+    const sampler = createPcLoadSampler({ cpus: () => ticks.shift()!, freemem: () => GB, totalmem: () => 2 * GB }, () => at);
+    at += 30_000;
+    const before = sampler.sample();
+    expect(before).toMatchObject({ cpu: 90 });
+    at += 96_000;
+    expect(sampler.sample()).toBeUndefined();
+    expect(sampler.latest()).toBeUndefined();
+    expect(sampler.health()).toBeUndefined();
+    at += 30_000;
+    expect(sampler.sample()).toMatchObject({ cpu: 90, at });
+    expect(sampler.latest()?.session).not.toBe(before?.session);
+  });
+
+  it("withholds zero-length and reset intervals, and reports 0% for an idle interval", () => {
+    const ticks = [
+      [core(100, 900), core(100, 900)], [core(100, 900), core(100, 900)],
+      [core(10, 90), core(1_000, 1_800)], [core(10, 190), core(1_000, 1_900)],
+    ];
+    const sampler = createPcLoadSampler({ cpus: () => ticks.shift()!, freemem: () => GB, totalmem: () => 2 * GB });
+    expect(sampler.sample()).toBeUndefined();
+    expect(sampler.sample()).toBeUndefined();
+    expect(sampler.sample()).toMatchObject({ cpu: 0 });
+  });
+
   it("reads CPU as the busy share of every core since the last sample, and memory as in use of total", () => {
-    const ticks = [[core(100, 900), core(100, 900)], [core(400, 1_000), core(100, 1_600)]];
+    const ticks = [
+      [core(100, 900), core(100, 900)], [core(400, 1_000), core(100, 1_600)], [core(400, 1_500), core(100, 2_100)],
+    ];
     let free = 24 * GB;
     let at = NOW;
     const sampler = createPcLoadSampler({ cpus: () => ticks.shift() ?? [], freemem: () => free, totalmem: () => 32 * GB }, () => at);
@@ -29,28 +58,26 @@ describe("pc load sampler", () => {
     expect(first).toMatchObject({ cpu: 27, memUsed: 8 * GB, memTotal: 32 * GB, at: NOW + 30_000 });
     free = 0;
     expect(sampler.latest()?.cpu).toBe(27);
-    expect(sampler.sample()).toMatchObject({ cpu: 0, memUsed: 32 * GB, session: first.session, seq: first.seq + 1 });
+    expect(sampler.sample()).toMatchObject({ cpu: 0, memUsed: 32 * GB, session: first!.session, seq: first!.seq + 1 });
   });
 
-  it("ages samples on a monotonic clock and rotates the session after sleep", () => {
+  it("ages samples on a monotonic clock", () => {
+    const ticks = [[core(0, 0)], [core(90, 10)]];
     let at = NOW;
     let mono = 0;
-    const sampler = createPcLoadSampler(undefined, () => at, () => mono);
-    const first = sampler.sample();
+    const sampler = createPcLoadSampler({ cpus: () => ticks.shift()!, freemem: () => GB, totalmem: () => 2 * GB }, () => at, () => mono);
+    const first = sampler.sample()!;
     at -= 600_000;
     mono = 1_000;
     expect(sampler.health()).toEqual({ session: first.session, sampleSeq: first.seq, sampleAgeMs: 1_000 });
-    at = NOW + 91_000;
-    const wake = sampler.sample();
-    expect(wake.session).not.toBe(first.session);
-    expect(sampler.health()).toEqual({ session: wake.session, sampleSeq: wake.seq, sampleAgeMs: 0 });
   });
 
-  it("stays within 0 to 100 when a core comes or goes between samples", () => {
-    const ticks = [[core(100, 1_000)], [core(200, 950)], [core(200, 100)]];
+  it("waits for a valid interval when a core comes or goes between samples", () => {
+    const ticks = [[core(100, 1_000)], [core(200, 1_000), core(200, 1_000)], [core(300, 1_000)], [core(400, 1_000)]];
     const sampler = createPcLoadSampler({ cpus: () => ticks.shift()!, freemem: () => GB, totalmem: () => 2 * GB });
-    expect(sampler.sample().cpu).toBe(100);
-    expect(sampler.sample().cpu).toBe(0);
+    expect(sampler.sample()).toBeUndefined();
+    expect(sampler.sample()).toBeUndefined();
+    expect(sampler.sample()).toMatchObject({ cpu: 100 });
   });
 
   it("costs well under a millisecond per sample on this machine", () => {
@@ -58,9 +85,6 @@ describe("pc load sampler", () => {
     const start = performance.now();
     for (let i = 0; i < 100; i++) sampler.sample();
     expect((performance.now() - start) / 100).toBeLessThan(1);
-    const sample = sampler.sample();
-    expect(sample.cpu).toBeGreaterThanOrEqual(0);
-    expect(sample.memUsed).toBeLessThanOrEqual(sample.memTotal);
   });
 });
 

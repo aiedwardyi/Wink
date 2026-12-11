@@ -71,6 +71,36 @@ it("rechecks an offline PC, preserves live presence through Drive catch-up and u
   await vi.waitFor(() => expect(presence(items, local)[1]).toMatchObject({ name: "Studio", checking: false, offline: false }));
 });
 
+it("sends plain health probes until presence is confirmed and after a failure", async () => {
+  let clock = 0;
+  const offline = () => Response.json({}, { status: 503 });
+  let answer = offline;
+  const request = vi.fn(async (..._args: Parameters<typeof fetch>) => answer());
+  const headers = { "x-wink-pc-load": "proof" };
+  const presence = createDevicePresence(request, () => clock, () => headers);
+  const read = () => presence([pc("work", { offline: true, loadKey: "key" })], local)[0];
+  const probe = async () => {
+    clock += 2_000;
+    read();
+    await new Promise<void>((settled) => setImmediate(settled));
+  };
+  await probe();
+  expect(read().offline).toBe(true);
+  await probe();
+  expect(request.mock.calls.map(([, init]) => init?.headers)).toEqual([undefined, undefined]);
+  answer = () => Response.json(liveHealth);
+  await probe();
+  expect(read().offline).toBe(false);
+  expect(request.mock.lastCall?.[1]?.headers).toBeUndefined();
+
+  answer = offline;
+  await probe();
+  expect(request.mock.lastCall?.[1]?.headers).toEqual(headers);
+  expect(read().offline).toBe(true);
+  await probe();
+  expect(request.mock.lastCall?.[1]?.headers).toBeUndefined();
+});
+
 it.each([600_000, -600_000])("rejects a delayed sample from a session that started before the outage (clock offset %s)", async (skew) => {
   let clock = 0;
   let answer = Response.json(liveHealth);
