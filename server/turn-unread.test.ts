@@ -33,6 +33,7 @@ function rig(target: "bot" | "group") {
     patchGroup: (_id: string, patch: Partial<typeof state>) => Object.assign(state, patch),
     patchMessage: (_threadId: string, id: string, patch: Partial<Message>) => Object.assign(messages.find((m) => m.id === id)!, patch),
     patchRow: (_threadId: string, id: string, patch: Partial<Message>) => Object.assign(messages.find((m) => m.id === id)!, patch),
+    row: (_threadId: string, id: string) => messages.find((m) => m.id === id),
     rowMark: () => ({ count: messages.length }),
     rowsSince: (_threadId: string, mark: { count: number }) => messages.slice(mark.count),
   };
@@ -70,6 +71,7 @@ function rig(target: "bot" | "group") {
     ...turnReply, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },
     routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} },
+    capturePictures: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     memoryPass, memorySleep: { onTurn() {} }, ownNoteEngine: () => true,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),
