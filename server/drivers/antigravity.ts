@@ -21,7 +21,8 @@
 // `~/.gemini/config/mcp_config.json` around each child - see
 // ensureAntigravityComputerMcp below. Computer use is full-auto instances
 // only; the host desktop stays off (no approval channel in print mode, ever).
-import { cliRevision, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { cliAbsent, cliRevision, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { withWslProbeReason } from "../wsl-gate.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -49,7 +50,7 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 type ModelOption = ModelCatalog["options"][number];
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { cliNotAnswering, cliNotFound, newEventId, newId } from "../contracts.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 import { appendNative, finishNative } from "./native.ts";
 import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, textUsageError } from "./rate-limits.ts";
@@ -1639,13 +1640,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     };
 
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
-      const { version, missing } = await new Promise<{ version: string | null; missing: boolean }>((resolve) => {
-        execCli(config.cli, ["--version"], { timeout: 8000, env: env() }, (err, stdout) =>
-          resolve({ version: err ? null : stdout.trim(), missing: err !== null && "code" in err && err.code === "ENOENT" }),
-        );
+      const { err, version, missing } = await withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
+        const probe = { timeout: 8000, env: env() };
+        const { err, stdout } = await new Promise<{ err: Error | null; stdout: string }>((resolve) =>
+          execCli(config.cli, ["--version"], probe, (err, stdout) => resolve({ err, stdout })));
+        return { err, version: stdout.trim(), missing: await cliAbsent(err, config.cli, probe) };
       });
-      // Only a failed lookup is Not Installed; a slow or failing agy is installed but not answering.
-      if (!version) return missing ? cliNotFound(config.cli) : { state: "unavailable", reason: `\`${config.cli}\` did not answer --version` };
+      if (err || !version) return missing ? cliNotFound(config.cli) : cliNotAnswering(config.cli);
       if (keyMode) return { state: "available", version, authenticated: Boolean(env()[GEMINI_KEY_ENV]) && !keyRefused };
       const authenticated = await signIn.check(opts?.rescan || opts?.refresh);
       const account = authenticated ? credentials().account() : undefined;

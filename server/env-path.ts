@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, extname, join } from "node:path";
+import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 import { windowsKnownDirs } from "../shared/windows-path.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
@@ -297,6 +297,19 @@ function isFile(p: string): boolean {
   }
 }
 
+export function cliWords(cli: string): string[] {
+  const trimmed = cli.trim();
+  return existsSync(trimmed) ? [trimmed] : splitCliString(trimmed);
+}
+
+export function hasCliFile(command: string, cwd: string, env: NodeJS.ProcessEnv | undefined): boolean {
+  if (!command) return false;
+  if (process.platform === "win32") return whichWin(command) !== null;
+  if (command.includes("/")) return isFile(resolve(cwd, command));
+  const path = env ? env.PATH ?? "/usr/bin:/bin" : process.env.PATH ?? "/usr/bin:/bin";
+  return path.split(delimiter).some((dir) => isFile(resolve(cwd, dir, command)));
+}
+
 /** PATHEXT-aware `which`. A path-ish cli is probed where it points. */
 function whichWin(cli: string): string | null {
   augmentedPath();
@@ -409,8 +422,6 @@ function resolveWord(cli: string, args: string[]): ResolvedSpawn {
 
 export function resolveCliSpawn(cli: string, args: string[]): ResolvedSpawn {
   // Candidate paths may contain spaces or apostrophes without shell quoting.
-  const trimmed = cli.trim();
-  if (existsSync(trimmed)) return resolveWord(trimmed, args);
   // A `cli` value may carry fixed leading arguments — wrapper scripts like
   // `/usr/local/bin/ag claude agp` are one string in the Engines panel. ONE
   // tokenizer pass, then resolve the head directly (never re-tokenized: a
@@ -418,14 +429,8 @@ export function resolveCliSpawn(cli: string, args: string[]): ResolvedSpawn {
   // splitter would shred it). Fixed args go BEFORE invocation args — a
   // wrapper's subcommand must lead (`ag claude agp --help`), or the wrapper
   // swallows the flag itself.
-  const split = splitCliString(cli);
-  if (split.length > 1 || split[0] !== trimmed) {
-    const [head, ...fixed] = split;
-    // empty input → hand the raw string to spawn so IT reports the ENOENT
-    if (!head) return { command: cli, args };
-    return resolveWord(head, [...fixed, ...args]);
-  }
-  return resolveWord(cli, args);
+  const [head, ...fixed] = cliWords(cli);
+  return head ? resolveWord(head, [...fixed, ...args]) : { command: cli, args };
 }
 
 /** Translate a Windows path for a Linux process behind the wsl wrapper

@@ -44,7 +44,7 @@ export type RegistryEntry =
   | { instanceId: InstanceId; live?: undefined; shadow: ShadowInstance };
 
 const MODEL_REFRESH_TTL_MS = 5_000;
-const PROBE_REVISION = 2;
+const PROBE_REVISION = 4;
 
 /** The part of a describe() row that costs process launches. */
 interface Probe {
@@ -76,7 +76,7 @@ const savedProbeSchema = z.object({
   key: z.string(),
   snapshot: z.object({
     state: z.enum(["available", "unavailable"]), reason: z.string().optional(),
-    authenticated: z.boolean().optional(), authChecked: z.boolean().optional(), account: z.string().optional(), version: z.string().nullable().optional(),
+    authenticated: z.boolean().optional(), authChecked: z.boolean().optional(), account: z.string().optional(), version: z.string().nullable().optional(), cliMissing: z.boolean().optional(),
     billing: z.enum(["metered", "subscription"]).optional(),
   }),
   cliCandidates: z.array(z.string()),

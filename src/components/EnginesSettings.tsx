@@ -7,7 +7,7 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -72,7 +72,7 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyM
       return false;
     }
   };
-  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install, current.installHost) : null;
+  const installCommand = needsCli(current) ? installCommandFor(current.install, current.installHost) : null;
   const install = async () => {
     if (!installCommand || busy) return;
     setBusy(true);
@@ -91,7 +91,7 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyM
   return (
     <div data-engine-row={current.instanceId} className="min-w-0">
       {engineChecking(current) ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
-      : current.snapshot.state !== "available" ? (
+      : needsCli(current) ? (
         <ConnectionRow mark={mark} label={name} actions={
           <div className="flex flex-wrap items-center justify-end gap-x-3">
             <span aria-live="polite">{installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
@@ -108,7 +108,8 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyM
               <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.needsNode")}</p>
             )}
           </div>} />
-      ) : isEngineConnected(current) ? <>
+      ) : current.snapshot.state !== "available" ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.unavailable")}</span>} />
+      : isEngineConnected(current) ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>
           <div data-account-row={current.instanceId} data-key-wrap={phone && keyMode ? "" : undefined} className={ACCOUNT_ROW}>

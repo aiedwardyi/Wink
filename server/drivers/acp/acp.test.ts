@@ -37,6 +37,7 @@ const temps = createTempDirs();
 afterAll(() => temps.remove());
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "slow-version-cli.ts");
 
 const acceleratedWarmPool = (ttlMs: number) => {
   let now = 0;
@@ -3291,9 +3292,28 @@ describe("ACP snapshot", () => {
       config: { cli: "definitely-not-a-real-grok-binary", fullAuto: false },
     });
     const snap = await instance.snapshot();
-    expect(snap.state).toBe("unavailable");
+    expect(snap).toMatchObject({ state: "unavailable", cliMissing: true });
     await instance.dispose();
   });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    const instance = await GrokAgentDriver.create({
+      instanceId: "grok-slow",
+      displayName: undefined,
+      environment: { SLOW_VERSION_DELAY_MS: "20000" },
+      enabled: true,
+      config: { cli: SLOW_CLI, fullAuto: false },
+    });
+    try {
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+      await instance.dispose();
+    }
+  }, 20_000);
 
   it("grok reports the account of its own GROK_HOME, only while signed in", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "omb-grok-account-"));

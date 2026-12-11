@@ -950,6 +950,11 @@ describe("account removal drain", () => {
     expect(describe().find((row) => row.instanceId === main.instanceId)).toBe(main);
     f.registry.blockAccount(main.instanceId, true);
     expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot?.state).toBe("unavailable");
+    base.snapshot = { state: "unavailable", cliMissing: true };
+    for (const cliMissing of [true, false]) {
+      main.snapshot = { state: "unavailable", cliMissing };
+      expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot).toEqual({ state: "unavailable", cliMissing });
+    }
   });
 
   it("projects Checking to the model picker while a saved Main account is blocked for restore", async () => {

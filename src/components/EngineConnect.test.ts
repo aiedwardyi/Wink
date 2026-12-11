@@ -35,7 +35,7 @@ const fleet = () => [
   ["grok", "grokAgent", "Grok"], ["antigravity", "antigravityAgent", "Gemini (Antigravity)"],
   ["muse", "museAgent", "Meta Muse"],
 ].map(([instanceId, driverKind, displayName]): InstanceInfo => ({
-  instanceId, driverKind, displayName, snapshot: { state: "unavailable" }, models: { default: "", options: [] },
+  instanceId, driverKind, displayName, snapshot: { state: "unavailable", cliMissing: true }, models: { default: "", options: [] },
   install: { command: { win32: `install-${instanceId}`, linux: `install-${instanceId}` },
     signInCommand: `${instanceId} login`, docsUrl: `https://example.com/${instanceId}` },
 }));
@@ -89,6 +89,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   Object.assign(window, { ogb: undefined });
+});
+
+it.each([false, true])("keeps a slow first-run engine unavailable with install bridge: %s", async (bridge) => {
+  const openEngineInstall = vi.fn(async () => "running");
+  Object.assign(window, { ogb: bridge ? { platform: "win32", openEngineInstall } : undefined });
+  instances = [{ ...instances[0]!, snapshot: { state: "unavailable", cliMissing: false } }];
+  await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+  const row = host.querySelector('[data-engine-connect="claude"]')!;
+  expect(row.textContent).toContain("Unavailable");
+  expect(row.textContent).not.toContain("Install");
+  await act(async () => row.querySelector("button")?.click());
+  expect(openEngineInstall).not.toHaveBeenCalled();
+  expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
 });
 
 describe("first engine connection", () => {
@@ -607,7 +620,7 @@ describe("first engine connection", () => {
     const button = host.querySelector('[data-engine-connect="claude"] button')!;
     expect(button.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
     expect(button.querySelector(".lucide-download")).toBeNull();
-    instances[0]!.snapshot = { state: "unavailable" };
+    instances[0]!.snapshot = { state: "unavailable", cliMissing: true };
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     expect(host.querySelector('[data-engine-connect="claude"] button')!.textContent).toBe(locale === "en" ? "ClaudeInstall" : "Claude설치");
   });

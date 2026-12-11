@@ -579,20 +579,23 @@ describe("ModelPicker cross navigation", () => {
     expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
   });
 
-  it("hides a retired Gemini API selection without switching its saved provider", async () => {
+  it.each(["available", "unavailable"] as const)("keeps a saved retired Gemini API selection hidden when %s", async (state) => {
     const selection: ModelSelection = { instanceId: "gemini", model: "auto", mode: "automatic" };
+    const retired = engine("gemini", "geminiAgent", ["auto"]);
+    if (state === "unavailable") retired.snapshot = { state, cliMissing: false };
     mock.instances = [
-      engine("gemini", "geminiAgent", ["auto"]),
+      retired,
       engine("antigravity", "antigravityAgent", ["gemini-3.8-flash-high", "gemini-3.8-flash-low"]),
     ];
-    mock.instances[0]!.models.options[0]!.label = "Auto (recommended)";
+    retired.models.options[0]!.label = "Auto (recommended)";
     await mount(selection);
     const list = document.querySelector('[data-model-picker-content]')!;
     expect(list.querySelector('[data-model-row="gemini"]')).toBeNull();
     expect(list.textContent).not.toContain("Auto (recommended)");
     expect(list.textContent).toContain("Current (not in list)");
     await key("Enter");
-    expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
+    if (state === "available") expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
+    else expect(mock.dispatch).not.toHaveBeenCalled();
   });
 
   it.each(RETIRED_KINDS)("opens a bot pinned to retired %s unchanged and switches it to a kept engine", async (driverKind) => {

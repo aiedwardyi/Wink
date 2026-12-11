@@ -13,7 +13,7 @@ import { useBackLayer } from "@/lib/use-back-layer";
 import { noReplySource, switchFromNoReply } from "@/lib/no-reply-switch";
 import type { AcceptedSend } from "@/lib/send-accept";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { EngineSetup, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, engineBadge, engineChecking, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { modelDialEnabled } from "@/lib/feature-flags";
@@ -144,13 +144,13 @@ export function ModelPickerControl({
   const cell = row?.cells[column];
   const instance = row?.instance;
   const isCustom = instance?.models.options.some((option) => option.id === draft.model && option.custom);
-  const blocked = Boolean(instance && (needsCli(instance) || (!isCustom && needsSignIn(instance))));
+  const blocked = Boolean(instance && (engineOffline(instance) || (!isCustom && needsSignIn(instance))));
   const canCommit = (candidate: ModelSelection) => {
-    if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return true;
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
-    if (!target) return false;
+    if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return !engineOffline(target ?? active);
+    if (!target || engineOffline(target)) return false;
     const customOption = target.models.options.some((option) => option.id === candidate.model && option.custom);
-    if (needsCli(target) || (!customOption && needsSignIn(target))) return false;
+    if (!customOption && needsSignIn(target)) return false;
     return target.models.options.some((option) => option.id === candidate.model);
   };
   const canSave = canCommit(draft);
@@ -427,7 +427,7 @@ export function ModelPickerControl({
   );
 
   const setup = <>
-    {blocked && instance && !engineChecking(instance) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
+    {blocked && instance && (needsCli(instance) || needsSignIn(instance)) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
     {custom.length > 0 && <button type="button" className="text-xs text-ink-secondary hover:text-ink" aria-expanded={customOpen} onClick={() => setCustomOpen(!customOpen)}>{t("model.useLocalCount", { count: custom.length })}</button>}
     {customOpen && instance && <div className="model-cross-custom">
       <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("model.searchLocal")} placeholder={t("model.searchLocal")} className="w-full rounded-lg bg-inset px-3 py-2 text-base sm:text-sm text-ink" />
@@ -530,7 +530,7 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
-        {dialView ? <ModelDial rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+        {dialView ? <ModelDial rows={rows} current={selection} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
           <div className="model-cross-plane" style={planeStyle}>
@@ -613,7 +613,7 @@ export function ModelPickerControl({
             {runCost != null && <span data-model-run-cost className="shrink-0 whitespace-nowrap">{formatCost(runCost)}{t("model.dial.perTask")}</span>}
             {!instance && <span>{t("model.offList")}</span>}
             {instance && <span className={cn("rounded-full px-2 py-0.5", engineChecking(instance) ? "bg-control text-ink-secondary" : blocked ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
-              {engineBadgeText(instance.snapshot, engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in" : "ready", t)}
+              {engineBadgeText(instance.snapshot, engineBadge(instance), t)}
             </span>}
           </div>
           {setup}
@@ -707,7 +707,7 @@ export function ModelPickerControl({
       {warmDial && !presence.mounted && createPortal(
         <div className="model-cross-backdrop" data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
           <div className="model-cross-dialog">
-            <ModelDial rows={rows} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
+            <ModelDial rows={rows} current={selection} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
           </div>
         </div>,
         document.body,

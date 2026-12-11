@@ -6,7 +6,7 @@ import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { clearVersionCache, describeSpawnFailure, execCli, setCliPriority, spawnCli } from "./procs.ts";
+import { cliAbsent, clearVersionCache, describeSpawnFailure, execCli, setCliPriority, spawnCli } from "./procs.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 let dir: string;
@@ -165,6 +165,24 @@ describe("spawnCli direct start", () => {
       direct: (_, env) => ({ command: join(dir, "missing.exe"), args: ["app-server"], env }),
     });
     expect(await output(child)).toBe("app-server");
+  });
+});
+
+describe("cliAbsent", () => {
+  const failed = (fields: object) => Object.assign(new Error("failed"), fields);
+
+  it("looks up the configured native launcher on an ENOENT failure", async () => {
+    const error = failed({ code: "ENOENT" });
+    expect(await cliAbsent(error, join(dir, "missing.exe"))).toBe(true);
+    expect(await cliAbsent(error, cli)).toBe(false);
+  });
+
+  it("keeps a slow, failing or unanswered CLI installed", async () => {
+    expect(await cliAbsent(failed({ code: "UNKNOWN", syscall: "spawn" }), "claude")).toBe(false);
+    expect(await cliAbsent(failed({ code: null, killed: true, signal: "SIGTERM" }), "claude")).toBe(false);
+    expect(await cliAbsent(failed({ code: 1 }), "codex")).toBe(false);
+    expect(await cliAbsent(failed({ code: 127 }), "muse")).toBe(false);
+    expect(await cliAbsent(null, "claude")).toBe(false);
   });
 });
 

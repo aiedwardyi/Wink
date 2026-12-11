@@ -50,10 +50,23 @@ export function engineChecking(instance: Pick<InstanceInfo, "snapshot"> | undefi
   return instance?.snapshot.state === "checking";
 }
 
-/** The agent CLI itself is absent. Local-model injection needs the CLI but
- * does not need its cloud account to be signed in. */
-export function needsCli(instance: InstanceInfo | undefined): boolean {
+/** Not usable yet: still checking, not answering, or not installed. */
+export function engineOffline(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state !== "available";
+}
+
+/** Older snapshots can lack the flag and still need setup. */
+export function needsCli(instance: InstanceInfo | undefined): boolean {
+  return instance?.snapshot.cliMissing ?? (instance?.snapshot.state === "unavailable" && Boolean(instance.install));
+}
+
+export type EngineBadge = "checking" | "not-installed" | "unavailable" | "sign-in" | "ready";
+
+export function engineBadge(instance: InstanceInfo): EngineBadge {
+  if (engineChecking(instance)) return "checking";
+  if (needsCli(instance)) return "not-installed";
+  if (engineOffline(instance)) return "unavailable";
+  return needsSignIn(instance) ? "sign-in" : "ready";
 }
 
 /** Open a terminal with the install command, falling back to the clipboard.

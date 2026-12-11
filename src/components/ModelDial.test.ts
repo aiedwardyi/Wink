@@ -66,9 +66,11 @@ function mouse(width: number, height = 900) {
   });
 }
 
-function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {} as Partial<InstanceInfo> } = {}) {
+function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {} as Partial<InstanceInfo>, claudeSnapshot }: {
+  grokSignedIn?: boolean; dial?: boolean; model?: string; open?: boolean; grokLogin?: Partial<InstanceInfo>; claudeSnapshot?: InstanceInfo["snapshot"];
+} = {}) {
   const instances = [
-    engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+    { ...engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]), ...(claudeSnapshot ? { snapshot: claudeSnapshot } : {}) },
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
     { ...engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn), ...grokLogin },
   ];
@@ -369,13 +371,43 @@ describe("ModelDial", () => {
 
   it("offers setup in place of a disabled Pick for an engine that is not installed", async () => {
     media();
-    await mount({ grokLogin: { snapshot: { state: "unavailable" } } });
+    await mount({ grokLogin: { snapshot: { state: "unavailable", cliMissing: true } } });
     await key("ArrowUp");
     expect(selected()).toBe("grok-4.7");
     expect(document.querySelector(".dial-stats [data-dial-setup]")?.textContent).toContain("grok is not ready");
     expect(document.querySelector("[data-dial-pick]")).toBeNull();
     await key("ArrowDown");
     expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+  });
+
+  it("keeps a disabled Pick, not Install, for an installed engine that did not answer", async () => {
+    media();
+    await mount({ grokLogin: { snapshot: { state: "unavailable", reason: "`grok` did not answer --version", cliMissing: false } } });
+    await key("ArrowUp");
+    expect(selected()).toBe("grok-4.7");
+    expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+    expect(document.querySelector(".dial-stats [data-sign-in]")).toBeNull();
+    expect((document.querySelector("[data-dial-pick]") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("offers no Pick for the current model when its engine times out", async () => {
+    media();
+    await mount({ claudeSnapshot: { state: "unavailable", cliMissing: false } });
+    expect(document.querySelector("[data-dial-pick], [data-pick]")).toBeNull();
+    await key("Enter");
+    expect(saved()).toBeUndefined();
+  });
+
+  it("updates the effort line when a rescan changes whether the current CLI is missing", async () => {
+    media({ reduced: true });
+    const slow = { state: "unavailable", cliMissing: false } as const;
+    await mount({ claudeSnapshot: slow });
+    const line = () => document.querySelector(".dial-bar-text")?.textContent;
+    expect(line()).toContain("Unavailable");
+    await render(control({ claudeSnapshot: { state: "unavailable", cliMissing: true } }));
+    expect(line()).toContain("Not installed");
+    await render(control({ claudeSnapshot: slow }));
+    expect(line()).toContain("Unavailable");
   });
 
   it("gives the setup card the phone grid's full second row, as sign-in has", () => {

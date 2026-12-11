@@ -24,12 +24,12 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { cliNotAnswering, cliNotFound, newEventId, newId } from "../../contracts.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { guardInput } from "../../auto-approve.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
-import { execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
+import { cliAbsent, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
@@ -284,20 +284,21 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       let lastSnapshot: ProviderSnapshot | null = null;
       const effectiveCli = () => wslCli ?? baseCli;
       let cliVersion: string | null = null;
-      const isWslCli = () => /^\s*wsl(\.exe)?(\s|$)/i.test(effectiveCli());
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
+      const isWslCli = () => isWslCommand(effectiveCli());
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
           execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
+            if (err) onMiss?.(err, target);
             if (!err) cliVersion = stdout.trim();
             resolve(err ? null : stdout.trim());
           });
         });
       // Same 3-step fallback as the ACP core: bare, wrapped, resolved — one
       // resolution steers snapshot probes and every turn alike.
-      const resolveCli = async (probeEnv: NodeJS.ProcessEnv) => {
+      const resolveCli = async (probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void) => {
         const tried = new Set([baseCli]);
-        if (await probe(baseCli, probeEnv)) {
+        if (await probe(baseCli, probeEnv, onMiss)) {
           wslCli = null;
           return true;
         }
@@ -305,14 +306,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const wrapped = support.wslProbeWrapper?.(baseCli) ?? null;
           if (wrapped && !tried.has(wrapped)) {
             tried.add(wrapped);
-            if (await probe(wrapped, probeEnv)) {
+            if (await probe(wrapped, probeEnv, onMiss)) {
               wslCli = wrapped;
               return true;
             }
           }
           if (!wslProbeAllowed()) return false;
           const resolved = await support.wslResolveCli?.(baseCli, probeEnv);
-          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv))) {
+          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv, onMiss))) {
             wslCli = resolved;
             return true;
           }
@@ -1526,12 +1527,15 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         snapshot: (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
           withWslProbeReason(opts?.rescan ? "rescan" : "passive", async (): Promise<ProviderSnapshot> => {
             const env = childEnv();
-            const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
-            const resolved = await resolveCli(env);
+            const explicitWsl = isWslCommand(baseCli);
+            const gated = (support.wslProbeWrapper !== undefined || explicitWsl) && !wslProbeAllowed();
+            const misses: { err: Error; cli: string }[] = [];
+            const resolved = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
-              if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
-              return cliNotFound(effectiveCli());
+              const absent = (await Promise.all(misses.map(({ err, cli }) => cliAbsent(err, cli, { env })))).every(Boolean);
+              if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName), ...(absent && !explicitWsl ? {} : { cliMissing: false }) };
+              return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
             }
             const version = await probe(effectiveCli(), env);
             const authenticated = await support.isAuthenticated(env, config);

@@ -19,7 +19,8 @@ import { z } from "zod";
 import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput } from "../auto-approve.ts";
-import { describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
+import { cliAbsent, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
+import { withWslProbeReason } from "../wsl-gate.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
 import { startTurnTrace, traceHelperCall, traceRuntimeEvent } from "../turn-timing.ts";
@@ -35,7 +36,7 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { cliNotAnswering, cliNotFound, newEventId, newId } from "../contracts.ts";
 import {
   awaitDyingAppServers,
   codexHome,
@@ -1146,12 +1147,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   }));
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
     const env = childEnv();
-    const version = await new Promise<string | null>((resolve) => {
-      execCli(config.cli, ["--version"], { timeout: 8000, env, ...launchPolicy }, (err, stdout) =>
-        resolve(err ? null : stdout.trim()),
-      );
+    const { err, version, absent } = await withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
+      const probe = { timeout: 8000, env, ...launchPolicy };
+      const { err, stdout } = await new Promise<{ err: Error | null; stdout: string }>((resolve) =>
+        execCli(config.cli, ["--version"], probe, (err, stdout) => resolve({ err, stdout })));
+      return { err, version: stdout.trim(), absent: await cliAbsent(err, config.cli, probe) };
     });
-    if (!version) return cliNotFound(config.cli);
+    if (err || !version) return absent ? cliNotFound(config.cli) : cliNotAnswering(config.cli);
     const force = opts?.rescan || opts?.refresh;
     const authenticated = input.account ? (await accountStatus(force)).authenticated && engineAccount.type === "chatgpt" : await signedIn(force);
     if (input.account) admitted = authenticated === true;

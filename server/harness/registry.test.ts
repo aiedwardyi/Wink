@@ -1,6 +1,7 @@
 // The registry's contract is forward/backward compatibility: a config
 // written by a newer or differently-built app must load as an
 // unavailable shadow, never crash the fleet. These tests pin that.
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -758,6 +759,24 @@ describe("ProviderRegistry", () => {
     await recovered.load(configs);
     expect((await recovered.describeCached())[0].snapshot.version).toBe("0.0.0-fake");
     await recovered.disposeAll();
+  });
+
+  it.each([2, 3])("discards a cached missing flag from probe revision %s", async (revision) => {
+    const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
+    const { driver } = makeFakeDriver();
+    const registry = new ProviderRegistry([driver], { cacheDir });
+    try {
+      const config = { driver: "fake" };
+      const key = createHash("sha256").update(JSON.stringify([revision, process.platform, config, driver.defaultConfig(), driver.models, null])).digest("hex");
+      const snapshot = { state: "unavailable", reason: "`fake` CLI not found", cliMissing: true };
+      writeFileSync(join(cacheDir, "provider-probes.json"), JSON.stringify({ a: { key, snapshot, cliCandidates: [], models: driver.models } }));
+      await registry.load({ a: config });
+      expect(registry.cliMissing("a")).toBe(false);
+      expect(registry.describeSaved()).toEqual([]);
+    } finally {
+      await registry.disposeAll();
+      removeTestData(cacheDir);
+    }
   });
 
   it("reads saved probe rows without probing", async () => {

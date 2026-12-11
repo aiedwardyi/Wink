@@ -62,7 +62,8 @@ export class BotAccounts {
       if (!id && !this.accounts.drains[instance.instanceId]) return instance;
       const main = instances.find((row) => row.instanceId === id);
       return { ...instance, pickerSnapshot: id && this.registry.accountChecking(id) ? { state: "checking" }
-        : id && this.available(id) && main ? main.snapshot : { state: "unavailable" },
+        : id && this.available(id) && main ? main.snapshot
+          : { state: "unavailable", cliMissing: main?.snapshot.cliMissing ?? instance.snapshot.cliMissing },
         ...(main?.models ? { pickerModels: main.models } : {}),
       };
     });

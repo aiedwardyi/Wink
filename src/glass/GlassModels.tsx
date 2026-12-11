@@ -1,5 +1,5 @@
 import { ProviderBrandMark } from "@/components/ProviderIcons";
-import { needsCli, needsSignIn } from "@/components/EngineSetup";
+import { engineOffline, needsSignIn } from "@/components/EngineSetup";
 import { pickerModels, pickerRows, selectPickerModel } from "@/lib/cross-model-picker";
 import { useI18n } from "@/lib/i18n";
 import { modelEffortLabel } from "@/lib/model-chip";
@@ -14,7 +14,7 @@ export function useGlassModels(bot: Bot | undefined): GlassModel[] {
   const { shown } = useModel(bot);
   if (!bot || !shown) return [];
   return pickerModels(pickerRows(state.instances, shown))
-    .filter((item) => !needsCli(item.instance) && !needsSignIn(item.instance) && item.cell.options.length > 0)
+    .filter((item) => !engineOffline(item.instance) && !needsSignIn(item.instance) && item.cell.options.length > 0)
     .map((item) => {
       const current = item.instance.instanceId === shown.instanceId && item.cell.options.some((option) => option.id === shown.model);
       return {

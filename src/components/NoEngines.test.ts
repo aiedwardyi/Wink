@@ -19,7 +19,7 @@ vi.hoisted(() => {
 function unavailable(partial: Pick<InstanceInfo, "instanceId" | "driverKind" | "displayName"> & { install?: InstanceInfo["install"] }): InstanceInfo {
   return {
     models: { default: "", options: [] },
-    snapshot: { state: "unavailable", reason: "CLI not found" },
+    snapshot: { state: "unavailable", reason: "CLI not found", cliMissing: true },
     ...partial,
   };
 }

@@ -31,6 +31,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
 });
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 
 /** Every credential this process could be holding, plus two nobody has heard
  * of yet — the allowlist has to exclude those for the same reason, under
@@ -1458,8 +1459,26 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-missing", text: "go" });
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false });
-    expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
   });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    try {
+      instance = await CodexDriver.create({
+        instanceId: "codex-slow",
+        displayName: undefined,
+        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        enabled: true,
+        config: { cli: SLOW_CLI, fullAuto: false },
+      });
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+    }
+  }, 20_000);
 
   it("reports whether the installed Codex CLI is signed in", async () => {
     await create();

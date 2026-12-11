@@ -34,7 +34,7 @@ import {
   type InstanceInfo,
   type Message,
 } from "@/state/store";
-import { EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
+import { EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
@@ -239,7 +239,7 @@ export function ErrorRow({
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
   const action = setupErrorAction(setupInstance, signIn);
-  if (setupInstance && (bound || !needsCli(setupInstance))) {
+  if (setupInstance && (bound || !engineOffline(setupInstance))) {
     return (
       <div className="flex max-w-[min(42rem,100%)] justify-start" title={message}>
         {bound ? <AccountSignInCard instance={setupInstance} onRetry={onRetry} />

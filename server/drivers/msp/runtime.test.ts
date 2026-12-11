@@ -2075,3 +2075,38 @@ describe("MSP warm host (recorded transport)", () => {
     expect(JSON.stringify(snapshot)).not.toContain(hash);
   });
 });
+
+describe("MSP snapshot", () => {
+  const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "slow-version-cli.ts");
+  const create = (cli: string) => createMspDriver({
+    driverKind: "museAgent",
+    displayName: "MSP Probe",
+    models: { default: "muse-spark-1.3", options: [] },
+    defaultCli: cli,
+    nativeSource: "muse.msp",
+    loginNote: "sign in",
+    isAuthenticated: () => true,
+  }).create({ instanceId: "msp-probe", displayName: "MSP Probe", environment: { SLOW_VERSION_DELAY_MS: "20000" }, enabled: true, config: { cli, fullAuto: false } });
+
+  it("a missing binary is not installed", async () => {
+    const instance = await create("definitely-not-a-real-muse-binary");
+    try {
+      expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    const instance = await create(SLOW_CLI);
+    try {
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+      await instance.dispose();
+    }
+  }, 20_000);
+});
