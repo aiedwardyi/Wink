@@ -347,6 +347,52 @@ describe("picture sync", () => {
     expect(readFileSync(join(folder, PICTURES_DIR, name)).equals(bytes)).toBe(true);
   });
 
+  it("keeps queued pictures while the attachment folder is unavailable", () => {
+    const folder = temp("pic-queue-");
+    const dataDir = temp("pic-queue-a-");
+    const attachments = join(dataDir, "attachments");
+    const now = 1_700_000_000_500;
+    const name = "queued.png";
+    const input = { folder, dataDir, threadId: "t1", now, messages: [{ id: "m1", image: name, at: now }] };
+    expect(publishThreadPictures({ ...input, messages: [] })).toBe(true);
+    expect(publishThreadPictures(input)).toBe(false);
+    mkdirSync(attachments);
+    writeFileSync(join(attachments, name), "queued pixels");
+    expect(publishThreadPictures(input)).toBe(true);
+    expect(readFileSync(join(folder, PICTURES_DIR, name), "utf8")).toBe("queued pixels");
+  });
+
+  it("retries a missing picture when it returns and drops references that disappear or expire", () => {
+    const folder = temp("pic-missing-");
+    const dataDir = temp("pic-missing-a-");
+    const attachments = join(dataDir, "attachments");
+    const mirror = join(folder, PICTURES_DIR);
+    const ledger = join(dataDir, "picture-sync.json");
+    const now = 1_700_000_000_500;
+    const rows = [
+      { id: "missing", image: "missing.png", at: now },
+      { id: "edited", image: "old-edit.png", at: now },
+      { id: "expired", image: "old-age.png", at: now - PICTURE_MAX_AGE_MS + 1 },
+    ];
+    mkdirSync(attachments);
+    for (const row of rows) writeFileSync(join(attachments, row.image), "pixels");
+    const input = { folder, dataDir, now, threadIds: ["t1"], messagesFor: () => rows, rowFor: (_: string, id: string) => rows.find((row) => row.id === id) };
+    writeFileSync(mirror, "blocked");
+    publishUnsyncedPictures(input);
+    expect(Object.keys(JSON.parse(readFileSync(ledger, "utf8")).pending)).toHaveLength(3);
+    rmSync(mirror);
+    rmSync(join(attachments, "missing.png"));
+    rows[1]!.image = "new-edit.png";
+    publishUnsyncedPictures({ ...input, now: now + 1 });
+    expect(Object.values(JSON.parse(readFileSync(ledger, "utf8")).pending)).toEqual([
+      expect.objectContaining({ rowId: "missing", name: "missing.png" }),
+    ]);
+    writeFileSync(join(attachments, "missing.png"), "restored pixels");
+    publishUnsyncedPictures({ ...input, now: now + 2 });
+    expect(readFileSync(join(mirror, "missing.png"), "utf8")).toBe("restored pixels");
+    expect(JSON.parse(readFileSync(ledger, "utf8")).pending).toEqual({});
+  });
+
   it("never publishes a picture older than 30 days from a clean thread", () => {
     const folder = temp("pic-old-backfill-");
     const dataDir = temp("pic-old-backfill-a-");

@@ -1282,6 +1282,31 @@ describe("relative file links", () => {
       expect(document.querySelector("[data-file-menu]")).not.toBeNull();
     });
 
+    it("saves the posted picture from the inline link's menu", async () => {
+      const path = "C:/work/result.png";
+      const src = "/api/attachments/posted-result.png";
+      const saveFile = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(window, "ogb", { configurable: true, value: {
+        openFile: vi.fn(), saveFile, localMediaFile: vi.fn().mockResolvedValue(path),
+      } });
+      const saved: (string | null)[][] = [];
+      const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        saved.push([this.getAttribute("href"), this.getAttribute("download")]);
+      });
+      try {
+        await act(async () => root.render(createElement(ChatMarkdown, {
+          text: `See [result](${path}) here.`, threadId: "t1", savedPictures: { [path]: "posted-result.png" },
+        })));
+        await act(async () => void links()[0]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+        const save = [...document.querySelectorAll<HTMLButtonElement>("[data-file-menu] [role=menuitem]")].find((item) => item.textContent === "Save as")!;
+        await act(async () => save.click());
+        expect(saved).toEqual([[src, "result.png"]]);
+        expect(saveFile).not.toHaveBeenCalled();
+      } finally {
+        download.mockRestore();
+      }
+    });
+
     it("draws no second picture for a file the reply already showed", async () => {
       desktop();
       await mount("Generated a dog image: [dog.png](C:\\w\\dog.png).\n\n[dog.png](C:\\w\\dog.png)", true);

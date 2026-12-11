@@ -110,7 +110,6 @@ function unescapeAttr(raw: string): string {
 }
 
 function fileInDir(root: string, candidate: string, name: string): { path: string; size: number } | null {
-  if (!PICTURE_NAME.test(name)) return null;
   // a network path would make realpathSync open the share
   if (/^[\\/]{2}/.test(candidate)) return null;
   try {
@@ -169,11 +168,13 @@ function replyPictures(message: PictureMessage): Set<string> {
   return names;
 }
 
-function localPictures(message: PictureMessage, attachmentsRoot: string): Map<string, string> {
-  const found = new Map<string, string>();
+/** A name with no source still belongs to the row and can become available on a later pass. */
+function localPictures(message: PictureMessage, attachmentsRoot: string): Map<string, string | undefined> {
+  const found = new Map<string, string | undefined>();
   if (!isShownMessage(message)) return found;
   const consider = (name: string, candidate: string, markdown = false) => {
-    if (found.has(name)) return;
+    if (!PICTURE_NAME.test(name) || found.get(name)) return;
+    found.set(name, undefined);
     const file = fileInDir(attachmentsRoot, candidate, name);
     if (!file || file.size === 0 || file.size > PICTURE_MAX_BYTES) return;
     if (markdown) {
@@ -259,7 +260,8 @@ export function pruneSyncedPictures(folder: string, dataDir: string, now = Date.
 
 function attachmentRoot(dataDir: string): string | undefined {
   try {
-    return realpathSync(join(dataDir, "attachments"));
+    const root = realpathSync(join(dataDir, "attachments"));
+    if (statSync(root).isDirectory()) return root;
   } catch {
     return undefined;
   }
@@ -284,6 +286,7 @@ function publishRows(
   for (const message of messages) {
     if (now - message.at >= PICTURE_MAX_AGE_MS) continue;
     for (const [name, source] of localPictures(message, attachmentsRoot)) {
+      if (!source) continue;
       const pending = message.id ? { mirror, threadId, rowId: message.id, name } : undefined;
       if (!copied.has(name) && recordCopy(ledger, root, mirror, name, source, now)) copied.add(name);
       if (!pending) continue;
@@ -304,8 +307,9 @@ export function publishThreadPictures(input: {
   const now = input.now ?? Date.now();
   const root = syncRoot(input.folder);
   if (!root) return false;
+  if (!input.messages.some(hasThreadPictures)) return true;
   const attachmentsRoot = attachmentRoot(input.dataDir);
-  if (!attachmentsRoot || !input.messages.some(hasThreadPictures)) return true;
+  if (!attachmentsRoot) return false;
   pruneSyncedPictures(input.folder, input.dataDir, now);
   const ledger = loadLedger(input.dataDir);
   publishRows(root, mirrorKey(root), attachmentsRoot, ledger, input.threadId, input.messages, now);
@@ -345,8 +349,11 @@ export function publishUnsyncedPictures(input: {
   for (const [key, pending] of ledger.pending) {
     if (pending.mirror !== mirror) continue;
     const row = threads.has(pending.threadId) ? input.rowFor(pending.threadId, pending.rowId) : undefined;
-    const source = row && now - row.at < PICTURE_MAX_AGE_MS && localPictures(row, attachmentsRoot).get(pending.name);
-    if (source && !recordCopy(ledger, root, mirror, pending.name, source, now)) continue;
+    const pictures = row && now - row.at < PICTURE_MAX_AGE_MS ? localPictures(row, attachmentsRoot) : undefined;
+    if (pictures?.has(pending.name)) {
+      const source = pictures.get(pending.name);
+      if (!source || !recordCopy(ledger, root, mirror, pending.name, source, now)) continue;
+    }
     ledger.pending.delete(key);
     changed = true;
   }

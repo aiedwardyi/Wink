@@ -4264,22 +4264,25 @@ bus.subscribe((event: RuntimeEvent) => {
     peerReplyComm.delete(event.threadId);
   }
 
+  const capturePictures = (reply: Omit<Message, "id" | "at">) => {
+    if (reply.role !== "bot" || reply.kind !== "text" || !reply.text) return;
+    const author = bot ?? (speaker && store.bot(speaker.botId));
+    const pinned = group ? store.groupTaskByThread(group.id, event.threadId)?.pinnedCwd : author && store.taskByThread(author.id, event.threadId)?.cwd;
+    const baseDir = group ? (pinned === undefined ? group.cwd : pinned) ?? author?.cwd : pinned === undefined ? author?.cwd : pinned;
+    const roots = author ? botOutputRoots(author, event.threadId, group?.id) : [];
+    if (baseDir) roots.push(baseDir);
+    try {
+      return captureReplyPictures(redactBotAuthored(reply), { baseDir, roots, attachmentsDir: ATTACHMENTS_DIR });
+    } catch (error) {
+      console.warn("picture capture failed", error);
+    }
+  };
+
   const pushMessage = (m: Omit<Message, "id" | "at">) => {
     const turn = roomTurnLines.get(event.threadId);
     const reply = group && m.role === "bot" ? { ...m, from: turn?.from, ...(turn?.turnLineId ? { turnLineId: turn.turnLineId } : {}) } : m;
-    if (reply.role === "bot" && reply.kind === "text" && reply.text) {
-      const author = bot ?? (speaker && store.bot(speaker.botId));
-      const pinned = group ? store.groupTaskByThread(group.id, event.threadId)?.pinnedCwd : author && store.taskByThread(author.id, event.threadId)?.cwd;
-      const baseDir = group ? (pinned === undefined ? group.cwd : pinned) ?? author?.cwd : pinned === undefined ? author?.cwd : pinned;
-      const roots = author ? botOutputRoots(author, event.threadId, group?.id) : [];
-      if (baseDir) roots.push(baseDir);
-      try {
-        const pictures = captureReplyPictures(redactBotAuthored(reply), { baseDir, roots, attachmentsDir: ATTACHMENTS_DIR });
-        if (pictures) reply.pictures = pictures;
-      } catch (error) {
-        console.warn("picture capture failed", error);
-      }
-    }
+    const pictures = capturePictures(reply);
+    if (pictures) reply.pictures = pictures;
     return store.appendMessage(event.threadId, reply);
   };
 
@@ -4796,7 +4799,12 @@ bus.subscribe((event: RuntimeEvent) => {
       const reply = settledReply?.text ?? "";
       lastReply.delete(event.threadId);
       // summaries are hidden, so a turn that wrote nothing else shows them instead; a pane-note turn may end silent
-      for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) store.patchRow(event.threadId, id, { summarized: undefined });
+      for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) {
+        const row = store.row(event.threadId, id);
+        if (!row) continue;
+        const pictures = row.pictures ?? capturePictures({ ...row, summarized: undefined });
+        store.patchRow(event.threadId, id, { summarized: undefined, ...(pictures ? { pictures } : {}) });
+      }
       let turnRows: readonly Message[] = [];
       const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) => (turnRows = store.rowsSince(event.threadId, start)));
       const groupTurn = roomTurnLines.get(event.threadId);

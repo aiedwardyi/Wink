@@ -473,7 +473,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pic
       >
         {children}
       </button>}
-      <FileMenu at={menuAt} path={filePath} base={base} onOpen={() => void open()} onError={setReason} onClose={() => setMenuAt(null)} />
+      <FileMenu at={menuAt} path={filePath} base={base} src={pictureSrc} onOpen={() => void open()} onError={setReason} onClose={() => setMenuAt(null)} />
       {onPc
         ? <span data-file-on-pc className="block break-keep [overflow-wrap:anywhere]">{t("chat.fileLink.onOtherPc", { name: onPc })}</span>
         : reason && <span className={`ml-1.5 text-[12px] ${desktop ? "text-danger" : "text-ink-secondary"}`}>{reasonKey ? t(reasonKey) : reason}</span>}
