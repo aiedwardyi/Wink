@@ -1,8 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { z } from "zod";
 
 import { createDriveClient } from "./drive-client.ts";
 import { readDriveOwnIds } from "./drive-own-ids.ts";
@@ -156,6 +158,83 @@ beforeEach(() => {
 afterEach(async () => {
   for (const pc of pcs) await pc.close();
   removeTestData(root);
+});
+
+const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9sAAAAASUVORK5CYII=", "base64");
+const snapshot = (pc: PC, room: string) => pc.chat(room).then((chat) => chat.threads.flatMap(({ rows }) => rows));
+const attachmentDir = (pc: PC) => join(pc.dataDir, "attachments");
+
+describe("Room reply pictures between Google PCs", { timeout: 60_000 }, () => {
+  it("shows the Marketing Home workspace-link picture on a second PC", async () => {
+    const [home, peer] = await pair(["Marketing"]);
+    const workspace = join(home.dataDir, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "full 562-563.png"), pixel);
+    const href = "full%20562-563.png";
+    const text = "[full 562-563.png](<full 562-563.png>)";
+    await home.call("roomSay", { room: "Marketing", bot: "Atlas", text, captureFrom: workspace });
+    await rounds(3);
+    const row = (await snapshot(peer, "Marketing")).find((row) => row.text === text);
+    const name = row?.pictures?.[href];
+    expect(name).toMatch(/^[a-f0-9]{40}\.png$/);
+    expect(existsSync(join(attachmentDir(peer), name!))).toBe(false);
+    expect(await peer.call("readPicture", { pictureName: name })).toBe(pixel.toString("base64"));
+  });
+
+  it("shows the Marketing inline attachment picture on a second PC and round-trips through the old reader", async () => {
+    const [home, peer] = await pair(["Marketing"]);
+    const name = "v6-logo.png";
+    mkdirSync(attachmentDir(home), { recursive: true });
+    writeFileSync(join(attachmentDir(home), name), pixel);
+    const href = `/api/attachments/${name}`;
+    const text = `![v6 logo](${href})`;
+    await home.call("roomSay", { room: "Marketing", bot: "Atlas", text, captureFrom: home.dataDir });
+    await rounds(3);
+    expect(await peer.call("readPicture", { pictureName: name })).toBe(pixel.toString("base64"));
+    const row = (await snapshot(peer, "Marketing")).find((row) => row.text === text);
+    expect(row?.pictures).toEqual({ [href]: name });
+    // Both the 1.0.327 and 1.0.328 v2 readers use this row schema when applying a sync packet.
+    const oldRow = z.object({ id: z.string().min(1).max(200), at: z.number().finite(), role: z.enum(["user", "bot"]), kind: z.string().min(1).max(40) }).passthrough();
+    expect(oldRow.parse(row)).toEqual(row);
+  });
+
+  it("GATE-C #2 keeps the posted bytes when the workspace file is overwritten before sync", async () => {
+    const [home, peer] = await pair(["Marketing"]);
+    const workspace = join(home.dataDir, "workspace");
+    mkdirSync(workspace);
+    const path = join(workspace, "result.png");
+    writeFileSync(path, pixel);
+    await home.call("busy", { busy: true });
+    const text = "[result](result.png)";
+    await home.call("roomSay", { room: "Marketing", bot: "Atlas", text, captureFrom: workspace });
+    writeFileSync(path, Buffer.from("GIF89a replacement pixels"));
+    await home.call("busy", { busy: false });
+    await rounds(3);
+    const row = (await snapshot(peer, "Marketing")).find((row) => row.text === text);
+    expect(row?.pictures?.["result.png"]).toBeDefined();
+    expect(await peer.call("readPicture", { pictureName: row!.pictures!["result.png"] })).toBe(pixel.toString("base64"));
+  });
+
+  it("GATE-C #3 drops a deleted room's pending picture before the mirror recovers", async () => {
+    const [home] = await pair(["Marketing"]);
+    const name = "pending.png";
+    const mirror = join(home.dataDir, "google-drive", "pictures");
+    const parked = `${mirror}-parked`;
+    if (existsSync(mirror)) renameSync(mirror, parked);
+    writeFileSync(mirror, "picture writes blocked");
+    mkdirSync(attachmentDir(home), { recursive: true });
+    writeFileSync(join(attachmentDir(home), name), pixel);
+    await home.call("roomSay", { room: "Marketing", bot: "Atlas", text: `![Waiting](/api/attachments/${name})`, captureFrom: home.dataDir });
+    await home.call("pass");
+    const ledger = join(home.dataDir, "picture-sync.json");
+    expect(existsSync(ledger) && readFileSync(ledger, "utf8")).toContain(name);
+    await home.call("roomDelete", { room: "Marketing" });
+    expect(readFileSync(ledger, "utf8")).not.toContain(name);
+    unlinkSync(mirror);
+    if (existsSync(parked)) renameSync(parked, mirror);
+    await rounds(2);
+    expect(existsSync(join(mirror, name))).toBe(false);
+  });
 });
 
 describe("Room messages between Google PCs", { timeout: 240_000 }, () => {

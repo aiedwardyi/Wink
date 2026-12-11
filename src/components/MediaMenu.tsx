@@ -268,8 +268,8 @@ function insideBase(base: string, file: string) {
   return target === root || target.startsWith(`${root}/`);
 }
 
-/** A chat file link's right-click menu, the Show pane's look with the native file menu's actions. */
-export function FileMenu({ at, path, base, onOpen, onError, onClose }: { at: FileMenuAt | null; path: string; base?: string; onOpen: () => void; onError?: (reason: string) => void; onClose: () => void }) {
+/** A chat file link's right-click menu, the Show pane's look with the native file menu's actions. `src` is a picture captured when the reply was posted; Save as saves it, not the workspace file. */
+export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at: FileMenuAt | null; path: string; base?: string; src?: string; onOpen: () => void; onError?: (reason: string) => void; onClose: () => void }) {
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState({ top: 0, left: 0 });
@@ -320,14 +320,17 @@ export function FileMenu({ at, path, base, onOpen, onError, onClose }: { at: Fil
   const resolved = localPath && (!base || insideBase(base, localPath)) ? localPath : null;
   const actions: FileAction[] = ["open"];
   if (window.ogb?.showInFolder) actions.push("show");
-  if (resolved && window.ogb?.saveFile) actions.push("save");
+  if (src || (resolved && window.ogb?.saveFile)) actions.push("save");
   actions.push("copyPath");
   const run = (action: FileAction) => {
     onClose();
     shown.opener.focus({ preventScroll: true });
     if (action === "open") onOpen();
     else if (action === "show") void window.ogb?.showInFolder?.(path, base).catch((error) => onError?.(error instanceof Error ? error.message : "That file could not be opened"));
-    else if (action === "save") saveFile("", showName(resolved!), resolved!);
+    else if (action === "save") {
+      if (src) saveFile(src, showName(path));
+      else saveFile("", showName(resolved!), resolved!);
+    }
     else void navigator.clipboard?.writeText(resolved ?? path).catch(() => {});
   };
   return createPortal(

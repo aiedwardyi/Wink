@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { shownName, type PreviewImage } from "@/lib/media-viewer";
 import { saveFile } from "@/lib/open-file";
 import { reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
+import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { holdVideoKeys } from "@/lib/video-keys";
 import {
@@ -49,7 +50,17 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [announcement, setAnnouncement] = useState("");
-  const src = attempt ? `${image.src}${image.src.includes("?") ? "&" : "?"}retry=${attempt}` : image.src;
+  const attachment = image.retryPicture ? image.src : "";
+  const retry = usePictureRetry(attachment);
+  const src = attachment ? retry.src : attempt ? `${image.src}${image.src.includes("?") ? "&" : "?"}retry=${attempt}` : image.src;
+  const unavailable = attachment ? retry.failed : failed;
+
+  const retryMedia = () => {
+    if (attachment) retry.retryNow();
+    else setAttempt((n) => n + 1);
+    setFailed(false);
+    setLoading(true);
+  };
 
   // a removed video keeps its decoder and connection until collected, so let go of both now
   const play = useCallback((video: HTMLVideoElement) => {
@@ -366,21 +377,21 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
         className="relative min-h-0 flex-1 touch-none select-none overflow-hidden bg-black"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove}
         onPointerUp={(event) => endPointer(event)} onPointerCancel={(event) => endPointer(event, true)}>
-        {loading && !failed && <LoaderCircle aria-hidden="true" data-viewer-loading="" size={28} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 animate-spin text-white/70" />}
-        {failed ? <div className="flex h-full flex-col items-center justify-center gap-3 text-white/70">
+        {loading && !unavailable && <LoaderCircle aria-hidden="true" data-viewer-loading="" size={28} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 animate-spin text-white/70" />}
+        {unavailable ? <div className="flex h-full flex-col items-center justify-center gap-3 text-white/70">
           <ImageOff size={34} /><p>{t("viewer.unavailable")}</p>
           {image.caption && <p className="max-w-prose px-4 text-center text-[13px]">{image.caption}</p>}
-          <button className="rounded-lg bg-white/15 px-4 py-3 text-white hover:bg-white/25" onClick={() => { setFailed(false); setLoading(true); setAttempt((n) => n + 1); }}>{t("viewer.retry")}</button>
+          <button className="rounded-lg bg-white/15 px-4 py-3 text-white hover:bg-white/25" onClick={retryMedia}>{t("viewer.retry")}</button>
         </div> : image.video ? <video ref={play} key={image.src} controls autoPlay playsInline data-viewer-video=""
           className="absolute inset-0 size-full object-contain" onLoadedData={() => setLoading(false)} onError={() => setFailed(true)} />
         : <img ref={imgRef} key={image.src} src={src} alt={name} draggable={false}
           className="absolute left-0 top-0 h-full w-full max-w-none object-contain" style={{ transformOrigin: "0 0", maxWidth: "none" }}
           onLoad={(event) => { setLoading(false); natural.current = { w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight }; measure(); }}
-          onError={() => setFailed(true)} />}
+          onError={() => { if (attachment) retry.onError(); else setFailed(true); }} />}
       </div>
       {previous && <button data-viewer-controls="" data-viewer-previous="" className="media-viewer-button absolute left-4 top-1/2 rounded-full border border-white/15" onClick={() => navigate(-1)} aria-label={t("viewer.previous")} title={t("viewer.previous")}><ChevronLeft size={22} /></button>}
       {next && <button data-viewer-controls="" data-viewer-next="" className="media-viewer-button absolute right-4 top-1/2 rounded-full border border-white/15" onClick={() => navigate(1)} aria-label={t("viewer.next")} title={t("viewer.next")}><ChevronRight size={22} /></button>}
-      {!failed && !image.video && <div data-viewer-controls="" className="media-viewer-zoom absolute left-1/2 flex -translate-x-1/2 rounded-full border border-white/15 bg-black/65 px-1 shadow-sm">
+      {!unavailable && !image.video && <div data-viewer-controls="" className="media-viewer-zoom absolute left-1/2 flex -translate-x-1/2 rounded-full border border-white/15 bg-black/65 px-1 shadow-sm">
         <button className="media-viewer-button px-3 text-[13px]" title={t("viewer.fitShortcut")} aria-label={t("viewer.fitShortcut")} onClick={() => shortcut("reset")}>{t("viewer.fit")}</button>
         <button className="media-viewer-button px-3 text-[13px]" title={t("viewer.nativeShortcut")} aria-label={t("viewer.nativeShortcut")} onClick={() => { if (frame.current) apply(zoomAround(view.current, center(), frame.current, 1 / view.current.scale)); setAnnouncement(t("viewer.native")); }}>{t("viewer.native")}</button>
       </div>}

@@ -33,13 +33,15 @@ export interface FileTap {
   threadId?: string;
   /** a room file's own URL; a bot's or attached file goes through linked-file */
   src?: string;
+  /** A captured picture is identified by its bytes even if the original extension differs. */
+  picture?: boolean;
   /** a room file's sniffed type, which knows a clip its name doesn't */
   type?: string;
   /** read as text by its surface, whatever its name */
   text?: boolean;
 }
 
-export const tapOpen = (file: Pick<FileTap, "path" | "type">): FileOpen => file.type?.startsWith("video/") ? "video" : fileOpen(file.path);
+export const tapOpen = (file: Pick<FileTap, "path" | "type" | "picture">): FileOpen => file.picture ? "picture" : file.type?.startsWith("video/") ? "video" : fileOpen(file.path);
 
 /** What the surface holding the file can do itself. */
 export interface FileHands {
@@ -55,7 +57,7 @@ export function openFile(file: FileTap, hands: FileHands = {}): void {
   const { path, threadId } = file;
   const src = file.src ?? (threadId ? linkedFileSrc(threadId, path) : "");
   const open = file.text ? "text" : tapOpen(file);
-  if ((open === "picture" || open === "video") && hands.view) return hands.view({ src, name: showName(path), video: open === "video" || undefined });
+  if ((open === "picture" || open === "video") && hands.view) return hands.view({ src, name: showName(path), video: open === "video" || undefined, ...(file.picture && { retryPicture: true }) });
   if (open === "audio" && hands.play) return hands.play(src);
   const kind = open === "picture" ? "image" : open === "pdf" || open === "text" || open === "page" ? open : null;
   // A room serves a page as a download, so the pane draws only its pictures, PDFs and text.

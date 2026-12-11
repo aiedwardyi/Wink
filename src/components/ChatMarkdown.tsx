@@ -25,12 +25,17 @@ import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { fileOpen, openFile, openInApp, openOnPc, pcOffline, type FileHands } from "@/lib/open-file";
 import { linkedFileSrc, showKind, showName } from "@/lib/show-pane";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
+import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useReplyStyle } from "@/lib/reply-style";
 import { splitReplyBlocks } from "@/lib/turn-stage";
 import { cardFile } from "../../shared/file-cards";
 import { unwrapUserTags } from "../../shared/user-tags";
+import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH } from "../../shared/markdown-file-target";
+import { savedPictureName } from "../../shared/markdown-pictures";
 import { windowsPathLinks } from "../../shared/windows-path-links";
 import { remarkWebLinks } from "@/lib/web-links";
+
+export { isRelativeHref, resolveRelativePath } from "../../shared/markdown-file-target";
 
 // tiny highlight cache so revisiting a thread doesn't re-tokenize settled
 // blocks; keys are content-hashed and capped. Streamed partials may land here
@@ -54,40 +59,6 @@ const hash = (s: string) => {
 };
 const highlightKey = (code: string, lang: string) => `${lang}:${hash(code)}`;
 
-// A markdown link whose target is a file on this machine: bots hand over
-// bot-created documents as absolute paths or file:// URLs. Web links stay
-// ordinary anchors handled by the shell's window-open policy.
-// A leading slash covers macOS and Linux; "C:\…" and "C:/…" cover Windows,
-// where a file:// URL's pathname also arrives as "/C:/…".
-const WINDOWS_PATH = /^[a-zA-Z]:[\\/]/;
-const absolutePath = (value: string): string | null => {
-  if (value.startsWith("/") && WINDOWS_PATH.test(value.slice(1))) return value.slice(1);
-  if (value.startsWith("/") || WINDOWS_PATH.test(value)) return value;
-  return null;
-};
-
-// hrefs arrive percent-encoded, so "C:\a" reaches us as "C:%5Ca"
-const decodeHref = (href: string): string => {
-  try {
-    return decodeURIComponent(href);
-  } catch {
-    return href;
-  }
-};
-
-const localFilePath = (href?: string): string | null => {
-  if (!href) return null;
-  // URL schemes are case-insensitive, so FILE:// is as valid as file://
-  if (/^file:\/\//i.test(href)) {
-    try {
-      return absolutePath(decodeURIComponent(new URL(href).pathname));
-    } catch {
-      return null;
-    }
-  }
-  return absolutePath(decodeHref(href.replace(/[#?].*$/, "")));
-};
-
 // react-markdown's default transform blanks file: URLs and "C:\…" paths (an
 // unknown scheme to it), and a blank href opened the app origin. Keep those
 // for links and pictures only; fileTarget never lets them into the DOM.
@@ -99,49 +70,6 @@ function remarkWindowsPaths(this: { data(): object }) {
   const data = this.data() as { fromMarkdownExtensions?: Extension[] };
   (data.fromMarkdownExtensions ??= []).push(windowsPathLinks);
 }
-
-// A bare relative target ("reps.py", "./notes.md", "..\x.txt") means a file in
-// the writing bot's folder. As an anchor it would resolve against Orbit's own
-// server and open a second Orbit window. "C:foo" reads as a scheme and stays an
-// anchor, like any other non-file scheme.
-const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-export const isRelativeHref = (href: string): boolean => !SCHEME.test(href);
-
-// Null when there is nothing to open: no known base, a #anchor / ?query, or a
-// target that climbs out of the bot's folder.
-export const resolveRelativePath = (href: string, base?: string | null): string | null => {
-  const root = base ? absolutePath(base) : null;
-  if (!root || /^[#?]/.test(href)) return null;
-  let rel = href.replace(/[#?].*$/, "");
-  try {
-    rel = decodeURIComponent(rel);
-  } catch {
-    /* keep the raw target */
-  }
-  const win = WINDOWS_PATH.test(root);
-  const drive = win ? `${root.slice(0, 2)}\\` : "/";
-  const parts = root.slice(win ? 3 : 1).split(/[\\/]+/).filter(Boolean);
-  const depth = parts.length;
-  for (const seg of rel.split(/[\\/]+/)) {
-    if (seg === "..") {
-      if (parts.length === depth) return null;
-      parts.pop();
-    } else if (seg && seg !== ".") parts.push(seg);
-  }
-  return drive + parts.join(win ? "\\" : "/");
-};
-
-// The one rule for a link or picture naming a file on this machine: "web" for any
-// other target, else the file's path, null where there is nothing to open.
-// A picture at a root-relative address outside a system folder ("/api/…", "/avatars/…", the app's own), "//host/…" or any relative address is a web one; the file route serves none.
-const FILE_PICTURE = /^\/(?:[a-zA-Z]:[\\/]|(?:Users|home|root|tmp|private|var|Volumes|mnt|media|opt|srv)\/)/;
-const fileTarget = (target: string, baseDir: string | null | undefined, localLinks: boolean, picture = false): "web" | { path: string | null; base?: string } => {
-  if (picture && target.startsWith("/") && !FILE_PICTURE.test(target)) return "web";
-  const path = localFilePath(target);
-  if (!path && (picture || !isRelativeHref(target))) return "web";
-  if (!localLinks) return { path: null };
-  return path ? { path } : { path: resolveRelativePath(target, baseDir), base: baseDir ?? undefined };
-};
 
 const cardLink = (href: string) => {
   const path = localFilePath(href) ?? (isRelativeHref(href) ? href : null);
@@ -193,7 +121,8 @@ function remarkInlineFiles() {
 
 const StreamingContext = createContext(false);
 const MarkdownTextContext = createContext("");
-const PictureContext = createContext<((path: string) => () => void) | null>(null);
+type LinkedPictureTarget = { path: string; src?: string };
+const PictureContext = createContext<((target: LinkedPictureTarget) => () => void) | null>(null);
 
 // Streaming replies split at blank lines that open a top-level block, so only
 // the growing block re-parses per frame. HTML or a fence of unclear depth stops
@@ -461,7 +390,7 @@ const FILE_LINK_MESSAGES = new Map<string, MessageKey>([
 // (http://127.0.0.1:8799<path>, a second chat UI in the browser), and an
 // <a href="file://…"> would still reach setWindowOpenHandler on a middle or
 // modifier click. The shell decides whether to open or only reveal the file.
-function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, children }: { filePath: string; base?: string; threadId?: string; card?: boolean; inline?: boolean; pictured?: boolean; children?: ReactNode }) {
+function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pictureSrc, children }: { filePath: string; base?: string; threadId?: string; card?: boolean; inline?: boolean; pictured?: boolean; pictureSrc?: string; children?: ReactNode }) {
   const { t } = useI18n();
   const [reason, setReason] = useState("");
   const [onPc, setOnPc] = useState("");
@@ -499,6 +428,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, chi
     try {
       setReason("");
       setOnPc("");
+      if (pictureSrc) return openFile({ threadId, path: filePath, src: pictureSrc, picture: true });
       await openInApp(filePath, base);
     } catch (error) {
       const message = error instanceof Error ? error.message : "That file could not be opened";
@@ -518,6 +448,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, chi
 
   // A file this PC doesn't have would only fail in the pane or viewer; the desktop opens it the link's way instead.
   const tap = async (thread: string, hands: FileHands) => {
+    if (pictureSrc) return openFile({ threadId: thread, path: filePath, src: pictureSrc, picture: true }, hands);
     if (desktop && fileOpen(filePath) === "download") return open();
     setReason("");
     const res = await fetch(linkedFileSrc(thread, filePath), { headers: { Range: "bytes=0-0" } }).catch(() => null);
@@ -528,7 +459,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, chi
 
   return (
     <>
-      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline ? <ShowCard threadId={threadId} path={filePath} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
+      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline ? <ShowCard threadId={threadId} path={filePath} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
         ref={ref}
         type="button"
         onClick={(event) => {
@@ -542,7 +473,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, chi
       >
         {children}
       </button>}
-      <FileMenu at={menuAt} path={filePath} base={base} onOpen={() => void open()} onError={setReason} onClose={() => setMenuAt(null)} />
+      <FileMenu at={menuAt} path={filePath} base={base} src={pictureSrc} onOpen={() => void open()} onError={setReason} onClose={() => setMenuAt(null)} />
       {onPc
         ? <span data-file-on-pc className="block break-keep [overflow-wrap:anywhere]">{t("chat.fileLink.onOtherPc", { name: onPc })}</span>
         : reason && <span className={`ml-1.5 text-[12px] ${desktop ? "text-danger" : "text-ink-secondary"}`}>{reasonKey ? t(reasonKey) : reason}</span>}
@@ -661,6 +592,7 @@ function LocalFileLink({
   threadId,
   inline,
   pictured,
+  pictureSrc,
   children,
 }: {
   filePath: string;
@@ -668,14 +600,18 @@ function LocalFileLink({
   threadId?: string;
   inline?: boolean;
   pictured?: boolean;
+  pictureSrc?: string;
   children?: ReactNode;
 }) {
   const streaming = useContext(StreamingContext);
   const picture = useContext(PictureContext);
-  const linked = inline && !pictured && !streaming && showKind(filePath) === "image";
-  useEffect(() => (linked ? picture?.(filePath) : undefined), [linked, picture, filePath]);
-  if (!window.ogb && !streaming && threadId) return <PhoneFile filePath={filePath} threadId={threadId} inline={inline} pictured={pictured}>{children}</PhoneFile>;
-  return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} card={Boolean(window.ogb && threadId && (showKind(filePath) || cardFile(filePath)))} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
+  const linked = inline && !pictured && !streaming && (pictureSrc || showKind(filePath) === "image");
+  useEffect(() => (linked ? picture?.({ path: filePath, src: pictureSrc }) : undefined), [linked, picture, filePath, pictureSrc]);
+  if (!window.ogb && !streaming && threadId && pictureSrc && !inline && !pictured) {
+    return <SavedMarkdownPicture src={pictureSrc} data-phone-media="image" />;
+  }
+  if (!pictureSrc && !window.ogb && !streaming && threadId) return <PhoneFile filePath={filePath} threadId={threadId} inline={inline} pictured={pictured}>{children}</PhoneFile>;
+  return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} card={Boolean(threadId && (pictureSrc || (window.ogb && (showKind(filePath) || cardFile(filePath)))))} pictureSrc={pictureSrc} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
 }
 
 /** A picture embedded by file path. Its file is only served once the reply is a saved message, so it waits for the stream to end. */
@@ -685,8 +621,13 @@ function LocalPicture({ src, alt }: { src: string; alt?: string }) {
   return <ReadableImage src={src} alt={alt ?? ""} loading="lazy" className="rounded-lg border border-hairline/30" />;
 }
 
+function SavedMarkdownPicture({ src, ...props }: Omit<React.ComponentProps<typeof ReadableImage>, "src" | "displaySrc" | "onError"> & { src: string }) {
+  const retry = usePictureRetry(src);
+  return <ReadableImage src={src} displaySrc={retry.src} retryPicture onError={retry.onError} loading="lazy" className="rounded-lg border border-hairline/30" {...props} />;
+}
+
 /** A picture a sentence links to, drawn under the reply with the card's pane mark and file menu. A click opens the viewer; one that can't load draws nothing. */
-function LinkedPicture({ threadId, path }: { threadId: string; path: string }) {
+function LinkedPicture({ threadId, path, src }: LinkedPictureTarget & { threadId: string }) {
   const [failed, setFailed] = useState(false);
   const [menuAt, setMenuAt] = useState<FileMenuAt | null>(null);
   if (failed) return null;
@@ -696,11 +637,12 @@ function LinkedPicture({ threadId, path }: { threadId: string; path: string }) {
     event.stopPropagation();
     setMenuAt({ x: event.clientX, y: event.clientY, opener: event.currentTarget });
   };
+  const badge = <span className={`${BADGE} right-1.5 top-1.5`}><PanelRight data-show-icon size={11} aria-hidden="true" /></span>;
   return (
     <div data-linked-picture onContextMenu={menu}>
-      <ReadableImage src={linkedFileSrc(threadId, path)} loading="lazy" className="rounded-lg border border-hairline/30" onError={() => setFailed(true)}
-        badge={<span className={`${BADGE} right-1.5 top-1.5`}><PanelRight data-show-icon size={11} aria-hidden="true" /></span>} />
-      <FileMenu at={menuAt} path={path} onOpen={() => void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
+      {src ? <SavedMarkdownPicture src={src} badge={badge} /> : <ReadableImage src={linkedFileSrc(threadId, path)} loading="lazy"
+        className="rounded-lg border border-hairline/30" onError={() => setFailed(true)} badge={badge} />}
+      <FileMenu at={menuAt} path={path} src={src} onOpen={() => src ? openFile({ threadId, path, src, picture: true }) : void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
     </div>
   );
 }
@@ -767,6 +709,7 @@ function ChatMarkdownComponent({
   threadId,
   localLinks = true,
   pictured = false,
+  savedPictures,
   importOffer = false,
   reply = false,
 }: {
@@ -779,6 +722,7 @@ function ChatMarkdownComponent({
   localLinks?: boolean;
   /** The chat already shows this reply's picture, so its file links draw none. */
   pictured?: boolean;
+  savedPictures?: Record<string, string>;
   /** The new-bot offer reply: its import prompt gets provider buttons. */
   importOffer?: boolean;
   /** A bot's reply bubble: roomier blocks, accent markers, firmer bold and headings. */
@@ -798,10 +742,10 @@ function ChatMarkdownComponent({
   const seen = useRef(new WeakSet<Element>());
   const previousWhole = useRef(0);
   const previousStyle = useRef(style);
-  const [pictures, setPictures] = useState<string[]>([]);
-  const picture = useCallback((path: string) => {
-    setPictures((paths) => [...paths, path]);
-    return () => setPictures((paths) => paths.filter((_, i) => i !== paths.indexOf(path)));
+  const [pictures, setPictures] = useState<LinkedPictureTarget[]>([]);
+  const picture = useCallback((target: LinkedPictureTarget) => {
+    setPictures((targets) => [...targets, target]);
+    return () => setPictures((targets) => targets.filter((item) => item !== target));
   }, []);
   // Live typing keeps its blocks once settled.
   const [split, setSplit] = useState(streaming);
@@ -851,6 +795,8 @@ function ChatMarkdownComponent({
       return <CodeBlock code={code} lang={offer ? "text" : lang} importOffer={offer} />;
     },
     img({ src, alt }: { src?: string; alt?: string }) {
+      const name = src && savedPictureName(savedPictures, src);
+      if (name) return <SavedMarkdownPicture src={`/api/attachments/${name}`} alt={alt} />;
       const local = src ? fileTarget(src, baseDir, localLinks, true) : "web";
       const linked = local !== "web" && local.path && threadId ? linkedFileSrc(threadId, local.path) : null;
       if (local !== "web") return linked ? <LocalPicture src={linked} alt={alt} /> : <>{alt}</>;
@@ -871,8 +817,13 @@ function ChatMarkdownComponent({
     a({ href, children, "data-inline": inline }: { href?: string; children?: ReactNode; "data-inline"?: string }) {
       // a stripped target (javascript:, empty) would open the app origin
       if (!href) return <>{children}</>;
+      const name = savedPictureName(savedPictures, href);
       const local = fileTarget(href, baseDir, localLinks);
-      if (local !== "web") {
+      if (name && href !== `/api/attachments/${name}`) {
+        const filePath = local !== "web" && local.path || decodeHref(href.replace(/[#?].*$/, ""));
+        return <LocalFileLink filePath={filePath} pictureSrc={`/api/attachments/${name}`} threadId={threadId} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink>;
+      }
+      if (!name && local !== "web") {
         return local.path ? <LocalFileLink filePath={local.path} base={local.base} threadId={threadId} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink> : <>{children}</>;
       }
       return (
@@ -943,7 +894,7 @@ function ChatMarkdownComponent({
     hr() {
       return <hr className="border-hairline/40" />;
     },
-  }), [baseDir, threadId, localLinks, pictured, marked, roomy]);
+  }), [baseDir, threadId, localLinks, pictured, savedPictures, marked, roomy]);
   return (
     <StreamingContext.Provider value={streaming}>
       <PictureContext.Provider value={picture}>
@@ -951,7 +902,9 @@ function ChatMarkdownComponent({
           {blocks.map((block, i) => (
             <MarkdownBlock key={i} text={block} components={components} />
           ))}
-          {threadId && [...new Set(pictures)].map((path) => <LinkedPicture key={path} threadId={threadId} path={path} />)}
+          {threadId && [...new Map(pictures.map((target) => [target.src ?? target.path, target])).entries()].map(([key, target]) => (
+            <LinkedPicture key={key} threadId={threadId} {...target} />
+          ))}
         </div>
       </PictureContext.Provider>
     </StreamingContext.Provider>

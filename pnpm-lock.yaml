@@ -46,6 +46,9 @@ importers:
       micromark-extension-gfm:
         specifier: 3.0.0
         version: 3.0.0
+      micromark-util-sanitize-uri:
+        specifier: 2.0.1
+        version: 2.0.1
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0(patch_hash=1b6a9413718a087dd2419d3a3f7b3dc320bf52252afb3bfc6382640c62184e96)

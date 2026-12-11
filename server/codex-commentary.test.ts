@@ -19,8 +19,10 @@ import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { takePeerReplyStamp, watchPeerTurn } from "./peer-takeover.ts";
 import { persistPeerUserReply } from "./peer-user-reply.ts";
 import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
+import { captureReplyPictures } from "./reply-pictures.ts";
 import type { Message } from "./store.ts";
 import { recordEvents } from "./testing/events.ts";
+import { testHome } from "./testing/test-home.ts";
 import { ownTurnReply, turnSummaries } from "./turn-reply.ts";
 
 const testing = join(dirname(fileURLToPath(import.meta.url)), "testing");
@@ -62,7 +64,7 @@ const roomStep = required(find(roomTurn, (node) => ts.isIfStatement(node) && nod
 const isText = (e: RuntimeEvent): e is Extract<RuntimeEvent, { itemType: "assistant_text" }> =>
   e.type === "item.completed" && e.itemType === "assistant_text";
 
-function chat(threadId: string) {
+function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "at">) => Message["pictures"]) {
   const messages: Message[] = [];
   const patches: Array<Partial<Message>> = [];
   const peerReplyComm = new Map<string, NonNullable<Message["comm"]>>();
@@ -71,6 +73,7 @@ function chat(threadId: string) {
     Object.assign(messages.find((message) => message.id === id)!, patch);
   };
   const deps: Record<string, unknown> = {
+    capturePictures,
     turnSummaries, takePeerReplyStamp, isVoiceLine, persistPeerUserReply, peerReplyComm, lastReply: new Map(), markChatLatency: () => {}, paneNoteTurnThreads: new Set<string>(), askTexts: { text() {} }, turnOwnerId: undefined,
     store: {
       messagesFor: () => messages,
@@ -98,6 +101,26 @@ function chat(threadId: string) {
     shown: () => messages.filter((message) => message.kind === "text" && isShownMessage(message)).map((message) => message.text),
   };
 }
+
+it("captures the picture when a summary-only reply becomes visible", () => {
+  const home = testHome();
+  const attachmentsDir = join(home, "attachments");
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9sAAAAASUVORK5CYII=", "base64");
+  const source = join(home, "result.png");
+  writeFileSync(source, bytes);
+  const threadId = "summary-picture";
+  const view = chat(threadId, (reply) => captureReplyPictures(reply, { baseDir: home, roots: [home], attachmentsDir }));
+  const turn = { threadId, turnId: "turn", provider: "claude", createdAt: new Date().toISOString() } as const;
+  const text = "See [result](result.png) here.";
+  view.feed({ ...turn, type: "item.completed", itemType: "assistant_text", eventId: "reply", text, summarized: true });
+  expect(view.shown()).toEqual([]);
+  view.feed({ ...turn, type: "turn.completed", eventId: "done", ok: true });
+  expect(view.shown()).toEqual([text]);
+  const saved = view.messages[0]?.pictures?.["result.png"];
+  expect(saved).toMatch(/^[a-f0-9]{40}\.png$/);
+  writeFileSync(source, "replacement");
+  expect(readFileSync(join(attachmentsDir, saved!))).toEqual(bytes);
+});
 
 describe("a turn's commentary after its final answer", () => {
   let instance: ProviderInstance | undefined;

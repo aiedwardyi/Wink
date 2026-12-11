@@ -22,6 +22,7 @@ export interface MediaFile {
   at: number;
   src?: string;
   image?: boolean;
+  retryPicture?: true;
   /** sits with the pictures, opened like a file */
   video?: boolean;
   /** what a tap hands the open rule */
@@ -39,6 +40,7 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
   const key = mediaKey(threadId, ref);
   const { kind, name, size } = ref;
   if (kind === "a" || kind === "u") return { key, name, at, src: key, image: true };
+  if (kind === "s") return { key, name, at, src: key, image: true, retryPicture: true };
   // a room file opens as the room's own Media list opens it
   if (kind === "r") return { key, name, at, ...roomFile(threadId, key, { name, type: ref.type ?? "", bytes: size }) };
   const video = VIDEO.test(ref.ref) || undefined;
