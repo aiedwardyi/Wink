@@ -10,17 +10,9 @@ import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
+import { useDeviceLoads } from "@/lib/use-device-loads";
 import { api, useStoreDispatch } from "@/state/store";
-import { freshLoad, PC_LOAD_STALE_MS } from "../../shared/pc-load";
 import { PcLoadLine } from "./PcLoadBars";
-
-/** CPU busy share and memory in use, sampled on that PC. */
-export interface PcLoad {
-  cpu: number;
-  memUsed: number;
-  memTotal: number;
-  at: number;
-}
 
 export interface DeviceItem {
   deviceId: string;
@@ -31,7 +23,6 @@ export interface DeviceItem {
   offline: boolean;
   checking?: boolean;
   laptop?: boolean;
-  load?: PcLoad;
 }
 
 const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: number; className?: string }) =>
@@ -40,18 +31,17 @@ const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: num
 const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
 
-function freshDeviceLoads(devices: DeviceItem[] | null, now: number) {
-  if (!devices?.some(({ load }) => load && !freshLoad(load, now))) return devices;
-  return devices.map((device) => {
-    const load = freshLoad(device.load, now);
-    return load === device.load ? device : { ...device, load };
-  });
+function rosterOnly(devices: (DeviceItem & { load?: unknown })[]): DeviceItem[] {
+  return devices.some((device) => "load" in device) ? devices.map(({ load, ...device }) => device) : devices;
 }
 
 function savedDevices(): DeviceItem[] | null {
   try {
     const body = JSON.parse(localStorage.getItem(SAVED) ?? "null");
-    return Array.isArray(body) ? freshDeviceLoads(body, Date.now()) : null;
+    if (!Array.isArray(body)) return null;
+    const devices = rosterOnly(body);
+    if (devices !== body) keepDevices(devices);
+    return devices;
   } catch {
     return null;
   }
@@ -79,8 +69,9 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
         .then((body: { devices: DeviceItem[] }) => {
           if (!live.current || request <= applied.current) return;
           applied.current = request;
-          keepDevices(body.devices ?? []);
-          setDevices(body.devices ?? []);
+          const devices = rosterOnly(body.devices ?? []);
+          keepDevices(devices);
+          setDevices(devices);
         })
         .catch(() => {});
     },
@@ -89,8 +80,6 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
 
   const poll = useCallback(() => {
     if (document.visibilityState !== "visible") return;
-    const now = Date.now();
-    setDevices((current) => freshDeviceLoads(current, now));
     void load();
   }, [load]);
 
@@ -113,23 +102,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
     return () => window.clearInterval(timer);
   }, [enabled, watching, poll]);
 
-  useEffect(() => {
-    if (!enabled || !watching || !devices) return;
-    const oldest = devices.reduce((at, device) => Math.min(at, device.load?.at ?? Infinity), Infinity);
-    if (!Number.isFinite(oldest)) return;
-    const expiresAt = oldest + PC_LOAD_STALE_MS + 1;
-    let timer: number | undefined;
-    const expire = () => {
-      const now = Date.now();
-      const wait = expiresAt - now;
-      if (wait <= 0) setDevices((current) => freshDeviceLoads(current, now));
-      else timer = window.setTimeout(expire, Math.min(wait, PC_LOAD_STALE_MS));
-    };
-    expire();
-    return () => window.clearTimeout(timer);
-  }, [devices, enabled, watching]);
-
-  return [freshDeviceLoads(devices, Date.now()) ?? [], load, devices !== null] as const;
+  return [devices ?? [], load, devices !== null] as const;
 }
 
 type Navigate = (url: string) => void;
@@ -164,6 +137,7 @@ export function DeviceSwitcher({
   const visible = labeled || Boolean(deviceWindow) || (!window.ogb && !isPhone());
   const [open, setOpen] = useState(false);
   const [devices, reload] = useDevices(visible, open, true);
+  const loads = useDeviceLoads(visible && open);
   // The drawer is transformed, so a phone menu pinned inside it would clip. Portal it instead.
   const [pinned, setPinned] = useState<CSSProperties>();
   const [renaming, setRenaming] = useState(false);
@@ -213,8 +187,9 @@ export function DeviceSwitcher({
         )}
         style={pinned}
       >
-            {devices.map((device) =>
-              device.current && renaming ? (
+            {devices.map((device) => {
+              const load = loads.get(device.deviceId);
+              return device.current && renaming ? (
                 <li key={device.deviceId} className="flex items-center gap-1 px-2.5 py-1">
                   <input
                     ref={renameInput}
@@ -274,7 +249,7 @@ export function DeviceSwitcher({
                           {t("chrome.deviceCurrent")}
                         </span>}
                       </span>
-                      {device.load && !device.offline && !device.checking && <PcLoadLine load={device.load} />}
+                      {load && !device.offline && !device.checking && <PcLoadLine load={load} />}
                     </span>
                     {!device.current && (device.checking ? (
                       <span className="text-[12px] text-ink-secondary">{t("chrome.deviceChecking")}</span>
@@ -294,8 +269,8 @@ export function DeviceSwitcher({
                     </button>
                   )}
                 </li>
-              ),
-            )}
+              );
+            })}
             {offlineNote && <li data-device-note role="status" className="px-3.5 py-1.5 text-[13px] text-ink-secondary">{offlineNote}</li>}
             {onThisPc() && <li>
               <div className="mx-2 my-1 border-t border-hairline/40" />

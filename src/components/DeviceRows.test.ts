@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import type { PcLoad } from "@/lib/use-device-loads";
 import { YourPcs } from "./DeviceRows";
 
 const DEVICES = [
@@ -19,8 +20,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function renderView(devices = DEVICES) {
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ devices })));
+async function renderView(devices = DEVICES, loads: Record<string, PcLoad> = {}) {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url === "/api/devices/load" ? { loads } : { devices })));
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
@@ -81,45 +82,46 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
-  it("shows CPU and memory under each online PC, warmer as load rises, and refreshes with the list", async () => {
+  it("shows CPU and memory under each online PC and refreshes the meters every 30 seconds", async () => {
+    vi.useFakeTimers();
     const GB = 1024 ** 3;
-    const load = { cpu: 37, memUsed: 12 * GB, memTotal: 32 * GB, at: Date.now() };
-    let devices = DEVICES.map((device) => ({ ...device, load }));
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ devices })));
-    const host = document.body.appendChild(document.createElement("div"));
-    const root = createRoot(host);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
-    const meters = (row: Element) => [...row.querySelectorAll("[data-load]")];
-    const [home, laptop, den] = rows(host);
-    expect(meters(home!).map((meter) => meter.getAttribute("aria-label"))).toEqual(["CPU: 37% in use", "Memory: 38% in use"]);
-    expect(meters(home!).map((meter) => meter.textContent)).toEqual(["CPU37%", "Memory38%12.0 / 32.0 GB"]);
-    expect(home!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-accent");
-    expect(laptop!.querySelector("[data-pc-load]")).toBeNull();
-    expect(den!.querySelector("[data-pc-load]")).toBeNull();
-    devices = devices.map((device) => ({ ...device, load: { ...load, cpu: 93, at: Date.now() } }));
-    await act(async () => void window.dispatchEvent(new Event("orbit-devices-change")));
-    await act(async () => {});
-    expect(rows(host)[0]!.querySelector('[data-load="cpu"]')?.getAttribute("aria-label")).toBe("CPU: 93% in use");
-    expect(rows(host)[0]!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-danger");
-    await act(async () => root.unmount());
+    const load = { cpu: 37, memUsed: 12 * GB, memTotal: 32 * GB };
+    const loads = { b: load, c: load, d: load };
+    const { host, root } = await renderView(DEVICES, loads);
+    try {
+      const meters = (row: Element) => [...row.querySelectorAll("[data-load]")];
+      const [home, laptop, den] = rows(host);
+      expect(meters(home!).map((meter) => meter.getAttribute("aria-label"))).toEqual(["CPU: 37% in use", "Memory: 38% in use"]);
+      expect(meters(home!).map((meter) => meter.textContent)).toEqual(["CPU37%", "Memory38%12.0 / 32.0 GB"]);
+      expect(home!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-accent");
+      expect(laptop!.querySelector("[data-pc-load]")).toBeNull();
+      expect(den!.querySelector("[data-pc-load]")).toBeNull();
+      loads.b = { ...load, cpu: 93 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+      expect(meters(home!)[0]?.getAttribute("aria-label")).toBe("CPU: 37% in use");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(meters(home!)[0]?.getAttribute("aria-label")).toBe("CPU: 93% in use");
+      expect(home!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-danger");
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
   });
 
-  it("expires load in open Settings through failed device polls", async () => {
+  it("clears load after a failed 30-second refresh and keeps the PC openable", async () => {
     vi.useFakeTimers();
-    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() - 3 * 60_000 + 1_500 };
-    const fetch = vi.fn(async () => Response.json({ devices: DEVICES.map((device) => ({ ...device, load })) }));
-    vi.stubGlobal("fetch", fetch);
-    const host = document.body.appendChild(document.createElement("div"));
-    const root = createRoot(host);
+    const load = { cpu: 91, memUsed: 81, memTotal: 100 };
+    const { host, root } = await renderView(DEVICES, { b: load });
     try {
-      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      const fetch = vi.mocked(window.fetch);
       const [home] = rows(host);
       expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
-      fetch.mockClear().mockImplementation(async () => Response.json({ error: "Device refresh failed" }, { status: 503 }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      fetch.mockClear().mockImplementation(async (url) => url === "/api/devices/load" ? Response.json({}, { status: 503 }) : Response.json({ devices: DEVICES }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
       expect(fetch).toHaveBeenCalledWith("/api/devices", expect.anything());
       expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(fetch).toHaveBeenCalledWith("/api/devices/load", expect.anything());
       expect(home!.querySelector("[data-pc-load]")).toBeNull();
       expect(home!.textContent).toBe("HomeOpen");
       expect(home!.querySelector("button")?.disabled).toBe(false);
@@ -131,8 +133,8 @@ describe("Your PCs", () => {
 
   it("names memory in Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
-    const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3, at: Date.now() };
-    const { host, root } = await renderView(DEVICES.map((device) => ({ ...device, load })));
+    const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3 };
+    const { host, root } = await renderView(DEVICES, { b: load });
     expect(rows(host)[0]!.querySelector('[data-load="memory"]')?.getAttribute("aria-label")).toBe("메모리: 25% 사용 중");
     await act(async () => root.unmount());
   });
@@ -243,11 +245,11 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
-  it("paints the last list without expired load before the PC answers, then updates it in place", async () => {
-    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() - 3 * 60_000 - 1 };
+  it("paints the last list without legacy load before the PC answers, then updates it in place", async () => {
+    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() + 10 * 60_000 };
     localStorage.setItem("omb-devices", JSON.stringify(DEVICES.map((device) => ({ ...device, load }))));
     let answer = (_: Response) => {};
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    vi.stubGlobal("fetch", vi.fn((url: string) => new Promise<Response>((resolve) => { if (url === "/api/devices") answer = resolve; })));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {

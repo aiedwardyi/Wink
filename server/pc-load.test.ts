@@ -1,11 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
-import { DEVICE_DIR, listDevices, writeDeviceRecord } from "./device-sync.ts";
-import { createPcLoadSampler, loadRemoteHosts, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
+import { DEVICE_DIR, listDevices, recordDeviceLoad, writeDeviceRecord } from "./device-sync.ts";
+import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
@@ -15,6 +14,7 @@ const GB = 1024 ** 3;
 const NOW = 1_800_000_000_000;
 const core = (busy: number, idle: number) => ({ model: "cpu", speed: 1, times: { user: busy, nice: 0, sys: 0, irq: 0, idle } });
 const load = (cpu: number, at = NOW): PcLoad => ({ cpu, memUsed: 8 * GB, memTotal: 32 * GB, at });
+const received = (cpu: number, receivedAt = NOW, at = receivedAt) => ({ ...load(cpu, at), receivedAt });
 
 describe("pc load sampler", () => {
   it("reads CPU as the busy share of every core since the last sample, and memory as in use of total", () => {
@@ -50,18 +50,36 @@ describe("pc load sampler", () => {
 });
 
 describe("pc load in the presence record", () => {
-  it("lists a fresh sample and drops one a lagging record still carries", () => {
+  it.each([-600_000, 600_000])("expires skewed load after local receipt even across republishes and restart (%d ms)", (skew) => {
     const folder = temps.make(join(tmpdir(), "orbit-pc-load-"));
-    writeDeviceRecord(folder, { deviceId: "home", name: "Home", host: "home.tail1234.ts.net", load: load(12) }, NOW);
-    writeDeviceRecord(folder, { deviceId: "work", name: "Work", host: "work.tail1234.ts.net", load: load(40, NOW - PC_LOAD_STALE_MS - 1) }, NOW);
-    expect(listDevices(folder, "home", NOW + 10_000).map((device) => [device.deviceId, device.load?.cpu])).toEqual([["home", 12], ["work", undefined]]);
+    const record = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net", load: load(91, NOW + skew) };
+    const receipt = createPcLoadReceipts(folder);
+    const path = join(folder, DEVICE_DIR, "work.json");
+    const publish = (at: number) => {
+      writeDeviceRecord(folder, record, at + skew);
+      utimesSync(path, at / 1000, at / 1000);
+    };
+    const read = (now: number, track = receipt) => listDevices(folder, "home", now, undefined, undefined, track)[0]?.load;
+    publish(NOW);
+    recordDeviceLoad(path, receipt, NOW);
+    publish(NOW + 30_000);
+    expect(read(NOW + 30_000)).toEqual(received(91, NOW, NOW + skew));
+    expect(read(NOW + PC_LOAD_STALE_MS - 1)?.cpu).toBe(91);
+    expect(read(NOW + PC_LOAD_STALE_MS)).toBeUndefined();
+    expect(read(NOW + PC_LOAD_STALE_MS, createPcLoadReceipts(folder))).toBeUndefined();
+    expect(listDevices(folder, "home", NOW + PC_LOAD_STALE_MS)[0]).not.toHaveProperty("load");
+    record.load = load(43, NOW + skew + 240_000);
+    publish(NOW + 240_000);
+    expect(read(NOW + 240_000)?.cpu).toBe(43);
   });
 
   it("keeps a record whose load it cannot read, without the load", () => {
     const folder = temps.make(join(tmpdir(), "orbit-pc-load-"));
     mkdirSync(join(folder, DEVICE_DIR), { recursive: true });
     writeFileSync(join(folder, DEVICE_DIR, "work.json"), JSON.stringify({ deviceId: "work", name: "Work", host: "work.tail1234.ts.net", lastSeen: NOW, load: { cpu: "busy" } }));
-    expect(listDevices(folder, "home", NOW)).toMatchObject([{ deviceId: "work", load: undefined, offline: false }]);
+    const [device] = listDevices(folder, "home", NOW, undefined, undefined, createPcLoadReceipts(folder));
+    expect(device).toMatchObject({ deviceId: "work", offline: false });
+    expect(device).not.toHaveProperty("load");
   });
 });
 
@@ -70,16 +88,16 @@ describe("pc_load text", () => {
 
   it("puts this PC first, names each other PC's terminal_spawn host, and says where heavy work goes", () => {
     const text = pcLoadText([
-      { name: "Work", host: "work-box.tail1234.ts.net", current: false, offline: false, load: load(64, NOW - 40_000) },
+      { name: "Work", host: "work-box.tail1234.ts.net", current: false, offline: false, load: received(64, NOW - 40_000, NOW + 600_000) },
       { name: "Laptop", host: "laptop.tail1234.ts.net", current: false, offline: true },
       { name: "Den", host: "den.tail1234.ts.net", current: false, offline: false, checking: true },
       { name: "Attic", host: "attic.tail1234.ts.net", current: false, offline: false },
-      { name: "Home", host: "home.tail1234.ts.net", current: true, offline: false, load: load(12, NOW - 4_000) },
+      { name: "Home", host: "home.tail1234.ts.net", current: true, offline: false, load: received(12, NOW - 4_000) },
     ], NOW, { panes: 3, hosts });
     expect(text.split("\n")).toEqual([
       "PC load now. Each PC samples every 30 s: CPU is its average since the last sample, memory is in use of total.",
       "- Home (this PC): CPU 12%, memory 25% (8.0 of 32.0 GB), sampled 4s ago; 3 worker panes open from here",
-      "- Work: CPU 64%, memory 25% (8.0 of 32.0 GB), sampled 40s ago; terminal_spawn host \"work\"",
+      "- Work: CPU 64%, memory 25% (8.0 of 32.0 GB), received 40s ago; terminal_spawn host \"work\"",
       "- Laptop: offline",
       "- Den: checking whether it is online",
       "- Attic: online, no recent load sample; not in remote-hosts.json, so terminal_spawn cannot reach it",
@@ -88,7 +106,7 @@ describe("pc_load text", () => {
   });
 
   it("says everything runs here when no other PC is listed", () => {
-    const text = pcLoadText([{ name: "Home", host: "", current: true, offline: false, load: load(5) }], NOW);
+    const text = pcLoadText([{ name: "Home", host: "", current: true, offline: false, load: received(5) }], NOW);
     expect(text).toContain("- Home (this PC): CPU 5%");
     expect(text).not.toContain("worker panes");
     expect(text.endsWith("No other PC is listed, so all work runs on this PC.")).toBe(true);

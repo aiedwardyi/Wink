@@ -154,7 +154,7 @@ import { nextUsageOrder, parseUsageOrderBody, usageOrderStatus } from "./usage-o
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, museCheckModel, usageRefreshResponse, usageReportWithAge } from "./usage-refresh.ts";
 import { createUsageSwapRefresh } from "./usage-swap-refresh.ts";
 import { usageStatusText } from "./usage-status.ts";
-import { createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, pcLoadText } from "./pc-load.ts";
+import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, PC_LOAD_STALE_MS, pcLoadText } from "./pc-load.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
@@ -390,6 +390,7 @@ import {
   deviceNameSchema,
   heldRemovals,
   listDevices,
+  recordDeviceLoad,
   loadDeviceName,
   machineKey,
   namedDevicePeers,
@@ -2512,6 +2513,7 @@ let deviceLaptop = false;
 const removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
 const pcLoad = createPcLoadSampler();
+const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
 
 function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
@@ -2573,10 +2575,10 @@ function startDevicePresence(): void {
 }
 
 const devicePresence = createDevicePresence();
-const syncedDevices = () => {
+const syncedDevices = (withLoad = false, now = Date.now()) => {
   // A joining PC lists the other PCs as their records land, before the join finishes.
   const folder = profileSyncSettings.folder ?? googleSync.joinMirror();
-  return folder ? listDevices(folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [];
+  return folder ? listDevices(folder, profileSyncSettings.deviceId, now, undefined, googleSync.deviceKnown, withLoad ? pcLoadReceipt : undefined) : [];
 };
 const remoteRetry = remoteHostRetry(process.env, PORT, (host) => {
   if (host === REMOTE_HOST) return;
@@ -2735,6 +2737,7 @@ const googleSync = createGoogleSync({
   kindsReady: () => googleKindsReady,
   pull: pullSyncedThread,
   picture: (name) => broadcast({ kind: "picture", name }),
+  device: (path) => recordDeviceLoad(path, pcLoadReceipt, Date.now()),
   memory: (botSyncId) => peerMemoryLanded(botSyncId, profileSyncSettings.botMap, (botId) => botHasActiveTurn(botId), syncMemory),
   uploaded: () => phoneAccess.poke(),
   openThread: () => threadRoutes.openThread(),
@@ -9072,13 +9075,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (guestRoomTurn(botId, threadId) || peerTurnSource.has(threadId) || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
           return json(res, 403, { error: "PC load is only available in the owner's own chats." });
         }
+        const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
         const now = Date.now();
         const latest = pcLoad.latest();
         const load = latest && latest.at <= now && now - latest.at < PC_LOAD_MS ? latest : pcLoad.sample();
-        const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
-        const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load };
-        const others = devicePresence(syncedDevices(), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
-        return json(res, 200, { text: pcLoadText([here, ...others], Date.now(), {
+        const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load: { ...load, receivedAt: load.at } };
+        const others = devicePresence(syncedDevices(true, now), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
+        return json(res, 200, { text: pcLoadText([here, ...others], now, {
           panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,
           hosts: loadRemoteHosts(),
         }) });
@@ -9482,9 +9485,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "GET" && path === BOARD_ROUTES.list) return boardRoutes.list(res);
     if (method === "POST" && path === BOARD_ROUTES.reply) return await boardRoutes.reply(req, res);
     if (method === "POST" && path === BOARD_ROUTES.remove) return await boardRoutes.remove(req, res);
-    if (method === "GET" && path === "/api/devices") {
-      const listed = syncedDevices();
-      const devices = pickerDevices(relay ? listed : devicePresence(listed, REMOTE_HOST, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), Date.now(), !relay && isLoopbackHost(req.headers.host));
+    if (method === "GET" && (path === "/api/devices" || path === "/api/devices/load")) {
+      const withLoad = path === "/api/devices/load";
+      const now = Date.now();
+      const listed = syncedDevices(withLoad, now);
+      const devices = pickerDevices(relay ? listed : devicePresence(listed, REMOTE_HOST, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
+      if (withLoad) {
+        const latest = pcLoad.latest();
+        const here = latest && latest.at <= now && now - latest.at < PC_LOAD_STALE_MS ? latest : undefined;
+        const loads = Object.fromEntries(devices.flatMap((device) => {
+          const load = device.current ? here : device.load;
+          if (!load || device.offline || device.checking) return [];
+          const { cpu, memUsed, memTotal } = load;
+          return [[device.deviceId, { cpu, memUsed, memTotal }]];
+        }));
+        res.setHeader("Cache-Control", "no-store");
+        return json(res, 200, { loads });
+      }
       return json(res, 200, { devices });
     }
     if (method === "DELETE" && path.startsWith("/api/devices/")) {

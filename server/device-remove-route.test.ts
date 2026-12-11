@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,6 +161,28 @@ describe("DELETE /api/devices/:id", () => {
 });
 
 describe("GET /api/devices", () => {
+  it("keeps load out of the roster and serves only fresh online loads to an authenticated picker", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const token = await start(home, port, {});
+    const auth = { authorization: `Bearer ${token}` };
+    const now = Date.now();
+    const metrics = { cpu: 91, memUsed: 81, memTotal: 100 };
+    for (const [deviceId, lastSeen] of [["work", now], ["stale", now], ["old", now - HOUR]] as const) {
+      writeDeviceRecord(sync, { deviceId, name: deviceId, host: `${deviceId}.tail1234.ts.net`, load: { ...metrics, at: now + 600_000 } }, lastSeen);
+    }
+    const past = (now - 240_000) / 1000;
+    utimesSync(join(sync, "devices", "stale.json"), past, past);
+    expect((await call(port, "GET", "/api/devices/load")).status).toBe(401);
+    const roster = await call(port, "GET", "/api/devices", auth);
+    expect(roster.status).toBe(200);
+    expect(roster.body).toContain('"deviceId":"stale"');
+    expect(roster.body).not.toContain('"load"');
+    const snapshot = await call(port, "GET", "/api/devices/load", auth);
+    expect(snapshot.status).toBe(200);
+    expect(JSON.parse(snapshot.body)).toEqual({ loads: { work: metrics } });
+  }, 120_000);
+
   it("lists a reinstalled PC once with a renamed tailnet host or an older record", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();

@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { listDevices, writeDeviceRecord } from "./device-sync.ts";
+import { listDevices, recordDeviceLoad, writeDeviceRecord } from "./device-sync.ts";
 import { decodeDrivePath } from "./drive-mirror.ts";
 import { GoogleAccount, type GoogleSession } from "./google-account.ts";
 import { GOOGLE_BINDING_FILE, GOOGLE_TABLE_FILE, createGoogleSync, googleSyncRoute, readGoogleBinding, type GoogleSync } from "./google-sync.ts";
 import { ensureMemorySyncDevice, peerMemoryLanded, syncBotMemory, type MemorySyncLedger } from "./memory-sync.ts";
+import { createPcLoadReceipts, PC_LOAD_STALE_MS } from "./pc-load.ts";
 import { PhoneAccess } from "./phone-access.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { createPhoneRelay } from "./phone-relay/runtime.ts";
@@ -461,14 +462,19 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     const work = makePC("work");
     await startOn(home);
     await startOn(work);
-    const at = 1_800_000_000_000;
+    const receipt = createPcLoadReceipts(work.dataDir);
+    work.sync.stop();
+    work.sync = boot(work, { device: (path) => recordDeviceLoad(path, receipt, Date.now()) });
+    work.sync.resume();
+    const at = Date.now() + 600_000;
     const sample = { cpu: 42, memUsed: 8 * 1024 ** 3, memTotal: 32 * 1024 ** 3, at };
-    const seen = () => listDevices(work.folder!, work.deviceId, at + 60_000).find((item) => item.deviceId === home.deviceId)?.load;
+    const seen = (now: number) => listDevices(work.folder!, work.deviceId, now, undefined, undefined, receipt).find((item) => item.deviceId === home.deviceId)?.load;
     for (const load of [sample, { ...sample, cpu: 7, memUsed: 12 * 1024 ** 3, at: at + 30_000 }]) {
       writeDeviceRecord(home.folder!, { deviceId: home.deviceId, name: home.name, host: "home.example.ts.net", chatSync: 2, load }, load.at);
       await settle(home);
       await settle(work);
-      expect(seen()).toEqual(load);
+      expect(seen(Date.now())).toMatchObject(load);
+      expect(seen(Date.now() + PC_LOAD_STALE_MS)).toBeUndefined();
     }
   });
 

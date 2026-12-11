@@ -1,6 +1,8 @@
+import { memo } from "react";
+
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import type { PcLoad } from "./DeviceSwitcher";
+import type { PcLoad } from "@/lib/use-device-loads";
 import { Cells } from "./UsageBars";
 
 const GB = 1024 ** 3;
@@ -24,7 +26,7 @@ function LoadMeter({ id, label, percent, detail }: { id: string; label: string; 
 }
 
 /** A PC's CPU and memory, drawn like the Usage page's bars; its record brings a new sample every 30 s. */
-export function PcLoadBars({ load }: { load: PcLoad }) {
+export const PcLoadBars = memo(function PcLoadBars({ load }: { load: PcLoad }) {
   const { t } = useI18n();
   const gb = (bytes: number) => (bytes / GB).toFixed(1);
   return (
@@ -34,10 +36,10 @@ export function PcLoadBars({ load }: { load: PcLoad }) {
         detail={t("settings.devices.memoryOf", { used: gb(load.memUsed), total: gb(load.memTotal) })} />
     </div>
   );
-}
+});
 
 /** One line for the PC menu: "CPU 23% · Memory 41%". */
-export function PcLoadLine({ load }: { load: PcLoad }) {
+export const PcLoadLine = memo(function PcLoadLine({ load }: { load: PcLoad }) {
   const { t } = useI18n();
   const figure = (id: string, label: string, percent: number) => (
     <span data-load={id} aria-label={t("settings.devices.loadInUse", { label, percent })}>
@@ -54,4 +56,4 @@ export function PcLoadLine({ load }: { load: PcLoad }) {
       </span>
     </span>
   );
-}
+});

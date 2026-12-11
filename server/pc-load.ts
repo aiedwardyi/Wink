@@ -1,11 +1,15 @@
 // Each PC's CPU and memory load, sampled with os counters and carried in its presence record.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cpus, freemem, homedir, totalmem } from "node:os";
 import { join } from "node:path";
 
 import { z } from "zod";
 
+import { writeFileAtomic } from "./atomic.ts";
+
 export const PC_LOAD_MS = 30_000;
+export const PC_LOAD_STALE_MS = 3 * 60_000;
 const GB = 1024 ** 3;
 
 export const pcLoadSchema = z.object({
@@ -16,6 +20,34 @@ export const pcLoadSchema = z.object({
 });
 
 export type PcLoad = z.infer<typeof pcLoadSchema>;
+export type ReceivedPcLoad = PcLoad & { receivedAt: number };
+
+const receiptsSchema = z.record(z.string(), z.object({ sample: z.string(), receivedAt: z.number() }));
+
+export function createPcLoadReceipts(dataDir: string) {
+  const path = join(dataDir, "pc-load-receipts.json");
+  let receipts: Map<string, { sample: string; receivedAt: number }> | undefined;
+  return (deviceId: string, load: PcLoad, mtimeMs: number, now: number): ReceivedPcLoad | undefined => {
+    if (!receipts) {
+      receipts = new Map();
+      try {
+        receipts = new Map(Object.entries(receiptsSchema.parse(JSON.parse(readFileSync(path, "utf8")))));
+      } catch { /* The local mirror supplies the initial receipt. */ }
+    }
+    const sample = createHash("sha256").update(JSON.stringify(load)).digest("hex");
+    let receipt = receipts.get(deviceId);
+    if (receipt?.sample !== sample) {
+      // Drive writes a local file on download. Republishing presence can rewrite it without a new sample.
+      receipt = { sample, receivedAt: Math.min(mtimeMs, now) };
+      receipts.delete(deviceId);
+      receipts.set(deviceId, receipt);
+      if (receipts.size > 128) receipts.delete(receipts.keys().next().value!);
+      try { writeFileAtomic(path, JSON.stringify(Object.fromEntries(receipts)), { mode: 0o600 }); } catch { /* Keep the receipt in memory. */ }
+    }
+    const age = now - receipt.receivedAt;
+    return age >= 0 && age < PC_LOAD_STALE_MS ? { ...load, receivedAt: receipt.receivedAt } : undefined;
+  };
+}
 
 type OsCounters = { cpus: typeof cpus; freemem: typeof freemem; totalmem: typeof totalmem };
 
@@ -81,7 +113,7 @@ export function spawnHostFor(device: { name: string; host: string }, hosts: Remo
     && [key, (entry.ssh ?? key).split("@").pop()!.split(".")[0]!].some((name) => names.has(name.toLowerCase())))?.[0];
 }
 
-type LoadRow = { name: string; host: string; current: boolean; offline: boolean; checking?: boolean; load?: PcLoad };
+type LoadRow = { name: string; host: string; current: boolean; offline: boolean; checking?: boolean; load?: ReceivedPcLoad };
 
 /** The pc_load tool's answer: every listed PC, this one first. */
 export function pcLoadText(devices: LoadRow[], now: number, options: { panes?: number; hosts?: RemoteHosts } = {}) {
@@ -91,7 +123,7 @@ export function pcLoadText(devices: LoadRow[], now: number, options: { panes?: n
     if (!device.current && device.checking) return `- ${name}: checking whether it is online`;
     const load = device.load;
     const sample = load
-      ? `CPU ${load.cpu}%, memory ${memoryPercent(load)}% (${gb(load.memUsed)} of ${gb(load.memTotal)} GB), sampled ${ago(now - load.at)} ago`
+      ? `CPU ${load.cpu}%, memory ${memoryPercent(load)}% (${gb(load.memUsed)} of ${gb(load.memTotal)} GB), ${device.current ? "sampled" : "received"} ${ago(now - load.receivedAt)} ago`
       : "online, no recent load sample";
     const where = device.current
       ? (options.panes !== undefined ? `; ${options.panes} worker panes open from here` : "")
