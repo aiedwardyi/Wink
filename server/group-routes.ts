@@ -250,7 +250,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       broadcast({ kind: "group", group: fresh });
       return json(res, 201, { group: fresh, task });
     },
-    switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL) => {
+    switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL, responseFrame?: (frame: Record<string, unknown>) => Record<string, unknown>) => {
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such channel" });
       if (group.dm) return json(res, 400, { error: "bot-to-bot channels keep one canonical conversation" });
@@ -258,7 +258,9 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         // The shared thread stays active; an older task opens to read only.
         if (!store.groupTaskByThread(group.id, m[2])) return json(res, 404, { error: "no such channel task" });
         const view = { ...group, threadId: m[2] };
-        return json(res, 200, { group: url.searchParams.get("messages") === "0" ? publicGroupState(view) : await groupWithThread(view) });
+        if (url.searchParams.get("messages") === "0") return json(res, 200, { group: publicGroupState(view) });
+        const frame = await groupWithThread(view);
+        return json(res, 200, { group: responseFrame?.(frame) ?? frame });
       }
       if (channelTaskBlocked(group)) {
         return json(res, 409, { error: GROUP_BUSY });
@@ -270,7 +272,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (store.group(group.id)?.threadId === threadId) broadcast({ kind: "group", group: fresh });
       const responseGroup = url.searchParams.get("messages") === "0"
         ? publicGroupState(switched)
-        : fresh;
+          : responseFrame?.(fresh) ?? fresh;
       return json(res, 200, { group: responseGroup });
     },
     patchTask: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
@@ -289,7 +291,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (!task) return json(res, 404, { error: "no such channel task" });
       return json(res, 200, { task });
     },
-    deleteTask: async (res: ServerResponse, m: RegExpMatchArray) => {
+    deleteTask: async (res: ServerResponse, m: RegExpMatchArray, responseFrame?: (frame: Record<string, unknown>) => Record<string, unknown>) => {
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such channel" });
       if (group.dm) return json(res, 400, { error: "bot-to-bot channels keep one canonical conversation" });
@@ -303,7 +305,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
       const fresh = await groupWithThread(updated);
       broadcast({ kind: "group", group: fresh });
-      return json(res, 200, { group: fresh });
+      return json(res, 200, { group: responseFrame?.(fresh) ?? fresh });
     },
     patch: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const body = await readBody(req);

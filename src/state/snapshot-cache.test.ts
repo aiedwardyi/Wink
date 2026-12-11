@@ -39,6 +39,23 @@ describe("snapshot cache", () => {
     expect(message.text).toContain(KEY);
   });
 
+  it("finding 12 discards transcript facts and quotes that could duplicate an off-page secret", () => {
+    const local = storage();
+    const prompt: Message = { id: "prompt", at: 1, role: "user", kind: "text", text: KEY };
+    const chat = {
+      ...bot([]), quickQuotes: { answer: prompt },
+      facts: {
+        firstPrompt: prompt, lastPrompt: prompt, quickQuotes: { answer: prompt },
+        questions: [], questionStatuses: {}, hasRequest: false, requests: [], workerRows: [], memoryReceipts: [], unread: 1,
+      },
+    };
+    local.setItem("omb-snapshot-v2", JSON.stringify({ bots: [chat], groups: [], selectedId: "b1" }));
+    writeSnapshotCache({ bots: [chat], groups: [], selectedId: "b1" }, local);
+    expect(local.getItem(SNAPSHOT_CACHE_KEY)).not.toContain(KEY);
+    expect(readSnapshotCache(local)?.bots[0]).not.toHaveProperty("facts");
+    expect(local.getItem("omb-snapshot-v2")).toBeNull();
+  });
+
   it("redacts only the messages that are new since the last save", () => {
     const local = storage();
     const kept = [1, 2, 3].map((i): Message => ({ id: `m${i}`, at: i, role: "bot", kind: "text", text: `step ${i} ${KEY}` }));

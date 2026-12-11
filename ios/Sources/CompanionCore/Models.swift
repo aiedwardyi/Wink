@@ -341,6 +341,7 @@ public struct ThreadPage: Codable, Sendable {
     public var olderCursor: String? = nil
     public var facts: ThreadAttention? = nil
     public var versions: [String: ThreadVersion]? = nil
+    public var activeLeafId: String? = nil
 }
 
 public struct SearchHit: Codable, Hashable, Identifiable, Sendable {

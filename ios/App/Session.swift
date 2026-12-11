@@ -750,6 +750,14 @@ final class Session: ObservableObject {
     }
 
     func loadOlder(threadId: String) async {
+        if let search = state.searchPage(forThread: threadId) {
+            guard let client, let before = search.olderCursor ?? search.messages.first?.id else { return }
+            do {
+                let page = try await client.messages(threadId: threadId, before: before, limit: 50)
+                state.prependSearch(page, inThread: threadId, before: before)
+            } catch { actionError = error.localizedDescription }
+            return
+        }
         guard let client, let before = state.olderCursors[threadId] ?? state.transcript(forThread: threadId).first?.id else { return }
         do {
             let page = try await client.messages(threadId: threadId, before: before, limit: 50)
@@ -758,6 +766,13 @@ final class Session: ObservableObject {
         } catch {
             actionError = error.localizedDescription
         }
+    }
+
+    func loadOpeningPage(threadId: String) async {
+        guard let client, state.needsOpeningPage(forThread: threadId) else { return }
+        let previousTail = state.transcript(forThread: threadId).last?.id
+        guard let page = try? await client.openThread(threadId), !Task.isCancelled else { return }
+        state.installOpeningPage(page, forThread: threadId, replacingTail: previousTail)
     }
 
     func image(threadId: String, messageId: String) async -> Data? {
@@ -810,6 +825,10 @@ final class Session: ObservableObject {
 
     func consumeFocus(_ messageId: String) {
         if focusedMessageId == messageId { focusedMessageId = nil }
+    }
+
+    func leaveSearch(inThread threadId: String) {
+        state.leaveSearch(inThread: threadId)
     }
 
     func createTask(for bot: Bot, title: String?) async {

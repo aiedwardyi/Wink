@@ -1,6 +1,7 @@
 import { ConnectionError } from "./error-text";
 import { t } from "./i18n";
 import { leaveSignedOut, SIGNED_OUT } from "./signed-out";
+import { THREAD_FACTS_HEADER } from "../../shared/thread-facts";
 
 const CLIENT_KEY = "wink.client";
 const CLIENT_NAME = /^wink\.client:([0-9a-f]{32})$/;
@@ -21,7 +22,9 @@ export function clientId(): string {
 
 export async function fetchResponse(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(path, { headers: { "content-type": "application/json", "x-wink-client": clientId() }, ...init });
+    const headers = new Headers(init?.headers ?? { "content-type": "application/json", "x-wink-client": clientId() });
+    headers.set(THREAD_FACTS_HEADER, "1");
+    return await fetch(path, { ...init, headers });
   } catch (cause) {
     if (cause instanceof TypeError) throw new ConnectionError();
     throw cause;

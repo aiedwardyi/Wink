@@ -11,6 +11,8 @@ export interface VerifyWatchOpen {
   threadId: string;
   owner: string;
   messageId?: string;
+  /** The card that opened a historical replay, even when its row is off-page. */
+  card?: VerifyCardData;
   /** opened from Watch live, so the panel closes 3 s after the end */
   live: boolean;
 }
@@ -144,6 +146,10 @@ export function verifyCardForChat(messages: readonly Message[], facts?: ThreadFa
     if (owner === undefined && messageId === undefined) return check?.verify;
     return verifyCardIn(messages, owner, messageId) ?? (check ? verifyCardIn([check], owner, messageId) : undefined);
   }, () => verifyCardIn(messages, owner, messageId));
+}
+
+export function verifyCardForWatch(messages: readonly Message[], facts: ThreadFacts<Message> | undefined, watch: VerifyWatchOpen): VerifyCardData | undefined {
+  return verifyCardForChat(messages, facts, watch.owner, watch.messageId) ?? watch.card;
 }
 
 export function rerunVerify(card: VerifyCardData, threadId: string): Promise<unknown> {

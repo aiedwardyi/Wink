@@ -20,6 +20,7 @@ public struct CompanionState: Sendable {
     public var olderCursors: [String: String] = [:]
     public var branchVersions: [String: [String: ThreadVersion]] = [:]
     private var threadAttention: [String: ThreadAttention] = [:]
+    private var searchWindow: (threadId: String, page: ThreadPage)?
     /// The last frame we folded — what a reconnect resumes from.
     public var cursor: String?
     /// Notifications that arrived while connected, newest last. Kept as a
@@ -77,6 +78,30 @@ public struct CompanionState: Sendable {
 
     public func room(forThread threadId: String) -> Room? {
         rooms.first { $0.threadId == threadId }
+    }
+
+    public func needsOpeningPage(forThread threadId: String) -> Bool {
+        hasMore[threadId] == true && threadAttention[threadId] == nil
+    }
+
+    public mutating func installOpeningPage(_ page: ThreadPage, forThread threadId: String, replacingTail previousTail: String?) {
+        guard needsOpeningPage(forThread: threadId), page.facts != nil,
+              transcript(forThread: threadId).last?.id == previousTail else { return }
+        if var bot = bot(forThread: threadId) {
+            bot.messages = page.messages
+            bot.activeLeafId = page.activeLeafId
+            bot.hasMore = page.hasMore
+            bot.olderCursor = page.olderCursor
+            bot.versions = page.versions
+            bot.facts = page.facts
+            apply(.bot(bot))
+        } else if var room = room(forThread: threadId) {
+            room.messages = page.messages
+            room.hasMore = page.hasMore
+            room.olderCursor = page.olderCursor
+            room.facts = page.facts
+            apply(.room(room))
+        }
     }
 
     public func needsBranchReload(threadId: String, leafId: String?, window: ThreadPage? = nil) -> Bool {
@@ -149,8 +174,35 @@ public struct CompanionState: Sendable {
         if let versions = page.versions { branchVersions[threadId, default: [:]].merge(versions) { _, new in new } }
     }
 
-    /// Merge a search landing window into the pages already held.
+    public func searchPage(forThread threadId: String) -> ThreadPage? {
+        searchWindow?.threadId == threadId ? searchWindow?.page : nil
+    }
+
+    public mutating func leaveSearch(inThread threadId: String) {
+        if searchWindow?.threadId == threadId { searchWindow = nil }
+    }
+
+    public mutating func prependSearch(_ page: ThreadPage, inThread threadId: String, before: String) {
+        guard var held = searchPage(forThread: threadId),
+              (held.olderCursor ?? held.messages.first?.id) == before else { return }
+        let known = Set(held.messages.map(\.id))
+        held.messages = page.messages.filter { !known.contains($0.id) } + held.messages
+        held.hasMore = page.hasMore
+        held.olderCursor = page.olderCursor
+        searchWindow = (threadId, held)
+        if let versions = page.versions { branchVersions[threadId, default: [:]].merge(versions) { _, new in new } }
+    }
+
+    /// Merge a connected search page. A disconnected page has its own
+    /// viewport and cursor so the live branch can keep paging independently.
     public mutating func merge(_ page: ThreadPage, intoThread threadId: String) {
+        if let versions = page.versions { branchVersions[threadId, default: [:]].merge(versions) { _, new in new } }
+        let visible = Set(visibleTranscript(forThread: threadId).map(\.id))
+        guard page.messages.contains(where: { visible.contains($0.id) }) else {
+            searchWindow = (threadId, page)
+            return
+        }
+        searchWindow = nil
         var byId = Dictionary(
             uniqueKeysWithValues: (messages[threadId] ?? []).map { ($0.id, $0) }
         )
@@ -158,8 +210,10 @@ public struct CompanionState: Sendable {
         messages[threadId] = byId.values.sorted {
             $0.at == $1.at ? $0.id < $1.id : $0.at < $1.at
         }
-        if let more = page.hasMore { hasMore[threadId] = more }
-        if let versions = page.versions { branchVersions[threadId, default: [:]].merge(versions) { _, new in new } }
+        if let oldest = messages[threadId]?.first?.id, page.messages.first?.id == oldest {
+            if let more = page.hasMore { hasMore[threadId] = more }
+            olderCursors[threadId] = page.olderCursor ?? (hasMore[threadId] == true ? oldest : nil)
+        }
     }
 
     private mutating func installSnapshot(_ page: ThreadPage, forThread threadId: String, retainPrefix: Bool) {
@@ -193,6 +247,22 @@ public struct CompanionState: Sendable {
         apply(streamFrame.frame)
     }
 
+    private mutating func applyRequests(_ facts: ThreadAttention?, row: Message, threadId: String, appended: Bool) {
+        if let facts, facts.requests != nil {
+            threadAttention[threadId] = facts
+            return
+        }
+        guard var attention = threadAttention[threadId], var requests = attention.requests else { return }
+        if let index = requests.firstIndex(where: { $0.id == row.id }) {
+            if row.card?.isPending == true { requests[index] = row }
+            else { requests.remove(at: index) }
+        } else if appended && row.card?.isPending == true {
+            requests.append(row)
+        } else { return }
+        attention.requests = requests
+        threadAttention[threadId] = attention
+    }
+
     public mutating func apply(_ frame: Frame) {
         switch frame {
         case .hello:
@@ -202,7 +272,7 @@ public struct CompanionState: Sendable {
             break
 
         case let .message(threadId, message, facts, imported):
-            if let facts, facts.requests != nil { threadAttention[threadId] = facts }
+            applyRequests(facts, row: message, threadId: threadId, appended: !imported || bot(forThread: threadId) == nil)
             if imported && threadAttention[threadId] != nil && bot(forThread: threadId) != nil { break }
             append(message, to: threadId)
             if let index = bots.firstIndex(where: { $0.threadId == threadId }) {
@@ -219,7 +289,7 @@ public struct CompanionState: Sendable {
             }
 
         case let .messagePatch(threadId, message, facts):
-            if let facts, facts.requests != nil { threadAttention[threadId] = facts }
+            applyRequests(facts, row: message, threadId: threadId, appended: false)
             var thread = messages[threadId] ?? []
             if let index = thread.firstIndex(where: { $0.id == message.id }) {
                 thread[index] = message

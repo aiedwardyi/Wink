@@ -7,6 +7,7 @@ import { forgetMemory } from "@/lib/memory-last";
 import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale } from "@/lib/i18n";
+import { isOpenRequest } from "../../shared/open-question";
 import {
   createContext,
   useCallback,
@@ -269,6 +270,18 @@ function mergeFacts(facts: Bot["facts"], patch: Extract<Action, { type: "message
   return { ...facts, ...patch, ...(patch.quickQuotes ? { quickQuotes: { ...facts.quickQuotes, ...patch.quickQuotes } } : {}) };
 }
 
+function factsWithRequest(facts: Bot["facts"], patch: Extract<Action, { type: "messageAdded" }>["facts"], row: Message, onPath: boolean): Bot["facts"] {
+  const merged = mergeFacts(facts, patch);
+  if (!merged || patch?.requests || !row.card?.requestId) return merged;
+  const held = merged.requests.some(({ id }) => id === row.id);
+  const open = isOpenRequest(row);
+  if (!held && (!open || !onPath)) return merged;
+  const requests = held
+    ? merged.requests.flatMap((request) => request.id === row.id ? (open ? [row] : []) : [request])
+    : [...merged.requests, row];
+  return { ...merged, requests, hasRequest: requests.length > 0 || (merged.hasRequest && !held) };
+}
+
 function setPreSwitchMessageIds(state: AppState, botId: string, ids?: ReadonlySet<string>): AppState {
   if (!ids && !state.preSwitchMessageIds[botId]) return state;
   const preSwitchMessageIds = { ...state.preSwitchMessageIds };
@@ -395,7 +408,10 @@ export function reducer(state: AppState, action: Action): AppState {
         const pageHead = conversation.pageHead && held.has(conversation.pageHead) ? conversation.pageHead : action.before;
         return {
           ...conversation, messages: [...older, ...conversation.messages], hasMore: action.hasMore, pageHead,
-          ...(action.olderCursor !== undefined ? { olderCursor: action.olderCursor, versions: { ...conversation.versions, ...action.versions }, quickQuotes: { ...conversation.quickQuotes, ...action.quickQuotes } } : {}),
+          ...(action.olderCursor !== undefined || conversation.olderCursor !== undefined ? {
+            olderCursor: action.olderCursor ?? (action.hasMore ? older[0]?.id ?? action.before : null),
+            versions: { ...conversation.versions, ...action.versions }, quickQuotes: { ...conversation.quickQuotes, ...action.quickQuotes },
+          } : {}),
         };
       };
       const bots = state.bots.map(prepend);
@@ -436,8 +452,17 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!before && !(patch.threadId && patch.memberIds)) return state;
       const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
       const pageHead = before?.pageHead;
-      const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
-      const page = messages && freshMessagePage(messages, hasMore, keepHead ? pageHead : undefined);
+      const overlap = before && !switchedThread && patch.facts && messages?.length
+        ? before.messages.findIndex(({ id }) => id === messages[0]!.id) : -1;
+      const prefix = overlap > 0 ? before!.messages.slice(0, overlap) : [];
+      const overlapEnd = before && !switchedThread && patch.facts && messages?.length
+        ? before.messages.findIndex(({ id }) => id === messages.at(-1)?.id) : -1;
+      const tail = overlapEnd >= 0 ? before!.messages.slice(overlapEnd + 1) : [];
+      const keepHead = !switchedThread && pageHead && (prefix.length || messages?.some((message) => message.id === pageHead));
+      const page = messages && {
+        ...freshMessagePage([...prefix, ...messages, ...tail], prefix.length ? before!.hasMore : hasMore, keepHead ? pageHead : undefined),
+        ...(prefix.length ? { olderCursor: before!.olderCursor, versions: before!.versions, quickQuotes: before!.quickQuotes } : {}),
+      };
       const groups = before
         ? state.groups.map((g) => g.id === patch.id ? { ...g, ...(switchedThread || page && !patch.facts ? { facts: undefined, olderCursor: undefined, versions: undefined, quickQuotes: undefined } : {}), ...patch, ...page } : g)
         : [{ ...(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }, ...state.groups];
@@ -661,7 +686,7 @@ export function reducer(state: AppState, action: Action): AppState {
         return {
           ...state,
           groups: state.groups.map((g) =>
-            g.id === group.id ? { ...g, messages: held ? g.messages : [...g.messages, action.message], facts: mergeFacts(g.facts, action.facts) } : g,
+            g.id === group.id ? { ...g, messages: held ? g.messages : [...g.messages, action.message], facts: factsWithRequest(g.facts, action.facts, action.message, true) } : g,
           ),
         };
       }
@@ -685,7 +710,7 @@ export function reducer(state: AppState, action: Action): AppState {
             (action.message.at < currentLeaf.at && parentId !== currentLeafId)
           ),
         );
-        return { ...b, messages, facts: mergeFacts(b.facts, action.facts), activeLeafId: keepCurrentLeaf ? b.activeLeafId : action.message.id };
+        return { ...b, messages, facts: factsWithRequest(b.facts, action.facts, action.message, !keepCurrentLeaf), activeLeafId: keepCurrentLeaf ? b.activeLeafId : action.message.id };
       });
       const motion =
         action.message.kind === "options"
@@ -711,7 +736,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...holdOlderPatch(state, group, action.message),
           groups: state.groups.map((g) =>
             g.id === group.id
-              ? { ...g, facts: mergeFacts(g.facts, action.facts), messages: g.messages.map((m) => (m.id === action.message.id ? action.message : m)) }
+              ? { ...g, facts: factsWithRequest(g.facts, action.facts, action.message, false), messages: g.messages.map((m) => (m.id === action.message.id ? action.message : m)) }
               : g,
           ),
         };
@@ -728,7 +753,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = motion ? withMascotMotion(held, bot.id, motion) : held;
       return updateBot(next, bot.id, (b) => ({
         ...b,
-        facts: mergeFacts(b.facts, action.facts),
+        facts: factsWithRequest(b.facts, action.facts, action.message, false),
         messages: b.messages.map((m) => (m.id === action.message.id ? action.message : m)),
       }));
     }
@@ -2874,6 +2899,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     const stopLive = openLiveEvents({
+      threadFacts: true,
       wakeQuietMs: window.ogb ? 0 : LIVE_EVENTS_WAKE_QUIET_MS,
       onServerTime: noteServerTime,
       onOpen: () => {
@@ -3065,6 +3091,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => saveSnapshotCache(stateRef.current), 1500);
     return () => clearTimeout(timer);
   }, [state.hydrated, state.selectedId]);
+
+  const selectedBot = state.bots.find(({ id }) => id === state.selectedId);
+  const selectedGroup = state.groups.find(({ id }) => id === state.selectedId);
+  const selectedChat = selectedBot ?? selectedGroup;
+  const threadToOpen = state.hydrated && selectedChat?.boundedHistory && !selectedChat.facts ? selectedChat.threadId : undefined;
+  useEffect(() => {
+    if (!threadToOpen) return;
+    const controller = new AbortController();
+    api(`/api/threads/${threadToOpen}/messages?open=1`, { signal: controller.signal }).then((page) => {
+      if (controller.signal.aborted || !page?.facts) return;
+      const current = stateRef.current;
+      const bot = current.bots.find(({ id }) => id === current.selectedId);
+      const group = current.groups.find(({ id }) => id === current.selectedId);
+      const chat = bot ?? group;
+      if (chat?.threadId !== threadToOpen || chat.facts) return;
+      if (bot) rawDispatch({ type: "taskSwitched", bot: { ...bot, ...page } });
+      else if (group) rawDispatch({ type: "groupPatched", group: { id: group.id, threadId: threadToOpen, ...page } });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [threadToOpen]);
 
   // A phone keeps these for its next open; the desktop app loads them from its own PC.
   const faces = [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");

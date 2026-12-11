@@ -2,9 +2,12 @@ import { isVoiceLine, type CallTag } from "./live-call.ts";
 import { AskScan, isOpenRequest, type AskState } from "./open-question.ts";
 import { isPaneNote } from "./pane-note.ts";
 import type { VerifyCardData } from "./live-verify.ts";
+import type { JobLine } from "./room-job-lines.ts";
 
 export const BOUND_ROWS = 3_000;
 export const THREAD_WINDOW_ROWS = 200;
+export const THREAD_FACTS_HEADER = "x-thread-facts";
+export const THREAD_FACTS_QUERY = "threadFacts";
 
 type Row = Parameters<typeof isOpenRequest>[0] & {
   id: string;
@@ -32,6 +35,9 @@ export interface ThreadFacts<T> extends ThreadRowFacts<T> {
   check?: T;
   firstPrompt?: T;
   lastPrompt?: T;
+  lastShown?: T;
+  answeredPrompt?: { answerId: string; prompt: T };
+  roomJobLines?: readonly JobLine[];
   unread: number;
   readAt?: number;
 }
@@ -50,6 +56,10 @@ export interface ThreadWindow<T> extends ThreadRowFacts<T> {
 
 export function isShownMessage(message: { role?: string; summarized?: boolean; roomEcho?: unknown }): boolean {
   return !(message.role === "bot" && (message.summarized || message.roomEcho));
+}
+
+export function isRegenerableAnswer(row: Pick<Row, "role" | "kind" | "call" | "summarized" | "roomEcho" | "quick">): boolean {
+  return row.role === "bot" && row.kind === "text" && !isVoiceLine(row) && isShownMessage(row) && row.quick?.state !== "answer";
 }
 
 type Reply = { role?: string; kind?: string; summarized?: boolean; roomEcho?: unknown; at?: number; call?: CallTag; author?: { kind: string } };
@@ -103,6 +113,8 @@ export class ThreadFactsScan<T extends Row> {
   private check?: T;
   private firstPrompt?: T;
   private lastPrompt?: T;
+  private lastShown?: T;
+  private answeredPrompt?: ThreadFacts<T>["answeredPrompt"];
   private quickAsks = new Map<string, T>();
   private lastText?: T;
   private lastQuote?: T;
@@ -134,6 +146,8 @@ export class ThreadFactsScan<T extends Row> {
     this.branchAttention?.append(row);
     const kind = row.kind;
     if (kind === "text") {
+      if (isShownMessage(row) && row.text?.trim()) this.lastShown = row;
+      if (isRegenerableAnswer(row)) this.answeredPrompt = this.lastPrompt ? { answerId: row.id, prompt: this.lastPrompt } : undefined;
       const askId = quoteAskId(row);
       this.lastQuote = askId && this.lastText?.id !== askId ? this.quickAsks.get(askId) : undefined;
       if (row.quick?.state === "asked") this.quickAsks.set(row.id, row);
@@ -185,7 +199,8 @@ export class ThreadFactsScan<T extends Row> {
     return {
       questions: this.attention.waiting(), questionStatuses, latestQuestionId: this.attention.latestId(), hasRequest: this.hasRequest,
       requests: this.requests, workerRows: this.workerRows, memoryReceipts: this.memoryReceipts,
-      check: this.check, firstPrompt: this.firstPrompt, lastPrompt: this.lastPrompt, unread: this.unread(readAt), readAt,
+      check: this.check, firstPrompt: this.firstPrompt, lastPrompt: this.lastPrompt,
+      lastShown: this.lastShown, answeredPrompt: this.answeredPrompt, unread: this.unread(readAt), readAt,
       quickQuotes: this.lastQuote && this.lastText ? { [this.lastText.id]: this.lastQuote } : undefined,
     };
   }

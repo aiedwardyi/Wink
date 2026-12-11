@@ -751,7 +751,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!task) return json(res, 500, { error: "this bot has no chat" });
       return json(res, 200, { bot: await taskFrame(bot, botWithThread, { answer: true, announce: false }), task: wireTask(task) });
     },
-    switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL, botWithThread: (bot: BotRecord) => Record<string, unknown> | Promise<Record<string, unknown>>) => {
+    switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL, botWithThread: (bot: BotRecord) => Record<string, unknown> | Promise<Record<string, unknown>>, responseFrame?: (frame: Record<string, unknown>) => Record<string, unknown>) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       // Switching away from the thread that owns the live process loses
@@ -779,7 +779,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (bot.threadId !== m[2] && store.taskByThread(bot.id, m[2]!)) cancelUsageWait?.(bot.id);
       const switched = store.switchTask(bot.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such task" });
-      if (url.searchParams.get("messages") !== "0") return json(res, 200, { bot: await taskFrame(switched, botWithThread, { answer: true }) });
+      if (url.searchParams.get("messages") !== "0") {
+        const frame = await taskFrame(switched, botWithThread, { answer: true });
+        return json(res, 200, { bot: frame && (responseFrame?.(frame) ?? frame) });
+      }
       // the slim answer never waits on the chat
       void taskFrame(switched, botWithThread).catch((error) => console.error("task switch frame failed", switched.id, error));
       return json(res, 200, { bot: { ...wireBot(switched), tasks: store.tasks(switched.id).map(wireTask) } });

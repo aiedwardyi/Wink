@@ -245,10 +245,12 @@ export function useJumpWindow(
           setHeld((w) => {
             if (!w || w.key !== key || (w.olderCursor ?? w.messages[0]?.id) !== before) return w;
             const ids = new Set(w.messages.map((message) => message.id));
-            const navigation = page.olderCursor === undefined ? {} : {
-              olderCursor: page.olderCursor, versions: { ...w.versions, ...page.versions }, quickQuotes: { ...w.quickQuotes, ...page.quickQuotes },
+            const earlier = page.messages.filter((message) => !ids.has(message.id));
+            const navigation = page.olderCursor === undefined && w.olderCursor === undefined ? {} : {
+              olderCursor: page.olderCursor ?? (page.hasMore ? earlier[0]?.id ?? before : null),
+              versions: { ...w.versions, ...page.versions }, quickQuotes: { ...w.quickQuotes, ...page.quickQuotes },
             };
-            return { ...w, messages: [...page.messages.filter((message) => !ids.has(message.id)), ...w.messages], hasMore: page.hasMore, ...navigation };
+            return { ...w, messages: [...earlier, ...w.messages], hasMore: page.hasMore, ...navigation };
           });
         })
         .catch(() => { inflight.current = false; onFail?.(); });

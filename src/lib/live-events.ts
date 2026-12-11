@@ -8,6 +8,7 @@
  */
 import { retryAvatars } from "./avatar-keep";
 import { COLD_OPEN_QUERY, firstStreamId, markColdOpen, noteResumeCurrent, noteSse } from "./cold-open-timing";
+import { THREAD_FACTS_QUERY } from "../../shared/thread-facts";
 
 export const LIVE_EVENTS_PATH = "/api/events";
 export const LIVE_EVENTS_STALE_MS = 40_000;
@@ -65,6 +66,7 @@ export interface LiveEventsHandlers {
   /** The server's clock off each hello and ping; undefined from a server that sends none. */
   onServerTime?: (now?: number) => void;
   screens?: boolean;
+  threadFacts?: boolean;
   staleMs?: number;
   retryMinMs?: number;
   retryMaxMs?: number;
@@ -73,11 +75,12 @@ export interface LiveEventsHandlers {
   wakeQuietMs?: number;
 }
 
-export function liveEventsUrl(options?: { since?: string | null; screens?: boolean; coldOpen?: string }): string {
+export function liveEventsUrl(options?: { since?: string | null; screens?: boolean; coldOpen?: string; threadFacts?: boolean }): string {
   const params = new URLSearchParams();
   if (options?.since) params.set("since", options.since);
   if (options?.screens === false) params.set("screens", "off");
   if (options?.coldOpen) params.set(COLD_OPEN_QUERY, options.coldOpen);
+  if (options?.threadFacts) params.set(THREAD_FACTS_QUERY, "1");
   const query = params.toString();
   return query ? `${LIVE_EVENTS_PATH}?${query}` : LIVE_EVENTS_PATH;
 }
@@ -293,7 +296,7 @@ export function openLiveEvents(
     let current: LiveEventSourceLike;
     try {
       current = platform.createEventSource(
-        liveEventsUrl({ since: cursor, screens: handlers.screens, coldOpen: firstStreamId() }),
+        liveEventsUrl({ since: cursor, screens: handlers.screens, coldOpen: firstStreamId(), threadFacts: handlers.threadFacts }),
       );
     } catch {
       reportLost();

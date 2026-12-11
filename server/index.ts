@@ -194,8 +194,9 @@ import { createRequestQuiet, createSignInWarm, oneEngine, warmEngines } from "./
 import { warmPool } from "./drivers/warm-pool.ts";
 import { OPEN_CHAT_HEADER, offscreenLimit } from "./chat-tail.ts";
 import { chatListPage, coldLoad, coldLoading, coldOpenCredentialCards, coldQuickAsks, warmChats } from "./cold-thread.ts";
-import { boundedWindow, loadBoundedThread, wireFacts } from "./bounded-thread.ts";
-import { BOUND_ROWS, THREAD_WINDOW_ROWS, isMemoryReceipt, isWorkerRow } from "../shared/thread-facts.ts";
+import { boundedWindow, loadBoundedThread, roomJobLines, wireAnswerFacts, wireFacts } from "./bounded-thread.ts";
+import { hostJobLine } from "../shared/room-job-lines.ts";
+import { BOUND_ROWS, THREAD_FACTS_HEADER, THREAD_FACTS_QUERY, THREAD_WINDOW_ROWS, isMemoryReceipt, isWorkerRow } from "../shared/thread-facts.ts";
 import {
   isEffortLevel,
   newId,
@@ -1571,6 +1572,15 @@ function boundedData(threadId: string, readAt?: number, linear = false, limit = 
   };
 }
 
+function legacyChat(frame: Record<string, unknown>) {
+  if (!frame.facts || typeof frame.threadId !== "string") return frame;
+  const { facts: _facts, hasMore: _hasMore, olderCursor: _olderCursor, ...chat } = frame;
+  return { ...chat, messages: store.messagesFor(frame.threadId).map(clientMessage) };
+}
+
+const chatResponse = (req: IncomingMessage) =>
+  req.headers[THREAD_FACTS_HEADER] === "1" ? (frame: Record<string, unknown>) => frame : legacyChat;
+
 let profileSyncLastSyncAt: number | null = null;
 let profileSyncSeen: ProfileImportSeen = { signature: "", invalid: false, missingAssets: [] };
 let profileImports = 0;
@@ -2212,10 +2222,16 @@ function liveThreadFacts(threadId: string, row: Message, edited = false) {
   if (edited) return { facts: wireFacts(store, threadId, chat?.readAt, Boolean(group), clientMessage) };
   const facts = store.factsFor(threadId, chat?.readAt, Boolean(group));
   const quickQuote = facts.quickQuotes?.[row.id];
+  const job = group && (row.turnLineId || row.replyToId) ? hostJobLine(row, "") : undefined;
+  const waitingJob = job?.tie && !job.progress
+    && (facts.questions.some((ask) => ask.from?.botId === job.author.id) || facts.requests.some((ask) => ask.from?.botId === job.author.id));
   return { facts: {
     unread: facts.unread, readAt: facts.readAt,
     ...(row.kind === "text" || row.kind === "options" ? { questions: facts.questions.map(clientMessage), questionStatuses: facts.questionStatuses, latestQuestionId: facts.latestQuestionId } : {}),
     ...(row.kind === "text" && row.role === "user" ? { firstPrompt: facts.firstPrompt && clientMessage(facts.firstPrompt), lastPrompt: facts.lastPrompt && clientMessage(facts.lastPrompt) } : {}),
+    ...(row.kind === "text" ? wireAnswerFacts(facts, clientMessage) : {}),
+    ...(group && (row.kind === "options" || waitingJob)
+      ? { roomJobLines: roomJobLines(store, threadId, facts) } : {}),
     ...(row.kind === "options" ? { requests: facts.requests.map(clientMessage), hasRequest: facts.hasRequest } : {}),
     ...(row.verify && facts.check ? { check: clientMessage(facts.check) } : {}),
     ...(isWorkerRow(row) ? { workerRows: facts.workerRows.map(clientMessage) } : {}),
@@ -2904,6 +2920,7 @@ interface SseClient {
    * while a bot works. A client that isn't showing the computer panel —
    * a phone on cellular, most of all — should not pay for them. */
   screens: boolean;
+  threadFacts: boolean;
 }
 const sseClients = new Set<SseClient>();
 
@@ -2928,6 +2945,7 @@ let lastSeq = 0;
 const replayBuffer: Array<{ seq: number; kind: string; frame: string | null; key?: string; payload?: Record<string, unknown> }> = [];
 /** The newest seq that fell off the ring; a cursor at or past it can still resume. */
 let replayFloor = 0;
+let legacyReplayFloor = 0;
 
 /** Screen frames are the only kind a client can decline. */
 const wants = (client: SseClient, kind: string) => kind !== "screen" || client.screens;
@@ -3028,10 +3046,26 @@ function writeBroadcastFrame(payload: Record<string, unknown>, alreadyMasked = f
   // detection stays honest, but never retain their base64 payloads.
   replayBuffer.push(replaySlot(seq, kind, safe, frame));
   if (replayBuffer.length > REPLAY_MAX) replayFloor = replayBuffer.shift()!.seq;
+  const chat = kind === "bot" ? payload.bot : kind === "group" ? payload.group : undefined;
+  const boundedChat = chat && typeof chat === "object" && "facts" in chat ? chat as Record<string, unknown> : undefined;
+  const selectedBot = kind === "thread" && payload.window && typeof payload.threadId === "string" ? store.botByThread(payload.threadId) : undefined;
+  const branchBot = selectedBot?.threadId === payload.threadId ? selectedBot : undefined;
+  if (boundedChat || branchBot) legacyReplayFloor = seq;
+  let legacyFrame: string | undefined;
   for (const client of [...sseClients]) {
     if (!wants(client, kind)) continue;
     try {
-      client.res.write(frame);
+      if (!client.threadFacts && (boundedChat || branchBot)) {
+        // Full variants are generated only for a connected legacy reader.
+        // Legacy readers crossing this cursor rehydrate on reconnect.
+        legacyFrame ??= `id: ${STREAM_ID}:${seq}\ndata: ${JSON.stringify(redactSecrets({
+          ...(boundedChat ? { ...payload, [kind]: legacyChat(boundedChat) } : {
+            kind: "bot", bot: { ...publicBotRecord(branchBot!), messages: store.messagesFor(branchBot!.threadId).map(clientMessage) },
+          }),
+          seq,
+        }))}\n\n`;
+        client.res.write(legacyFrame);
+      } else client.res.write(frame);
     } catch {
       sseClients.delete(client);
     }
@@ -9350,7 +9384,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // ── events stream ──
     if (method === "GET" && path === "/api/events") {
       traceOpenSse(url, sseClients.size);
-      const client: SseClient = { res, screens: url.searchParams.get("screens") !== "off" };
+      const client: SseClient = {
+        res, screens: url.searchParams.get("screens") !== "off",
+        threadFacts: url.searchParams.get(THREAD_FACTS_QUERY) === "1" || req.headers[THREAD_FACTS_HEADER] === "1",
+      };
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -9373,7 +9410,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // The buffer only reaches so far back. If the client's cursor fell off
       // the end, saying so is the only honest answer — a partial replay
       // would leave a permanent hole in its state.
-      const resumed = since !== null && since <= lastSeq && since >= replayFloor;
+      const resumed = since !== null && since <= lastSeq && since >= Math.max(replayFloor, client.threadFacts ? 0 : legacyReplayFloor);
       res.write(
         `data: ${JSON.stringify({
           kind: "hello",
@@ -9593,14 +9630,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const limit = pageSize(url.searchParams.get("messages"));
       if (limit === null) return json(res, 400, { error: "messages must be a non-negative whole number" });
       const open = req.headers[OPEN_CHAT_HEADER];
+      const acceptsFacts = req.headers[THREAD_FACTS_HEADER] === "1";
       const offscreen = (chat: { id: string }) => typeof open === "string" && chat.id !== open;
       const page = async (chat: { id: string; threadId: string; unread?: boolean; readAt?: number }) => {
-        if (limit !== 0 && await loadBoundedThread(store, chat.threadId)) {
+        if (limit !== 0 && chat.id === open && acceptsFacts && await loadBoundedThread(store, chat.threadId)) {
           return boundedData(chat.threadId, chat.readAt, Boolean(store.group(chat.id)), Math.min(limit ?? THREAD_WINDOW_ROWS, THREAD_WINDOW_ROWS));
         }
         const tail = limit === undefined ? null : await chatListPage(store, chat.threadId, limit, offscreen(chat) ? chat : undefined);
-        if (tail) return { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore };
-        return messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
+        const page = tail
+          ? { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore }
+          : messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
+        return acceptsFacts && limit !== 0 && page.hasMore && store.threadOver(chat.threadId, BOUND_ROWS)
+          ? { ...page, boundedHistory: true } : page;
       };
       if (typeof open === "string") {
         warmFirst(open);
@@ -9649,6 +9690,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // scrollback: the page before a message the client already holds
     m = path.match(/^\/api\/threads\/([\w-]+)\/messages$/);
     if (m && method === "GET") {
+      if (url.searchParams.get("open") === "1") {
+        const threadId = m[1];
+        const group = store.groupByThread(threadId);
+        const chat = group ?? store.botByThread(threadId);
+        if (!chat) return json(res, 404, { error: "no such conversation" });
+        if (!store.threadOver(threadId, BOUND_ROWS)) return json(res, 200, { messages: [] });
+        openChat = chat.id;
+        store.pinThread(threadId);
+        await loadBoundedThread(store, threadId);
+        return json(res, 200, { ...boundedData(threadId, chat.readAt, Boolean(group)), activeLeafId: store.activeLeaf(threadId) });
+      }
       return await threadRoutes.listMessages(res, m, url);
     }
 
@@ -9778,13 +9830,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     m = path.match(/^\/api\/groups\/([\w-]+)\/tasks\/([\w-]+)$/);
     if (m && method === "POST") {
-      return await groupRoutes.switchTask(res, m, url);
+      return await groupRoutes.switchTask(res, m, url, chatResponse(req));
     }
     if (m && method === "PATCH") {
       return await groupRoutes.patchTask(req, res, m);
     }
     if (m && method === "DELETE") {
-      return await groupRoutes.deleteTask(res, m);
+      return await groupRoutes.deleteTask(res, m, chatResponse(req));
     }
 
     m = path.match(/^\/api\/groups\/([\w-]+)$/);
@@ -9865,7 +9917,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     m = path.match(/^\/api\/bot-trash\/([\w-]+)\/restore$/);
     if (m && method === "POST") {
       try {
-        return json(res, 200, { bot: await publicBot(botTrashActions.restore(m[1])) });
+        return json(res, 200, { bot: chatResponse(req)(await publicBot(botTrashActions.restore(m[1]))) });
       } catch (error) {
         return json(res, 409, { error: error instanceof Error ? error.message : String(error) });
       }
@@ -10109,7 +10161,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/tasks\/([\w-]+)$/);
     if (m && method === "POST") {
-      return await botChatRoutes.switchTask(res, m, url, botWithThread);
+      return await botChatRoutes.switchTask(res, m, url, botWithThread, chatResponse(req));
     }
     if (m && method === "PATCH") {
       return await botChatRoutes.patchTask(req, res, m, botWithThread);
@@ -10136,7 +10188,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           console.warn("chat sync: delete failed", error);
         }
       }
-      return json(res, 200, { bot: await botChatRoutes.taskFrame(updated, botWithThread, { answer: true }) });
+      const frame = await botChatRoutes.taskFrame(updated, botWithThread, { answer: true });
+      return json(res, 200, { bot: frame && chatResponse(req)(frame) });
     }
 
     // identity handshake for the packaged app's port fallback: the forked

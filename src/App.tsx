@@ -41,7 +41,7 @@ import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
-import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardForChat } from "@/lib/verify-watch";
+import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardForChat, verifyCardForWatch } from "@/lib/verify-watch";
 import { useGroupArchive } from "@/lib/group-archive";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
@@ -368,7 +368,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const chatMessages = useMemo(() => watchedArchive?.messages ?? (group ? group.messages : bot ? visibleMessages(bot) : []), [watchedArchive, group, bot]);
   const facts = (watchedArchive ?? group ?? bot)?.facts;
   const watchCard = useReplaysHere(LIVE_VERIFY_V0 && watch && watchChat && watch.threadId === watchChat.threadId
-    ? verifyCardForChat(chatMessages, facts, watch.owner, watch.messageId)
+    ? verifyCardForWatch(chatMessages, facts, watch)
     : undefined, watchChat?.threadId);
   const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardForChat(chatMessages, facts) : undefined, watchChat?.threadId);
   const withWatch = Boolean(bot || joinedId || group && (isTeamRoom(group) || LIVE_VERIFY_V0));

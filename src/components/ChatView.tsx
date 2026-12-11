@@ -127,7 +127,8 @@ import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
-import { factOr } from "@/lib/thread-facts";
+import { factOr, promptForAnswer, withLastShown } from "@/lib/thread-facts";
+import { isRegenerableAnswer } from "../../shared/thread-facts";
 import { isRinging } from "@/lib/routine-ring";
 import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
@@ -1084,13 +1085,19 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // only the active branch is rendered; forks stay reachable via ‹ › nav
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
+  const skin = useSkin();
+  const showToolCalls = showToolCallsEnabled(state.config);
+  const showActivities = showToolCalls || isTerminalToolSkin(skin);
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
-    () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
-    [canonicalMessages, accepted, pending, canSteer],
+    () => {
+      const rows = inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer));
+      return withLastShown(rows, bot.facts?.lastShown, (row) => messageVisible(row, { showToolCalls, showActivities, transcript: rows }));
+    },
+    [canonicalMessages, accepted, pending, canSteer, bot.facts?.lastShown, showToolCalls, showActivities],
   );
 
   // Windowed transcript: only a tail of the thread mounts (screenshots make
@@ -1133,12 +1140,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     };
   }, [bot.threadId, bot.busy, preview, hidden, paneMap, paneWorkerTab]);
   const rowWorkers = useMemo(() => jump.messages && !bot.facts ? workerRuns(messages, jump.messages).map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.facts]);
-  const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
   const terminal = isTerminalSkin(skin);
-  const showToolCalls = showToolCallsEnabled(state.config);
-  const showActivities = showToolCalls || isTerminalToolSkin(skin);
   const renders = useCallback(
     (index: number) => messageVisible(messages[index], { showToolCalls, showActivities, transcript: messages }),
     [messages, showToolCalls, showActivities],
@@ -1232,7 +1236,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const sendsNext = composerIsBusy(Boolean(bot.busy), accepted);
 
   const lastBotTextId = useMemo(
-    () => [...messages].reverse().find((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && isShownMessage(m) && m.quick?.state !== "answer")?.id,
+    () => messages.findLast(isRegenerableAnswer)?.id,
     [messages],
   );
 
@@ -1303,10 +1307,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // older page. Page back until the leaf lands; the prompt gets a few pages.
   const leafPaging = !bot.facts && !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
   // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
-  const answeredMessage = useMemo(() => {
-    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
-    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find((m) => m.role === "user" && m.kind === "text");
-  }, [canonicalMessages, lastBotTextId]);
+  const answeredMessage = useMemo(() => promptForAnswer(canonicalMessages, lastBotTextId, bot.facts),
+    [canonicalMessages, lastBotTextId, bot.facts]);
   const answerUnprompted = useMemo(
     () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
     [answeredMessage, canonicalMessages, lastBotTextId],

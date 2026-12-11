@@ -45,7 +45,7 @@ export function VerifyDocCard({ card, threadId, messageId }: { card: VerifyCardD
   const title = running ? progress : !complete ? c.failed : `${result} · ${c.pages(doc.pages)} · ${seconds}`;
   const watch = () => {
     if (phone) setInline(inline === null ? action === "live" : null);
-    else openVerifyWatch({ threadId, owner: card.owner, messageId, live: action === "live" });
+    else openVerifyWatch({ threadId, owner: card.owner, messageId, card: messageId && action === "watch" ? card : undefined, live: action === "live" });
   };
   const finding = (f: VerifyDocFinding, i: number) => <li key={`${f.kind}-${f.line}-${i}`} style={{ "--role": DOC_ROLE[f.kind] } as CSSProperties}>
     <span className="verify-doc-kind"><i />{c.kinds[f.kind]}</span>

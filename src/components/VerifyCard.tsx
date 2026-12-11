@@ -136,7 +136,7 @@ function VerifyPageCard({ card, threadId, messageId, fixerRunning = false }: { c
   };
   const watch = () => {
     if (phone) setInline(!inline);
-    else openVerifyWatch({ threadId, owner: card.owner, messageId, live: action === "live" });
+    else openVerifyWatch({ threadId, owner: card.owner, messageId, card: messageId && action === "watch" ? card : undefined, live: action === "live" });
   };
   return (
     <section ref={ref} className="verify-card" data-active={moving || waiting || undefined} aria-label={title} data-verify-card>

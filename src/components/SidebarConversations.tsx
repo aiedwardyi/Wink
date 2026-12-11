@@ -325,7 +325,8 @@ function BotListItem({
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
   const paneLabels = state.terminalPanes[bot.id];
-  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t), [visible, paneLabels, t]);
+  const workerHistory = bot.facts?.workerRows ?? visible;
+  const workerStatus = useMemo(() => sidebarWorkerStatus(workerHistory, paneLabels ?? [], t), [workerHistory, paneLabels, t]);
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(
     () => turnElsewhere(bot, state.groups, state.routineRuns, joinedRooms),

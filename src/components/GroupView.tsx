@@ -75,7 +75,7 @@ import { ShowPaneButton } from "./ShowPaneButton";
 import { GroupArchiveBar } from "./GroupArchiveBar";
 import { PersonLabel, RoomJoinLine } from "./GroupPeople";
 import { prependGroupArchive, useGroupArchive } from "@/lib/group-archive";
-import { factOr } from "@/lib/thread-facts";
+import { factOr, withLastShown } from "@/lib/thread-facts";
 import { placeJoins } from "@/lib/room-joins";
 import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
@@ -1114,7 +1114,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // a sent line shows at once, as in a 1:1 chat, while the server still holds it
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
-  const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
+  const messages = useMemo(() => {
+    const rows = withAcceptedMessages(group.messages, accepted);
+    return withLastShown(hosted ? rows : inSendOrder(rows), group.facts?.lastShown, (row) => messageVisible(row, showToolCalls, showActivities));
+  }, [hosted, group.messages, group.facts?.lastShown, accepted, showToolCalls, showActivities]);
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatchPage, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
@@ -1230,7 +1233,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const open = needsYou(group);
     return {
       ...readMembers(),
-      lines: hostJobLines(group.messages, hostName),
+      lines: group.facts?.roomJobLines ?? hostJobLines(group.messages, hostName),
       queued: group.waitingBotIds,
       needs: new Set([...open.questions, ...factOr(group, (facts) => facts.requests, () => group.messages.filter(isOpenRequest))].flatMap((message) => message.from?.botId ?? [])),
     };

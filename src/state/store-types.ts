@@ -17,6 +17,8 @@ import type { ThreadFacts, ThreadRowFacts, ThreadWindow } from "../../shared/thr
 interface ConversationFacts extends ThreadRowFacts<Message> {
   facts?: ThreadFacts<Message>;
   olderCursor?: string | null;
+  /** The fleet tail belongs to a thread above the bounded-frame cutoff. */
+  boundedHistory?: true;
 }
 
 export interface OptionCardData {

@@ -96,7 +96,7 @@ describe("chat catch-up on return", () => {
       await hide();
       vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
       await act(async () => window.dispatchEvent(new Event("focus")));
-      expect(FakeEventSource.last!.url).toBe("/api/events?since=stream00%3A1");
+      expect(FakeEventSource.last!.url).toBe("/api/events?since=stream00%3A1&threadFacts=1");
       await hello("stream00:600");
       expect(snapshot).toHaveBeenCalledTimes(2);
       const previousReads = topic.mock.calls.length;
@@ -142,7 +142,7 @@ describe("chat catch-up on return", () => {
         target.dispatchEvent(Object.assign(new Event(event), { persisted: true }));
       });
       expect(oldSource.close).toHaveBeenCalledOnce();
-      expect(FakeEventSource.last!.url).toBe("/api/events?since=stream00%3A1");
+      expect(FakeEventSource.last!.url).toBe("/api/events?since=stream00%3A1&threadFacts=1");
       expect(store.state.bots[0].messages).toEqual([text("b1", 0)]);
       expect(store.state.hydrated).toBe(true);
 

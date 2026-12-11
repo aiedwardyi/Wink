@@ -210,6 +210,7 @@ const forwardHeaders = (req: IncomingMessage): Record<string, string> => {
   if (contentType) out["content-type"] = String(contentType);
   const attachmentName = req.headers["x-attachment-name"];
   if (attachmentName) out["x-attachment-name"] = String(attachmentName);
+  if (req.headers["x-thread-facts"] === "1") out["x-thread-facts"] = "1";
   // Last-Event-ID is how a reconnecting client asks for the gap. Dropping it
   // would turn every resume into a full re-hydration, silently.
   const lastEventId = req.headers["last-event-id"];

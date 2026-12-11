@@ -15,6 +15,8 @@ import { closeShow, useWorkersThread } from "@/lib/show-pane";
 import { ChatView, clearLivePaneCache } from "./ChatView";
 import { GroupView } from "./GroupView";
 import { ShowPane } from "./ShowPane";
+import { threadFacts } from "../../shared/thread-facts";
+import { roomConversationPreview } from "@/lib/conversation-preview";
 
 const live = vi.hoisted(() => ({ current: { streaming: {}, reasoning: {}, signal: {}, gen: {}, turn: {} } as TurnStreamState }));
 vi.mock("@/state/store", async (importOriginal) => {
@@ -82,12 +84,13 @@ const room = (messages: Message[], hasMore: boolean) =>
   }) as unknown as Group;
 
 /** Serves `thread` in pages the way the scrollback endpoint does. */
-function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[]; groups: Group[] }) {
+function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[]; groups: Group[] }, openingPage?: Partial<Bot>) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
     calls.push(path);
     if (path === "/api/bots?messages=200") return Response.json({ ...snapshot, computerControl: {} });
+    if (openingPage && path === `/api/threads/${threadId}/messages?open=1`) return Response.json(openingPage);
     const page = path.match(new RegExp(`^/api/threads/${threadId}/messages\\?limit=(\\d+)&before=(\\w+)(?:&pages=(\\d+))?$`));
     if (page) {
       const stop = thread.findIndex((message) => message.id === page[2]);
@@ -113,6 +116,94 @@ const arrive = (threadId: string, message: Message) =>
 const fixtureFacts = (requests: Message[] = []): NonNullable<Bot["facts"]> => ({
   questions: [], questionStatuses: {}, requests, hasRequest: requests.length > 0,
   workerRows: [], memoryReceipts: [], unread: 1,
+});
+
+const replies = (count: number): Message[] => Array.from({ length: count }, (_, i) => ({
+  id: `m${i}`, at: i + 1, role: "bot", kind: "text", text: `reply ${i}`, parentId: i ? `m${i - 1}` : null,
+}));
+
+it("finding 1 fetches a long offscreen chat's facts when the reader selects it", async () => {
+  const all = replies(3201);
+  const active = bot([], false);
+  const offscreen: Bot = {
+    ...bot(all.slice(-30), true), id: "b", threadId: "thread-b", activeLeafId: "m3200", boundedHistory: true,
+  };
+  const calls = pagedServer(offscreen.threadId, all, { bots: [active, offscreen], groups: [] }, {
+    messages: all.slice(-200), facts: fixtureFacts(), hasMore: true, olderCursor: "m3001", activeLeafId: "m3200",
+  });
+  await mount("chat");
+  const url = "/api/threads/thread-b/messages?open=1";
+  expect(calls).not.toContain(url);
+  await act(async () => store.dispatch({ type: "select", id: offscreen.id }));
+  await vi.waitFor(() => expect(store.state.bots.find(({ id }) => id === "b")?.facts).toEqual(fixtureFacts()));
+  expect(calls.filter((call) => call === url)).toHaveLength(1);
+});
+
+it("finding 2 shows and settles an approval from a factless stream after eviction", async () => {
+  const all = replies(3201);
+  const start = { ...bot(all.slice(-200), true), activeLeafId: "m3200", facts: fixtureFacts() };
+  pagedServer(start.threadId, all, { bots: [start], groups: [] });
+  const host = await mount("chat");
+  const approval: Message = {
+    id: "approval", at: 3202, parentId: "m3200", role: "bot", kind: "options",
+    card: { requestId: "permit", tool: "shell", title: "Permission", subtitle: "Proceed?", options: ["Allow", "Deny"] },
+  };
+  async function frame(kind: string, message: Message) {
+    await act(async () => FakeEventSource.last!.onmessage!({
+      data: JSON.stringify({ kind, threadId: start.threadId, message }), lastEventId: "",
+    }));
+  }
+  await frame("message", approval);
+  expect(host.querySelector("[data-pending-approval]")).not.toBeNull();
+  await frame("message.patch", { ...approval, card: { ...approval.card!, answered: "Allow" } });
+  expect(host.querySelector("[data-pending-approval]")).toBeNull();
+});
+
+it("finding 3 advances past a cold scrollback page with no older cursor", async () => {
+  const all = replies(3201);
+  const start = { ...bot(all.slice(-200), true), activeLeafId: "m3200", olderCursor: "m3001", facts: fixtureFacts() };
+  pagedServer(start.threadId, all, { bots: [start], groups: [] });
+  await mount("chat");
+  await act(async () => store.dispatch({
+    type: "olderMessages", threadId: start.threadId, before: "m3001", messages: all.slice(2801, 3001), hasMore: true,
+  }));
+  expect(store.state.bots[0]!.messages[0]!.id).toBe("m2801");
+  expect(store.state.bots[0]!.olderCursor).toBe("m2801");
+});
+
+it("finding 4 keeps the reader's older rows when deleting another room task refreshes the room", async () => {
+  const all = replies(3201);
+  const snapshot = { ...room(all.slice(-200), true), olderCursor: "m3001", facts: fixtureFacts() };
+  pagedServer(snapshot.threadId, all, { bots: [], groups: [snapshot] });
+  await mount("room");
+  await act(async () => store.dispatch({
+    type: "olderMessages", threadId: snapshot.threadId, before: "m3001", messages: all.slice(2801, 3001), hasMore: true, olderCursor: "m2801",
+  }));
+  await act(async () => store.dispatch({ type: "groupPatched", group: snapshot }));
+  expect(store.state.groups[0]!.messages.some(({ id }) => id === "m2900")).toBe(true);
+  expect(store.state.groups[0]!.olderCursor).toBe("m2801");
+});
+
+it("finding 5 opens at the last visible reply and keeps the room preview across a hidden tail", async () => {
+  const all = replies(3201).map((row, i) => i > 3000 ? { ...row, summarized: true } : row);
+  const facts = threadFacts(all).snapshot();
+  const start = { ...bot(all.slice(-200), true), activeLeafId: "m3200", facts };
+  pagedServer(start.threadId, all, { bots: [start], groups: [] });
+  const host = await mount("chat");
+  await vi.waitFor(() => expect(host.textContent).toContain("reply 3000"));
+  expect(roomConversationPreview({ ...room(start.messages, true), facts })).toBe("reply 3000");
+});
+
+it("finding 6 regenerates the answer with its off-page prompt despite a newer send", async () => {
+  const all = replies(3252);
+  all[3000] = { ...all[3000]!, role: "user", text: "answer this" };
+  all[3251] = { ...all[3251]!, role: "user", text: "still waiting for this" };
+  const start = { ...bot(all.slice(-200), true), activeLeafId: "m3251", facts: threadFacts(all).snapshot() };
+  pagedServer(start.threadId, all, { bots: [start], groups: [] });
+  const host = await mount("chat");
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Regenerate response"]')).not.toBeNull());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Regenerate response"]')!.click());
+  expect(fetch).toHaveBeenCalledWith("/api/bots/a/messages/m3000/edit", expect.objectContaining({ method: "POST" }));
 });
 
 it("installs the selected branch tail without fetching its unseen parents", async () => {
