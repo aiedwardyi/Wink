@@ -11,6 +11,7 @@ import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { api, useStoreDispatch } from "@/state/store";
+import { freshLoad, PC_LOAD_STALE_MS } from "../../shared/pc-load";
 import { PcLoadLine } from "./PcLoadBars";
 
 /** CPU busy share and memory in use, sampled on that PC. */
@@ -39,10 +40,18 @@ const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: num
 const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
 
+function freshDeviceLoads(devices: DeviceItem[] | null, now: number) {
+  if (!devices?.some(({ load }) => load && !freshLoad(load, now))) return devices;
+  return devices.map((device) => {
+    const load = freshLoad(device.load, now);
+    return load === device.load ? device : { ...device, load };
+  });
+}
+
 function savedDevices(): DeviceItem[] | null {
   try {
     const body = JSON.parse(localStorage.getItem(SAVED) ?? "null");
-    return Array.isArray(body) ? body : null;
+    return Array.isArray(body) ? freshDeviceLoads(body, Date.now()) : null;
   } catch {
     return null;
   }
@@ -78,31 +87,49 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
     [],
   );
 
+  const poll = useCallback(() => {
+    if (document.visibilityState !== "visible") return;
+    const now = Date.now();
+    setDevices((current) => freshDeviceLoads(current, now));
+    void load();
+  }, [load]);
+
   useEffect(() => {
     live.current = true;
     if (!enabled) return;
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
-    };
     void load();
-    document.addEventListener("visibilitychange", onVisible);
+    document.addEventListener("visibilitychange", poll);
     window.addEventListener(DEVICES_CHANGE, load);
     return () => {
       live.current = false;
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", poll);
       window.removeEventListener(DEVICES_CHANGE, load);
     };
-  }, [enabled, load]);
+  }, [enabled, load, poll]);
 
   useEffect(() => {
     if (!enabled || !watching) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 1_000);
+    const timer = window.setInterval(poll, 1_000);
     return () => window.clearInterval(timer);
-  }, [enabled, watching, load]);
+  }, [enabled, watching, poll]);
 
-  return [devices ?? [], load, devices !== null] as const;
+  useEffect(() => {
+    if (!enabled || !watching || !devices) return;
+    const oldest = devices.reduce((at, device) => Math.min(at, device.load?.at ?? Infinity), Infinity);
+    if (!Number.isFinite(oldest)) return;
+    const expiresAt = oldest + PC_LOAD_STALE_MS + 1;
+    let timer: number | undefined;
+    const expire = () => {
+      const now = Date.now();
+      const wait = expiresAt - now;
+      if (wait <= 0) setDevices((current) => freshDeviceLoads(current, now));
+      else timer = window.setTimeout(expire, Math.min(wait, PC_LOAD_STALE_MS));
+    };
+    expire();
+    return () => window.clearTimeout(timer);
+  }, [devices, enabled, watching]);
+
+  return [freshDeviceLoads(devices, Date.now()) ?? [], load, devices !== null] as const;
 }
 
 type Navigate = (url: string) => void;

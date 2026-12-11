@@ -6,8 +6,6 @@ import { join } from "node:path";
 import { z } from "zod";
 
 export const PC_LOAD_MS = 30_000;
-/** Older than this, a sample no longer describes the PC: a peer's record is lagging or it stopped publishing. */
-export const PC_LOAD_STALE_MS = 3 * 60_000;
 const GB = 1024 ** 3;
 
 export const pcLoadSchema = z.object({
@@ -53,8 +51,6 @@ export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }
     latest: () => latest,
   };
 }
-
-export const freshLoad = (load: PcLoad | undefined, now: number) => (load && now - load.at <= PC_LOAD_STALE_MS ? load : undefined);
 
 const memoryPercent = (load: PcLoad) => Math.round((100 * load.memUsed) / load.memTotal);
 

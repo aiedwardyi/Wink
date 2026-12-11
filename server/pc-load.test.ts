@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { DEVICE_DIR, listDevices, writeDeviceRecord } from "./device-sync.ts";
-import { createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
+import { createPcLoadSampler, loadRemoteHosts, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();

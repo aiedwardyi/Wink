@@ -8,9 +8,10 @@ import { basename, join, resolve } from "node:path";
 
 import { z } from "zod";
 
+import { freshLoad } from "../shared/pc-load.ts";
 import { labelFromHost } from "../shared/relay-protocol.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { freshLoad, pcLoadSchema } from "./pc-load.ts";
+import { pcLoadSchema } from "./pc-load.ts";
 
 export const DEVICE_DIR = "devices";
 export const DEVICE_STALE_MS = 15 * 60_000;

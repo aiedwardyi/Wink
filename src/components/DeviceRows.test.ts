@@ -83,7 +83,7 @@ describe("Your PCs", () => {
 
   it("shows CPU and memory under each online PC, warmer as load rises, and refreshes with the list", async () => {
     const GB = 1024 ** 3;
-    const load = { cpu: 37, memUsed: 12 * GB, memTotal: 32 * GB, at: 1 };
+    const load = { cpu: 37, memUsed: 12 * GB, memTotal: 32 * GB, at: Date.now() };
     let devices = DEVICES.map((device) => ({ ...device, load }));
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ devices })));
     const host = document.body.appendChild(document.createElement("div"));
@@ -96,7 +96,7 @@ describe("Your PCs", () => {
     expect(home!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-accent");
     expect(laptop!.querySelector("[data-pc-load]")).toBeNull();
     expect(den!.querySelector("[data-pc-load]")).toBeNull();
-    devices = devices.map((device) => ({ ...device, load: { ...load, cpu: 93, at: 2 } }));
+    devices = devices.map((device) => ({ ...device, load: { ...load, cpu: 93, at: Date.now() } }));
     await act(async () => void window.dispatchEvent(new Event("orbit-devices-change")));
     await act(async () => {});
     expect(rows(host)[0]!.querySelector('[data-load="cpu"]')?.getAttribute("aria-label")).toBe("CPU: 93% in use");
@@ -104,9 +104,34 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
+  it("expires load in open Settings through failed device polls", async () => {
+    vi.useFakeTimers();
+    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() - 3 * 60_000 + 1_500 };
+    const fetch = vi.fn(async () => Response.json({ devices: DEVICES.map((device) => ({ ...device, load })) }));
+    vi.stubGlobal("fetch", fetch);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      const [home] = rows(host);
+      expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
+      fetch.mockClear().mockImplementation(async () => Response.json({ error: "Device refresh failed" }, { status: 503 }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(fetch).toHaveBeenCalledWith("/api/devices", expect.anything());
+      expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(home!.querySelector("[data-pc-load]")).toBeNull();
+      expect(home!.textContent).toBe("HomeOpen");
+      expect(home!.querySelector("button")?.disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it("names memory in Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
-    const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3, at: 1 };
+    const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3, at: Date.now() };
     const { host, root } = await renderView(DEVICES.map((device) => ({ ...device, load })));
     expect(rows(host)[0]!.querySelector('[data-load="memory"]')?.getAttribute("aria-label")).toBe("메모리: 25% 사용 중");
     await act(async () => root.unmount());
@@ -218,20 +243,25 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
-  it("paints the last list before the PC answers, then updates it in place", async () => {
-    localStorage.setItem("omb-devices", JSON.stringify(DEVICES));
+  it("paints the last list without expired load before the PC answers, then updates it in place", async () => {
+    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() - 3 * 60_000 - 1 };
+    localStorage.setItem("omb-devices", JSON.stringify(DEVICES.map((device) => ({ ...device, load }))));
     let answer = (_: Response) => {};
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
-    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOfflineRemove", "DenChecking"]);
-    const first = rows(host)[0];
-    await act(async () => answer(Response.json({ devices: DEVICES.map((device) => ({ ...device, offline: false, checking: false })) })));
-    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOpen", "DenOpen"]);
-    expect(rows(host)[0]).toBe(first);
-    expect(JSON.parse(localStorage.getItem("omb-devices")!)[2].offline).toBe(false);
-    await act(async () => root.unmount());
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      expect(host.querySelector("[data-pc-load]")).toBeNull();
+      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOfflineRemove", "DenChecking"]);
+      const first = rows(host)[0];
+      await act(async () => answer(Response.json({ devices: DEVICES.map((device) => ({ ...device, offline: false, checking: false })) })));
+      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOpen", "DenOpen"]);
+      expect(rows(host)[0]).toBe(first);
+      expect(JSON.parse(localStorage.getItem("omb-devices")!)[2].offline).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("holds one quiet row before the first answer with nothing saved", async () => {

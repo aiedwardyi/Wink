@@ -76,10 +76,11 @@ describe("DeviceSwitcher", () => {
   it("puts each online PC's CPU and memory under its name, warm when busy", async () => {
     setDesktop();
     const GB = 1024 ** 3;
+    const at = Date.now();
     const { host } = await renderView([
-      device("home", { current: true, load: { cpu: 12, memUsed: 8 * GB, memTotal: 32 * GB, at: 1 } }),
-      device("work", { load: { cpu: 91, memUsed: 26 * GB, memTotal: 32 * GB, at: 1 } }),
-      device("laptop", { offline: true, load: { cpu: 5, memUsed: GB, memTotal: 8 * GB, at: 1 } }),
+      device("home", { current: true, load: { cpu: 12, memUsed: 8 * GB, memTotal: 32 * GB, at } }),
+      device("work", { load: { cpu: 91, memUsed: 26 * GB, memTotal: 32 * GB, at } }),
+      device("laptop", { offline: true, load: { cpu: 5, memUsed: GB, memTotal: 8 * GB, at } }),
     ]);
     await act(async () => click(host.querySelector("button[aria-expanded]")!));
     const line = (id: string) => document.querySelector(`[data-device-id="${id}"] [data-pc-load]`);
@@ -93,7 +94,7 @@ describe("DeviceSwitcher", () => {
   it.each([false, true])("puts the current PC badge beside the name and the load below both (phone %s)", async (phone) => {
     if (phone) setPhone(true); else setDesktop();
     const { host } = await renderView([
-      device("home", { name: "Main workstation", current: true, load: { cpu: 34, memUsed: 57, memTotal: 100, at: 1 } }),
+      device("home", { name: "Main workstation", current: true, load: { cpu: 34, memUsed: 57, memTotal: 100, at: Date.now() } }),
       device("work"),
     ], vi.fn(), DeviceSwitcher, phone);
     await act(async () => click(host.querySelector("button[aria-expanded]")!));
@@ -160,15 +161,52 @@ describe("DeviceSwitcher", () => {
     }
   });
 
-  it("paints the saved PCs before /api/devices answers", async () => {
+  it("expires load in an open menu through failed device polls", async () => {
+    vi.useFakeTimers();
+    try {
+      setDesktop();
+      const at = Date.now() - 3 * 60_000 + 1_500;
+      const { host, root } = await renderView([
+        device("home", { current: true }),
+        device("work", { load: { cpu: 91, memUsed: 81, memTotal: 100, at } }),
+      ]);
+      try {
+        await act(async () => click(host.querySelector("button[aria-expanded]")!));
+        const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
+        expect(row.querySelector("[data-pc-load]")).not.toBeNull();
+        store.api.mockClear().mockRejectedValue(new Error("Device refresh failed"));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+        expect(store.api).toHaveBeenCalledWith("/api/devices");
+        expect(row.querySelector("[data-pc-load]")).not.toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(row.querySelector("[data-pc-load]")).toBeNull();
+        expect(row.textContent).toBe("work");
+        expect(row.disabled).toBe(false);
+      } finally {
+        await act(async () => root.unmount());
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("paints the saved PCs without expired load before /api/devices answers", async () => {
     setDesktop();
-    localStorage.setItem("omb-devices", JSON.stringify([device("home", { current: true }), device("work")]));
+    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() };
+    localStorage.setItem("omb-devices", JSON.stringify([
+      device("home", { current: true, load }),
+      device("work", { load: { ...load, at: load.at - 3 * 60_000 - 1 } }),
+    ]));
     store.api.mockReturnValue(new Promise(() => {}));
     const host = document.createElement("div");
     document.body.append(host);
     await act(async () => renderRoot(host).render(createElement(I18nProvider, null, createElement(DeviceSwitcher))));
     await act(async () => click(host.querySelector("button[aria-expanded]")!));
-    expect(document.querySelector('[data-device-id="work"]')?.textContent).toBe("work");
+    expect(host.querySelector('[data-device-id="home"] [data-pc-load]')).not.toBeNull();
+    const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
+    expect(row.querySelector("[data-pc-load]")).toBeNull();
+    expect(row.textContent).toBe("work");
+    expect(row.disabled).toBe(false);
   });
 
   it("opens Devices from the final Connect a Device row", async () => {
