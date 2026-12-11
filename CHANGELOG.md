@@ -2,6 +2,14 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.329] - 2026-12-12
+
+### Fixed
+- Searches of your one-on-one chat appear only when Work Steps is on.
+- Hovering over a bot name in the sidebar shows one tooltip.
+- PC connection and startup pages use your selected skin’s font and colors.
+- Pictures in bot replies show on every synced PC.
+
 ## [1.0.328] - 2026-12-11
 
 ### Changed
