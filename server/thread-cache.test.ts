@@ -51,6 +51,33 @@ describe("thread cache", () => {
     expect(store.activePath(threadId)).toEqual([replacement]);
   });
 
+  it("selects a version with one pass over its child links and keeps the last inserted tie", () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const count = 25_001;
+    let reads = 0;
+    const rows: Message[] = Array.from({ length: count }, (_, index) => ({
+      id: `m${index}`,
+      at: index,
+      role: "bot",
+      kind: "text",
+      get parentId() {
+        reads += 1;
+        return index ? `m${index - 1}` : null;
+      },
+    }));
+    rows.push(
+      { id: "earlier-tie", parentId: "m25000", at: count, role: "bot", kind: "text" },
+      { id: "last-tie", parentId: "m25000", at: count, role: "bot", kind: "text" },
+      { id: "older-child", parentId: "m25000", at: count - 1, role: "bot", kind: "text" },
+    );
+    store.adopt(threadId, { messages: rows, activeLeafId: "m25000", chars: 0 });
+    reads = 0;
+
+    expect(store.setActiveLeaf(threadId, "m23000")).toBe("last-tie");
+    expect(reads).toBeLessThanOrEqual(rows.length);
+  });
+
   it("finds a synced ancestor that lands after its child's path was read", () => {
     const store = new Store(selection);
     const bot = store.createBot({}, { seedMessages: false });

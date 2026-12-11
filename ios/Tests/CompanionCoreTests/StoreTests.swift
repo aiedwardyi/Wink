@@ -86,6 +86,59 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(state.hasMore["t1"], true)
     }
 
+    func testLegacyBranchSelectionKeepsThePreviousViewUntilTheMissingLeafLoads() throws {
+        var state = try hydrated()
+        let threadId = try XCTUnwrap(state.bots.first).threadId
+        let previous = message("m600", at: 600)
+        state.apply(.message(threadId: threadId, message: previous))
+        state.messages[threadId] = [previous]
+        state.hasMore[threadId] = true
+
+        let wire = Data("""
+        {"kind":"thread","threadId":"\(threadId)","activeLeafId":"m1"}
+        """.utf8)
+        state.apply(try JSONDecoder().decode(Frame.self, from: wire))
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, previous.id)
+        XCTAssertEqual(state.visibleTranscript(forThread: threadId).map(\.id), [previous.id])
+
+        let root = message("m0", at: 0)
+        var leaf = message("m1", at: 1)
+        leaf.parentId = root.id
+        state.installReloadedBranch(threadId: threadId, leafId: leaf.id, rows: [root, leaf, previous], replacing: previous.id)
+
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, leaf.id)
+        XCTAssertEqual(state.visibleTranscript(forThread: threadId).map(\.id), [root.id, leaf.id])
+        XCTAssertEqual(state.hasMore[threadId], false)
+    }
+
+    func testLegacyBranchReloadDoesNotReplaceANewerSelection() throws {
+        var state = try hydrated()
+        let threadId = try XCTUnwrap(state.bots.first).threadId
+        let newer = message("m601", at: 601)
+        state.apply(.message(threadId: threadId, message: newer))
+        state.installReloadedBranch(threadId: threadId, leafId: "m1", rows: [message("m1")], replacing: "m600")
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, newer.id)
+        XCTAssertTrue(state.transcript(forThread: threadId).contains { $0.id == newer.id })
+    }
+
+    func testBranchWindowInstallsOnlyWhenItContainsTheSelectedLeaf() throws {
+        var state = try hydrated()
+        let threadId = try XCTUnwrap(state.bots.first).threadId
+        let previous = message("m600", at: 600)
+        state.apply(.message(threadId: threadId, message: previous))
+        let root = message("m350", at: 350)
+        var leaf = message("m351", at: 351)
+        leaf.parentId = root.id
+        let incomplete = ThreadPage(messages: [root], hasMore: true)
+        XCTAssertTrue(state.needsBranchReload(threadId: threadId, leafId: leaf.id, window: incomplete))
+        state.apply(.thread(threadId: threadId, activeLeafId: leaf.id, window: incomplete))
+        XCTAssertEqual(state.bot(forThread: threadId)?.activeLeafId, previous.id)
+
+        state.installReloadedBranch(threadId: threadId, leafId: leaf.id, rows: [root, leaf], hasMore: true, replacing: previous.id)
+        XCTAssertEqual(state.visibleTranscript(forThread: threadId).map(\.id), [root.id, leaf.id])
+        XCTAssertEqual(state.hasMore[threadId], true)
+    }
+
     // MARK: - Bots
 
     func testABotFrameMergesRatherThanWipingTheTranscript() throws {

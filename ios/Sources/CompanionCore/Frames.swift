@@ -38,7 +38,7 @@ public enum Frame: Sendable {
     case message(threadId: String, message: Message)
     case messagePatch(threadId: String, message: Message)
     /// A branch switch: which leaf of the conversation is now visible.
-    case thread(threadId: String, activeLeafId: String?)
+    case thread(threadId: String, activeLeafId: String?, window: ThreadPage? = nil)
     case bot(Bot)
     case botDeleted(botId: String)
     case room(Room)
@@ -57,7 +57,7 @@ public enum Frame: Sendable {
 
 extension Frame: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case kind, cursor, resumed, threadId, message, activeLeafId
+        case kind, cursor, resumed, threadId, message, activeLeafId, window
         case bot, botId, group, groupId, notification, png, mime, state, event
     }
 
@@ -84,7 +84,8 @@ extension Frame: Decodable {
         case "thread":
             self = .thread(
                 threadId: try container.decode(String.self, forKey: .threadId),
-                activeLeafId: try container.decodeIfPresent(String.self, forKey: .activeLeafId)
+                activeLeafId: try container.decodeIfPresent(String.self, forKey: .activeLeafId),
+                window: try container.decodeIfPresent(ThreadPage.self, forKey: .window)
             )
         case "bot":
             self = .bot(try container.decode(Bot.self, forKey: .bot))
@@ -126,7 +127,7 @@ extension Frame {
             return threadId
         case let .messagePatch(threadId, _):
             return threadId
-        case let .thread(threadId, _):
+        case let .thread(threadId, _, _):
             return threadId
         case let .notify(notification):
             return notification.threadId

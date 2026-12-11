@@ -446,7 +446,11 @@ final class Session: ObservableObject {
                         refreshConnectionMetadata(using: client)
                         continue
                     }
-                    state.apply(frame)
+                    if case let .thread(threadId, activeLeafId, window) = frame.frame {
+                        try await applyBranchSelection(threadId: threadId, leafId: activeLeafId, window: window, using: client)
+                    } else {
+                        state.apply(frame)
+                    }
                     if case let .notify(notification) = frame.frame {
                         NotificationCoordinator.shared.deliver(notification, sequence: frame.seq)
                     }
@@ -485,6 +489,33 @@ final class Session: ObservableObject {
         log.info("hydrated \(fleet.bots.count, privacy: .public) bots, \(fleet.groups.count, privacy: .public) rooms")
         state.hydrate(fleet)
         NotificationCoordinator.shared.setBadge(state.unreadCount)
+    }
+
+    private func applyBranchSelection(threadId: String, leafId: String?, window: ThreadPage? = nil, using client: CompanionClient) async throws {
+        guard let leafId, state.needsBranchReload(threadId: threadId, leafId: leafId, window: window) else {
+            state.apply(.thread(threadId: threadId, activeLeafId: leafId, window: window))
+            return
+        }
+        let previousLeaf = state.bot(forThread: threadId)?.activeLeafId
+        if window != nil {
+            let page = try await client.messages(threadId: threadId, around: leafId)
+            try Task.checkCancellation()
+            state.installReloadedBranch(threadId: threadId, leafId: leafId, rows: page.messages, hasMore: page.hasMore ?? false, replacing: previousLeaf)
+            return
+        }
+        // An older server sends only the selected leaf. Reload this transcript
+        // through its existing scrollback route while the previous branch stays visible.
+        var pages: [[Message]] = []
+        var before: String?
+        while true {
+            let page = try await client.messages(threadId: threadId, before: before, limit: 200)
+            try Task.checkCancellation()
+            pages.append(page.messages)
+            if page.hasMore != true { break }
+            guard let oldest = page.messages.first?.id, oldest != before else { throw URLError(.cannotParseResponse) }
+            before = oldest
+        }
+        state.installReloadedBranch(threadId: threadId, leafId: leafId, rows: pages.reversed().flatMap { $0 }, replacing: previousLeaf)
     }
 
     // MARK: - Which address to dial
@@ -753,7 +784,7 @@ final class Session: ObservableObject {
                 }
                 if !hit.onActivePath {
                     let leaf = try await client.setActiveBranch(botId: bot.id, messageId: hit.messageId)
-                    state.apply(.thread(threadId: hit.threadId, activeLeafId: leaf))
+                    try await applyBranchSelection(threadId: hit.threadId, leafId: leaf, using: client)
                 }
                 let page = try await client.messages(threadId: hit.threadId, around: hit.messageId)
                 state.merge(page, intoThread: hit.threadId)
@@ -1042,7 +1073,7 @@ final class Session: ObservableObject {
         guard let client else { return }
         do {
             let leaf = try await client.setActiveBranch(botId: bot.id, messageId: message.id)
-            state.apply(.thread(threadId: bot.threadId, activeLeafId: leaf))
+            try await applyBranchSelection(threadId: bot.threadId, leafId: leaf, using: client)
         } catch { actionError = error.localizedDescription }
     }
 

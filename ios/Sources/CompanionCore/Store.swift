@@ -76,6 +76,19 @@ public struct CompanionState: Sendable {
         rooms.first { $0.threadId == threadId }
     }
 
+    public func needsBranchReload(threadId: String, leafId: String?, window: ThreadPage? = nil) -> Bool {
+        guard let leafId, bot(forThread: threadId) != nil else { return false }
+        if let window { return !window.messages.contains { $0.id == leafId } }
+        return hasMore[threadId] == true && !transcript(forThread: threadId).contains { $0.id == leafId }
+    }
+
+    /// Install a branch and its transcript together, after the reload finishes.
+    public mutating func installReloadedBranch(threadId: String, leafId: String, rows: [Message], hasMore: Bool = false, replacing previousLeaf: String?) {
+        guard let bot = bot(forThread: threadId), bot.activeLeafId == previousLeaf,
+              rows.contains(where: { $0.id == leafId }) else { return }
+        apply(.thread(threadId: threadId, activeLeafId: leafId, window: ThreadPage(messages: rows, hasMore: hasMore)))
+    }
+
     /// Every unanswered approval or question, newest first. This is the
     /// screen the whole companion exists for.
     public var pendingApprovals: [(threadId: String, message: Message)] {
@@ -180,8 +193,14 @@ public struct CompanionState: Sendable {
                 append(message, to: threadId)
             }
 
-        case let .thread(threadId, activeLeafId):
+        case let .thread(threadId, activeLeafId, window):
+            if needsBranchReload(threadId: threadId, leafId: activeLeafId, window: window) { break }
             if let index = bots.firstIndex(where: { $0.threadId == threadId }) {
+                if let window {
+                    messages[threadId] = window.messages
+                    hasMore[threadId] = window.hasMore ?? false
+                    bots[index].messages = window.messages
+                }
                 bots[index].activeLeafId = activeLeafId
             }
             // A branch switch changes which in-flight tail is meaningful.
