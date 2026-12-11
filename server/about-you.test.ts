@@ -289,7 +289,7 @@ describe("every bot reads About You", () => {
     const hop = inside(fn("runClaimedGroupMemberTurn"), (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText(index) === "runGroupMemberTurn" && node.arguments[2]?.getText(index) === "next.id")!;
     const handoff = inside(fn("runGroupMemberTurn"), (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText(index) === "runClaimedGroupMemberTurn")!;
     // the chain's call, then runGroupMemberTurn's hand-off, name for name
-    const args = evaluate(`${asked()}\nreturn [${hop.arguments.map((arg) => arg.getText(index)).join(", ")}];`, { authority: "ask-from-sora", next: { id: "pixel" }, hop: 0 }) as unknown[];
+    const args = evaluate(`${asked()}\nreturn [${hop.arguments.map((arg) => arg.getText(index)).join(", ")}];`, { authority: "ask-from-sora", next: { id: "pixel" }, hop: 0, failed: undefined, cardContinuation: undefined }) as unknown[];
     const outer = Object.fromEntries(names(fn("runGroupMemberTurn")).map((name, i) => [name, args[i]]));
     const turn = Object.fromEntries(names(fn("runClaimedGroupMemberTurn")).map((name, i) => [name, outer[handoff.arguments[i]?.getText(index) ?? ""]]));
     addToAboutYou(paste, "2026-11-16");

@@ -32,6 +32,16 @@ describe("chat errors", () => {
     expect(chatErrorText(line, "Wink", ko)?.text).not.toContain("Details");
   });
 
+  it("shows a safe reason for a saved group handoff error", async () => {
+    const { chatErrorText } = await import("./error-text");
+    expect(chatErrorText("error: Marketing wasn't asked: the durable room task record could not be flushed.", "Wink", en))
+      .toEqual({ text: "Marketing wasn't asked: the group couldn't save that request. Try again." });
+    expect(chatErrorText("error: Marketing wasn't asked: spawn failed: C:\\private\\engine.exe.", "Wink", en))
+      .toEqual({ text: "Marketing wasn't asked: the group couldn't start that request. Try again." });
+    expect(chatErrorText("error: Marketing wasn't asked: Grok hook failed (review): example.", "Wink", en))
+      .toEqual({ text: "Marketing wasn't asked: the group couldn't start that request. Try again." });
+  });
+
   it("localizes a send refused for a signed-out account", async () => {
     const { classifyChatError } = await import("../../shared/chat-error");
     const { chatBannerError } = await import("./error-text");
@@ -91,6 +101,13 @@ describe("chat errors", () => {
     const html = renderToStaticMarkup(createElement(ErrorRow, { message: "Grok stopped this reply on its own (QuotaGuard)", botId: "atlas", botName: "Atlas" }));
     expect(html).toContain("Grok stopped this reply on its own. Send your message again.");
     expect(html).toMatch(/<details[^>]*>.*QuotaGuard.*<\/details>/);
+  });
+
+  it("keeps the hook recovery and Details when the reason quotes a group notice", () => {
+    const message = "Grok hook failed (review): Marketing wasn't asked: the group was stopped.";
+    const html = renderToStaticMarkup(createElement(ErrorRow, { message, botId: "atlas", botName: "Atlas" }));
+    expect(html).toContain(en("errors.hookDenied", { engine: "Grok", hook: "review" }));
+    expect(html).toMatch(/<details[^>]*>.*Marketing wasn&#x27;t asked: the group was stopped\..*<\/details>/);
   });
 
   it.each([

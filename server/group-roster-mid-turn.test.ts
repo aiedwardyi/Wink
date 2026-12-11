@@ -119,7 +119,7 @@ describe("a group's roster while a member is answering", () => {
     const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
     const body = node.getText(index);
     const claim = body.indexOf('store.setActivity(bot.id, "working", threadId)');
-    const recheck = body.indexOf("if (!roomTurnStillAssigned(groupId, threadId, bot.id)) return true;");
+    const recheck = body.indexOf("if (!roomTurnStillAssigned(groupId, threadId, bot.id)");
     expect(recheck).toBeGreaterThan(body.lastIndexOf("await ", claim));
     expect(recheck).toBeLessThan(claim);
   });

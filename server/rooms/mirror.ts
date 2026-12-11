@@ -40,10 +40,10 @@ export function writeRoomEntry(store: MirrorStore, group: GroupRecord & { hosted
 }
 
 /** Commit a bot row already in a shared group's thread, linked by `roomEntryId`, never copied. */
-export function linkRoomEntry(store: Pick<Store, "patchMessage">, group: GroupRecord, row: Message): void {
+export function linkRoomEntry(store: Pick<Store, "patchMessage">, group: GroupRecord, row: Message, turnRootId?: string): void {
   if (!group.hosted || !roomById(group.hosted.roomId) || row.roomEntryId || row.kind !== "text" || !row.from) return;
   if (!committedRoomText("bot", row.text ?? "")) return;
-  const entry = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: row.from.botId, name: row.from.name }, text: row.text ?? "" });
+  const entry = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: row.from.botId, name: row.from.name }, text: row.text ?? "", turnRootId });
   broadcastDoorEntry(group.hosted.roomId, entry);
   store.patchMessage(group.threadId, row.id, { roomEntryId: entry.id });
 }

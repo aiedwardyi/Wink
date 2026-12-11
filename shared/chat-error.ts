@@ -1,10 +1,44 @@
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
+  | { kind: "notice"; text: string }
   | { kind: "keep"; raw: string }
   | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
   | { kind: "unknown"; raw: string };
 
 export function classifyChatError(line: string): ChatError {
+  const error = classifyErrorReason(line);
+  const mention = /^(?:error:\s*)?(.+?) wasn't asked: ([\s\S]+)$/.exec(line);
+  if (!mention) return error;
+  // The hook is the outer error when its detail starts before the notice's reason.
+  if (error.kind === "known" && error.key === "errors.hookDenied" && (error.raw?.length ?? 0) > mention[2]!.length) return error;
+  return { kind: "notice", text: groupMentionNoticeText(mention[1]!, mention[2]!) };
+}
+
+export function groupMentionNoticeText(name: string, reason: string): string {
+  const plain = reason.replace(/\.$/, "");
+  const prefix = `${name} wasn't asked: `;
+  switch (plain) {
+    case "the group was stopped":
+    case "the sender's turn ended":
+    case "the turn was read-only":
+    case "the bot is unavailable in this group":
+    case "that handoff was already requested":
+    case "the bot chain reached its limit":
+    case "the room is no longer available":
+    case "the bot already answered this group turn":
+    case "the group couldn't save that request. Try again":
+      return `${prefix}${plain}.`;
+  }
+  if (plain.includes("the durable room task record could not be flushed") || plain.startsWith("The room context summary could not be saved")) {
+    return `${prefix}the group couldn't save that request. Try again.`;
+  }
+  const error = classifyErrorReason(plain);
+  if (error.kind === "known" && error.key === "errors.model") return `${prefix}the bot's model is unavailable.`;
+  if (error.kind === "known" && error.key === "errors.apps") return `${prefix}connected apps are unavailable.`;
+  return `${prefix}the group couldn't start that request. Try again.`;
+}
+
+function classifyErrorReason(line: string): Exclude<ChatError, { kind: "notice" }> {
   const raw = line.replace(/^error:\s*/, "");
   const queued = /^queued (?:message|room turn) could not start\s*[-\u2014]\s*/.test(raw);
   const reason = raw.replace(/^queued (?:message|room turn) could not start\s*[-\u2014]\s*/, "");
