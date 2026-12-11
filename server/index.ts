@@ -154,6 +154,7 @@ import { nextUsageOrder, parseUsageOrderBody, usageOrderStatus } from "./usage-o
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, museCheckModel, usageRefreshResponse, usageReportWithAge } from "./usage-refresh.ts";
 import { createUsageSwapRefresh } from "./usage-swap-refresh.ts";
 import { usageStatusText } from "./usage-status.ts";
+import { createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, pcLoadText } from "./pc-load.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
@@ -384,7 +385,6 @@ import {
   remoteLinkSetup,
 } from "./remote-access.ts";
 import {
-  DEVICE_HEARTBEAT_MS,
   detectLaptop,
   deviceDisplayName,
   deviceNameSchema,
@@ -2511,6 +2511,7 @@ let deviceName = loadDeviceName(DATA_DIR);
 let deviceLaptop = false;
 const removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
+const pcLoad = createPcLoadSampler();
 
 function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
@@ -2537,6 +2538,7 @@ function publishDeviceRecord(removing?: string): boolean {
         chatSync: 2,
         machine: deviceMachine,
         removed,
+        load: pcLoad.latest(),
       },
       now,
     );
@@ -2554,11 +2556,16 @@ const serverServing = new Promise<void>((resolve) => { markServerServing = resol
 
 /** Tailnet detection and the relay both call this; the heartbeat starts once. */
 function startDevicePresence(): void {
+  pcLoad.sample();
   publishDeviceRecord();
   void serverServing.then(() => devicePresence.probe(syncedDevices(), REMOTE_HOST));
   if (devicePresenceStarted) return;
   devicePresenceStarted = true;
-  setInterval(publishDeviceRecord, DEVICE_HEARTBEAT_MS).unref();
+  // The heartbeat carries this PC's load, so Your PCs and pc_load see it within a sync pass.
+  setInterval(() => {
+    pcLoad.sample();
+    publishDeviceRecord();
+  }, PC_LOAD_MS).unref();
   void serverServing.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1_000))).then(detectLaptop).then((laptop) => {
     deviceLaptop = laptop;
     if (laptop) publishDeviceRecord();
@@ -9056,6 +9063,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "GET" && path === "/api/internal/usage") {
         if (!store.bot(url.searchParams.get("self") ?? "")) return json(res, 403, { error: "unknown sender" });
         return json(res, 200, { text: usageStatusText(await usageBoard.read(), routineTimeZone()) });
+      }
+      if (method === "GET" && path === "/api/internal/pc-load") {
+        if (!store.bot(url.searchParams.get("self") ?? "")) return json(res, 403, { error: "unknown sender" });
+        const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
+        const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load: pcLoad.latest() ?? pcLoad.sample() };
+        const others = devicePresence(syncedDevices(), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
+        return json(res, 200, { text: pcLoadText([here, ...others], Date.now(), {
+          panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,
+          hosts: loadRemoteHosts(),
+        }) });
       }
       if (method === "GET" && path === "/api/internal/routines") {
         return await internalRoutes.listRoutines(res, url);

@@ -456,6 +456,22 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect(work.sync.status().state).toBe("up-to-date");
   });
 
+  it("carries each new CPU and memory sample from one PC to the other", async () => {
+    const home = makePC("home");
+    const work = makePC("work");
+    await startOn(home);
+    await startOn(work);
+    const at = 1_800_000_000_000;
+    const sample = { cpu: 42, memUsed: 8 * 1024 ** 3, memTotal: 32 * 1024 ** 3, at };
+    const seen = () => listDevices(work.folder!, work.deviceId, at + 60_000).find((item) => item.deviceId === home.deviceId)?.load;
+    for (const load of [sample, { ...sample, cpu: 7, memUsed: 12 * 1024 ** 3, at: at + 30_000 }]) {
+      writeDeviceRecord(home.folder!, { deviceId: home.deviceId, name: home.name, host: "home.example.ts.net", chatSync: 2, load }, load.at);
+      await settle(home);
+      await settle(work);
+      expect(seen()).toEqual(load);
+    }
+  });
+
   it("says only the chat still pulling what a day away missed is catching up", async () => {
     const home = makePC("home", { bots: [bot("Counsel", { chats: ["thread-open", "thread-other"] })] });
     const laptop = makePC("laptop");

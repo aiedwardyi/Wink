@@ -22,6 +22,7 @@
 //   call_api(credential_id, method, url)  → call a service with its saved key
 //   request_credential(id, reason?)       → show a secure, allowlisted key card
 //   usage_status()                        → the Usage page's % left and resets, read-only
+//   pc_load()                             → each PC's CPU and memory load, read-only
 //   list_routines()                       → inspect this bot's scheduled work
 //   propose_routine(...)                  → show a confirmation card for a new routine
 //   propose_routine_action(...)           → show a confirmation card for a routine change
@@ -64,7 +65,7 @@ const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
 // Routine inspection and delegation waits stay callable without proactive prompt guidance.
 const PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats"]);
 // A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
-export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
+export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "pc_load", "list_routines", "board_search", "no_reply_needed", "web_read"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
 // In-flight verify_site calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
 const verifyCalls = new Map<unknown, AbortController>();
@@ -593,6 +594,11 @@ const TOOLS = [
   {
     name: "usage_status",
     description: "Read-only live Usage page: % left, reset, Main and limit per engine account. Call before any account, burn order or limit answer.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "pc_load",
+    description: "Read-only CPU and memory load of each of the user's PCs, refreshed every 30 s, with each one's terminal_spawn host. Call before a fan-out or heavy run to pick the PC with the most room, or when asked which PC is busy.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -1127,6 +1133,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   }
   if (name === "usage_status") {
     const r = await api(`/api/internal/usage?self=${encodeURIComponent(BOT_ID)}`);
+    return { text: String(r.text ?? "") };
+  }
+  if (name === "pc_load") {
+    const r = await api(`/api/internal/pc-load?self=${encodeURIComponent(BOT_ID)}`);
     return { text: String(r.text ?? "") };
   }
   if (name === "list_routines") {

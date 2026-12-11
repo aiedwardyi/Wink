@@ -12,6 +12,14 @@ import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { api, useStoreDispatch } from "@/state/store";
 
+/** CPU busy share and memory in use, sampled on that PC. */
+export interface PcLoad {
+  cpu: number;
+  memUsed: number;
+  memTotal: number;
+  at: number;
+}
+
 export interface DeviceItem {
   deviceId: string;
   name: string;
@@ -21,6 +29,7 @@ export interface DeviceItem {
   offline: boolean;
   checking?: boolean;
   laptop?: boolean;
+  load?: PcLoad;
 }
 
 const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: number; className?: string }) =>

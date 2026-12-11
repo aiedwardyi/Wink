@@ -916,6 +916,20 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("reads this PC's CPU and memory through the pc_load route", async () => {
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    try {
+      const headers = await agentsHeaders(api, fakeClaudeDump, bot.id, bot.threadId);
+      expect((await fetch(`${BASE}/api/internal/pc-load?self=nobody`, { headers })).status).toBe(403);
+      const res = await fetch(`${BASE}/api/internal/pc-load?self=${encodeURIComponent(bot.id)}`, { headers });
+      expect(res.status).toBe(200);
+      const { text } = z.object({ text: z.string() }).parse(await res.json());
+      expect(text).toMatch(/^- .+ \(this PC\): CPU \d{1,3}%, memory \d{1,3}% \(\d+\.\d of \d+\.\d GB\), sampled \d+s ago/m);
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
   it("lets a bot with agents tools create a two-bot channel that mirrors UI group constraints", async () => {
     const chief = (await api("POST", "/api/bots")).body.bot;
     const peer = (await api("POST", "/api/bots")).body.bot;

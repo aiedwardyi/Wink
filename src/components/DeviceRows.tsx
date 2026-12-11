@@ -10,6 +10,7 @@ import { api } from "@/state/store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StepMark } from "./DeviceSetupParts";
 import { useDevices } from "./DeviceSwitcher";
+import { PcLoadBars } from "./PcLoadBars";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { AccountGroup } from "./UsageDesk";
 
@@ -107,7 +108,9 @@ export function YourPcs() {
             : device.offline && onThisPc() ? <button type="button" onClick={() => {
               setRemoving(device);
               setAsking(true);
-            }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null} />;
+            }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null}>
+          {online && device.load && <PcLoadBars load={device.load} />}
+        </DeviceRow>;
       })}
     </DevicesSection>
   );

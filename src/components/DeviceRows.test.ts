@@ -81,6 +81,37 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
+  it("shows CPU and memory under each online PC, warmer as load rises, and refreshes with the list", async () => {
+    const GB = 1024 ** 3;
+    const load = { cpu: 37, memUsed: 12 * GB, memTotal: 32 * GB, at: 1 };
+    let devices = DEVICES.map((device) => ({ ...device, load }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ devices })));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+    const meters = (row: Element) => [...row.querySelectorAll("[data-load]")];
+    const [home, laptop, den] = rows(host);
+    expect(meters(home!).map((meter) => meter.getAttribute("aria-label"))).toEqual(["CPU: 37% in use", "Memory: 38% in use"]);
+    expect(meters(home!).map((meter) => meter.textContent)).toEqual(["CPU37%", "Memory38%12.0 / 32.0 GB"]);
+    expect(home!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-accent");
+    expect(laptop!.querySelector("[data-pc-load]")).toBeNull();
+    expect(den!.querySelector("[data-pc-load]")).toBeNull();
+    devices = devices.map((device) => ({ ...device, load: { ...load, cpu: 93, at: 2 } }));
+    await act(async () => void window.dispatchEvent(new Event("orbit-devices-change")));
+    await act(async () => {});
+    expect(rows(host)[0]!.querySelector('[data-load="cpu"]')?.getAttribute("aria-label")).toBe("CPU: 93% in use");
+    expect(rows(host)[0]!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-danger");
+    await act(async () => root.unmount());
+  });
+
+  it("names memory in Korean", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    const load = { cpu: 5, memUsed: 1024 ** 3, memTotal: 4 * 1024 ** 3, at: 1 };
+    const { host, root } = await renderView(DEVICES.map((device) => ({ ...device, load })));
+    expect(rows(host)[0]!.querySelector('[data-load="memory"]')?.getAttribute("aria-label")).toBe("메모리: 25% 사용 중");
+    await act(async () => root.unmount());
+  });
+
   it("speaks Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
     const { host, root } = await renderView();
