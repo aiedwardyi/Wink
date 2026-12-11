@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { persistPreference } from "@/lib/i18n";
 import { KEY_CHIP, shortcutCode, shortcutKeys, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
+import { TOOLTIP_SHOW_MS } from "@/lib/tooltips";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 const mount = async (platform = "Win32") => {
@@ -65,10 +66,41 @@ describe("shortcut hints", () => {
     const f = await mount();
     try {
       const rows = [...f.host.querySelectorAll<HTMLElement>('[data-sidebar-row-kind="bot"]')];
-      expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["Scout", "Ctrl+1"], ["Map", "Ctrl+2"]]);
+      expect(rows.map((row) => [row.dataset.tooltip, row.dataset.tipKey])).toEqual([["Scout", "Ctrl+1"], ["Map", "Ctrl+2"]]);
       expect((await f.press({ code: "Digit2", ctrlKey: true })).defaultPrevented).toBe(true);
       expect(f.host.querySelector('button[aria-label="Open Map\'s profile"]')).not.toBeNull();
     } finally { await f.unmount(); }
+  });
+
+  it("keeps the sidebar row and rename hint in one tooltip across pointer transitions", async () => {
+    const f = await mount();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const row = f.host.querySelector<HTMLElement>('[data-sidebar-row-id="b2"]')!;
+      const name = row.querySelector<HTMLElement>('[aria-label="Rename Map"]')!;
+      const over = (target: Element, pointerType = "mouse") => {
+        target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType }));
+        vi.advanceTimersByTime(TOOLTIP_SHOW_MS);
+      };
+      const tipsAt = (element: Element) => [
+        ...Array.from(document.querySelectorAll('[role="tooltip"]'), (tip) => tip.textContent),
+        // Browsers can also display the nearest title, which has no tooltip element in the page.
+        element.closest("[title]")?.getAttribute("title"),
+      ].filter(Boolean);
+
+      over(row);
+      expect(tipsAt(row)).toEqual(["MapCtrl+2"]);
+      over(name, "pen");
+      expect(tipsAt(name)).toEqual(["Double-click to renameCtrl+2"]);
+      over(name);
+      expect(tipsAt(name)).toEqual(["Double-click to renameCtrl+2"]);
+      name.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: row }));
+      over(row);
+      expect(tipsAt(row)).toEqual(["MapCtrl+2"]);
+    } finally {
+      vi.useRealTimers();
+      await f.unmount();
+    }
   });
 
   it("lists each bot's Ctrl+number in the Ctrl+K list and the key in the sidebar search", async () => {

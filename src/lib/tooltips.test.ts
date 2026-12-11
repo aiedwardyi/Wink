@@ -199,7 +199,54 @@ describe("close triggers", () => {
   });
 });
 
+describe("pointer kinds", () => {
+  it("shows one tip for a pen hover and hides it when the pen leaves", () => {
+    const el = document.body.appendChild(document.createElement("span"));
+    el.setAttribute("data-tooltip", "Double-click to rename");
+    over(el, { pointerType: "pen" });
+    vi.advanceTimersByTime(400);
+    expect(document.querySelectorAll("[data-global-tip]")).toHaveLength(1);
+    expect(tip()?.textContent).toBe("Double-click to rename");
+    el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "pen", relatedTarget: null }));
+    vi.advanceTimersByTime(400);
+    expect(tip()).toBeNull();
+  });
+
+  it("stays quiet when a pressed pen drags onto a target, then shows on a fresh pen hover", () => {
+    const el = document.body.appendChild(document.createElement("span"));
+    el.setAttribute("data-tooltip", "Double-click to rename");
+    over(el, { pointerType: "pen", buttons: 1 });
+    vi.advanceTimersByTime(400);
+    expect(tip()).toBeNull();
+    el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "pen", relatedTarget: null }));
+    over(el, { pointerType: "pen", buttons: 0 });
+    vi.advanceTimersByTime(400);
+    expect(tip()?.textContent).toBe("Double-click to rename");
+  });
+
+  it("stays quiet for touch", () => {
+    const el = document.body.appendChild(document.createElement("span"));
+    el.setAttribute("data-tooltip", "Double-click to rename");
+    over(el, { pointerType: "touch" });
+    vi.advanceTimersByTime(400);
+    expect(tip()).toBeNull();
+  });
+});
+
 describe("live updates", () => {
+  it("updates and removes a data-tooltip while hovered", async () => {
+    const el = document.body.appendChild(document.createElement("span"));
+    el.setAttribute("data-tooltip", "Initial hint");
+    expect(hoverAndShow(el)?.textContent).toBe("Initial hint");
+    el.setAttribute("data-tooltip", "Updated hint");
+    await flushMutations();
+    expect(tip()?.textContent).toBe("Updated hint");
+    expect(el.hasAttribute("title")).toBe(false);
+    el.removeAttribute("data-tooltip");
+    await flushMutations();
+    expect(tip()).toBeNull();
+  });
+
   it("honors an application title removal while hovered", async () => {
     const btn = titled("Open computer");
     hoverAndShow(btn);
@@ -321,12 +368,20 @@ describe("scroll", () => {
 });
 
 describe("pointers", () => {
-  it.each(["touch", "pen"])("ignores %s", (pointerType) => {
+  it("ignores touch", () => {
     const btn = titled("nope");
-    over(btn, { pointerType });
+    over(btn, { pointerType: "touch" });
     vi.advanceTimersByTime(1000);
     expect(btn.getAttribute("title")).toBe("nope");
     expect(tip()).toBeNull();
+  });
+
+  it("gives a pen the app tip instead of the native one", () => {
+    const btn = titled("pen tip");
+    over(btn, { pointerType: "pen" });
+    expect(btn.getAttribute("title")).toBe("");
+    vi.advanceTimersByTime(400);
+    expect(tip()?.textContent).toBe("pen tip");
   });
 });
 

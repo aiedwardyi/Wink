@@ -9,8 +9,9 @@ export const PLAIN_TOOLTIP_CLASS =
   "pointer-events-none fixed z-[70] max-w-[min(20rem,calc(100vw-1rem))] whitespace-pre-line rounded-lg border border-hairline/40 bg-panel px-2.5 py-1 text-[12px] leading-snug text-ink shadow-lg animate-tip-in motion-reduce:animate-none";
 
 type Stash = { el: Element; title: string; prevTip: string | null; label: string | null };
+type TipTarget = { el: Element; title: string | undefined };
 
-/** One tip for every `title` in the app, without touching the props. */
+/** One shared tip for `data-tooltip` hints and legacy `title` attributes. */
 export function mountGlobalTooltips() {
   let stashed: Stash[] = [];
   let anchor: Element | null = null;
@@ -21,27 +22,30 @@ export function mountGlobalTooltips() {
   let observer: MutationObserver | null = null;
 
   const stashedBy = (el: Element) => stashed.find((s) => s.el === el);
-  const isMouse = (e: Event) => (e as PointerEvent).pointerType === "mouse";
+  const titleFor = (el: Element) => el.getAttribute("title") || stashedBy(el)?.title;
+  const textFor = (el: Element) => el.getAttribute("data-tooltip") || titleFor(el);
+  // A pen hovers like a mouse; touch never hovers.
+  const hovers = (e: Event) => {
+    const type = (e as PointerEvent).pointerType;
+    return type === "mouse" || type === "pen";
+  };
 
   function chainFrom(target: EventTarget | null) {
-    const chain: Array<{ el: Element; text: string }> = [];
+    const chain: TipTarget[] = [];
     let el: Element | null = null;
     if (target instanceof Element) el = target;
     else if (target instanceof Node) el = target.parentElement;
     for (; el; el = el.parentElement) {
       if (el === tipEl) continue;
-      const title = el.getAttribute("title");
-      if (title) chain.push({ el, text: title });
-      else {
-        const s = stashedBy(el);
-        if (s?.title) chain.push({ el, text: s.title });
-      }
+      const title = titleFor(el);
+      if (title || el.getAttribute("data-tooltip")) chain.push({ el, title });
     }
     return chain;
   }
 
-  function stash(chain: Array<{ el: Element; text: string }>) {
-    for (const { el, text } of chain) {
+  function stash(chain: TipTarget[]) {
+    for (const { el, title: text } of chain) {
+      if (!text) continue;
       const prevTip = el.getAttribute("data-tip");
       const label = !el.hasAttribute("aria-label") && !el.hasAttribute("aria-labelledby") && !el.textContent?.trim() && !el.querySelector("img[alt]:not([alt='']), [aria-label], [aria-labelledby]") ? text : null;
       if (label !== null) el.setAttribute("aria-label", label);
@@ -129,18 +133,19 @@ export function mountGlobalTooltips() {
         teardown();
         return;
       }
+      let anchorChanged = records.some((record) => record.target === el && record.attributeName === "data-tooltip");
       for (const s of stashed) {
-        const changes = records.filter((record) => record.type === "attributes" && record.target === s.el);
+        const changes = records.filter((record) => record.target === s.el && record.attributeName === "title");
         if (!changes.length) continue;
         const title = s.el.getAttribute("title");
         if (title === "" && changes.every((record) => record.oldValue === s.title)) continue;
+        if (s.el === el) anchorChanged = true;
         if (!title) {
           s.title = "";
           if (s.label !== null && s.el.getAttribute("aria-label") === s.label) s.el.removeAttribute("aria-label");
           s.label = null;
           if (s.prevTip === null) s.el.removeAttribute("data-tip");
           else s.el.setAttribute("data-tip", s.prevTip);
-          if (s.el === anchor) hide();
           continue;
         }
         s.title = title;
@@ -150,11 +155,18 @@ export function mountGlobalTooltips() {
         }
         s.el.setAttribute("title", "");
         s.el.setAttribute("data-tip", title);
-        if (tipEl && s.el === anchor) render(anchor, title);
+      }
+      if (anchorChanged) {
+        const text = textFor(el);
+        if (!text) hide();
+        else if (tipEl) render(el, text);
       }
     });
     observer = o;
-    for (const s of stashed) o.observe(s.el, { attributes: true, attributeFilter: ["title"], attributeOldValue: true });
+    for (const s of stashed) {
+      if (s.el !== el) o.observe(s.el, { attributes: true, attributeFilter: ["title"], attributeOldValue: true });
+    }
+    o.observe(el, { attributes: true, attributeFilter: ["title", "data-tooltip"], attributeOldValue: true });
     // the anchor's own removal fires on its parent, a row's on the grandparent
     for (let parent = el.parentElement; parent; parent = parent.parentElement) o.observe(parent, { childList: true });
   }
@@ -162,23 +174,28 @@ export function mountGlobalTooltips() {
   function show() {
     timer = null;
     const el = anchor;
-    const s = el && stashedBy(el);
-    if (!el || !s?.title || !el.isConnected) {
+    if (!el || !el.isConnected) {
       teardown();
       return;
     }
+    const s = stashedBy(el);
     const fresh = el.getAttribute("title");
-    if (fresh) {
+    if (s && fresh) {
       s.title = fresh;
       el.setAttribute("title", "");
       el.setAttribute("data-tip", fresh);
     }
-    render(el, s.title);
+    const text = textFor(el);
+    if (text) render(el, text);
+    else teardown();
   }
 
   function onOver(e: Event) {
-    if (!isMouse(e)) return;
-    pointerX = (e as PointerEvent).clientX;
+    if (!hovers(e)) return;
+    const p = e as PointerEvent;
+    // A pen held down is drawing or dragging, not hovering; Chromium hides its own tip then too.
+    if (p.pointerType === "pen" && p.buttons !== 0) return;
+    pointerX = p.clientX;
     // An engine mark shows its own account card, so a titled parent stays quiet.
     if (e.target instanceof Element && e.target.closest("[data-engine-hover]")) {
       teardown();
@@ -200,14 +217,14 @@ export function mountGlobalTooltips() {
   }
 
   function onOut(e: Event) {
-    if (!isMouse(e) || !anchor) return;
+    if (!hovers(e) || !anchor) return;
     const to = (e as PointerEvent).relatedTarget;
     if (to instanceof Node && anchor.contains(to)) return;
     teardown();
   }
 
   function onMove(e: Event) {
-    if (isMouse(e)) pointerX = (e as PointerEvent).clientX;
+    if (hovers(e)) pointerX = (e as PointerEvent).clientX;
   }
 
   function onHide() {
