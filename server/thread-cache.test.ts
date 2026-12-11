@@ -83,6 +83,39 @@ describe("thread cache", () => {
     expect([store.loaded(a!), store.loaded(b!)]).toEqual([true, true]);
   });
 
+  it("keeps a chat bigger than the whole budget when two other chats are read after it", () => {
+    const [big] = chats(1, 8, (index) => `${index}${"x".repeat(32_768)}`);
+    const [b, c] = chats(2, 1);
+    const store = new Store(selection, { threadCacheChars: size(big!) / 2 });
+    for (const threadId of [big!, b!, c!]) store.messagesFor(threadId);
+    // dropping it frees nothing that can stay, and its next read re-reads every row on the server loop
+    expect(store.loaded(big!)).toBe(true);
+  });
+
+  it("keeps only the newest chat bigger than the whole budget once it goes idle", () => {
+    const bigs = chats(8, 2, (index) => `${index}${"x".repeat(32_768)}`);
+    const [b, c] = chats(2, 1);
+    const store = new Store(selection, { threadCacheChars: size(bigs[0]!) / 2 });
+    for (const threadId of [...bigs, b!, c!]) store.messagesFor(threadId);
+    expect(bigs.map((threadId) => store.loaded(threadId))).toEqual([...Array(7).fill(false), true]);
+  });
+
+  it("keeps small chats that fit beside a chat bigger than the whole budget", () => {
+    const [big] = chats(1, 2, (index) => `${index}${"x".repeat(32_768)}`);
+    const small = chats(3, 1);
+    const store = new Store(selection, { threadCacheChars: size(big!) / 2 });
+    for (const threadId of [big!, ...small]) store.messagesFor(threadId);
+    let misses = 0;
+    for (let round = 0; round < 4; round++) {
+      for (const threadId of small) {
+        if (!store.loaded(threadId)) misses++;
+        store.messagesFor(threadId);
+      }
+    }
+    expect(misses).toBe(0);
+    expect(store.loaded(big!)).toBe(true);
+  });
+
   it("weighs a chat by its rows' size, not their count", () => {
     const [long, b, c] = chats(3, 2, (index) => `${index}${"x".repeat(32_768)}`);
     const store = new Store(selection, { threadCacheChars: size(long!) * 2.5 });

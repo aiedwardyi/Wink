@@ -1,4 +1,5 @@
 import { chatErrorText } from "@/lib/error-text";
+import { quickAskQuotes } from "@/lib/quick-asks";
 import { ErrorDetails } from "./ErrorDetails";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { Fold } from "./Fold";
@@ -697,20 +698,7 @@ const MessagesList = memo(function MessagesList({
     return at < 0 ? -1 : items.findLastIndex((item) => (order.get(item.kind === "message" ? item.message.id : item.messages[0].id) ?? Infinity) <= at);
   }, [whatsNewAnchor, messages, items]);
   // answers whose ask is not the text row right above them quote it
-  const quickAsks = useMemo(() => {
-    const quickAsks = new Map<string, Message>();
-    let prev: Message | undefined;
-    for (const message of transcript) {
-      if (message.kind !== "text") continue;
-      const askId = message.quick?.state === "answer" ? message.quick.askId : undefined;
-      if (askId) {
-        const ask = transcript.find((candidate) => candidate.id === askId);
-        if (ask && prev?.id !== ask.id) quickAsks.set(message.id, ask);
-      }
-      prev = message;
-    }
-    return quickAsks;
-  }, [transcript]);
+  const quickAsks = useMemo(() => quickAskQuotes(transcript), [transcript]);
   const { replies: peerReplies, pending: pendingPeerReply } = useMemo(() => {
     const replies = new Map<string, NonNullable<Message["comm"]>>();
     let comm: Message["comm"];
