@@ -27,11 +27,15 @@ export function StorageRow() {
   const phone = useIsPhone();
   const [report, setReport] = useState<StorageReport | null>(null);
   const [missing, setMissing] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [rules, setRules] = useState(false);
   const [asked, setAsked] = useState(0);
   const last = useRef<StorageReport | null>(null);
   const show = (next: StorageReport) => { last.current = next; setReport(next); };
-  const busy = !report || report.measuring || report.cleaning;
+  const cleaning = report?.cleaning ?? false;
+  const busy = cleaning || (!failed && (!report || report.measuring));
+  // A read that failed, or a measure the desktop could not finish, shows as an error rather than "Measuring…".
+  const broken = failed || (!!report?.failed && !report.measuring);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -39,13 +43,15 @@ export function StorageRow() {
       try {
         const next = storageReportSchema.parse(await api("/api/storage"));
         if (!alive) return;
+        setFailed(false);
         show(next);
         if (next.measuring || next.cleaning) timer = setTimeout(() => void load(), POLL_MS);
       } catch {
-        // Only a first read that fails hides the row; a later one keeps it and asks again while work runs.
+        // Only a first read that fails hides the row; a later one shows the error and asks again while work runs.
         if (!alive) return;
-        if (!last.current) setMissing(true);
-        else if (last.current.measuring || last.current.cleaning) timer = setTimeout(() => void load(), POLL_MS);
+        if (!last.current) return setMissing(true);
+        setFailed(true);
+        if (last.current.measuring || last.current.cleaning) timer = setTimeout(() => void load(), POLL_MS);
       }
     };
     void load();
@@ -79,16 +85,16 @@ export function StorageRow() {
             </button>
           </div>
           <div className="mt-1 text-[12px] text-ink-secondary">
-            {!report || report.measuring ? t("settings.storage.measuring") : t("settings.storage.total", { size: formatSize(report.total) })}
+            {broken ? t("settings.storage.failed") : !report || report.measuring ? t("settings.storage.measuring") : t("settings.storage.total", { size: formatSize(report.total) })}
           </div>
-          {report && !report.measuring && report.bots.length > 0 && (
+          {report && !broken && !report.measuring && report.bots.length > 0 && (
             <div data-storage-bots className="mt-0.5 break-words text-[12px] text-ink-secondary">
               {report.bots.map((bot) => `${botName(bot.botId)} ${formatSize(bot.bytes)}`).join(" · ")}
             </div>
           )}
         </div>
         <button type="button" disabled={busy} onClick={() => void clean()} className={ROW_BUTTON}>
-          {t(report?.cleaning ? "settings.storage.cleaning" : "settings.storage.clean")}
+          {t(cleaning ? "settings.storage.cleaning" : "settings.storage.clean")}
         </button>
       </div>
       {phone && rules && <p data-storage-rules className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-ink-secondary">{t("settings.storage.info")}</p>}

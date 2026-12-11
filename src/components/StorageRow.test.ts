@@ -98,15 +98,43 @@ it("a failed Clean up keeps the row and reads the size again", async () => {
   } finally { await unmount(); }
 });
 
-it("a failed read after the first keeps the row and asks again", async () => {
+it("a failed read after the first shows the error, not Measuring…, and asks again", async () => {
   vi.useFakeTimers();
-  request.mockResolvedValueOnce({ ...idle, measuring: true, at: null, total: 0, bots: [] }).mockRejectedValueOnce(new Error("network"));
+  request.mockResolvedValueOnce({ ...idle, measuring: true, at: null, total: 0, bots: [] }).mockRejectedValueOnce(new Error("storage unreachable"));
   const { host, unmount } = await mount();
   try {
     await act(async () => vi.advanceTimersByTimeAsync(1500));
-    expect(host.textContent).toContain("Measuring…");
+    expect(host.textContent).not.toContain("Measuring…");
+    expect(host.textContent).toContain("Couldn't measure leftover bot folders.");
+    expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+  } finally { await unmount(); }
+});
+
+it("keeps cleanup in progress through a failed poll until the desktop reports it finished", async () => {
+  vi.useFakeTimers();
+  request.mockResolvedValueOnce({ ...idle, cleaning: true }).mockRejectedValueOnce(new Error("network"));
+  const { host, unmount } = await mount();
+  try {
+    const button = host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(host.textContent).toContain("Couldn't measure leftover bot folders.");
+    await act(async () => button.click());
+    expect(request).not.toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+    expect([button.textContent, button.disabled]).toEqual(["Cleaning up…", true]);
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect([button.textContent, button.disabled]).toEqual(["Clean up", false]);
+  } finally { await unmount(); }
+});
+
+it("a measure the desktop could not finish shows the error with Clean up", async () => {
+  request.mockResolvedValue({ ...idle, at: 1, total: 0, bots: [], failed: true });
+  const { host, unmount } = await mount();
+  try {
+    expect(host.textContent).toContain("Couldn't measure leftover bot folders.");
+    const button = host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
+    expect([button.textContent, button.disabled]).toEqual(["Clean up", false]);
   } finally { await unmount(); }
 });
 

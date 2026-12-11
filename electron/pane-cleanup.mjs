@@ -386,7 +386,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   let linkIndex = null;
   const why = new Map();
   let sizes = new Map();
-  let report = { at: null, total: 0, bots: [], cleaned: null };
+  let report = { at: null, total: 0, bots: [], cleaned: null, failed: false };
   let measuring = null;
   let cleaning = null;
   const fresh = async (run) => {
@@ -1260,8 +1260,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       }
       sizes = next;
       const list = [...bots.values()].sort((a, b) => b.bytes - a.bytes);
-      report = { ...report, at: now(), total: list.reduce((sum, bot) => sum + bot.bytes, 0), bots: list };
-    } catch (error) { warn(error); }
+      report = { ...report, at: now(), total: list.reduce((sum, bot) => sum + bot.bytes, 0), bots: list, failed: false };
+    } catch (error) {
+      warn(error);
+      // A measure that throws is reported, not started again on every ask, so Settings shows the failure instead of measuring forever.
+      report = { ...report, at: now(), failed: true };
+    }
   })().finally(() => { measuring = null; }).then(snapshot);
   // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
   const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
