@@ -24,7 +24,11 @@ export function mountGlobalTooltips() {
   const stashedBy = (el: Element) => stashed.find((s) => s.el === el);
   const titleFor = (el: Element) => el.getAttribute("title") || stashedBy(el)?.title;
   const textFor = (el: Element) => el.getAttribute("data-tooltip") || titleFor(el);
-  const isMouse = (e: Event) => (e as PointerEvent).pointerType === "mouse";
+  // A pen hovers like a mouse; touch never hovers.
+  const hovers = (e: Event) => {
+    const type = (e as PointerEvent).pointerType;
+    return type === "mouse" || type === "pen";
+  };
 
   function chainFrom(target: EventTarget | null) {
     const chain: TipTarget[] = [];
@@ -187,7 +191,7 @@ export function mountGlobalTooltips() {
   }
 
   function onOver(e: Event) {
-    if (!isMouse(e)) return;
+    if (!hovers(e)) return;
     pointerX = (e as PointerEvent).clientX;
     // An engine mark shows its own account card, so a titled parent stays quiet.
     if (e.target instanceof Element && e.target.closest("[data-engine-hover]")) {
@@ -210,14 +214,14 @@ export function mountGlobalTooltips() {
   }
 
   function onOut(e: Event) {
-    if (!isMouse(e) || !anchor) return;
+    if (!hovers(e) || !anchor) return;
     const to = (e as PointerEvent).relatedTarget;
     if (to instanceof Node && anchor.contains(to)) return;
     teardown();
   }
 
   function onMove(e: Event) {
-    if (isMouse(e)) pointerX = (e as PointerEvent).clientX;
+    if (hovers(e)) pointerX = (e as PointerEvent).clientX;
   }
 
   function onHide() {

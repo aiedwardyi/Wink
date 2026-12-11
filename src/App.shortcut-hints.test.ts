@@ -91,7 +91,7 @@ describe("shortcut hints", () => {
       over(row);
       expect(tipsAt(row)).toEqual(["MapCtrl+2"]);
       over(name, "pen");
-      expect(tipsAt(name)).toEqual(["MapCtrl+2"]);
+      expect(tipsAt(name)).toEqual(["Double-click to renameCtrl+2"]);
       over(name);
       expect(tipsAt(name)).toEqual(["Double-click to renameCtrl+2"]);
       name.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: row }));
