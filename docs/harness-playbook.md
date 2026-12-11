@@ -276,5 +276,5 @@ its progress file and "continue from the uncommitted changes already here".
 
 - Squash-landed, unpushed worktrees: use the manual rules above.
 - Keep at most a few live panes; terminal_spawn lists the hard caps.
-- Before a fan-out or heavy run, call pc_load and put heavy work on the PC with the most room: terminal_spawn `host` runs a one-line claude launch on a PC from ~/.orbit/remote-hosts.json; cwd is a folder there.
+- In owner chats, call pc_load before heavy work and use the PC with the most room. terminal_spawn `host` runs a one-line claude launch on a PC from ~/.orbit/remote-hosts.json; cwd is a folder there.
 - On a host, put the card text in the prompt (home paths don't exist there). Host panes don't resume.

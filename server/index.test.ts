@@ -8,7 +8,7 @@ import { createServer, request, type Server } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -24,6 +24,7 @@ import { roomResponders } from "./store.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 import { MAP_ROUTES } from "./map-pane.ts";
 import { unknownRoute } from "./request-error.ts";
+import { PC_LOAD_MS } from "./pc-load.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -38,6 +39,7 @@ let boxStubPort = 0;
 let home: string;
 let staticDir: string;
 let fakeClaudeDump: string;
+let clockFile: string;
 let stderr = "";
 
 const api = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
@@ -107,6 +109,7 @@ beforeAll(async () => {
   home = createFixtureHome("omb-api-test-");
   staticDir = join(home, "static");
   fakeClaudeDump = join(home, "fake-claude-dump.json");
+  clockFile = join(home, "clock.txt");
   // a fleet of exactly one unknown driver: no CLI probes, no network
   mkdirSync(join(home, ".orbit"), { recursive: true });
   mkdirSync(join(staticDir, "assets"), { recursive: true });
@@ -276,7 +279,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => boxStub.listen(0, "127.0.0.1", r));
   boxStubPort = (boxStub.address() as { port: number }).port;
 
-  child = spawn(process.execPath, ["--require", join(SERVER_DIR, "testing", "roomy-host.cjs"), join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, ["--require", join(SERVER_DIR, "testing", "roomy-host.cjs"), "--import", pathToFileURL(join(SERVER_DIR, "testing", "clock-hook.ts")).href, join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
@@ -289,6 +292,7 @@ beforeAll(async () => {
       OMB_GEMINI_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_STATIC_DIR: staticDir,
       ORBIT_REMOTE_AUTO: "0",
+      CLOCK_FILE: clockFile,
       // Production uses 15s. Keep the real timer path while making the
       // browser-visible heartbeat assertion fast and deterministic.
       OMB_SSE_HEARTBEAT_MS: "50",
@@ -916,16 +920,39 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("reads this PC's CPU and memory through the pc_load route", async () => {
+  it("refreshes pc_load every 30 seconds on a single PC without a tailnet or relay", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     try {
       const headers = await agentsHeaders(api, fakeClaudeDump, bot.id, bot.threadId);
       expect((await fetch(`${BASE}/api/internal/pc-load?self=nobody`, { headers })).status).toBe(403);
-      const res = await fetch(`${BASE}/api/internal/pc-load?self=${encodeURIComponent(bot.id)}`, { headers });
-      expect(res.status).toBe(200);
-      const { text } = z.object({ text: z.string() }).parse(await res.json());
-      expect(text).toMatch(/^- .+ \(this PC\): CPU \d{1,3}%, memory \d{1,3}% \(\d+\.\d of \d+\.\d GB\), sampled \d+s ago/m);
+      const readLoad = async () => {
+        const res = await fetch(`${BASE}/api/internal/pc-load?self=${encodeURIComponent(bot.id)}`, { headers });
+        expect(res.status).toBe(200);
+        return z.object({ text: z.string() }).parse(await res.json()).text;
+      };
+      const now = Date.now();
+      writeFileSync(clockFile, `=${now}`);
+      expect(await readLoad()).toMatch(/^- .+ \(this PC\): CPU \d{1,3}%, memory \d{1,3}% \(\d+\.\d of \d+\.\d GB\), sampled 0s ago/m);
+      writeFileSync(clockFile, `=${now + 1_000}`);
+      expect(await readLoad()).toContain("sampled 1s ago");
+      writeFileSync(clockFile, `=${now + PC_LOAD_MS}`);
+      expect(await readLoad()).toContain("sampled 0s ago");
     } finally {
+      rmSync(clockFile, { force: true });
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
+  it("keeps pc_load private from a hosted room, including when the owner starts the turn", async () => {
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const room = (await api("POST", "/api/groups", { name: "Shared load room", memberIds: [bot.id], hosted: true })).body.group;
+    try {
+      const headers = await agentsHeaders(api, fakeClaudeDump, bot.id, room.threadId, room.id);
+      const res = await fetch(`${BASE}/api/internal/pc-load?self=${encodeURIComponent(bot.id)}`, { headers });
+      expect(await res.json()).toEqual({ error: "PC load is only available in the owner's own chats." });
+      expect(res.status).toBe(403);
+    } finally {
+      await api("DELETE", `/api/groups/${room.id}`);
       await api("DELETE", `/api/bots/${bot.id}`);
     }
   });

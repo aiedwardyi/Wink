@@ -46,10 +46,12 @@ export function PcLoadLine({ load }: { load: PcLoad }) {
     </span>
   );
   return (
-    <span data-pc-load="" className="flex gap-1.5 whitespace-nowrap text-[12px] leading-4 text-ink-secondary">
+    <span data-pc-load="" className="flex flex-wrap gap-x-1.5 whitespace-nowrap text-[12px] leading-4 text-ink-secondary">
       {figure("cpu", t("settings.devices.cpu"), load.cpu)}
-      <span aria-hidden="true">·</span>
-      {figure("memory", t("settings.devices.memory"), memoryPercent(load))}
+      <span className="flex gap-1.5">
+        <span aria-hidden="true">·</span>
+        {figure("memory", t("settings.devices.memory"), memoryPercent(load))}
+      </span>
     </span>
   );
 }

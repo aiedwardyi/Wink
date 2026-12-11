@@ -9065,9 +9065,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 200, { text: usageStatusText(await usageBoard.read(), routineTimeZone()) });
       }
       if (method === "GET" && path === "/api/internal/pc-load") {
-        if (!store.bot(url.searchParams.get("self") ?? "")) return json(res, 403, { error: "unknown sender" });
+        const source = commsCallers.resolve(req.headers.authorization);
+        const bot = source && store.bot(source.botId);
+        if (!source || !bot || source.botId !== url.searchParams.get("self")) return json(res, 403, { error: "unknown sender" });
+        const { botId, threadId } = source;
+        if (guestRoomTurn(botId, threadId) || peerTurnSource.has(threadId) || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
+          return json(res, 403, { error: "PC load is only available in the owner's own chats." });
+        }
+        const now = Date.now();
+        const latest = pcLoad.latest();
+        const load = latest && latest.at <= now && now - latest.at < PC_LOAD_MS ? latest : pcLoad.sample();
         const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
-        const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load: pcLoad.latest() ?? pcLoad.sample() };
+        const here = { name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, load };
         const others = devicePresence(syncedDevices(), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
         return json(res, 200, { text: pcLoadText([here, ...others], Date.now(), {
           panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,

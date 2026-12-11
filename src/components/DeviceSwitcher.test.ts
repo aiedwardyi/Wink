@@ -90,6 +90,17 @@ describe("DeviceSwitcher", () => {
     expect(line("laptop")).toBeNull();
   });
 
+  it.each([false, true])("puts the current PC badge beside the name and the load below both (phone %s)", async (phone) => {
+    if (phone) setPhone(true); else setDesktop();
+    const { host } = await renderView([
+      device("home", { name: "Main workstation", current: true, load: { cpu: 34, memUsed: 57, memTotal: 100, at: 1 } }),
+      device("work"),
+    ], vi.fn(), DeviceSwitcher, phone);
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    const load = document.querySelector('[data-device-id="home"] [data-pc-load]')!;
+    expect(load.previousElementSibling?.textContent).toBe("Main workstationThis PC");
+  });
+
   it.each([false, true])("saves this PC with the rename check (phone %s)", async (phone) => {
     if (phone) setPhone(true); else setDesktop();
     const { host } = await renderView([device("home", { current: true }), device("work")], vi.fn(), DeviceSwitcher, phone);

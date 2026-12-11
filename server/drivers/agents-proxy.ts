@@ -65,7 +65,7 @@ const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
 // Routine inspection and delegation waits stay callable without proactive prompt guidance.
 const PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats"]);
 // A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
-export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "pc_load", "list_routines", "board_search", "no_reply_needed", "web_read"]);
+export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
 // In-flight verify_site calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
 const verifyCalls = new Map<unknown, AbortController>();
@@ -598,7 +598,7 @@ const TOOLS = [
   },
   {
     name: "pc_load",
-    description: "Read-only CPU and memory load of each of the user's PCs, refreshed every 30 s, with each one's terminal_spawn host. Call before a fan-out or heavy run to pick the PC with the most room, or when asked which PC is busy.",
+    description: "Owner chats only. Read live CPU and memory load for each PC, refreshed every 30 s, with its terminal_spawn host. Call before a fan-out or heavy run to pick the PC with the most room, or when asked which PC is busy.",
     inputSchema: { type: "object", properties: {} },
   },
   {

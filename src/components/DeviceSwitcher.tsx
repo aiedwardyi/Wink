@@ -239,20 +239,21 @@ export function DeviceSwitcher({
                     <span className="text-ink-secondary">
                       <DeviceIcon device={device} size={16} />
                     </span>
-                    {device.load && !device.offline && !device.checking ? <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate">{device.name}</span>
-                      <PcLoadLine load={device.load} />
-                    </span> : <span className="min-w-0 flex-1 truncate">{device.name}</span>}
-                    {device.current ? (
-                      !remoteWindow && <span className="flex items-center gap-1 text-[12px] text-accent">
-                        <Check size={14} />
-                        {t("chrome.deviceCurrent")}
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate">{device.name}</span>
+                        {device.current && !remoteWindow && <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] text-accent">
+                          <Check size={14} />
+                          {t("chrome.deviceCurrent")}
+                        </span>}
                       </span>
-                    ) : device.checking ? (
+                      {device.load && !device.offline && !device.checking && <PcLoadLine load={device.load} />}
+                    </span>
+                    {!device.current && (device.checking ? (
                       <span className="text-[12px] text-ink-secondary">{t("chrome.deviceChecking")}</span>
                     ) : device.offline ? (
                       <span className="text-[12px] text-ink-secondary">{t("chrome.deviceOffline")}</span>
-                    ) : null}
+                    ) : null)}
                   </button>
                   {device.current && (
                     <button

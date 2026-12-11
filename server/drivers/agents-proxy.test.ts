@@ -1487,8 +1487,16 @@ describe("agents-proxy read-only room turn", () => {
   it("lists no saved keys, connected apps, bot asks, Forum posts or Agentic Mode", async () => {
     const { list } = await probeWithIdentity(identity);
     expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      "board_search", "check_delegation", "list_bots", "list_routines", "no_reply_needed", "pc_load", "react", "usage_status", "wait_delegation", "web_read",
+      "board_search", "check_delegation", "list_bots", "list_routines", "no_reply_needed", "react", "usage_status", "wait_delegation", "web_read",
     ]);
+  });
+
+  it("refuses to read PC load in a guest's read-only turn", async () => {
+    lastPcLoadUrl = "";
+    const { call } = await probeWithIdentity({ ...identity, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` }, "pc_load");
+    expect(call.result.isError).toBe(true);
+    expect(call.result.content[0].text).toContain('the host has to turn on "Can make bots work"');
+    expect(lastPcLoadUrl).toBe("");
   });
 
   it.each(["ask_bot", "delegate_bot", "call_api", "request_credential", "create_bot", "create_channel", "set_keep_going", "generate_image", "propose_routine", "board_post", "post_to_group", "update_task_state"])("refuses %s before calling the harness", async (name) => {
