@@ -596,7 +596,7 @@ describe("EnginesSettings friends Connections list", () => {
     const { host, root, row } = await renderList();
     const scrolled = spyReveal();
     try {
-      const more = () => [...host.querySelectorAll("button")].find((node) => node.textContent === "More Engines")!;
+      const more = () => [...host.querySelectorAll("button")].find((node) => node.textContent === "More Engines" || node.textContent === "Fewer Engines")!;
       await act(async () => more().click());
       expect(scrolled).not.toHaveBeenCalled();
       await landFold(row("muse"));
@@ -610,6 +610,25 @@ describe("EnginesSettings friends Connections list", () => {
       expect(scrolled).toHaveBeenCalledTimes(1);
     } finally {
       scrolled.mockRestore();
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
+
+  it("reads Fewer Engines while the fold is open and More Engines once it closes", async () => {
+    const restore = stage("muse", { snapshot: { state: "unavailable" } });
+    const { host, root } = await renderList();
+    try {
+      const toggle = () => [...host.querySelectorAll("button[aria-expanded]")].find((node) => /Engines$/.test(node.textContent!))!;
+      expect(toggle().textContent).toBe("More Engines");
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      await act(async () => (toggle() as HTMLElement).click());
+      expect(toggle().textContent).toBe("Fewer Engines");
+      expect(toggle().getAttribute("aria-expanded")).toBe("true");
+      await act(async () => (toggle() as HTMLElement).click());
+      expect(toggle().textContent).toBe("More Engines");
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    } finally {
       await act(async () => root.unmount());
       restore();
     }

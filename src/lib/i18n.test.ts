@@ -54,7 +54,7 @@ it("speaks 해요 in the model tooltip and ends signed-out like 연결됨", () =
   expect(ko["accounts.signedOut"].endsWith(".")).toBe(ko["connections.connected"].endsWith("."));
 });
 
-it.each(["signIn", "finishInBrowser", "openAgain", "openLink", "enterCode", "notSignedIn", "cancel", "signInFromComputer", "didntFinish", "moreEngines", "signOut", "notInstalled", "install"])("translates engine login %s", (name) => {
+it.each(["signIn", "finishInBrowser", "openAgain", "openLink", "enterCode", "notSignedIn", "cancel", "signInFromComputer", "didntFinish", "moreEngines", "fewerEngines", "signOut", "notInstalled", "install"])("translates engine login %s", (name) => {
   const key = `engines.${name}` as MessageKey;
   expect(en[key]).toBeTruthy();
   expect(ko[key]).toMatch(/[가-힣]/);
@@ -804,7 +804,7 @@ describe("first-run core path leftovers", () => {
     expect(modelPicker).not.toMatch(/Nothing matches/);
     expect(modelPicker).not.toMatch(/>Switch engine</);
     expect(modelPicker).not.toMatch(/>Cloud</);
-    expect(enginesSettings).toContain('t("engines.moreEngines")');
+    expect(enginesSettings).toContain('t(showAll ? "engines.fewerEngines" : "engines.moreEngines")');
     expect(enginesSettings).toContain('t("engines.notInstalled")');
     expect(enginesSettings).toContain('t("engines.install")');
     expect(enginesSettings).not.toMatch(/>Set engine path…</);
