@@ -15,6 +15,12 @@ describe("unreadConversationCount", () => {
   it("ignores bot-to-bot channels but still counts normal rooms", () => {
     expect(unreadConversationCount([], [{ dm: true, unread: true }, { unread: true }])).toBe(1);
   });
+
+  it("preserves both bot badges when a hosted room carries a legacy unread marker", () => {
+    const room = { hosted: { roomId: "room" }, unread: true, readAt: 1, unreadReplies: null,
+      messages: [2, 3, 4].map((at) => ({ id: `m${at}`, role: "bot" as const, kind: "text" as const, at })) };
+    expect(unreadConversationCount([{ unread: true }, { unread: true }], [room])).toBe(5);
+  });
 });
 
 describe("collapsedUnreadCount", () => {

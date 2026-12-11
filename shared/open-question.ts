@@ -71,53 +71,93 @@ const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.bo
 /** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path.
  * `cut`: rows above `messages` were not loaded, so a quote naming none of these cards answers one of those. */
 export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState> {
-  const states = new Map<T, AskState>();
-  const asked: T[] = [];
-  let open: T[] = [];
-  const answer = (card: T, text: string, by: T) => {
-    states.set(card, { state: "answered", reply: firstLine(text), by });
-    open = open.filter((entry) => entry !== card);
-  };
+  const scan = new AskScan<T>(cut);
   for (let index = 0; index <= end; index++) {
-    const message = index < end ? messages[index]! : then;
+    const message = index < end ? messages[index] : then;
     if (!message) break;
+    scan.append(message);
+  }
+  return scan.states();
+}
+
+/** The same replay kept between writes to the active transcript. */
+export class AskScan<T extends Row> {
+  private status = new Map<T, AskState>();
+  private known = new Set<string | undefined>();
+  private quoted = new Map<string, T>();
+  private latest?: T;
+  private open: T[] = [];
+  private cut: boolean;
+
+  constructor(cut = false) { this.cut = cut; }
+
+  private answer(card: T, text: string, by: T) {
+    this.status.set(card, { state: "answered", reply: firstLine(text), by });
+    this.open = this.open.filter((entry) => entry !== card);
+  }
+
+  append(message: T): void {
     if (isAskUserCard(message)) {
       const subtitle = message.card!.subtitle?.trim();
-      for (const older of open) {
-        if (!older.card!.staysOpen) states.set(older, { state: "superseded" });
-        else if (older.card!.subtitle?.trim() === subtitle && sameAsker(older, message)) states.set(older, { state: "askedAgain" });
+      for (const older of this.open) {
+        if (!older.card!.staysOpen) this.status.set(older, { state: "superseded" });
+        else if (older.card!.subtitle?.trim() === subtitle && sameAsker(older, message)) this.status.set(older, { state: "askedAgain" });
       }
-      open = open.filter((older) => states.get(older)?.state === "waiting");
-      asked.push(message);
+      this.open = this.open.filter((older) => this.status.get(older)?.state === "waiting");
+      this.latest = message;
+      this.known.add(message.id);
+      this.quoted.set(answerPrefix(message), message);
       const card = message.card!;
-      if (card.dismissed && !card.answered) states.set(message, { state: "dismissed" });
+      if (card.dismissed && !card.answered) this.status.set(message, { state: "dismissed" });
       else {
-        states.set(message, { state: "waiting" });
-        open.push(message);
+        this.status.set(message, { state: "waiting" });
+        this.open.push(message);
       }
-      continue;
+      return;
     }
-    if (!answersQuestion(message)) continue;
+    if (!this.latest || !answersQuestion(message)) return;
     const text = message.text ?? "";
-    const quoted = text.startsWith("Re: “") ? asked.findLast((card) => text.startsWith(answerPrefix(card))) : undefined;
+    const prefix = text.startsWith("Re: “") ? QUOTED.exec(text)?.[0] : undefined;
+    const quoted = prefix ? this.quoted.get(prefix) : undefined;
     if (quoted) {
-      if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
-      continue;
+      if (this.open.includes(quoted)) this.answer(quoted, text.slice(prefix!.length), message);
+      return;
     }
     // an answer to a card above these rows answers nothing here
-    if (message.answersCard ? !asked.some((card) => card.id === message.answersCard) : cut && QUOTED.test(text)) continue;
+    if (message.answersCard ? !this.known.has(message.answersCard) : this.cut && prefix) return;
     // a tapped choice can arrive before its answered patch
-    const latest = asked.at(-1);
-    if (latest?.card!.options?.includes(text.trim())) {
-      if (open.includes(latest)) answer(latest, text, message);
-      continue;
+    if (this.latest.card!.options?.includes(text.trim())) {
+      if (this.open.includes(this.latest)) this.answer(this.latest, text, message);
+      return;
     }
-    const top = open.at(-1);
-    if (top && (!top.card!.staysOpen || !top.card!.options?.length)) answer(top, text, message);
+    const top = this.open.at(-1);
+    if (top && (!top.card!.staysOpen || !top.card!.options?.length)) this.answer(top, text, message);
   }
-  // replayed as if open, an answered card keeps the lines it held, so its patch settles no other question
-  for (const card of asked) if (card.card!.answered) states.set(card, { state: "answered", reply: firstLine(card.card!.answered) });
-  return states;
+
+  waiting(): T[] {
+    return this.open.filter((card) => !card.card!.answered);
+  }
+
+  latestId(): string | undefined {
+    return this.latest?.id;
+  }
+
+  fork(): AskScan<T> {
+    const branch = new AskScan<T>(this.cut);
+    branch.status = new Map(this.status);
+    branch.known = new Set(this.known);
+    branch.quoted = new Map(this.quoted);
+    branch.latest = this.latest;
+    branch.open = [...this.open];
+    return branch;
+  }
+
+  states(): Map<T, AskState> {
+    const result = new Map(this.status);
+    // Replayed as if open, an answered card keeps the lines it held.
+    for (const card of result.keys()) if (card.card!.answered) result.set(card, { state: "answered", reply: firstLine(card.card!.answered) });
+    return result;
+  }
 }
 
 /** The chat's newest waiting ask_user card, if any. */

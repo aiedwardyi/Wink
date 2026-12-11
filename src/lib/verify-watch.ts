@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
+import type { ThreadFacts } from "../../shared/thread-facts";
+import { factOr } from "./thread-facts";
 import { request } from "@/lib/api-request";
 import { checkThread, closeShow, followPane, onTab, parkShow, peopleThread, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
@@ -135,6 +137,13 @@ export function verifyChosenTab(runId: string): VerifyTile | null {
 
 export function verifyCardIn(messages: readonly Message[], owner?: string, messageId?: string): VerifyCardData | undefined {
   return messages.findLast(message => message.kind === "note" && message.verify && (owner === undefined || message.verify.owner === owner) && (messageId === undefined || message.id === messageId))?.verify;
+}
+
+export function verifyCardForChat(messages: readonly Message[], facts?: ThreadFacts<Message>, owner?: string, messageId?: string): VerifyCardData | undefined {
+  return factOr({ facts }, ({ check }) => {
+    if (owner === undefined && messageId === undefined) return check?.verify;
+    return verifyCardIn(messages, owner, messageId) ?? (check ? verifyCardIn([check], owner, messageId) : undefined);
+  }, () => verifyCardIn(messages, owner, messageId));
 }
 
 export function rerunVerify(card: VerifyCardData, threadId: string): Promise<unknown> {

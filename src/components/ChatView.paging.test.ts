@@ -110,6 +110,46 @@ function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[
 const arrive = (threadId: string, message: Message) =>
   act(async () => store.dispatch({ type: "messageAdded", threadId, message }));
 
+const fixtureFacts = (requests: Message[] = []): NonNullable<Bot["facts"]> => ({
+  questions: [], questionStatuses: {}, requests, hasRequest: requests.length > 0,
+  workerRows: [], memoryReceipts: [], unread: 1,
+});
+
+it("installs the selected branch tail without fetching its unseen parents", async () => {
+  const all = rows(0, 5001).map((message, index) => ({ ...message, at: index, parentId: index && index !== 4001 ? `m${index - 1}` : null }));
+  const start = { ...bot(all.slice(-200), true), activeLeafId: "m5000", facts: fixtureFacts() };
+  const calls = pagedServer(start.threadId, all, { bots: [start], groups: [] });
+  const view = await mount("chat");
+  const path = all.slice(0, 4001);
+  const page = path.slice(-200);
+  await act(async () => store.dispatch({ type: "threadActive", threadId: start.threadId, activeLeafId: "m4000", window: {
+    messages: page, hasMore: true, olderCursor: page[0]!.id, facts: fixtureFacts(),
+  } }));
+  await vi.waitFor(() => expect(view.textContent).toContain("row 4000;"));
+  expect(view.textContent).not.toContain("row 5000;");
+  expect(calls.filter((call) => call.startsWith(`/api/threads/${start.threadId}/messages?`))).toEqual([]);
+});
+
+it("keeps the composer approval after a message arrives", async () => {
+  const permission: Message = { ...row(3000), role: "bot", kind: "options", card: {
+    title: "Permission", subtitle: "Allow this action?", tool: "shell", requestId: "permission", options: ["Allow", "Deny"],
+  } };
+  const all = [...rows(0, 3000), permission].map((message, index) => ({ ...message, at: index, parentId: index ? `m${index - 1}` : null }));
+  const start = { ...bot(all.slice(-200), true), activeLeafId: permission.id, facts: fixtureFacts([permission]), attention: { question: false, request: true } };
+  pagedServer(start.threadId, all, { bots: [start], groups: [] });
+  const served = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn((url: string) => url.includes("view=attention")
+    ? Promise.resolve(Response.json({ questions: [], requests: [permission] })) : served(url)));
+  const view = await mount("chat");
+  await vi.waitFor(() => expect(view.querySelector("[data-pending-approval]")).not.toBeNull());
+  await act(async () => {
+    const receive = FakeEventSource.last!.onmessage!;
+    receive({ data: JSON.stringify({ kind: "message", threadId: start.threadId, message: { ...row(3001), parentId: permission.id, at: 3001 }, facts: { unread: 1 } }), lastEventId: "" });
+    receive({ data: JSON.stringify({ kind: "thread.history", threadId: start.threadId, page: { attention: null } }), lastEventId: "" });
+  });
+  expect(view.querySelector("[data-pending-approval]")).not.toBeNull();
+});
+
 let unmount: (() => Promise<void>) | null = null;
 let store: ReturnType<typeof useStore>;
 let resizeCallbacks: (() => void)[] = [];

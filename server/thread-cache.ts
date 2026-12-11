@@ -1,4 +1,5 @@
 import type { Message } from "./store.ts";
+import type { ThreadFactsScan } from "../shared/thread-facts.ts";
 
 // Loaded transcripts, least recently used first; one budget over their stored size, since a 237k-row chat holds ~146 MB.
 /** Stored JSON chars; the heap holds ~1.45x that (Wink: 108M chars, 146 MB; Pokkey: 61M, 85 MB), so about 175 MB. */
@@ -13,6 +14,8 @@ export interface ThreadState {
   readonly messages: readonly Message[];
   activeLeafId: string | null;
   path?: { leafId: string | null; rows: Message[] };
+  facts?: { leafId: string | null; count: number; missingAncestor?: string; scan: ThreadFactsScan<Message> };
+  bounded?: true;
 }
 
 type Entry = { state: ThreadState; chars: number };
@@ -102,6 +105,7 @@ export class ThreadCache {
 
   private rows(entry: Entry): Message[] {
     entry.state.path = undefined;
+    entry.state.facts = undefined;
     // SAFETY: cached arrays are plain arrays; readonly only keeps writers outside the cache from skipping the weighing.
     return entry.state.messages as Message[];
   }

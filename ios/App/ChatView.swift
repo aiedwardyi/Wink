@@ -737,8 +737,13 @@ struct MessageRow: View {
 
     private static let reactionChoices = ["👍", "👎", "❤️", "😂", "🎉", "👀"]
 
-    private var versions: [Message] {
-        session.state.versions(of: message, inThread: chat.threadId)
+    private var version: ThreadVersion? {
+        if let known = session.state.branchVersions[chat.threadId]?[message.id] { return known }
+        let versions = session.state.versions(of: message, inThread: chat.threadId)
+        guard versions.count > 1, let index = versions.firstIndex(where: { $0.id == message.id }) else { return nil }
+        return .init(index: index, count: versions.count,
+                     previous: index > 0 ? versions[index - 1].id : nil,
+                     next: index + 1 < versions.count ? versions[index + 1].id : nil)
     }
 
     var body: some View {
@@ -766,18 +771,17 @@ struct MessageRow: View {
                 }
             }
 
-            if versions.count > 1, let index = versions.firstIndex(where: { $0.id == message.id }),
-               case let .bot(bot) = chat {
+            if let version, version.versionCount > 1, case let .bot(bot) = chat {
                 HStack(spacing: 8) {
                     Button {
-                        Task { await session.switchVersion(to: versions[index - 1], for: bot) }
+                        if let id = version.prevVersionId { Task { await session.switchVersion(to: id, for: bot) } }
                     } label: { Image(systemName: "chevron.left") }
-                    .disabled(index == 0 || bot.busy == true)
-                    Text("\(index + 1) of \(versions.count)")
+                    .disabled(version.prevVersionId == nil || bot.busy == true)
+                    Text("\(version.versionIndex + 1) of \(version.versionCount)")
                     Button {
-                        Task { await session.switchVersion(to: versions[index + 1], for: bot) }
+                        if let id = version.nextVersionId { Task { await session.switchVersion(to: id, for: bot) } }
                     } label: { Image(systemName: "chevron.right") }
-                    .disabled(index + 1 >= versions.count || bot.busy == true)
+                    .disabled(version.nextVersionId == nil || bot.busy == true)
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.secondary)

@@ -1,5 +1,6 @@
 import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
+import { isWorkerRow } from "../../shared/thread-facts.ts";
 
 type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from">;
 
@@ -235,8 +236,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older: readonly W
       events.get(run)!.push({ at: message.at, index, state: "working", launch: true });
       return;
     }
-    if (message.kind !== "note" || !message.text) return;
-    const note = parsePaneNote(message.text);
+    if (!isWorkerRow(message)) return;
+    const note = parsePaneNote(message.text!);
     if (!note.pane8) return;
     const labelled = parseWorkerLabel(note.label);
     // A restart note lists several dead panes, so it is Wink's own row, not its first pane's.

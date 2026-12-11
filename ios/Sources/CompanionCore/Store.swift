@@ -17,6 +17,9 @@ public struct CompanionState: Sendable {
     public var messages: [String: [Message]] = [:]
     /// Whether there is more transcript above what we hold, per thread.
     public var hasMore: [String: Bool] = [:]
+    public var olderCursors: [String: String] = [:]
+    public var branchVersions: [String: [String: ThreadVersion]] = [:]
+    private var threadAttention: [String: ThreadAttention] = [:]
     /// The last frame we folded — what a reconnect resumes from.
     public var cursor: String?
     /// Notifications that arrived while connected, newest last. Kept as a
@@ -83,10 +86,12 @@ public struct CompanionState: Sendable {
     }
 
     /// Install a branch and its transcript together, after the reload finishes.
-    public mutating func installReloadedBranch(threadId: String, leafId: String, rows: [Message], hasMore: Bool = false, replacing previousLeaf: String?) {
+    public mutating func installReloadedBranch(threadId: String, leafId: String, rows: [Message], hasMore: Bool = false,
+                                               olderCursor: String? = nil, facts: ThreadAttention? = nil,
+                                               versions: [String: ThreadVersion]? = nil, replacing previousLeaf: String?) {
         guard let bot = bot(forThread: threadId), bot.activeLeafId == previousLeaf,
               rows.contains(where: { $0.id == leafId }) else { return }
-        apply(.thread(threadId: threadId, activeLeafId: leafId, window: ThreadPage(messages: rows, hasMore: hasMore)))
+        apply(.thread(threadId: threadId, activeLeafId: leafId, window: ThreadPage(messages: rows, hasMore: hasMore, olderCursor: olderCursor, facts: facts, versions: versions)))
     }
 
     /// Every unanswered approval or question, newest first. This is the
@@ -95,7 +100,8 @@ public struct CompanionState: Sendable {
         var out: [(threadId: String, message: Message)] = []
         let activeThreads = bots.map(\.threadId) + rooms.map(\.threadId)
         for threadId in activeThreads {
-            for message in visibleTranscript(forThread: threadId) where message.card?.isPending == true {
+            let candidates = threadAttention[threadId]?.requests ?? visibleTranscript(forThread: threadId)
+            for message in candidates where message.card?.isPending == true {
                 out.append((threadId: threadId, message: message))
             }
         }
@@ -115,13 +121,21 @@ public struct CompanionState: Sendable {
         rooms = fleet.groups
         messages.removeAll()
         hasMore.removeAll()
+        olderCursors.removeAll()
+        threadAttention.removeAll()
+        branchVersions.removeAll()
         for bot in fleet.bots {
             messages[bot.threadId] = bot.messages ?? []
             hasMore[bot.threadId] = bot.hasMore ?? false
+            olderCursors[bot.threadId] = bot.olderCursor
+            threadAttention[bot.threadId] = bot.facts
+            branchVersions[bot.threadId] = bot.versions ?? bot.facts?.versions
         }
         for room in fleet.groups {
             messages[room.threadId] = room.messages ?? []
             hasMore[room.threadId] = room.hasMore ?? false
+            olderCursors[room.threadId] = room.olderCursor
+            threadAttention[room.threadId] = room.facts
         }
     }
 
@@ -131,6 +145,8 @@ public struct CompanionState: Sendable {
         let known = Set(existing.map(\.id))
         messages[threadId] = page.messages.filter { !known.contains($0.id) } + existing
         hasMore[threadId] = page.hasMore ?? false
+        olderCursors[threadId] = page.olderCursor
+        if let versions = page.versions { branchVersions[threadId, default: [:]].merge(versions) { _, new in new } }
     }
 
     /// Merge a search landing window into the pages already held.
@@ -143,6 +159,24 @@ public struct CompanionState: Sendable {
             $0.at == $1.at ? $0.id < $1.id : $0.at < $1.at
         }
         if let more = page.hasMore { hasMore[threadId] = more }
+        if let versions = page.versions { branchVersions[threadId, default: [:]].merge(versions) { _, new in new } }
+    }
+
+    private mutating func installSnapshot(_ page: ThreadPage, forThread threadId: String, retainPrefix: Bool) {
+        let existing = transcript(forThread: threadId)
+        let suppliedVersions = page.versions ?? page.facts?.versions
+        let firstId = page.messages.first?.id
+        let prefixEnd = retainPrefix && page.facts != nil ? existing.firstIndex(where: { $0.id == firstId }) : nil
+        if let prefixEnd, prefixEnd > 0 {
+            messages[threadId] = Array(existing[..<prefixEnd]) + page.messages
+            if let suppliedVersions { branchVersions[threadId, default: [:]].merge(suppliedVersions) { _, new in new } }
+        } else {
+            messages[threadId] = page.messages
+            hasMore[threadId] = page.hasMore ?? false
+            olderCursors[threadId] = page.olderCursor
+            branchVersions[threadId] = suppliedVersions
+        }
+        threadAttention[threadId] = page.facts
     }
 
     /// User-message alternatives created by edit-and-retry, oldest first.
@@ -167,7 +201,9 @@ public struct CompanionState: Sendable {
             // hydration succeeds; resumed streams advance frame by frame.
             break
 
-        case let .message(threadId, message):
+        case let .message(threadId, message, facts, imported):
+            if let facts, facts.requests != nil { threadAttention[threadId] = facts }
+            if imported && threadAttention[threadId] != nil && bot(forThread: threadId) != nil { break }
             append(message, to: threadId)
             if let index = bots.firstIndex(where: { $0.threadId == threadId }) {
                 bots[index].activeLeafId = message.id
@@ -182,12 +218,13 @@ public struct CompanionState: Sendable {
                 clearStream(threadId)
             }
 
-        case let .messagePatch(threadId, message):
+        case let .messagePatch(threadId, message, facts):
+            if let facts, facts.requests != nil { threadAttention[threadId] = facts }
             var thread = messages[threadId] ?? []
             if let index = thread.firstIndex(where: { $0.id == message.id }) {
                 thread[index] = message
                 messages[threadId] = thread
-            } else {
+            } else if threadAttention[threadId] == nil {
                 // a patch for something we never saw — the append is more
                 // useful than dropping it, and dedupes on id anyway
                 append(message, to: threadId)
@@ -197,8 +234,7 @@ public struct CompanionState: Sendable {
             if needsBranchReload(threadId: threadId, leafId: activeLeafId, window: window) { break }
             if let index = bots.firstIndex(where: { $0.threadId == threadId }) {
                 if let window {
-                    messages[threadId] = window.messages
-                    hasMore[threadId] = window.hasMore ?? false
+                    installSnapshot(window, forThread: threadId, retainPrefix: false)
                     bots[index].messages = window.messages
                 }
                 bots[index].activeLeafId = activeLeafId
@@ -216,9 +252,8 @@ public struct CompanionState: Sendable {
                 var merged = bot
                 let previous = bots[index]
                 if let replacement = bot.messages {
-                    messages[bot.threadId] = replacement
-                    hasMore[bot.threadId] = bot.hasMore ?? false
-                    merged.messages = replacement
+                    installSnapshot(ThreadPage(messages: replacement, hasMore: bot.hasMore, olderCursor: bot.olderCursor, facts: bot.facts, versions: bot.versions), forThread: bot.threadId, retainPrefix: previous.threadId == bot.threadId)
+                    merged.messages = messages[bot.threadId]
                     clearStream(previous.threadId)
                     if previous.threadId != bot.threadId { clearStream(bot.threadId) }
                 } else {
@@ -229,7 +264,7 @@ public struct CompanionState: Sendable {
             } else {
                 bots.append(bot)
                 if messages[bot.threadId] == nil {
-                    messages[bot.threadId] = bot.messages ?? []
+                    installSnapshot(ThreadPage(messages: bot.messages ?? [], hasMore: bot.hasMore, olderCursor: bot.olderCursor, facts: bot.facts, versions: bot.versions), forThread: bot.threadId, retainPrefix: false)
                 }
             }
 
@@ -238,6 +273,9 @@ public struct CompanionState: Sendable {
                 let threadId = bots[index].threadId
                 messages.removeValue(forKey: threadId)
                 hasMore.removeValue(forKey: threadId)
+                olderCursors.removeValue(forKey: threadId)
+                threadAttention.removeValue(forKey: threadId)
+                branchVersions.removeValue(forKey: threadId)
                 // Everything else keyed by this bot goes too. A deleted bot
                 // whose live text survives is a thread that keeps "typing"
                 // with nothing to type into, and a retained screen frame is
@@ -257,9 +295,8 @@ public struct CompanionState: Sendable {
                 // active transcript. A task switch includes messages and is
                 // authoritative, just like a bot task switch.
                 if let replacement = room.messages {
-                    messages[room.threadId] = replacement
-                    hasMore[room.threadId] = room.hasMore ?? false
-                    merged.messages = replacement
+                    installSnapshot(ThreadPage(messages: replacement, hasMore: room.hasMore, olderCursor: room.olderCursor, facts: room.facts), forThread: room.threadId, retainPrefix: previous.threadId == room.threadId)
+                    merged.messages = messages[room.threadId]
                     clearStream(previous.threadId)
                     if previous.threadId != room.threadId { clearStream(room.threadId) }
                 } else {
@@ -269,7 +306,7 @@ public struct CompanionState: Sendable {
             } else {
                 rooms.append(room)
                 if messages[room.threadId] == nil {
-                    messages[room.threadId] = room.messages ?? []
+                    installSnapshot(ThreadPage(messages: room.messages ?? [], hasMore: room.hasMore, olderCursor: room.olderCursor, facts: room.facts), forThread: room.threadId, retainPrefix: false)
                 }
             }
 
@@ -278,6 +315,9 @@ public struct CompanionState: Sendable {
                 let threadId = rooms[index].threadId
                 messages.removeValue(forKey: threadId)
                 hasMore.removeValue(forKey: threadId)
+                olderCursors.removeValue(forKey: threadId)
+                threadAttention.removeValue(forKey: threadId)
+                branchVersions.removeValue(forKey: threadId)
                 // Same reasoning as a deleted bot: the thread is gone, so the
                 // half-written reply streaming into it has nowhere to land.
                 clearStream(threadId)

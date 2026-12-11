@@ -12,6 +12,12 @@ import type { SkinId } from "@/lib/skins";
 import type { BotUpdatePatch } from "./bot-patch-queue";
 import type { AcceptedSends } from "@/lib/send-accept";
 import type { StreamBuffers, StreamRamp } from "@/lib/turn-stage";
+import type { ThreadFacts, ThreadRowFacts, ThreadWindow } from "../../shared/thread-facts";
+
+interface ConversationFacts extends ThreadRowFacts<Message> {
+  facts?: ThreadFacts<Message>;
+  olderCursor?: string | null;
+}
 
 export interface OptionCardData {
   title: string;
@@ -187,7 +193,7 @@ export type GroupDefaultResponder =
   | { kind: "mentions" };
 
 /** A room: several bots + you in one shared thread. */
-export interface Group {
+export interface Group extends ConversationFacts {
   picture?: string | null;
   /** A team room's pinned line; `by` is "host" or "person:<id>". */
   notice?: { entryId: string; by: string; at: number; text?: string } | null;
@@ -323,7 +329,7 @@ export interface TaskUsage {
   turns: number;
 }
 
-export interface Bot {
+export interface Bot extends ConversationFacts {
   id: string;
   threadId: string;
   /** every context this bot has, newest first */
@@ -659,7 +665,7 @@ export type Action =
       sidebarOrder: SidebarOrder;
     }
   | { type: "createdSections"; names: string[] }
-  | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number }
+  | ({ type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number } & Omit<ConversationFacts, "facts">)
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
   | { type: "routinePatched"; routine: Routine }
   | { type: "routineDeleted"; routineId: string }
@@ -735,7 +741,7 @@ export type Action =
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
   | { type: "editMessage"; botId: string; messageId: string; text: string; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "switchBranch"; botId: string; messageId: string }
-  | { type: "threadActive"; threadId: string; activeLeafId: string }
+  | { type: "threadActive"; threadId: string; activeLeafId: string; window?: ThreadWindow<Message> & { facts: ThreadFacts<Message> } }
   | { type: "answerCard"; botId: string; messageId: string; answer: string }
   | { type: "dismissCard"; botId: string; messageId: string }
   /** rooms: a member's ask_user question, answered by a room message */
@@ -786,8 +792,8 @@ export type Action =
   | { type: "setTerminalPanes"; panes: Record<string, string[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
-  | { type: "messageAdded"; threadId: string; message: Message }
-  | { type: "messagePatched"; threadId: string; message: Message }
+  | { type: "messageAdded"; threadId: string; message: Message; facts?: Partial<ThreadFacts<Message>>; imported?: boolean }
+  | { type: "messagePatched"; threadId: string; message: Message; facts?: Partial<ThreadFacts<Message>> }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
   | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; onApplied?: (bot: Bot) => void; onFailure?: () => void }

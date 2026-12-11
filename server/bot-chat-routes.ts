@@ -8,6 +8,7 @@ import { sameModelSelection } from "../shared/model-selection.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { askUserCardPatchSchema, closedAskNotes, settledAsk } from "./ask-user.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
+import { loadBoundedThread } from "./bounded-thread.ts";
 import * as composio from "./composio.ts";
 import type { AppConfig } from "./config.ts";
 import type { PrepareFocus, ProviderInstance, RequestOutcome } from "./contracts.ts";
@@ -156,15 +157,15 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     }
     return true;
   };
-  // A task frame carries the whole chat: one Map is loading lands first rather than be read here, and goes out only while the bot is still on it.
-  const taskFrame = async <Frame>(bot: BotRecord, botWithThread: (bot: BotRecord) => Frame, { answer = false, announce = true } = {}) => {
+  // Fold a task snapshot after any cold load and announce only the current task.
+  const taskFrame = async <Frame>(bot: BotRecord, botWithThread: (bot: BotRecord) => Frame | Promise<Frame>, { answer = false, announce = true } = {}) => {
     const { threadId } = bot;
     const loading = coldLoading(threadId);
     if (loading) await loading;
     const shown = announce && store.bot(bot.id)?.threadId === threadId;
     if (!answer && !shown) return undefined;
-    const frame = botWithThread({ ...bot, threadId });
-    if (shown) broadcast({ kind: "bot", bot: frame });
+    const frame = await botWithThread({ ...bot, threadId });
+    if (shown && store.bot(bot.id)?.threadId === threadId) broadcast({ kind: "bot", bot: frame });
     return frame;
   };
   // Today's busy send: steer into the live turn, else queue for after it. A quick ask row stands in for the new line.
@@ -566,9 +567,13 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!bot) return json(res, 404, { error: "no such bot" });
       if (bot.busy) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
       const body = await readBody(req);
-      if (!store.messagesFor(bot.threadId).some((message) => message.id === String(body.messageId ?? ""))) return json(res, 404, { error: "no such message" });
+      const { threadId } = bot;
+      await loadBoundedThread(store, threadId);
+      const current = store.bot(bot.id);
+      if (!current || current.threadId !== threadId || current.busy) return json(res, 409, { error: "the active chat changed while switching versions" });
+      if (!store.messagesFor(threadId).some((message) => message.id === String(body.messageId ?? ""))) return json(res, 404, { error: "no such message" });
       cancelUsageWait?.(bot.id);
-      const leaf = store.setActiveLeaf(bot.threadId, String(body.messageId ?? ""));
+      const leaf = store.setActiveLeaf(threadId, String(body.messageId ?? ""));
       if (!leaf) return json(res, 404, { error: "no such message" });
       // provider sessions still hold the other branch - next turn replays
       store.patchBot(bot.id, { rewound: true });
@@ -735,7 +740,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         ? json(res, 200, { ok: true })
         : json(res, 409, { error: "task record could not be saved" });
     },
-    createTask: async (res: ServerResponse, m: RegExpMatchArray, botWithThread: (bot: BotRecord) => Record<string, unknown>) => {
+    createTask: async (res: ServerResponse, m: RegExpMatchArray, botWithThread: (bot: BotRecord) => Record<string, unknown> | Promise<Record<string, unknown>>) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       if (botHasActiveTurn(bot.id)) {
@@ -746,7 +751,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!task) return json(res, 500, { error: "this bot has no chat" });
       return json(res, 200, { bot: await taskFrame(bot, botWithThread, { answer: true, announce: false }), task: wireTask(task) });
     },
-    switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL, botWithThread: (bot: BotRecord) => Record<string, unknown>) => {
+    switchTask: async (res: ServerResponse, m: RegExpMatchArray, url: URL, botWithThread: (bot: BotRecord) => Record<string, unknown> | Promise<Record<string, unknown>>) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       // Switching away from the thread that owns the live process loses
@@ -779,7 +784,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       void taskFrame(switched, botWithThread).catch((error) => console.error("task switch frame failed", switched.id, error));
       return json(res, 200, { bot: { ...wireBot(switched), tasks: store.tasks(switched.id).map(wireTask) } });
     },
-    patchTask: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray, botWithThread: (bot: BotRecord) => Record<string, unknown>) => {
+    patchTask: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray, botWithThread: (bot: BotRecord) => Record<string, unknown> | Promise<Record<string, unknown>>) => {
       const body = await readBody(req);
       const task = store.renameTask(m[1], m[2], String(body.title ?? ""));
       if (!task) return json(res, 404, { error: "no such task" });

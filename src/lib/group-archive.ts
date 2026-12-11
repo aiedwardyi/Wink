@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 
 import type { Action, Group, Message } from "@/state/store-types";
 
-export interface GroupArchive {
+export interface GroupArchive extends Pick<Group, "hasMore" | "olderCursor" | "facts" | "versions" | "quickQuotes"> {
   groupId: string;
   threadId: string;
   messages: Message[];
@@ -30,8 +30,23 @@ export const groupTaskTicket = () => ++ticket;
 /** A task the server opened: a shared group's goes here, any other group switches to it. */
 export function showGroupTask(view: Group, dispatch: (action: Action) => void, asked: number): void {
   if (view.hosted) {
-    if (asked === ticket) set({ groupId: view.id, threadId: view.threadId, messages: view.messages ?? [] });
+    if (asked === ticket) set({
+      groupId: view.id, threadId: view.threadId, messages: view.messages ?? [],
+      hasMore: view.hasMore, olderCursor: view.olderCursor, facts: view.facts, versions: view.versions, quickQuotes: view.quickQuotes,
+    });
   } else dispatch({ type: "groupPatched", group: view });
+}
+
+export function prependGroupArchive(action: Extract<Action, { type: "olderMessages" }>): boolean {
+  if (archive?.threadId !== action.threadId) return false;
+  if ((archive.olderCursor ?? archive.messages[0]?.id) !== action.before) return true;
+  const held = new Set(archive.messages.map((row) => row.id));
+  set({
+    ...archive, messages: [...action.messages.filter((row) => !held.has(row.id)), ...archive.messages],
+    hasMore: action.hasMore, olderCursor: action.olderCursor,
+    versions: { ...archive.versions, ...action.versions }, quickQuotes: { ...archive.quickQuotes, ...action.quickQuotes },
+  });
+  return true;
 }
 
 export function closeGroupArchive() {

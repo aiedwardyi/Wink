@@ -7,6 +7,7 @@ import { TRANSCRIPT_WINDOW_SIZE, advanceWindow, shouldAdvanceWindow } from "./tr
 import { groupActivityRuns } from "./activity-runs";
 import { workerAnchors, type WorkerRun } from "./worker-runs";
 import { useChatPreview } from "./chat-preview";
+import type { ThreadRowFacts } from "../../shared/thread-facts";
 
 // rows a window reading back keeps mounted; the rest below unmount until the reader scrolls down
 const EARLIER_CAP = TRANSCRIPT_WINDOW_SIZE * 2;
@@ -58,9 +59,15 @@ export function createEarlierWindow(messages: Message[], {
   return { start, end };
 }
 
-async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
+type PageNavigation = ThreadRowFacts<Message> & { olderCursor?: string | null };
+
+function pageNavigation(page: PageNavigation | undefined): PageNavigation {
+  return page?.olderCursor === undefined ? {} : { olderCursor: page.olderCursor, versions: page.versions, quickQuotes: page.quickQuotes };
+}
+
+async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<PageNavigation & { messages: Message[]; hasMore: boolean }> {
   const page = await api(`/api/threads/${threadId}/messages?limit=${MESSAGE_PAGE}&before=${encodeURIComponent(before)}${pages > 1 ? `&pages=${pages}` : ""}`);
-  return { messages: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true };
+  return { messages: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true, ...pageNavigation(page) };
 }
 
 /** Pixels a paged screen message left out. */
@@ -107,11 +114,11 @@ export function useThreadMessage(threadId: string, messageId: string | undefined
   return held ?? (fetched && fetched.key === key ? fetched.message : undefined);
 }
 
-type JumpWindow = { key: string; targetId: string; messages: Message[]; hasMore: boolean; snapshot: number };
+type JumpWindow = PageNavigation & { key: string; targetId: string; messages: Message[]; hasMore: boolean; snapshot: number };
 
-async function fetchAround(threadId: string, messageId: string, signal?: AbortSignal): Promise<{ rows: Message[]; hasMore: boolean }> {
+async function fetchAround(threadId: string, messageId: string, signal?: AbortSignal): Promise<PageNavigation & { rows: Message[]; hasMore: boolean }> {
   const page = await api(`/api/threads/${threadId}/messages?around=${encodeURIComponent(messageId)}&limit=${MESSAGE_PAGE}`, { signal });
-  return { rows: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true };
+  return { rows: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true, ...pageNavigation(page) };
 }
 
 /** The branch through `targetId` in a fetched window: its ancestors, then the
@@ -200,12 +207,12 @@ export function useJumpWindow(
       setForwardFailed(null);
       setPending({ key, nonce });
       fetchAround(threadId, messageId)
-        .then(({ rows, hasMore }) => {
+        .then(({ rows, hasMore, ...navigation }) => {
           if (generation !== latest.current) return;
           // reaches the loaded pages: join them instead of opening a detached window
           const joins = head ? rows.findIndex((message) => message.id === head) : -1;
-          if (joins >= 0) dispatch({ type: "olderMessages", threadId, before: head!, messages: rows.slice(0, joins), hasMore, focusNonce: nonce });
-          else setOpening({ key, targetId: messageId, messages: rows, hasMore, snapshot, nonce });
+          if (joins >= 0) dispatch({ type: "olderMessages", threadId, before: head!, messages: rows.slice(0, joins), hasMore, focusNonce: nonce, ...navigation });
+          else setOpening({ key, targetId: messageId, messages: rows, hasMore, snapshot, nonce, ...navigation });
         })
         .catch(() => {})
         .finally(() => {
@@ -219,16 +226,16 @@ export function useJumpWindow(
     if (!current || current.snapshot === snapshot) return;
     const generation = ++refetched.current;
     fetchAround(threadId, current.targetId)
-      .then(({ rows, hasMore }) => {
+      .then(({ rows, hasMore, ...navigation }) => {
         if (generation !== refetched.current) return;
-        setHeld((w) => (w && w.key === key && w.targetId === current.targetId ? { ...w, messages: rows, hasMore, snapshot } : w));
+        setHeld((w) => (w && w.key === key && w.targetId === current.targetId ? { ...w, messages: rows, hasMore, snapshot, ...navigation } : w));
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot]);
   const older = useCallback(
     (beforeCommit?: () => void, onFail?: () => void, pages = 1) => {
-      const before = current?.messages[0]?.id;
+      const before = current?.olderCursor ?? current?.messages[0]?.id;
       if (!current?.hasMore || !before || inflight.current) return;
       inflight.current = true;
       fetchOlderPage(threadId, before, pages)
@@ -236,9 +243,12 @@ export function useJumpWindow(
           inflight.current = false;
           beforeCommit?.();
           setHeld((w) => {
-            if (!w || w.key !== key || w.messages[0]?.id !== before) return w;
+            if (!w || w.key !== key || (w.olderCursor ?? w.messages[0]?.id) !== before) return w;
             const ids = new Set(w.messages.map((message) => message.id));
-            return { ...w, messages: [...page.messages.filter((message) => !ids.has(message.id)), ...w.messages], hasMore: page.hasMore };
+            const navigation = page.olderCursor === undefined ? {} : {
+              olderCursor: page.olderCursor, versions: { ...w.versions, ...page.versions }, quickQuotes: { ...w.quickQuotes, ...page.quickQuotes },
+            };
+            return { ...w, messages: [...page.messages.filter((message) => !ids.has(message.id)), ...w.messages], hasMore: page.hasMore, ...navigation };
           });
         })
         .catch(() => { inflight.current = false; onFail?.(); });
@@ -258,7 +268,7 @@ export function useJumpWindow(
         return generation === latest.current && now.key === key && now.current?.targetId === current.targetId && now.current?.snapshot === current.snapshot && now.snapshot === snapshot && now.loaded[0]?.id === head;
       };
       fetchAround(threadId, cursor, AbortSignal.timeout(10_000))
-        .then(({ rows }) => {
+        .then(({ rows, versions, quickQuotes }) => {
           if (!valid()) return;
           const held = committed.current.current!;
           const { loaded, leafId } = committed.current;
@@ -271,10 +281,13 @@ export function useJumpWindow(
           }
           const joined = joins >= 0 ? [...next.slice(0, joins), ...loaded] : next;
           beforeCommit(jumpWindowMessages(joined, loaded, held.targetId, leafId));
+          const navigation = held.olderCursor === undefined ? {} : {
+            olderCursor: held.olderCursor, versions: { ...held.versions, ...versions }, quickQuotes: { ...held.quickQuotes, ...quickQuotes },
+          };
           if (joins >= 0) {
-            dispatch({ type: "olderMessages", threadId, before: head!, messages: next.slice(0, joins), hasMore: held.hasMore });
+            dispatch({ type: "olderMessages", threadId, before: head!, messages: next.slice(0, joins), hasMore: held.hasMore, ...navigation });
             setHeld(null);
-          } else setHeld({ ...held, messages: next });
+          } else setHeld({ ...held, messages: next, ...navigation });
         })
         .catch(() => { if (valid()) setForwardFailed(forwardKey); })
         .finally(() => { if (forwardInflight.current.get(key) === generation) forwardInflight.current.delete(key); });
@@ -288,7 +301,7 @@ export function useJumpWindow(
     setHeld(null);
     setForwardFailed(null);
   }, []);
-  return { messages, hasMore: Boolean(current?.hasMore), pending: pending?.key === key && pending.nonce === focusNonce, forwardFailed: forwardFailed === forwardKey && forwardKey !== null, open, older, newer, close };
+  return { messages, versions: current?.versions, quickQuotes: current?.quickQuotes, hasMore: Boolean(current?.hasMore), pending: pending?.key === key && pending.nonce === focusNonce, forwardFailed: forwardFailed === forwardKey && forwardKey !== null, open, older, newer, close };
 }
 
 export function useForwardWindow<W extends { key: string; start: number; end: number | null; expanded?: boolean }>({

@@ -145,7 +145,7 @@ function RecentLine({ line, day, nonce, fresh }: { line: ReturnType<typeof recen
   );
 }
 
-export function NotedLines({ text, messages = [], target, botId, active = true, limit }: { text: string; messages?: Message[]; target?: AppState["settingsMemoryTarget"]; botId?: string; active?: boolean; limit?: number }) {
+export function NotedLines({ text, messages = [], target, botId, active = true, limit }: { text: string; messages?: readonly Message[]; target?: AppState["settingsMemoryTarget"]; botId?: string; active?: boolean; limit?: number }) {
   const { t, locale } = useI18n();
   const lines = recentLines(text, messages);
   const [fresh, setFresh] = useState<string[]>([]);

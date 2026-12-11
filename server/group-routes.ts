@@ -41,7 +41,7 @@ type GroupRouteDeps = {
   checkedGroupResponder: (value: unknown, memberIds: string[]) => GroupDefaultResponder | null;
   publicGroupState: (group: GroupRecord) => Record<string, unknown>;
   groupIsWorking: (group: GroupRecord) => boolean;
-  groupWithThread: (group: GroupRecord) => Record<string, unknown>;
+  groupWithThread: (group: GroupRecord) => Record<string, unknown> | Promise<Record<string, unknown>>;
   broadcast: (payload: Record<string, unknown>) => void;
   lastReply: Map<string, { text: string; messageId: string }>;
   sendSequencer: SendSequencer;
@@ -246,7 +246,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (!request.success) return json(res, 400, { error: "title must be text" });
       const task = store.createGroupTask(group.id, request.data.title);
       if (!task) return json(res, 500, { error: "couldn't create that task" });
-      const fresh = groupWithThread(store.group(group.id)!);
+      const fresh = await groupWithThread(store.group(group.id)!);
       broadcast({ kind: "group", group: fresh });
       return json(res, 201, { group: fresh, task });
     },
@@ -258,15 +258,16 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         // The shared thread stays active; an older task opens to read only.
         if (!store.groupTaskByThread(group.id, m[2])) return json(res, 404, { error: "no such channel task" });
         const view = { ...group, threadId: m[2] };
-        return json(res, 200, { group: url.searchParams.get("messages") === "0" ? publicGroupState(view) : groupWithThread(view) });
+        return json(res, 200, { group: url.searchParams.get("messages") === "0" ? publicGroupState(view) : await groupWithThread(view) });
       }
       if (channelTaskBlocked(group)) {
         return json(res, 409, { error: GROUP_BUSY });
       }
       const switched = store.switchGroupTask(group.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such channel task" });
-      const fresh = groupWithThread(switched);
-      broadcast({ kind: "group", group: fresh });
+      const { threadId } = switched;
+      const fresh = await groupWithThread(switched);
+      if (store.group(group.id)?.threadId === threadId) broadcast({ kind: "group", group: fresh });
       const responseGroup = url.searchParams.get("messages") === "0"
         ? publicGroupState(switched)
         : fresh;
@@ -300,7 +301,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       lastReply.delete(m[2]);
       const updated = store.deleteGroupTask(group.id, m[2]);
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
-      const fresh = groupWithThread(updated);
+      const fresh = await groupWithThread(updated);
       broadcast({ kind: "group", group: fresh });
       return json(res, 200, { group: fresh });
     },

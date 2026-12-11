@@ -5,6 +5,7 @@ import { cn } from "@/lib/cn";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
 import { memoryMap, LEARNED_SHOWN, type MemoryFact } from "@/lib/memory-map";
 import { currentTask, LONG_SHOWN, MemoryFileLines, NotedLines, useShowAll, type MemoryTopic } from "./MemoryGroups";
+import { factOr } from "@/lib/thread-facts";
 import { paintsGlow, smoothGlow } from "./MemoryMapGlow";
 import { AURA, fadePanel, moveRows, openFold, openMist, openPanel, playOpen, softwareRender, type OpenParts } from "./MemoryMapMotion";
 import { MemoryAsks } from "./MemoryAsks";
@@ -133,7 +134,8 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const before = useRef<string | null>(null);
   const quiet = useRef(false);
-  const map = useMemo(() => memoryMap(text, bot.messages), [text, bot.messages]);
+  const memoryRows = factOr(bot, (facts) => facts.memoryReceipts, () => bot.messages);
+  const map = useMemo(() => memoryMap(text, memoryRows), [text, memoryRows]);
   const day = new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" });
   const task = currentTask(bot);
   const done = task?.plan.filter((step) => step.status === "done").length ?? 0;
@@ -401,7 +403,7 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
               <div className="mm-learned">
                 <div className="mm-sec-head"><Sparkle size={16} aria-hidden="true" /><span className="mm-sec-name">{t("bot.memoryLearned")}</span><span className="mm-sec-hint">{t("bot.memoryLearnedHint")}</span></div>
                 {failed ? null : map.learned.length
-                  ? <NotedLines text={text} messages={bot.messages} target={target} botId={bot.id} active={active} limit={LEARNED_SHOWN} />
+                  ? <NotedLines text={text} messages={memoryRows} target={target} botId={bot.id} active={active} limit={LEARNED_SHOWN} />
                   : <div className="mm-empty">{t("bot.memoryNone")}</div>}
               </div>
             </>

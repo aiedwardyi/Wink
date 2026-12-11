@@ -127,6 +127,21 @@ describe("thread cache", () => {
     expect(bigs.map((threadId) => store.loaded(threadId))).toEqual([...Array(7).fill(false), true]);
   });
 
+  it("keeps an open oversized chat when another oversized chat is loaded", () => {
+    const [open, bigger] = chats(2, 3, (index) => `${index}${"x".repeat(32_768)}`);
+    const later = chats(2, 1);
+    const store = new Store(selection, { threadCacheChars: size(open!) / 2 });
+    store.pinThread(open);
+    for (const id of [open!, bigger!, ...later]) store.messagesFor(id);
+    expect(store.loaded(open!)).toBe(true);
+    expect(store.loaded(bigger!)).toBe(true);
+
+    store.pinThread(undefined);
+    store.trimThreadCache();
+    expect(store.loaded(open!)).toBe(false);
+    expect(store.loaded(bigger!)).toBe(true);
+  });
+
   it("keeps small chats that fit beside a chat bigger than the whole budget", () => {
     const [big] = chats(1, 2, (index) => `${index}${"x".repeat(32_768)}`);
     const small = chats(3, 1);

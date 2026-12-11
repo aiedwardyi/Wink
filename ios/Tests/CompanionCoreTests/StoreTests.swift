@@ -139,6 +139,27 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(state.hasMore[threadId], true)
     }
 
+    func testBoundedBotFrameKeepsLoadedScrollbackAndOffPageApproval() throws {
+        var state = try hydrated()
+        var bot = try XCTUnwrap(state.bots.first)
+        let earlier = message("m50", at: 50)
+        let tail = message("m600", at: 600)
+        state.messages[bot.threadId] = [earlier, tail]
+        state.hasMore[bot.threadId] = true
+        let pending = try JSONDecoder().decode(Message.self, from: Data("""
+        {"id":"approval","role":"bot","kind":"options","at":20,"card":{"title":"Allow?","subtitle":"Approval","options":["Allow","Deny"],"requestId":"permission","tool":"shell"}}
+        """.utf8))
+        bot.messages = [tail]
+        bot.hasMore = true
+        bot.facts = ThreadAttention(requests: [pending])
+        state.apply(.bot(bot))
+
+        XCTAssertEqual(state.transcript(forThread: bot.threadId).map(\.id), [earlier.id, tail.id])
+        XCTAssertEqual(state.pendingApprovals.filter { $0.threadId == bot.threadId }.map { $0.message.id }, [pending.id])
+        state.apply(.messagePatch(threadId: bot.threadId, message: pending, facts: ThreadAttention(requests: [])))
+        XCTAssertTrue(state.pendingApprovals.filter { $0.threadId == bot.threadId }.isEmpty)
+    }
+
     // MARK: - Bots
 
     func testABotFrameMergesRatherThanWipingTheTranscript() throws {

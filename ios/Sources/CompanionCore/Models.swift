@@ -225,6 +225,9 @@ public struct Bot: Codable, Hashable, Identifiable, Sendable {
     public var activeLeafId: String?
     /// Paged responses only: there is more transcript above what you got.
     public var hasMore: Bool?
+    public var olderCursor: String?
+    public var facts: ThreadAttention?
+    public var versions: [String: ThreadVersion]?
 }
 
 public enum AvatarCrop: String, Codable, CaseIterable, Hashable, Sendable {
@@ -281,6 +284,8 @@ public struct Room: Codable, Hashable, Identifiable, Sendable {
     public var tasks: [BotTask]?
     public var messages: [Message]?
     public var hasMore: Bool?
+    public var olderCursor: String?
+    public var facts: ThreadAttention?
 }
 
 // MARK: - Responses
@@ -311,9 +316,31 @@ public struct Fleet: Decodable, Sendable {
     }
 }
 
+public struct ThreadAttention: Codable, Hashable, Sendable {
+    public var requests: [Message]?
+    public var versions: [String: ThreadVersion]? = nil
+}
+
+public struct ThreadVersion: Codable, Hashable, Sendable {
+    public var versionIndex: Int
+    public var versionCount: Int
+    public var prevVersionId: String?
+    public var nextVersionId: String?
+
+    public init(index: Int, count: Int, previous: String?, next: String?) {
+        versionIndex = index
+        versionCount = count
+        prevVersionId = previous
+        nextVersionId = next
+    }
+}
+
 public struct ThreadPage: Codable, Sendable {
     public var messages: [Message]
     public var hasMore: Bool?
+    public var olderCursor: String? = nil
+    public var facts: ThreadAttention? = nil
+    public var versions: [String: ThreadVersion]? = nil
 }
 
 public struct SearchHit: Codable, Hashable, Identifiable, Sendable {

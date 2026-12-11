@@ -402,7 +402,7 @@ final class DecodingTests: XCTestCase {
                 XCTAssertTrue(cursor.contains(":"))
                 XCTAssertFalse(resumed, "a cold connection has nothing to resume")
                 XCTAssertNil(streamFrame.seq, "hello is not a replayable frame")
-            case let .message(threadId, message):
+            case let .message(threadId, message, _, _):
                 kinds.append("message")
                 XCTAssertFalse(threadId.isEmpty)
                 XCTAssertFalse(message.id.isEmpty)
@@ -499,7 +499,7 @@ final class DecodingTests: XCTestCase {
          "message":{"id":"m9","role":"bot","kind":"routine.run","at":9,"text":"ran"}}
         """
         let frame = try JSONDecoder().decode(StreamFrame.self, from: Data(json.utf8))
-        guard case let .message(threadId, message) = frame.frame else {
+        guard case let .message(threadId, message, _, _) = frame.frame else {
             return XCTFail("expected .message, got \(frame.frame)")
         }
         XCTAssertEqual(threadId, "t1")

@@ -9,6 +9,8 @@ import { paneNoteText } from "./context-compaction.ts";
 import type { ProviderInstance, RequestOutcome } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { coldLoad, coldPageBefore, coldPath, findInChat } from "./cold-thread.ts";
+import { boundedWindow } from "./bounded-thread.ts";
+import { BOUND_ROWS } from "../shared/thread-facts.ts";
 import { createMediaIndex } from "./media-index.ts";
 import { searchHaystack, searchMessages, searchSnippet, type SearchHit } from "./message-db.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
@@ -31,7 +33,7 @@ type ThreadRouteDeps = {
   DEFAULT_PAGE: number;
   pageSize: (raw: string | null) => number | null | undefined;
   clientMessage: (message: Message) => Message;
-  slimMessage: (message: Message) => Message | Record<string, unknown>;
+  slimMessage: (message: Message) => Message;
   messagePage: (threadId: string, limit: number | undefined, before?: string | null) => { messages: unknown[]; hasMore?: boolean };
   messageWindow: (threadId: string, messageId: string, limit: number) => { messages: unknown[]; hasMore: boolean } | null;
   answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
@@ -87,6 +89,13 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const pages = Number(url.searchParams.get("pages") ?? 1);
       if (before && around) return json(res, 400, { error: "before and around cannot be combined" });
       if (!Number.isInteger(pages) || pages < 1 || pages > 5 || (pages > 1 && !before)) return json(res, 400, { error: "invalid page count" });
+      if (limit !== 0 && store.loaded(threadId) && store.threadOver(threadId, BOUND_ROWS)) {
+        const window = boundedWindow(store, threadId, slimMessage, {
+          limit: (limit ?? DEFAULT_PAGE) * pages, before: before ?? undefined, around: around ?? undefined,
+          linear: Boolean(store.groupByThread(threadId)),
+        });
+        return window ? json(res, 200, window) : json(res, 404, { error: "no such message" });
+      }
       if (around) {
         const window = messageWindow(threadId, around, limit ?? DEFAULT_PAGE);
         if (!window) return json(res, 404, { error: "no such message" });
