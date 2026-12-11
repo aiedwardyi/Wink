@@ -22,6 +22,7 @@ afterEach(async () => {
 });
 
 async function renderWith(status: number, onDone = vi.fn(), body: object = { error: "x" }) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
   const host = document.createElement("div");
   document.body.append(host);
@@ -31,14 +32,18 @@ async function renderWith(status: number, onDone = vi.fn(), body: object = { err
   return host;
 }
 
-function phoneWidth() {
-  // SAFETY: isPhone only reads .matches
-  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width") }) as MediaQueryList);
+function browserInput(width: number, coarse: boolean) {
+  const matchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+    const max = query.match(/max-width: ([\d.]+)px/);
+    const matches = max ? width <= Number(max[1]) : coarse && query === "(pointer: coarse)";
+    return Object.defineProperty(matchMedia(query), "matches", { value: matches });
+  });
 }
 
 describe("Onboarding engine check", () => {
   it.each([false, true])("skips setup on a browser with existing bots (phone %s)", async (phone) => {
-    if (phone) phoneWidth();
+    if (phone) browserInput(390, true);
     const onDone = vi.fn();
     const host = await renderWith(200, onDone, { instances: [], bots: [{ id: "existing" }] });
     expect(onDone).toHaveBeenCalledOnce();
@@ -48,7 +53,7 @@ describe("Onboarding engine check", () => {
   });
 
   it.each([false, true])("keeps setup on a fresh browser (phone %s)", async (phone) => {
-    if (phone) phoneWidth();
+    if (phone) browserInput(390, true);
     const onDone = vi.fn();
     const host = await renderWith(200, onDone, { instances: [], bots: [] });
     expect(host.textContent).toContain("Welcome to Wink");
@@ -102,12 +107,82 @@ describe("Onboarding engine check", () => {
   });
 
   it.each([false, true])("keeps sign-in on an unpaired browser (phone %s)", async (phone) => {
-    if (phone) phoneWidth();
+    browserInput(phone ? 390 : 600, phone);
     const onDone = vi.fn();
     const host = await renderWith(401, onDone);
-    expect(host.textContent).toContain("Scan the code on your PC");
+    expect(host.textContent).toContain(phone ? "Scan the code on your PC" : "Paste this PC's link");
     expect(onDone).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/instances");
+  });
+
+  it.each([
+    ["iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148", false],
+    ["touch browser", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15", true],
+  ] as const)("keeps camera pairing on an 844 px landscape %s", async (_, userAgent, coarse) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    browserInput(844, coarse);
+    const host = await renderWith(401);
+    expect(host.textContent).toContain("Scan the code on your PC");
+    expect(host.querySelector("form")).toBeNull();
+  });
+
+  describe("desktop browser without this PC's cookie", () => {
+    const key = "ab".repeat(32);
+    const desktop = async (remote: number | "offline" = 302) => {
+      localStorage.setItem("omb-locale", "en");
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+      vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(0);
+      browserInput(1440, false);
+      const host = await renderWith(401);
+      vi.mocked(fetch).mockImplementation(async (path) => {
+        if (!String(path).startsWith("/remote")) return new Response(null, { status: 401 });
+        if (remote === "offline") throw new TypeError("Failed to fetch");
+        return new Response(null, { status: remote });
+      });
+      const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+      const paste = async (value: string) => {
+        const input = host.querySelector("input")!;
+        await act(async () => {
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await act(async () => host.querySelector("form")!.requestSubmit());
+      };
+      return { host, assign, paste };
+    };
+
+    it("is offered a link sign-in, not the phone camera", async () => {
+      const { host } = await desktop();
+      expect(host.textContent).not.toContain("this phone's camera");
+      expect(host.textContent).toContain("Settings → Devices and click Copy Link");
+      expect(host.querySelector("input")).not.toBeNull();
+      expect(document.activeElement).toBe(host.querySelector("input"));
+    });
+
+    it.each([["full link", `https://${location.host}/remote?key=${key}`], ["bare key", key], ["key with spaces", ` ${key}\n`]])("opens /remote from a pasted %s", async (_, value) => {
+      const { host, assign, paste } = await desktop();
+      await paste(value);
+      expect(fetch).toHaveBeenLastCalledWith(`/remote?key=${key}`, { redirect: "manual" });
+      expect(assign).toHaveBeenCalledExactlyOnceWith(`/remote?key=${key}`);
+      expect(host.querySelector("[role=alert]")).toBeNull();
+    });
+
+    it.each([["wrong key", key, 401], ["another PC's link", `https://other.ts.net/remote?key=${key}`, 302], ["not a link", "hello", 302]] as const)("keeps the page and says so for %s", async (_, value, remote) => {
+      const { host, assign, paste } = await desktop(remote);
+      await paste(value);
+      expect(assign).not.toHaveBeenCalled();
+      expect(host.querySelector("[role=alert]")?.textContent).toBe("That is not this PC's phone link.");
+      expect(host.querySelector("input")).not.toBeNull();
+    });
+
+    it.each([503, "offline"] as const)("keeps the pasted link available after a failed check (%s)", async (remote) => {
+      const { host, assign, paste } = await desktop(remote);
+      await paste(key);
+      expect(assign).not.toHaveBeenCalled();
+      expect(host.querySelector("[role=alert]")?.textContent).toBe("Wink couldn't finish that. Try again.");
+      expect(host.querySelector("input")?.value).toBe(key);
+      expect(host.querySelector("button")?.disabled).toBe(false);
+    });
   });
 
   it("opens the shell directly when no engine is installed", async () => {
@@ -267,6 +342,7 @@ describe("Onboarding engine check", () => {
   });
 
   it("asks an unpaired phone to sign in instead of blaming the engines", async () => {
+    browserInput(390, true);
     const host = await renderWith(401);
     expect(host.textContent).toContain("Scan the code on your PC");
     expect(host.textContent).toContain("Settings → Devices.");
@@ -276,7 +352,7 @@ describe("Onboarding engine check", () => {
   });
 
   it("opens a paired phone straight to the chat", async () => {
-    phoneWidth();
+    browserInput(390, true);
     const onDone = vi.fn();
     const host = await renderWith(200, onDone, { instances: [], bots: [{ id: "existing" }] });
     expect(onDone).toHaveBeenCalledOnce();
@@ -284,7 +360,7 @@ describe("Onboarding engine check", () => {
   });
 
   it("still asks an unpaired phone to sign in, and welcomes a first launch of the desktop app", async () => {
-    phoneWidth();
+    browserInput(390, true);
     expect((await renderWith(401)).textContent).toContain("Scan the code on your PC");
     vi.stubGlobal("ogb", { platform: "win32" });
     const onDone = vi.fn();

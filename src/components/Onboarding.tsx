@@ -7,6 +7,7 @@ import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
 import { engineReady } from "./EngineSetup";
 import { OnboardingFinish } from "./OnboardingFinish";
+import { PcLinkSignIn } from "./PcLinkSignIn";
 import { useI18n } from "@/lib/i18n";
 import { trackOnboard } from "@/lib/usage-stats";
 
@@ -112,6 +113,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   if (hidden) return null;
 
   const emptyConnect = connectSession || instances !== null && isEmptyEngineLaunch(instances);
+  const scanLink = signedOut && (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    window.matchMedia?.("(pointer: coarse)").matches);
 
   const retryInstances = () => {
     setInstancesError(null);
@@ -140,7 +143,9 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           step === 1 ? "max-w-[460px]" : "max-w-[560px]"
         }`}
       >
-        {signedOut ? (
+        {signedOut && !scanLink ? (
+          <PcLinkSignIn />
+        ) : signedOut ? (
           <div className="flex flex-col items-center px-8 py-9">
             <OrbitMark size={56} shadow="tight" />
             <h1 id="onboarding-title" className="mt-5 text-[20px] font-semibold tracking-[-0.02em] text-ink">{t("onboarding.signInTitle")}</h1>
