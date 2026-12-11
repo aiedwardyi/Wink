@@ -210,10 +210,65 @@ function savedOrSystemSkin(userDataDir, dark) {
   return readPersistedSkin(userDataDir) ?? systemSkin(dark);
 }
 
-function writePersistedSkin(userDataDir, skin) {
+// Family names only, so the value can sit in a style attribute or a <style> block of a native page.
+const UI_FONT_RE = /^[\w '",.-]{1,500}$/;
+
+function uiFont(raw) {
+  return Object.prototype.toString.call(raw) === "[object String]" && UI_FONT_RE.test(raw.trim()) ? raw.trim().replaceAll('"', "'") : null;
+}
+
+/** `font` is the face list the renderer shows for this skin, kept for the pages main paints before it loads. */
+function writePersistedSkin(userDataDir, skin, font) {
   if (typeof userDataDir !== "string" || !userDataDir || !isKnownSkin(skin)) return;
   fs.mkdirSync(userDataDir, { recursive: true });
-  fs.writeFileSync(preferencePath(userDataDir), `${JSON.stringify({ skin })}\n`, "utf8");
+  const ui = uiFont(font);
+  fs.writeFileSync(preferencePath(userDataDir), `${JSON.stringify(ui ? { skin, font: ui } : { skin })}\n`, "utf8");
+}
+
+/** The face list the renderer last reported for `skin`, or null when it reported none or wore another skin. */
+function readPersistedFont(userDataDir, skin) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(preferencePath(userDataDir), "utf8"));
+    return migrateSkin(parsed?.skin) === migrateSkin(skin) ? uiFont(parsed.font) : null;
+  } catch {
+    return null;
+  }
+}
+
+const fontFaces = new Map();
+
+// A bundled face (public/fonts/<Family>-Variable.woff2), inlined: a data: page can load no app file.
+function bundledFontFace(family, fontsDir) {
+  const file = path.join(fontsDir, `${family.replaceAll(" ", "")}-Variable.woff2`);
+  if (!fontFaces.has(file)) {
+    let face = "";
+    try {
+      face = `@font-face{font-family:'${family}';src:url(data:font/woff2;base64,${fs.readFileSync(file).toString("base64")}) format('woff2');font-weight:1 1000}`;
+    } catch {
+      /* a system face */
+    }
+    fontFaces.set(file, face);
+  }
+  return fontFaces.get(file);
+}
+
+/**
+ * How the window's own pages (boot, a PC's connecting, link and failure pages) look in `skin`: its ground and
+ * ink, the face list the app shows, and a <style> with that face and the app's dialog heading (20px semibold).
+ */
+function nativePageLook(skin, font, fontsDir) {
+  const faces = font
+    .split(",")
+    .map((family) => family.trim().replace(/^'(.*)'$/, "$1"))
+    .filter((family) => /^[\w -]+$/.test(family))
+    .map((family) => bundledFontFace(family, fontsDir))
+    .join("");
+  return {
+    ...skinChrome(skin),
+    scheme: skinThemeSource(skin),
+    font,
+    style: `<style>${faces}body{font-family:${font}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em}</style>`,
+  };
 }
 
 module.exports = {
@@ -225,6 +280,8 @@ module.exports = {
   skinThemeSource,
   extractOmbSkin,
   readPersistedSkin,
+  readPersistedFont,
+  nativePageLook,
   savedOrSystemSkin,
   writePersistedSkin,
 };

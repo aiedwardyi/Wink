@@ -15,9 +15,10 @@ import "./styles.css";
 
 // Before the first paint, not inside a component: stamping the skin during
 // render would show one frame of the default palette first.
+// Locale first: the skin sends the window the face it resolves to, and Korean drops Geist.
+applyLocale(resolveLocale(readPreference(), readOsLocaleTag()));
 applySkin(readSkin());
 applyGeometry(readGeometry());
-applyLocale(resolveLocale(readPreference(), readOsLocaleTag()));
 // Windows titleBarOverlay covers the top of the renderer; stamp the platform
 // so CSS can reserve a global 32px caption inset before React mounts.
 if (window.ogb?.platform === "win32") document.documentElement.dataset.orbitCaption = "win32";

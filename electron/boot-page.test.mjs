@@ -48,6 +48,13 @@ describe("packaged connecting page", () => {
     expect(html).toContain("#575757");
     expect(html).not.toContain("#fcfcfc99");
   });
+  it("carries the skin's face style ahead of the body", () => {
+    const style = "<style>@font-face{font-family:'Geist';src:url(data:font/woff2;base64,AA) format('woff2')}body{font-family:'Geist', sans-serif}</style>";
+    const href = buildConnectingPage({ locale: "en", fontStack: "'Geist', sans-serif", style, backgroundColor: "#22272e", color: "#adbac7", message: "Connecting…" });
+    const html = decodeURIComponent(href.slice("data:text/html;charset=utf-8,".length));
+    expect(html).toContain(`${style}<body `);
+  });
+
   it("reserves a Windows caption drag strip when captionInset is set", () => {
     const href = buildConnectingPage({
       locale: "en",

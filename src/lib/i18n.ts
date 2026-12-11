@@ -1,6 +1,7 @@
 // User messages, bot output, filenames, and transcripts never enter t().
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { catalogs, type MessageKey } from "./i18n-catalog";
+import { sendDesktopSkin } from "./desktop-skin";
 import { trackSetting } from "./usage-stats";
 export type { MessageKey };
 
@@ -116,6 +117,7 @@ export function persistPreference(preference: LocalePreference): LocaleId {
     /* no bridge */
   }
   applyLocale(locale);
+  sendDesktopSkin();
   return locale;
 }
 

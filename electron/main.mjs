@@ -94,7 +94,7 @@ import {
   withoutManagedCompanionTunnelAccess,
 } from "./managed-companion-tunnel.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
-import { isKnownSkin, savedOrSystemSkin, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
+import { isKnownSkin, nativePageLook, readPersistedFont, savedOrSystemSkin, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
 import { setModelPickerBackground } from "./picker-background.mjs";
 import {
   readPreference as readLocalePreference,
@@ -155,6 +155,15 @@ if (launchUpdateChannel) void switchUpdateChannel(launchUpdateChannel);
 // The saved skin, or on a first run the one that follows the system setting.
 function startSkin() {
   return savedOrSystemSkin(app.getPath("userData"), nativeTheme.shouldUseDarkColors);
+}
+
+// Vite copies public/ into the shipped ui/.
+const FONTS_DIR = app.isPackaged ? path.join(process.resourcesPath, "ui", "fonts") : path.join(__dirname, "..", "public", "fonts");
+
+// The saved skin's look for the pages main paints, in the face the renderer last showed for it.
+function nativeLook() {
+  const skin = startSkin();
+  return nativePageLook(skin, readPersistedFont(app.getPath("userData"), skin) ?? uiFontStack(), FONTS_DIR);
 }
 
 function deliverNotificationTarget(win, target = pendingNotificationTarget) {
@@ -1174,17 +1183,17 @@ function buildErrorPage({ allPortsOccupied, keptStopping }) {
     : allPortsOccupied
       ? nativeText("packaged.bootPorts")
       : nativeText("packaged.bootTimeout");
-  const chrome = skinChrome(startSkin());
+  const look = nativeLook();
   const caption = process.platform === "win32" ? WINDOWS_CAPTION_HEIGHT : 0;
   const drag = caption
-    ? `<div style="position:fixed;top:0;left:0;right:0;height:${caption}px;-webkit-app-region:drag;background:${chrome.color}"></div>`
+    ? `<div style="position:fixed;top:0;left:0;right:0;height:${caption}px;-webkit-app-region:drag;background:${look.color}"></div>`
     : "";
   const inset = caption ? `padding-top:${caption}px;box-sizing:border-box;` : "";
   return (
     "data:text/html;charset=utf-8," +
     encodeURIComponent(
       markFailedBootPage(
-        `<html lang="${uiLocale()}"><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${chrome.color};color:${chrome.symbolColor};font:15px ${uiFontStack()};${inset}">${drag}<div style="text-align:center;max-width:360px"><svg width="48" height="48" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><h2 style="font-weight:600;margin:12px 0 6px">${escapeHtml(nativeText("packaged.bootTitle"))}</h2><p style="color:${chrome.symbolColor}b3;line-height:1.5">${escapeHtml(reason)} ${escapeHtml(nativeText("packaged.bootCheckLog"))} <code style="color:${chrome.symbolColor}">${escapeHtml(serverLogPath)}</code>.</p></div></body>`,
+        `<html lang="${uiLocale()}">${look.style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${look.color};color:${look.symbolColor};font-size:15px;${inset}">${drag}<div style="text-align:center;max-width:360px"><svg width="48" height="48" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><h2 style="margin:12px 0 6px">${escapeHtml(nativeText("packaged.bootTitle"))}</h2><p style="color:${look.symbolColor}b3;line-height:1.5">${escapeHtml(reason)} ${escapeHtml(nativeText("packaged.bootCheckLog"))} <code style="color:${look.symbolColor}">${escapeHtml(serverLogPath)}</code>.</p></div></body>`,
       ),
     )
   );
@@ -1312,10 +1321,10 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
   openOrFocus(deviceWindows, url.origin, () => {
     const title = deviceWindowTitle(rawName, url.hostname);
     const name = typeof rawName === "string" && rawName.trim() ? rawName.trim().slice(0, 64) : url.hostname;
-    const chrome = skinChrome(startSkin());
+    const look = nativeLook();
     const win = new BrowserWindow({
       ...desktopViewerWindowOptions(),
-      backgroundColor: chrome.color,
+      backgroundColor: look.color,
       title,
       icon: WINDOW_ICON,
       webPreferences: {
@@ -1334,16 +1343,16 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       placeholder: `https://${url.host}/remote?key=...`,
       submit: nativeText("packaged.deviceLinkSubmit"),
       invalid: nativeText("packaged.deviceLinkInvalid"),
+      look,
     });
-    const connectingPage = deviceConnectingPage({ title, heading: nativeText("packaged.deviceConnecting", { name }), backgroundColor: chrome.color, color: chrome.symbolColor });
+    const connectingPage = deviceConnectingPage({ title, heading: nativeText("packaged.deviceConnecting", { name }), look });
     const failurePage = deviceUnreachablePage({
       host: url.host,
       title,
       heading: nativeText("packaged.deviceUnreachable", { name }),
       help: nativeText(relayPc ? "packaged.deviceRelayUnreachableHelp" : "packaged.deviceUnreachableHelp"),
       retry: nativeText("packaged.deviceRetry"),
-      backgroundColor: chrome.color,
-      color: chrome.symbolColor,
+      look,
     });
     if (!relayPc) deviceLinkPages.set(win, linkPage);
     if (relayPc) {
@@ -1698,13 +1707,13 @@ function createWindow() {
 }
 
 function connectingPageHref(backgroundColor, key = "packaged.connecting") {
-  const persistedSkin = startSkin();
-  const chrome = skinChrome(persistedSkin);
+  const look = nativeLook();
   return buildConnectingPage({
     locale: uiLocale(),
-    fontStack: uiFontStack(),
-    backgroundColor: backgroundColor ?? chrome.color,
-    color: chrome.symbolColor,
+    fontStack: look.font,
+    style: look.style,
+    backgroundColor: backgroundColor ?? look.color,
+    color: look.symbolColor,
     message: nativeText(key),
     captionInset: process.platform === "win32" ? WINDOWS_CAPTION_HEIGHT : 0,
   });
@@ -2018,11 +2027,11 @@ ipcMain.handle("desktop:start-fresh", (event) => {
 });
 
 // Renderer skin -> nativeTheme + window ground + Windows titleBarOverlay.
-ipcMain.handle("desktop:skin", (event, skin) => {
+ipcMain.handle("desktop:skin", (event, skin, font) => {
   if (!isKnownSkin(skin)) return false;
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win || win !== mainWindow || win.isDestroyed()) return false;
-  writePersistedSkin(app.getPath("userData"), skin);
+  writePersistedSkin(app.getPath("userData"), skin, font);
   nativeTheme.themeSource = skinThemeSource(skin);
   const chrome = skinChrome(skin);
   win.setBackgroundColor(chrome.color);

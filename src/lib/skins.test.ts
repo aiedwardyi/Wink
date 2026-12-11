@@ -1633,6 +1633,16 @@ describe("skin persistence", () => {
     vi.unstubAllGlobals();
   });
 
+  it("tells the desktop window the face its skin resolves to", () => {
+    const apply = vi.fn(async () => true);
+    const body = { localName: "body" };
+    vi.stubGlobal("window", { ogb: { applySkin: apply } });
+    vi.stubGlobal("document", { documentElement: { dataset }, head, createElement, body });
+    vi.stubGlobal("getComputedStyle", (el: typeof body) => ({ fontFamily: el === body ? 'Geist, Inter, "Segoe UI", sans-serif' : "" }));
+    applySkin("github-dimmed");
+    expect(apply).toHaveBeenCalledWith("github-dimmed", 'Geist, Inter, "Segoe UI", sans-serif');
+  });
+
   it.each(["desktop", "phone"])("tool detail opts in through config on %s and stays on after switching skins", async (surface) => {
     const fetch = vi.fn(async () => Response.json({}));
     const apply = vi.fn(async () => true);

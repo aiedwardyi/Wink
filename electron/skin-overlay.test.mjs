@@ -15,6 +15,8 @@ const {
   skinThemeSource,
   extractOmbSkin,
   readPersistedSkin,
+  readPersistedFont,
+  nativePageLook,
   savedOrSystemSkin,
   writePersistedSkin,
 } = require("./skin-overlay.cjs");
@@ -88,8 +90,8 @@ describe("skin overlay chrome", () => {
       main.indexOf("function connectingPageHref"),
       main.indexOf("function packagedWindowHref"),
     );
-    expect(href).toContain("chrome.symbolColor");
-    expect(href).toContain("color: chrome.symbolColor");
+    expect(href).toContain("look.symbolColor");
+    expect(href).toContain("color: look.symbolColor");
   });
 
   it("shows from the persisted skin at create, not after renderer IPC", () => {
@@ -278,6 +280,41 @@ describe("skin overlay chrome", () => {
     });
     writePersistedSkin(dir, "not-a-skin");
     expect(readPersistedSkin(dir)).toBe("ledger");
+  });
+
+  it("keeps the face list the renderer showed beside its skin, for that skin only", () => {
+    const dir = scratch();
+    writePersistedSkin(dir, "github-dimmed", '"Geist", Inter, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif');
+    expect(readPersistedSkin(dir)).toBe("github-dimmed");
+    expect(readPersistedFont(dir, "github-dimmed")).toBe("'Geist', Inter, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif");
+    expect(readPersistedFont(dir, "ledger")).toBe(null);
+    writePersistedSkin(dir, "ledger", "Geist;}</style><script>alert(1)</script>");
+    expect(readPersistedSkin(dir)).toBe("ledger");
+    expect(readPersistedFont(dir, "ledger")).toBe(null);
+  });
+
+  it("inlines each bundled skin face where a data: page can use it", () => {
+    // nativePageLook finds a face's file by name, so every skin face keeps the <Family>-Variable.woff2 name.
+    const faces = [...css.matchAll(/@font-face\s*\{[^}]*font-family:\s*"([^"]+)"[^}]*url\("\/fonts\/([^"]+)"\)/g)]
+      .filter(([, family]) => family !== "Symbols Nerd Font Mono");
+    expect(faces.length).toBeGreaterThan(8);
+    const fonts = join(here, "../public/fonts");
+    for (const [, family, file] of faces) {
+      expect(file).toBe(`${family.replaceAll(" ", "")}-Variable.woff2`);
+      const look = nativePageLook("ledger", `'${family}', 'Segoe UI', sans-serif`, fonts);
+      expect(look.style).toContain(`@font-face{font-family:'${family}';src:url(data:font/woff2;base64,${readFileSync(join(fonts, file)).toString("base64")})`);
+    }
+    expect(nativePageLook("ledger", "'Segoe UI', sans-serif", fonts).style).not.toContain("@font-face");
+  });
+
+  it("paints every page main draws from nativeLook, not a stack of its own", () => {
+    const main = readFileSync(join(here, "main.mjs"), "utf8");
+    expect(main.match(/uiFontStack\(\)/g)).toEqual(["uiFontStack()"]);
+    expect(main).not.toMatch(/system-ui|#070707/);
+    for (const page of ["function buildErrorPage", "function connectingPageHref", "function openDeviceWindow"]) {
+      const start = main.indexOf(page);
+      expect(main.slice(start).split(/\r?\n\}\r?\n/)[0]).toContain("nativeLook()");
+    }
   });
 
   it("reads omb-skin out of Chromium localStorage logs when no preference file exists", () => {

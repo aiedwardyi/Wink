@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -14,8 +15,10 @@ import { saveImageCopy } from "./open-file.mjs";
 import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
-const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
+const { nativePageLook } = require("./skin-overlay.cjs");
+const LOOK = nativePageLook("precision", "sans-serif", "");
 
 function openDeviceWindowSource(main) {
   const start = main.indexOf("function openDeviceWindow");
@@ -161,7 +164,7 @@ const URL_ = "https://home.tail1234.ts.net/";
 
 test("paints the named connecting page before showing or contacting the PC", async () => {
   const { deviceConnectingPage, startDeviceWindow } = require("./device-window.cjs");
-  const loading = deviceConnectingPage({ title: "Wink - Studio", heading: "Connecting to Studio", backgroundColor: "#22272e", color: "#adbac7" });
+  const loading = deviceConnectingPage({ title: "Wink - Studio", heading: "Connecting to Studio", look: nativePageLook("github-dimmed", "sans-serif", "") });
   const html = decodeURIComponent(loading);
   assert.ok(html.includes("Connecting to Studio"));
   assert.ok(html.includes("background:#22272e"));
@@ -169,7 +172,7 @@ test("paints the named connecting page before showing or contacting the PC", asy
   const win = { isDestroyed: () => false, show: () => steps.push("show"), loadURL: async (url) => steps.push(url) };
   await startDeviceWindow(win, loading, URL_);
   assert.deepEqual(steps, [loading, "show", URL_]);
-  const failure = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "Wink", heading: "Offline", retry: "Retry", backgroundColor: "#22272e", color: "#adbac7" }));
+  const failure = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "Wink", heading: "Offline", retry: "Retry", look: nativePageLook("github-dimmed", "sans-serif", "") }));
   assert.ok(failure.includes("background:#22272e"));
 });
 
@@ -199,7 +202,7 @@ test("help and Retry meet 4.5:1 contrast in every skin", () => {
   const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
   const failures = [];
   for (const [name, chrome] of Object.entries(SKIN_CHROME)) {
-    const html = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "Wink", heading: "Offline", help: "Check the PC", retry: "Retry", backgroundColor: chrome.color, color: chrome.symbolColor }));
+    const html = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "Wink", heading: "Offline", help: "Check the PC", retry: "Retry", look: nativePageLook(name, "sans-serif", "") }));
     const help = /<p style="[^"]*color:(#[a-f0-9]+)/i.exec(html)[1];
     const button = /<button style="[^"]*background:(#[a-f0-9]+);color:(#[a-f0-9]+)/i.exec(html);
     for (const [part, ratio] of [["help", contrast(help, chrome.color)], ["Retry text", contrast(button[2], button[1])], ["Retry surface", contrast(button[1], chrome.color)]]) {
@@ -420,7 +423,7 @@ test("opening an open PC window runs its refresh", () => {
 });
 
 test("unreachable page retries only the PC's own origin", () => {
-  const page = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "t", heading: "<b>", retry: "Retry" }));
+  const page = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "t", heading: "<b>", retry: "Retry", look: LOOK }));
   assert.ok(page.startsWith("data:text/html"));
   assert.ok(page.includes('const host="home.ts.net"'));
   assert.ok(page.includes('location.assign("https://"+host+"/")'));
@@ -504,7 +507,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     devicePairing: new WeakMap(),
     deviceLoads: new Map(),
     deviceWindowTitle, deviceLinkPage, deviceUnreachablePage, sameDesktopViewerOrigin,
-    skinChrome: () => ({}), startSkin: () => "precision", app: { getPath: () => "" },
+    nativeLook: () => LOOK, app: { getPath: () => "" },
     BrowserWindow: function () { return win; }, desktopViewerWindowOptions: () => ({}),
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key) => key,
     setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
@@ -1035,7 +1038,7 @@ test("reopens after the PC window closes", () => {
 
 test("link page only navigates to the PC's own handshake", () => {
   const page = decodeURIComponent(
-    deviceLinkPage({ host: "home.ts.net", title: "t", heading: "<b>", help: "h", placeholder: "p", submit: "s", invalid: "i" }),
+    deviceLinkPage({ host: "home.ts.net", title: "t", heading: "<b>", help: "h", placeholder: "p", submit: "s", invalid: "i", look: LOOK }),
   );
   assert.ok(page.startsWith("data:text/html"));
   assert.ok(page.includes('const host="home.ts.net"'));
@@ -1044,10 +1047,28 @@ test("link page only navigates to the PC's own handshake", () => {
 });
 
 test("unreachable help is escaped and preserves the retry destination", () => {
-  const page = decodeURIComponent(deviceUnreachablePage({ host: "home.tail1234.ts.net", title: "Wink", heading: "Can't reach Home", help: "<Check Tailscale>", retry: "Retry" }));
+  const page = decodeURIComponent(deviceUnreachablePage({ host: "home.tail1234.ts.net", title: "Wink", heading: "Can't reach Home", help: "<Check Tailscale>", retry: "Retry", look: LOOK }));
   assert.ok(page.includes("&lt;Check Tailscale&gt;"));
   assert.ok(page.includes('location.assign("https://"+'));
   assert.equal(page.includes("<Check Tailscale>"), false);
+});
+
+test("PC pages wear the app's skin: its face, ground and ink", () => {
+  const fonts = new URL("../public/fonts", import.meta.url);
+  const look = nativePageLook("github-dimmed", "Geist, Inter, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif", fileURLToPath(fonts));
+  const pages = {
+    connecting: deviceConnectingPage({ title: "Wink - 5090", heading: "Connecting to 5090", look }),
+    unreachable: deviceUnreachablePage({ host: "home.tail1234.ts.net", title: "Wink", heading: "Can't reach 5090", help: "Check Tailscale", retry: "Retry", look }),
+    link: deviceLinkPage({ host: "home.tail1234.ts.net", title: "Wink", heading: "Wink - 5090", help: "h", placeholder: "p", submit: "s", invalid: "i", look }),
+  };
+  for (const [name, href] of Object.entries(pages)) {
+    const html = decodeURIComponent(href);
+    assert.ok(html.includes("body{font-family:Geist, Inter, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif}"), name);
+    assert.ok(html.includes("@font-face{font-family:'Geist';src:url(data:font/woff2;base64,"), name);
+    assert.ok(html.includes("h2{font-size:20px;font-weight:600;letter-spacing:-0.02em}"), name);
+    assert.ok(html.includes("background:#22272e") && html.includes("color:#adbac7"), name);
+    assert.doesNotMatch(html, /system-ui|#070707|#f5f5f5|#a1a1aa|#18181b|#3f3f46|font-size:18px/, name);
+  }
 });
 
 test("main process sandboxes PC windows without the app preload", () => {

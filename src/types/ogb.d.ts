@@ -163,7 +163,7 @@ declare global {
       /** Opens an http(s) link in the user's default browser. */
       openExternal?(url: string): Promise<boolean>;
       /** Recolor the native window chrome for a skin; absent on older builds. */
-      applySkin?(skin: string): Promise<boolean>;
+      applySkin?(skin: string, font?: string): Promise<boolean>;
       setModelPickerBackground?(view: "dial" | "list" | null): Promise<boolean>;
       /** Installed app version, from the main process. */
       getAppVersion?(): Promise<string>;
