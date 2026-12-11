@@ -1,8 +1,13 @@
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { PcLoad } from "./DeviceSwitcher";
 import { Cells } from "./UsageBars";
 
 const GB = 1024 ** 3;
+
+const memoryPercent = (load: PcLoad) => Math.round((100 * load.memUsed) / load.memTotal);
+// The Usage bars' steps, so a busy PC reads like a nearly spent plan.
+const warmth = (percent: number) => (percent >= 90 ? "text-danger" : percent >= 75 ? "text-warning" : undefined);
 
 function LoadMeter({ id, label, percent, detail }: { id: string; label: string; percent: number; detail?: string }) {
   const { t } = useI18n();
@@ -25,8 +30,26 @@ export function PcLoadBars({ load }: { load: PcLoad }) {
   return (
     <div data-account-bars="" data-pc-load="">
       <LoadMeter id="cpu" label={t("settings.devices.cpu")} percent={load.cpu} />
-      <LoadMeter id="memory" label={t("settings.devices.memory")} percent={Math.round((100 * load.memUsed) / load.memTotal)}
+      <LoadMeter id="memory" label={t("settings.devices.memory")} percent={memoryPercent(load)}
         detail={t("settings.devices.memoryOf", { used: gb(load.memUsed), total: gb(load.memTotal) })} />
     </div>
+  );
+}
+
+/** One line for the PC menu: "CPU 23% · Memory 41%". */
+export function PcLoadLine({ load }: { load: PcLoad }) {
+  const { t } = useI18n();
+  const figure = (id: string, label: string, percent: number) => (
+    <span data-load={id} aria-label={t("settings.devices.loadInUse", { label, percent })}>
+      <span aria-hidden="true">{label} </span>
+      <span aria-hidden="true" className={cn("tabular-nums text-ink transition-colors", warmth(percent))}>{percent}%</span>
+    </span>
+  );
+  return (
+    <span data-pc-load="" className="flex gap-1.5 whitespace-nowrap text-[12px] leading-4 text-ink-secondary">
+      {figure("cpu", t("settings.devices.cpu"), load.cpu)}
+      <span aria-hidden="true">·</span>
+      {figure("memory", t("settings.devices.memory"), memoryPercent(load))}
+    </span>
   );
 }

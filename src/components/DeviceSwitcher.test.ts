@@ -73,6 +73,23 @@ const click = (target: Element) => target.dispatchEvent(new MouseEvent("click", 
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
 
 describe("DeviceSwitcher", () => {
+  it("puts each online PC's CPU and memory under its name, warm when busy", async () => {
+    setDesktop();
+    const GB = 1024 ** 3;
+    const { host } = await renderView([
+      device("home", { current: true, load: { cpu: 12, memUsed: 8 * GB, memTotal: 32 * GB, at: 1 } }),
+      device("work", { load: { cpu: 91, memUsed: 26 * GB, memTotal: 32 * GB, at: 1 } }),
+      device("laptop", { offline: true, load: { cpu: 5, memUsed: GB, memTotal: 8 * GB, at: 1 } }),
+    ]);
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    const line = (id: string) => document.querySelector(`[data-device-id="${id}"] [data-pc-load]`);
+    expect(line("home")?.textContent).toBe("CPU 12%·Memory 25%");
+    expect([...line("work")!.querySelectorAll("[data-load]")].map((figure) => figure.getAttribute("aria-label"))).toEqual(["CPU: 91% in use", "Memory: 81% in use"]);
+    expect(line("work")!.querySelector('[data-load="cpu"] .tabular-nums')?.className).toContain("text-danger");
+    expect(line("work")!.querySelector('[data-load="memory"] .tabular-nums')?.className).toContain("text-warning");
+    expect(line("laptop")).toBeNull();
+  });
+
   it.each([false, true])("saves this PC with the rename check (phone %s)", async (phone) => {
     if (phone) setPhone(true); else setDesktop();
     const { host } = await renderView([device("home", { current: true }), device("work")], vi.fn(), DeviceSwitcher, phone);

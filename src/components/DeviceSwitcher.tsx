@@ -11,6 +11,7 @@ import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { api, useStoreDispatch } from "@/state/store";
+import { PcLoadLine } from "./PcLoadBars";
 
 /** CPU busy share and memory in use, sampled on that PC. */
 export interface PcLoad {
@@ -238,7 +239,10 @@ export function DeviceSwitcher({
                     <span className="text-ink-secondary">
                       <DeviceIcon device={device} size={16} />
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{device.name}</span>
+                    {device.load && !device.offline && !device.checking ? <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{device.name}</span>
+                      <PcLoadLine load={device.load} />
+                    </span> : <span className="min-w-0 flex-1 truncate">{device.name}</span>}
                     {device.current ? (
                       !remoteWindow && <span className="flex items-center gap-1 text-[12px] text-accent">
                         <Check size={14} />
