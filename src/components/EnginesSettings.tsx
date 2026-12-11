@@ -186,7 +186,7 @@ export function EnginesSettings() {
       })}
       {missing.length > 0 && <>
         <button type="button" onClick={() => setShowAll(!showAll)} aria-expanded={showAll}
-          className={cn(ROW_BUTTON, "self-start")}>{t("engines.moreEngines")}</button>
+          className={cn(ROW_BUTTON, "self-start")}>{t(showAll ? "engines.fewerEngines" : "engines.moreEngines")}</button>
         <Fold open={showAll} onOpened={() => revealOnOpen(more.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
           <div ref={more} className="flex min-w-0 flex-col gap-4">
             {missing.map((instance) => <EngineRow key={instance.instanceId} instance={instance} />)}
