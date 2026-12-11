@@ -200,6 +200,19 @@ describe("close triggers", () => {
 });
 
 describe("live updates", () => {
+  it("updates and removes a data-tooltip while hovered", async () => {
+    const el = document.body.appendChild(document.createElement("span"));
+    el.setAttribute("data-tooltip", "Initial hint");
+    expect(hoverAndShow(el)?.textContent).toBe("Initial hint");
+    el.setAttribute("data-tooltip", "Updated hint");
+    await flushMutations();
+    expect(tip()?.textContent).toBe("Updated hint");
+    expect(el.hasAttribute("title")).toBe(false);
+    el.removeAttribute("data-tooltip");
+    await flushMutations();
+    expect(tip()).toBeNull();
+  });
+
   it("honors an application title removal while hovered", async () => {
     const btn = titled("Open computer");
     hoverAndShow(btn);

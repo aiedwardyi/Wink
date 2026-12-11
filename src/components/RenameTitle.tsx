@@ -101,7 +101,7 @@ export function RenameTitle({
   return (
     <span
       className={cn("cursor-text", className)}
-      title={t("rename.doubleClick")}
+      data-tooltip={t("rename.doubleClick")}
       tabIndex={0}
       role="button"
       aria-label={t("rename.named", { name: value })}

@@ -542,7 +542,7 @@ function BotListItem({
       data-sidebar-row-id={bot.id}
       data-sidebar-needs-you={asking || undefined}
       data-sidebar-chat-unread={bot.unread || undefined}
-      title={iconOnly ? iconLabel : hotkey ? bot.name : undefined}
+      data-tooltip={iconOnly ? iconLabel : hotkey ? bot.name : undefined}
       data-tip-key={hotkey ? shortcutLabel("jump", hotkey) : undefined}
       {...dragProps}
     >
