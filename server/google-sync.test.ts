@@ -626,6 +626,75 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect(work.sync.catchingUp("thread-Counsel")).toBe(false);
   });
 
+  /** Boots a PC whose downloads of the paths `hold` matches wait for release(). */
+  function holdDownloads(pc: PC, hold: (path: string) => boolean) {
+    let release!: () => void;
+    const held = new Promise<void>((done) => { release = done; });
+    const seen: string[] = [];
+    pc.sync.stop();
+    pc.sync = boot(pc, {
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const record = driveA().records.get(url.pathname.split("/").at(-1)!);
+        const path = record && decodeDrivePath(record.file.name);
+        if (path && url.searchParams.get("alt") === "media" && hold(path)) {
+          seen.push(path);
+          await held;
+        }
+        return driveA().fetch(input, init);
+      },
+    });
+    return { release, seen };
+  }
+
+  it("a joining PC imports the home PC's bots before its pictures finish", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")], pictures: { "scan.png": "scan bytes" } });
+    await startOn(home);
+    const work = makePC("work");
+    keepStart(work);
+    const gate = holdDownloads(work, (path) => path.startsWith("pictures/"));
+    work.account.setSession(A);
+    expect((await work.sync.start()).body.progress).toBeNull();
+    try {
+      await vi.waitFor(() => expect(work.activations).toHaveLength(1), { timeout: 5_000 });
+      importPeers(work);
+      expect(work.bots.map((item) => item.name)).toContain("Counsel");
+      await vi.waitFor(() => expect(gate.seen).toContain("pictures/scan.png"), { timeout: 5_000 });
+      expect(existsSync(join(work.folder!, "pictures", "scan.png"))).toBe(false);
+    } finally {
+      gate.release();
+    }
+    await settle(work);
+    expect(readFileSync(join(work.folder!, "pictures", "scan.png"), "utf8")).toBe("scan bytes");
+    write(home.folder!, "pictures/later.png", "later bytes");
+    await settle(home);
+    await settle(work);
+    expect(readFileSync(join(work.folder!, "pictures", "later.png"), "utf8")).toBe("later bytes");
+    expect(work.activations).toHaveLength(1);
+  });
+
+  it("a joining PC lists the home PC as soon as its device record lands, before pictures finish", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")], pictures: { "scan.png": "scan bytes" } });
+    await startOn(home);
+    const work = makePC("work");
+    keepStart(work);
+    // Memory keeps the join open; pictures never come in it.
+    const gate = holdDownloads(work, (path) => path.startsWith("memory-v2/") || path.startsWith("pictures/"));
+    work.account.setSession(A);
+    await work.sync.start();
+    try {
+      await vi.waitFor(() => expect(gate.seen.some((path) => path.startsWith("memory-v2/"))).toBe(true), { timeout: 5_000 });
+      expect(work.sync.status().state).toBe("joining");
+      expect(work.folder).toBeNull();
+      expect(listDevices(work.sync.joinMirror()!, work.deviceId, Date.now()).map((device) => device.name)).toEqual(["home"]);
+      expect(gate.seen.some((path) => path.startsWith("pictures/"))).toBe(false);
+    } finally {
+      gate.release();
+    }
+    await settle(work);
+    expect(work.sync.joinMirror()).toBeNull();
+  });
+
   it("never says a chat is catching up when signed out or in folder mode", async () => {
     const home = makePC("home", { bots: [bot("Counsel")] });
     await startOn(home);

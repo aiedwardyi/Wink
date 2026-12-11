@@ -218,6 +218,8 @@ export function createGoogleSync(options: Options) {
   }
 
   function progress(): GoogleSyncStatus["progress"] {
+    // No total before a pass lists Drive; "0 of 0" would read as an empty account.
+    if (!total) return null;
     const done = Object.keys(readTable()?.files ?? {}).length;
     return { done, total: Math.max(total, done) };
   }
@@ -388,7 +390,7 @@ export function createGoogleSync(options: Options) {
       }
       ids = ownIds();
       summary = await createDriveMirror({
-        owner, mirrorPath: bound.mirrorPath, statePath, ownIds: ids, client, now, uploads, hashes, rateLimit, chatFirst,
+        owner, mirrorPath: bound.mirrorPath, statePath, ownIds: ids, client, now, uploads, hashes, rateLimit, chatFirst, bulk: bound.phase === "ready",
         kindsPath: join(dataDir, GOOGLE_KINDS_FILE), allowKindRescan: quiet && bound.phase === "ready" && !busy,
         openThread: chatFirst ? options.openThread?.() : null,
         behind: (paths) => { behind = paths; },
@@ -557,6 +559,8 @@ export function createGoogleSync(options: Options) {
     },
     /** False while this PC's copy of that PC's presence record may be stale. */
     deviceKnown: (deviceId: string) => !catchUp() || (behind !== null && !behind.has(`devices/${deviceId}.json`)),
+    /** The mirror a join is filling, before the engines point at it. */
+    joinMirror: () => runnable()?.phase === "joining" ? mirrorPath() : null,
     held: (botId: string) => binding.kind === "ok" && binding.binding.heldBots.includes(botId),
     /** A bound, ready PC whose engines lost the mirror folder, or never republished into it, points them back at it. */
     resume(): void {
