@@ -118,13 +118,16 @@ const CLAIM_WAIT_MS = 2 * 60_000;
 const CLAIM_RETRY_MS = 1500;
 const HANDOFF_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'";
 
-/** Whether a relay PC's Wink can sign this app's window in through the browser. Older ones answer 404, so they keep the browser. */
+/**
+ * Whether a relay PC's Wink can sign this app's window in through the browser: false when it answers anything but 204
+ * (older ones answer 404, so they keep the browser), null when it doesn't answer at all (that PC isn't on the relay).
+ */
 async function relayHandOffReady(origin, request = fetch) {
   try {
     const response = await request(new URL(APP_CLAIM_PATH, origin), { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500) });
     return response.status === 204;
   } catch {
-    return false;
+    return null;
   }
 }
 
