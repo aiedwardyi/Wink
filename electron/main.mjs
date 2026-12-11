@@ -1279,23 +1279,36 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
   const tailnet = relayDeviceUrl(rawHost, base) ? "" : await localTailnet(Boolean(relayDeviceUrl(relayHost, base)));
   // Without Tailscale, a PC with a team relay host opens over that host in the same window.
   const relayPc = tailnet ? "" : [rawHost, relayHost].find((host) => relayDeviceUrl(host, base)) ?? "";
-  if (!tailnet && !relayPc) return false;
+  if (!tailnet && !relayPc) {
+    slog("device window: refused");
+    return false;
+  }
   const url = relayPc ? new URL(`https://${relayPc}/`) : deviceWindowUrl(rawHost, tailnet);
   // A window with no session for that host signs in with Google through the browser once; a PC whose Wink can't hand that over opens in the browser.
   const signedOut = Boolean(relayPc) && !deviceWindows.has(url.origin)
     && !(await session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.get({ url: url.origin, name: PHONE_COOKIE })).length;
-  if (signedOut && !(await relayHandOffReady(url.origin))) {
+  const handOff = signedOut ? await relayHandOffReady(url.origin) : true;
+  if (handOff === false) {
+    slog(`device window ${url.hostname}: browser`);
     await shell.openExternal(relayDeviceUrl(relayPc, base));
     return true;
   }
-  // No cookie for this PC means this app never pasted its link, so Home would answer 401. A ready relay on
-  // this Google account opens in the browser before any window; anything else opens the window as before.
+  // A PC that doesn't answer opens on its Can't reach page; Retry signs in once its Wink is back on the relay.
+  const pairNow = signedOut && handOff === true;
+  // No cookie for this PC means this app never pasted its link, so Home would answer 401. A relay whose Wink can
+  // sign this app in opens that PC's window over the relay; an older one with Google keeps the browser.
   const unpaired = !relayPc && !deviceWindows.has(url.origin) && Boolean(relayDeviceUrl(relayHost, base))
     && !(await session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.get({ url: url.origin })).length;
   if (unpaired) {
-    const ready = await readyRelayDeviceUrl(relayHost, base);
-    if (ready && await shell.openExternal(ready).then(() => true, () => false)) return true;
+    const relayReady = await relayHandOffReady(`https://${relayHost}`);
+    if (relayReady) return openDeviceWindow(relayHost, rawName);
+    const ready = relayReady === false && await readyRelayDeviceUrl(relayHost, base);
+    if (ready && await shell.openExternal(ready).then(() => true, () => false)) {
+      slog(`device window ${url.hostname}: browser`);
+      return true;
+    }
   }
+  slog(`device window ${url.hostname}: ${handOff === null ? "unreachable" : "window"}`);
   openOrFocus(deviceWindows, url.origin, () => {
     const title = deviceWindowTitle(rawName, url.hostname);
     const name = typeof rawName === "string" && rawName.trim() ? rawName.trim().slice(0, 64) : url.hostname;
@@ -1453,7 +1466,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       failurePage,
       log: slog,
     }));
-    if (signedOut) {
+    if (pairNow) {
       void win.loadURL(connectingPage).catch(() => {}).then(() => {
         if (win.isDestroyed()) return;
         win.show();
