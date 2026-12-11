@@ -463,7 +463,9 @@ export class ProviderRegistry {
     const signInEnded = await this.get(instanceId)?.signingIn?.();
     let capture: LoginCapture;
     try {
-      capture = await this.logins.start(instanceId, config.cli, args, env, login?.authHosts, { scope: config.engine, account: config.account, logExit: true, paste, owner, mode: this.signInMode(instanceId, device) });
+      const mode = this.signInMode(instanceId, device);
+      // A code-only CLI started on this PC opens nothing, so Wink opens its link there as the other engines' CLIs do.
+      capture = await this.logins.start(instanceId, config.cli, args, env, login?.authHosts, { scope: config.engine, account: config.account, logExit: true, paste, owner, mode, openLink: !device && mode === "code" });
     } catch (error) {
       signInEnded?.(false);
       throw error;
