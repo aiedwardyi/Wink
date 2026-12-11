@@ -46,7 +46,7 @@ export function PcLinkSignIn() {
       <input value={value} onInput={(event) => { setValue(event.currentTarget.value); setError(null); }}
         aria-label={t("onboarding.linkTitle")} aria-invalid={error === "onboarding.linkInvalid"} placeholder={`https://${location.host}/remote?key=...`}
         autoComplete="off" spellCheck={false}
-        className="mt-6 h-10 w-full rounded-xl border border-hairline bg-control px-3.5 font-mono text-[13px] text-ink" />
+        className="mt-6 h-10 w-full rounded-xl border border-hairline bg-control px-3.5 font-mono text-[13px] max-md:text-[16px] text-ink" />
       {error && <p role="alert" className="mt-2 w-full text-[12.5px] text-danger">{t(error)}</p>}
       <button type="submit" disabled={busy || !value.trim()}
         className={`mt-4 w-full rounded-xl py-2.5 text-[14px] font-semibold ${PRIMARY_BUTTON} disabled:cursor-not-allowed disabled:opacity-40`}>
