@@ -250,7 +250,7 @@ const support: AcpSupport = {
     command: {
       darwin: "curl -fsSL https://dev.meta.ai/install.sh | bash",
       linux: "curl -fsSL https://dev.meta.ai/install.sh | bash",
-      win32: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://api.meta.ai/muse-launcher.ps1 | iex"',
+      win32: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://dev.meta.ai/install.ps1 | iex"',
     },
     docsUrl: "https://developer.meta.com/ai/products/muse-code/",
     signInCommand: museSignInCommand(),

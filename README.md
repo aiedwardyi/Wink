@@ -148,7 +148,7 @@ irm https://claude.ai/install.ps1 | iex                  # Claude Code
 irm https://chatgpt.com/codex/install.ps1 | iex          # Codex
 irm https://antigravity.google/cli/install.ps1 | iex     # Gemini (Antigravity)
 irm https://x.ai/cli/install.ps1 | iex                   # Grok
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://api.meta.ai/muse-launcher.ps1 | iex"   # Muse
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://dev.meta.ai/install.ps1 | iex"   # Muse
 ```
 
 Engine logins stay in each CLI's own store. Wink drives the CLI with the session you already have. Add engines later in **Settings > Connections**. Muse runs natively and falls back to WSL.
