@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { DEVICE_DIR, listDevices, recordDeviceLoad, writeDeviceRecord } from "./device-sync.ts";
 import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
+import { soonAfterWake } from "./pc-wake.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
@@ -17,6 +18,19 @@ const load = (cpu: number, at = NOW): PcLoad => ({ cpu, memUsed: 8 * GB, memTota
 const received = (cpu: number, receivedAt = NOW, at = receivedAt) => ({ ...load(cpu, at), receivedAt });
 
 describe("pc load sampler", () => {
+  it("does not record a wake when the PC list reopens after a sampling gap", () => {
+    const wakeWindowMs = 600_000;
+    const start = Date.now() + wakeWindowMs + 1;
+    let at = start;
+    const sampler = createPcLoadSampler({ cpus: () => [core(at - start, at - start)], freemem: () => GB, totalmem: () => 2 * GB }, () => at);
+    at += 30_000;
+    expect(sampler.sample()).toMatchObject({ cpu: 50 });
+    at += 96_000;
+    expect(soonAfterWake(at, wakeWindowMs)).toBe(false);
+    expect(sampler.sample()).toBeUndefined();
+    expect(soonAfterWake(at, wakeWindowMs)).toBe(false);
+  });
+
   it("withholds CPU after sleep until a new interval has elapsed", () => {
     const ticks = [[core(0, 0)], [core(27_000, 3_000)], [core(113_400, 12_600)], [core(140_400, 15_600)]];
     let at = NOW;

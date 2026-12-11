@@ -8,7 +8,6 @@ import { z } from "zod";
 
 import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { lateTick } from "./pc-wake.ts";
 import { deviceSharedKey, seatKey } from "./rooms/seat-key.ts";
 
 export { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
@@ -133,7 +132,7 @@ export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }
     sample(): PcLoadSample | undefined {
       const at = now();
       const next = os.cpus();
-      const delta = lateTick(lastAt + PC_LOAD_MS, PC_LOAD_MS, at) ? undefined : cpuDelta(last, next);
+      const delta = at - lastAt > PC_LOAD_MS + 60_000 ? undefined : cpuDelta(last, next);
       last = next;
       lastAt = at;
       latest = undefined;
