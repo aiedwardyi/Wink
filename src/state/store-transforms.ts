@@ -2,6 +2,7 @@ import type { MausMotion } from "@/lib/mascot";
 import type { NotificationTarget } from "@/lib/notify";
 import { isShownMessage } from "@/lib/shown-message";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
+import { unseenWakeChat } from "@/lib/routine-ring";
 import type { AppState, Bot, ConfigStatus, ConfigStatusFrame, Group, Message, ModelSelection, NotificationRoutingState, OptionCardData, QueueReceiptSnapshot, TerminalAttention, TerminalAttentionMap } from "./store-types";
 
 /** What the UI shows as chosen: a mid-reply pick wins over the running model. */
@@ -172,15 +173,17 @@ export function autoSpeaks(frame: { imported?: boolean; message?: { role?: strin
  * if it is the one on screen - an idle client watching over someone's
  * shoulder must not silently clear the badge the active device hasn't seen. */
 export function shouldClearSelectedUnread(
-  state: Pick<AppState, "selectedId" | "workspaceOpen">,
+  state: Pick<AppState, "selectedId" | "workspaceOpen"> & Partial<Pick<AppState, "bots" | "routineRuns">>,
   owner: { id: string; unread?: boolean },
   windowActive: boolean,
 ): boolean {
+  const bot = state.bots?.find((candidate) => candidate.id === owner.id);
   return Boolean(
     owner.unread &&
       windowActive &&
       !state.workspaceOpen &&
-      state.selectedId === owner.id,
+      state.selectedId === owner.id &&
+      !(bot && state.routineRuns && unseenWakeChat(state.routineRuns, bot)),
   );
 }
 

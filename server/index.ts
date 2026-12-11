@@ -4246,7 +4246,9 @@ bus.subscribe((event: RuntimeEvent) => {
     }
   }
   const routineOwnerId = store.botByThread(event.threadId)?.id ?? groupSpeakers.get(event.threadId)?.botId;
-  let routineRun = routines?.handleRuntimeEvent(event, routineOwnerId) ?? null;
+  let routineRun = routines?.handleRuntimeEvent(
+    event, routineOwnerId, event.type === "turn.completed" ? lastReply.get(event.threadId)?.messageId : undefined,
+  ) ?? null;
   const bot = store.botByThread(event.threadId);
   const group = bot ? undefined : store.groupByThread(event.threadId);
   if (!bot && !group) return;
@@ -5430,6 +5432,8 @@ type StartTurnOptions = {
   excludeMessageIds?: string[];
   /** Routines run in detached tasks; pin the destination for the whole turn. */
   threadId?: string;
+  /** The source chat of an accepted self-wake can be opened by its run ID. */
+  wakeChatRunId?: string;
   /** Cloud routines run the whole agent inside the bot's Box VM instead
    * of merely mounting that VM's computer tools on the MAUS's provider. */
   runOn?: RoutineRunOn;
@@ -6308,6 +6312,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     store.settleTaskPacket(threadId);
     return startedTurn(userMessage, { cancelled: true });
   }
+  if (opts?.wakeChatRunId && bot.threadId !== threadId) {
+    routines?.commitWakeChat(opts.wakeChatRunId, threadId);
+  }
   // a pane note, delegation, routine, or peer ask starting this turn is not
   // the user reading anything - only their own message should clear it
   if (turnStartedByUser(opts)) store.patchBot(bot.id, { unread: false }, { soon: true });
@@ -7080,6 +7087,8 @@ routines = new RoutineManager({
     }
     await startTurn(source.bot.id, line, {
       threadId: source.threadId,
+      wakeChatRunId: run.wake && run.runOn !== "cloud" && ownerChats(source.bot, notOwnerChats()).includes(source.threadId)
+        ? run.id : undefined,
       cardContinuation: true,
       automationSource,
       rootStart: { kind: "scheduled", fireKey: run.id },
@@ -9297,6 +9306,38 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         ? json(res, 200, { ok: true })
         : json(res, 404, { error: "no such routine" });
     }
+    const wakeChatMatch = path.match(/^\/api\/routine-runs\/([\w-]+)\/open$/);
+    if (wakeChatMatch && method === "POST") {
+      const run = routines!.unseenWakeChat(wakeChatMatch[1]);
+      const bot = run && store.bot(run.botId);
+      const threadId = run?.sourceThreadId;
+      if (!bot || !threadId || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
+        return json(res, 404, { error: "The wake chat is no longer available" });
+      }
+      const openBefore = bot.threadId;
+      const tail = await chatListPage(store, threadId, MESSAGE_PAGE_MAX);
+      if (res.destroyed) return;
+      if (!routines!.unseenWakeChat(run.id) || store.bot(bot.id) !== bot) {
+        return json(res, 404, { error: "The wake chat is no longer available" });
+      }
+      if (bot.threadId !== openBefore && bot.threadId !== threadId) {
+        return json(res, 409, { error: "The bot's open chat changed" });
+      }
+      const working = turnStartClaims.get(bot.id) ?? bot.activeThreadId;
+      if (working && working !== threadId) {
+        return json(res, 409, { error: "The bot's open chat changed" });
+      }
+      if (bot.threadId !== threadId && !store.switchTask(bot.id, threadId, false)) {
+        return json(res, 404, { error: "The wake chat is no longer available" });
+      }
+      const page = tail
+        ? { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore }
+        : messagePage(threadId, MESSAGE_PAGE_MAX);
+      const frame = { ...publicBotRecord(bot), ...page };
+      broadcast({ kind: "bot", bot: frame });
+      return json(res, 200, { bot: frame });
+    }
+
     const runMatch = path.match(/^\/api\/routine-runs\/([\w-]+)\/(cancel|seen)$/);
     if (runMatch && method === "POST") {
       const live = runMatch[2] === "cancel"

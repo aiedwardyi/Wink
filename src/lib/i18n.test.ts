@@ -475,30 +475,26 @@ describe("connected apps and bot details Korean coverage", () => {
 
 describe("Friends Routine naming and one Stop", () => {
   it("uses Routine as the product name, not Tasks & routines", () => {
-    expect(en["chat.routineQueuedElsewhere"]).toBe("{name} is queued on this bot.");
-    expect(ko["chat.routineQueuedElsewhere"]).toBe("이 봇에서 {name} 루틴이 대기 중입니다.");
-    expect(en["chat.routineRunningElsewhere"]).toBe("{name} is running in another thread on this bot.");
-    expect(ko["chat.routineRunningElsewhere"]).toBe("이 봇의 다른 대화에서 {name} 루틴이 실행 중입니다.");
-    expect(en["chat.routineWaitingElsewhere"]).toBe("{name} is waiting for you in another thread on this bot.");
-    expect(ko["chat.routineWaitingElsewhere"]).toBe("이 봇의 다른 대화에서 {name} 루틴이 사용자 응답을 기다립니다.");
-    expect(en["chat.openRoutineThread"]).toBe("Open that thread");
-    expect(ko["chat.openRoutineThread"]).toBe("그 대화 열기");
     expect(en["chat.routineRunThread"]).toBe("You're viewing a run of {name}.");
     expect(ko["chat.routineRunThread"]).toBe("{name} 루틴 실행을 보고 있습니다.");
     expect(en["chat.backToChat"]).toBe("Back to chat");
     expect(ko["chat.backToChat"]).toBe("대화로 돌아가기");
     expect(en["task.running"]).toBe("Running");
     expect(ko["task.running"]).toBe("실행 중");
-    expect(translate("en", "chat.routineRunningElsewhere", { name: "keep this name" })).toContain("keep this name");
-    expect(translate("ko", "chat.routineRunningElsewhere", { name: "keep this name" })).toContain("keep this name");
     expect(Object.hasOwn(catalogs.en, "keep this name")).toBe(false);
   });
 
-  it("wires routine thread links and keeps a single Stop in the composer", () => {
-    expect(chatView).toContain('t("chat.routineRunningElsewhere"');
-    expect(chatView).toContain('t("chat.openRoutineThread")');
+  it("keeps a single Stop in the composer", () => {
     expect(composer).toContain('t("composer.stop")');
     expect(chatView).not.toContain('t("composer.stop")');
+  });
+
+  it("omits the routine banner for work in another thread", () => {
+    for (const key of ["chat.routineQueuedElsewhere", "chat.routineRunningElsewhere", "chat.routineWaitingElsewhere", "chat.openRoutineThread"]) {
+      expect(Object.hasOwn(en, key)).toBe(false);
+      expect(Object.hasOwn(ko, key)).toBe(false);
+      expect(chatView).not.toContain(key);
+    }
   });
 });
 

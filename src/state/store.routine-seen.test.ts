@@ -76,18 +76,20 @@ afterEach(() => {
   box.dispatch = null;
 });
 
-async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown, runs = [run]) {
+async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown, runs: object[] = [run], bot: object = { id: "ringer", threadId: "ringer-thread", name: "ringer", messages: [] }) {
+  const posts: string[] = [];
   const seen: string[] = [];
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const url = String(path);
     if (url.includes("/seen")) seen.push(url);
+    if (url.includes("/open") || init?.method === "PATCH") posts.push(`${init?.method} ${url}`);
     if (url.includes("/seen") && markSeen) return Response.json({ run: await markSeen(url.split("/")[3]!) });
     if (url.startsWith("/api/bots")) {
-      return Response.json({ bots: [{ id: "ringer", threadId: "ringer-thread", name: "ringer", messages: [] }], groups: [] });
+      return Response.json({ bots: [bot], groups: [] });
     }
     if (url.startsWith("/api/routines")) return Response.json({ routines: [], runs });
     if (url.startsWith("/api/instances")) return Response.json({ instances: [] });
@@ -109,6 +111,7 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
   await vi.waitFor(() => expect(box.runs).toBe(runs.length));
   return {
     seen,
+    posts,
     covered: () => kind === "plugins" ? box.plugins : box.appSettings,
     close: () => act(async () => setOpen(false)),
     cover: () => act(async () => setOpen(true)),
@@ -259,6 +262,52 @@ describe("routine seen answers arriving one at a time", () => {
       }
       await vi.waitFor(() => expect(view.seen).toHaveLength(2));
       await vi.waitFor(() => expect(box.ringing).toBe(0));
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+describe("self-wake chats", () => {
+  const wake = {
+    ...run, id: "wake", routineId: "timer", routineName: "Wake", status: "completed", wakeChat: true,
+    sourceThreadId: "ringer-thread", startedAt: 2, finishedAt: 3,
+  };
+  const bot = { id: "ringer", threadId: "ringer-thread", name: "ringer", unread: true, messages: [], tasks: [{ threadId: "ringer-thread" }, { threadId: "source" }] };
+
+  it("settles a wake that completed without a visible reply once its chat is on screen", async () => {
+    const view = await mount("plugins", (runId) => ({ ...wake, id: runId, seenAt: 9 }), [wake], bot);
+    try {
+      expect(view.seen).toEqual([]);
+      await view.close();
+      await vi.waitFor(() => expect(view.seen).toEqual(["/api/routine-runs/wake/seen"]));
+      await vi.waitFor(() => expect(view.posts).toContain("PATCH /api/bots/ringer"));
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("leaves a wake with a reply for the transcript to settle when the reply is in view", async () => {
+    const view = await mount("plugins", (runId) => ({ ...wake, id: runId, seenAt: 9 }), [{ ...wake, replyMessageId: "reply" }], bot);
+    try {
+      await view.close();
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(view.seen).toEqual([]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("opens the wake chat from its row while a workspace covers the bot", async () => {
+    const elsewhere = { ...wake, sourceThreadId: "source", replyMessageId: "reply" };
+    const view = await mount("plugins", undefined, [elsewhere], bot);
+    try {
+      await view.close();
+      await act(async () => box.dispatch!({ type: "setWorkspaceOpen", open: true }));
+      await act(async () => box.dispatch!({ type: "select", id: "ringer" }));
+      expect(view.posts).toEqual([]);
+      await act(async () => box.dispatch!({ type: "select", id: "ringer", openWake: true }));
+      await vi.waitFor(() => expect(view.posts).toEqual(["POST /api/routine-runs/wake/open"]));
     } finally {
       await view.unmount();
     }
