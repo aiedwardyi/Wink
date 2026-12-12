@@ -306,6 +306,13 @@ it("Stop returns the queue in order, cancels the partial reply and leaves the ne
   expect(wire.filter(text => text !== ack(tag, claude))).toEqual(replies(state));
 });
 
+function editForSwitch(bot: Bot, source: Row, expectedSelection: ModelSelection) {
+  return harnessFetch(base + "/api/bots/" + bot.id + "/messages/" + source.id + "/edit", {
+    method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({ text: source.text, expectedSelection }),
+  });
+}
+
 // Same three requests as switchFromNoReply. A later plain Stop can reach
 // the server after the switch stop but before its edit.
 async function rerun(laterStop: boolean) {
@@ -316,10 +323,7 @@ async function rerun(laterStop: boolean) {
   await pick(bot, codex, true);
   expect(await post(bot, "interrupt", { threadId: bot.threadId, requireSettled: true })).toMatchObject({ stopped: true, returned: [] });
   if (laterStop) await post(bot, "interrupt", {});
-  const res = await harnessFetch(base + "/api/bots/" + bot.id + "/messages/" + source.id + "/edit", {
-    method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
-    body: JSON.stringify({ text: source.text, expectedSelection: codex }),
-  });
+  const res = await editForSwitch(bot, source, codex);
   expect(res.status).toBe(laterStop ? 409 : 202);
   const state = await idle(bot);
   if (laterStop) expect(state.messages.filter(m => m.role === "user").map(m => m.id)).toEqual([source.id]);
@@ -334,6 +338,27 @@ it("reruns a live switch exactly once on the selected engine", async () => {
 });
 it("drops a delayed switch rerun after a newer Stop", async () => {
   expect(await rerun(true)).toBe(0);
+});
+
+it("switches back to the running model on a silent turn after an earlier Stop", async () => {
+  const bot = await create();
+  const first = ticket();
+  await held(bot, first);
+  await post(bot, "interrupt", { threadId: bot.threadId });
+  await idle(bot);
+  gate(first);
+
+  const tag = ticket();
+  const from = stream.frames.length;
+  const { message } = await post(bot, "messages", { text: tag + " hold:" + tag });
+  await stream.until(f => f.event?.threadId === bot.threadId && f.event.type === "turn.started" && stream.frames.indexOf(f) >= from);
+  expect(await pick(bot, codex)).toMatchObject({ busy: true, modelSelection: claude, pendingModelSelection: codex });
+  expect(await pick(bot, claude, true)).toMatchObject({ busy: true, modelSelection: claude, pendingModelSelection: null });
+  const stop = await post(bot, "interrupt", { threadId: bot.threadId, requireSettled: true });
+  expect({ stopped: stop.stopped, busy: (await read(bot)).busy }).toEqual({ stopped: true, busy: false });
+  gate(tag);
+  expect((await editForSwitch(bot, message, claude)).status).toBe(202);
+  expect(replies(await idle(bot, ack(tag, claude)))).toEqual([ack(tag, claude)]);
 });
 
 async function switchWithJob() {
