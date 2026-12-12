@@ -59,6 +59,9 @@ import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.ts";
+import { sharedHelpers, roomHelpers, pushRoomStatus, helperReceipt } from "./rooms/door.ts";
+import { rememberHelperOrigin, helperOrigin } from "./rooms/helper-origin.ts";
+import { mailboxScope, readMailboxBody } from "./mailbox.ts";
 import { ghRun } from "./map-pr.ts";
 import { mapGit } from "./map-git.ts";
 import { openCallIntro } from "./call-intro.ts";
@@ -796,9 +799,11 @@ function phoneIntegration() {
   return { command: process.execPath, args: [phoneProxyPath], env };
 }
 
-function terminalIntegration(botId: string) {
+function terminalIntegration(botId: string, threadId: string) {
   if (!terminalBridgeAccess) return null;
   const grant = terminalReadGrant(terminalBridgeAccess.token, botId);
+  const group = store.groupByThread(threadId);
+  const sharedRoom = group ? group.hosted && !group.dm : joinedRoomThreads.has(threadId);
   return {
     command: process.execPath,
     args: [terminalProxyPath],
@@ -808,7 +813,8 @@ function terminalIntegration(botId: string) {
       OMB_TERMINAL_TOKEN: grant,
       OMB_BOT_ID: botId,
       OMB_HARNESS_URL: `http://127.0.0.1:${PORT}`,
-      OMB_COMMS_TOKEN: COMMS_TOKEN,
+      OMB_COMMS_TOKEN: commsCallers.token(botId, threadId),
+      ...(sharedRoom ? { OMB_SHARED_ROOM: "1" } : {}),
       OMB_ACCOUNT_NAMES: JSON.stringify(Object.fromEntries(accounts.list().map((row) => [row.id, accountNames.nameOf(row.id, row.driverKind)]))),
     },
   };
@@ -2216,6 +2222,7 @@ function publicGroupState(group: GroupRecord) {
     ...groupClears(group),
     working: groupIsWorking(group),
     waitingBotIds: group.hosted ? queuedRoomBotIds(group.id, group.threadId) : [],
+    ...(group.hosted && !group.dm ? { helpers: sharedHelpers(group.hosted.roomId) } : {}),
     taskState: store.taskPacket(group.threadId) ?? undefined,
     ...(group.hosted ? { room: hostedRoomView(group.hosted, group.notice, roomAskDeps().hostName()), botChain: liveBotChain(group as HostedGroup) } : {}),
   };
@@ -5887,7 +5894,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
   if (bot.cloudBackend === "vps" || box.boxConfigured(cfg)) return null;
   const integrations: NonNullable<PrepareFocus["fresh"]>["integrations"] = {};
   if (bot.shareTerminalWithChat !== false) {
-    const terminal = terminalIntegration(bot.id);
+    const terminal = terminalIntegration(bot.id, bot.threadId);
     if (terminal) integrations.terminal = terminal;
   }
   const dwebUrl = process.env.DWEB_URL?.trim();
@@ -6580,7 +6587,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       else readOnlyTurnThreads.delete(threadId);
       const integrations: NonNullable<Parameters<typeof instance.adapter.sendTurn>[0]["integrations"]> = {};
       if (!readOnly && bot.shareTerminalWithChat !== false) {
-        const terminal = terminalIntegration(bot.id);
+        const terminal = terminalIntegration(bot.id, threadId);
         if (terminal) integrations.terminal = terminal;
       }
       const selectedSkills = selectBundledSkills(
@@ -8019,7 +8026,7 @@ async function runClaimedGroupMemberTurn(
   }
   const integrations: NonNullable<Parameters<typeof instance.adapter.sendTurn>[0]["integrations"]> = {};
   if (!lane && works && bot.shareTerminalWithChat !== false) {
-    const terminal = terminalIntegration(bot.id);
+    const terminal = terminalIntegration(bot.id, threadId);
     if (terminal) integrations.terminal = terminal;
   }
   const owned = group.dm || asked ? [] : ownerChats(bot, notOwnerChats());
@@ -9263,6 +9270,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // itself never starts a turn: a busy teacher has it steered into its live
     // turn, else paneWake may start one once the teacher is idle.
     if (method === "POST" && path === "/api/mailbox") {
+      if (req.headers["x-orbit-helper"] === "1") {
+        const scope = mailboxScope(req.headers, MAILBOX_SECRET);
+        if (!scope.ok) return json(res, 401, { error: "unauthorized" });
+        const body = await readMailboxBody(req);
+        if (!body.ok) return json(res, body.status, { error: body.error });
+        const receipt = z.object({ run: z.string().uuid(), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict().safeParse(body.value);
+        if (!receipt.success) return json(res, 400, { error: "invalid receipt" });
+        const { run, event, code } = receipt.data;
+        const origin = helperOrigin(run, scope.bot, scope.pane);
+        if (origin) {
+          const ack = await guestClient.helperPost(scope.bot, origin.thread, { run, event, code, pane: origin.pane });
+          if (!ack || !("ok" in ack)) return json(res, 503, { error: "unconfirmed receipt" });
+        } else if (!helperReceipt(scope.bot, scope.pane, run, event, code)) return json(res, 403, { error: "unknown run" });
+        return json(res, 200, { ok: true });
+      }
       const result = await receiveMailboxPost(req, {
         secret: MAILBOX_SECRET, store, receipts: mailboxReceipts, origin: profileSyncSettings.deviceId,
         label: scope => paneLabel(terminalBridgeAccess, scope.bot, scope.pane),
@@ -9416,6 +9438,43 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // bot. Never sets waiting-on-you; the answer is the user's next message.
       if (method === "POST" && path === "/api/internal/ask-user") {
         return await internalRoutes.askUser(req, res);
+      }
+      if (method === "POST" && path === "/api/internal/helper-jobs") {
+        const id = z.string().regex(/^[\w-]{1,128}$/).optional();
+        const body = z.object({ jobId: id, lookup: id, after: id, host: z.string().max(80).optional() }).strict().safeParse(await readBody(req));
+        if (!body.success) return json(res, 400, { error: "invalid job" });
+        const source = commsCallers.resolve(req.headers.authorization);
+        if (!source || !store.bot(source.botId)) return json(res, 403, { error: "unknown caller" });
+        const group = store.groupByThread(source.threadId);
+        const { jobId, after, host, lookup } = body.data;
+        if (lookup && jobId) return json(res, 400, { error: "conflicting request" });
+        if (jobId && (readOnlyRoomTurn(source.botId, source.threadId) || store.bot(source.botId)?.shareTerminalWithChat === false)) return json(res, 403, { error: "read-only turn" });
+        const pc = host ?? deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname());
+        if (!group?.hosted || group.dm || !group.memberIds.includes(source.botId)) {
+          const helpers = guestClient.helperRows(source.botId, source.threadId);
+          if (helpers && lookup) {
+            const result = await guestClient.helperPost(source.botId, source.threadId, { lookup });
+            if (result && "helpers" in result) return json(res, 200, result);
+            return json(res, 503, { error: "lookup unavailable" });
+          }
+          if (helpers && !jobId) return json(res, 200, { helpers });
+          if (helpers && jobId) {
+            const result = await guestClient.helperPost(source.botId, source.threadId, { jobId, after, pc });
+            if (!result || "ok" in result) return json(res, 503, { error: "no reservation" });
+            if ("run" in result) rememberHelperOrigin(result.run, source.botId, source.threadId);
+            return json(res, 200, result);
+          }
+          return json(res, 403, { error: "no shared room for this turn" });
+        }
+        const roomId = group.hosted.roomId;
+        if (!jobId) return json(res, 200, { helpers: sharedHelpers(roomId, source.botId, lookup) });
+        const owner = { roomId, personId: "host", botId: source.botId };
+        const jobs = roomHelpers();
+        if (!jobs.reserve(owner, jobId, pc, after)) return json(res, 409, { error: "conflicting job or missing predecessor" });
+        const run = globalThis.crypto.randomUUID();
+        const claimed = jobs.take(owner, jobId, run);
+        pushRoomStatus(roomId);
+        return json(res, 200, claimed ? { run } : { helpers: jobs.read(owner, jobId) });
       }
       // terminal_spawn: a display-only row in the bot's chat. Never a pane note, so no model sees it.
       if (method === "POST" && path === "/api/internal/launch-note") {

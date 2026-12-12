@@ -36,6 +36,24 @@ const report = (usedPercent: number, observedAt = "2026-11-05T10:00:00.000Z") =>
   windows: [{ id: "five_hour", usedPercent, resetsAt: Date.parse(observedAt) + 300 * 60_000, windowMinutes: 300 }], observedAt,
 });
 
+it("scopes terminal credentials to the invoking thread and excludes direct messages from registration", async () => {
+  const run = compile(section("function terminalIntegration(", "\n}\n") + "\n}\nreturn terminalIntegration('pixel', threadId)?.env;");
+  const scope = {
+    terminalBridgeAccess: { url: "http://fixture", token: "bridge" }, terminalReadGrant: () => "grant",
+    terminalProxyPath: "fixture", PORT: 1234, AGENTS_NODE_FLAG: {}, COMMS_TOKEN: "boot", accounts: { list: () => [] },
+    commsCallers: { token: (bot: string, thread: string) => bot + "/" + thread },
+    joinedRoomThreads: new Set(["joined"]), store: { groupByThread: (id: string) => id === "joined" ? undefined : ({ hosted: {}, dm: id === "dm" }) },
+  };
+  const host = await run({ ...scope, threadId: "room" });
+  expect(host.OMB_COMMS_TOKEN).toBe("pixel/room");
+  expect(host.OMB_SHARED_ROOM).toBe("1");
+  const dm = await run({ ...scope, threadId: "dm" });
+  expect(dm.OMB_SHARED_ROOM).toBeUndefined();
+  expect(dm.OMB_COMMS_TOKEN).toBe("pixel/dm");
+  expect((await run({ ...scope, threadId: "joined" })).OMB_SHARED_ROOM).toBe("1");
+  expect(await run({ ...scope, terminalBridgeAccess: null, threadId: "room" })).toBeUndefined();
+});
+
 async function wired(main = "claude") {
   const { createAccountNames } = await import("./account-names.ts");
   const { createUsageBoard } = await import("./usage-board.ts");
@@ -234,7 +252,7 @@ it("renders one name on every surface", async () => {
   expect(section("const workerLaunch = createWorkerLaunch({", "\n});")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
   expect(section("const accountRoutes = createAccountRoutes(", "\n});")).toContain("names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }");
   const env = compile(`return { ${section("      OMB_ACCOUNT_NAMES:", "\n", section("function terminalIntegration(", "\n}\n"))} }.OMB_ACCOUNT_NAMES;`);
-  const paneName = section("{ nameOf: (account) =>", " }, args)", read("./drivers/terminal-proxy.ts")).slice("{ nameOf: ".length);
+  const paneName = section("nameOf: (account) =>", " }, args)", read("./drivers/terminal-proxy.ts")).slice("nameOf: ".length);
   const { createSpawnUsage } = await import("./spawn-usage.ts");
   const { createAccountNotices } = await import("./account-notice.ts");
   const { terminalSnapshotText } = await import("./drivers/terminal-proxy.ts");

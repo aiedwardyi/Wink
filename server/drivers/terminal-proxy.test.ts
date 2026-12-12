@@ -92,7 +92,7 @@ describe("terminal proxy", () => {
   it("exposes a read-only read tool and destructive send, spawn and close tools, all bot-scoped", () => {
     expect(TOOLS.map((tool) => tool.name)).toEqual(["terminal_read", "terminal_send", "terminal_spawn", "terminal_close", "terminal_playbook"]);
     expect(TOOLS[0]).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false } });
-    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "waitFor", "timeoutMs"]);
+    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "waitFor", "groupJobs", "jobId", "timeoutMs"]);
     expect(TOOLS[1]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId", "generation"] } });
     expect(Object.keys(TOOLS[1].inputSchema.properties)).not.toContain("botId");
     expect(TOOLS[1].description).toContain("End with a newline to submit the line.");
@@ -100,8 +100,24 @@ describe("terminal proxy", () => {
     expect(TOOLS[1].description).toContain("esc interrupts a running Claude turn, so it is refused while the pane shows Claude: busy.");
     expect(TOOLS[0].description).toContain("\"Claude: busy\" while its spinner line says a turn is running");
     expect(TOOLS[2]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["label"], additionalProperties: false } });
-    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["label", "cwd", "command", "host"]);
+    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["label", "cwd", "command", "host", "jobId", "after"]);
     expect(TOOLS[3]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId"], additionalProperties: false } });
+  });
+
+  it("reads status without opening a terminal and stops a denied or replayed launch before the bridge", async () => {
+    const config = { harness: "http://fixture", commsToken: "test" };
+    const fetcher = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
+      if (String(url).endsWith("/spawn-usage")) return Response.json({});
+      return Response.json({ helpers: [{ id: "two", state: "queued" }] });
+    });
+    const jobs = await callTool("terminal_read", fetcher, config, { groupJobs: true });
+    expect(jobs.content[0].text).toContain("queued");
+    const args = { label: "test", command: "codex test", jobId: "two", after: "one", host: "Home" };
+    expect((await callTool("terminal_spawn", fetcher, config, args)).content[0].text).toContain("No new launch");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["http://fixture/api/internal/helper-jobs", "http://fixture/api/internal/spawn-usage", "http://fixture/api/internal/helper-jobs"]);
+    const denied = await callTool("terminal_spawn", async () => new Response(null, { status: 403 }), config, args);
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain("403");
   });
 
   it("carries the worker spawn recipe in the tool descriptions", () => {
@@ -202,6 +218,68 @@ describe("terminal proxy", () => {
     expect(url).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal/open");
     expect(init?.method).toBe("POST");
     expect(JSON.parse(String(init?.body))).toEqual({ label: "Opus 5.5 | high | ORCH", command: "claude" });
+  });
+
+  it.each([
+    ["darwin", true, false], ["linux", true, false], ["win32", false, false], ["win32", true, true],
+  ] as const)("automatic registration on %s with sharedRoom=%s preserves ordinary calls", async (platform, sharedRoom, tracked) => {
+    const config = { platform, sharedRoom, requestId: 42, host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const opens: unknown[] = [];
+    const ids: string[] = [];
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/helper-jobs")) {
+        expect(init?.headers).toMatchObject({ authorization: "Bearer scoped" });
+        expect(Object.keys(body)).toEqual(["jobId"]);
+        const duplicate = ids.includes(body.jobId);
+        ids.push(body.jobId);
+        return Response.json(duplicate ? { helpers: [] } : { run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens.push(body);
+        return Response.json({ sessionId: "p", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const input = { label: "round", command: "codex 'Read card.md'" };
+    expect((await callTool("terminal_spawn", fetcher, config, input)).isError).toBeUndefined();
+    if (!tracked) {
+      expect(ids).toEqual([]);
+      expect(opens).toEqual([input]);
+      return;
+    }
+    expect(opens).toEqual([{ ...input, helperRun: "a".repeat(36) }]);
+    await callTool("terminal_spawn", fetcher, config, input);
+    expect(opens).toHaveLength(1);
+    await callTool("terminal_spawn", fetcher, { ...config, requestId: 43 }, input);
+    expect(opens).toHaveLength(2);
+    expect(ids[0]).toMatch(/^[\w-]{16,128}$/);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("keeps the generated round identity after a lost bridge reply and never retries a claimed launch", async () => {
+    const config = { platform: "win32" as const, sharedRoom: true, requestId: "rpc-1", host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const ids = new Set<string>();
+    let opens = 0;
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(url).endsWith("/helper-jobs")) {
+        const { jobId } = JSON.parse(String(init?.body));
+        if (ids.has(jobId)) return Response.json({ helpers: [{ id: jobId, state: "unreachable" }] });
+        ids.add(jobId);
+        return Response.json({ run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens++;
+        throw new Error("reply lost");
+      }
+      return Response.json({});
+    };
+    const input = { label: "first", command: "claude 'Review card'", host: "Home" };
+    expect((await callTool("terminal_spawn", fetcher, config, input)).isError).toBe(true);
+    const retry = await callTool("terminal_spawn", fetcher, config, input);
+    expect(retry.content[0].text).toContain("unreachable");
+    expect(opens).toBe(1);
   });
 
   it("passes a terminal_spawn host through to the open route", async () => {
@@ -598,7 +676,7 @@ describe("terminal proxy", () => {
     const snapshot = { sessionId: "s1", generation: 2, screenText: `${rows.join("\n")}\n\n\n`, recentText: "old scrollback", panes: [{ sessionId: "s1", generation: 2, label: "worker" }] };
     const sent = (await send(scripted(snapshot), { text: "x", sessionId: "s1", generation: 2 })).content[0].text;
     expect(sent).toContain("Terminal session: s1 (generation 2)\n");
-    expect(sent).toContain("State: running\n");
+    expect(sent).toContain("State: shell open (worker status unconfirmed)\n");
     expect(sent.endsWith(`\n\nCurrent screen (last 30 lines):\n${rows.slice(-30).join("\n")}\n\nPanes:\n- worker: sessionId s1 (generation 2)`)).toBe(true);
     const short = { ...snapshot, screenText: "PS> echo ok\n\n" };
     expect((await send(scripted(short), { text: "x", sessionId: "s1", generation: 2 })).content[0].text).toContain("\n\nCurrent screen:\nPS> echo ok\n\nPanes:");
@@ -802,7 +880,7 @@ describe("terminal proxy", () => {
     const fetchImpl = async () => new Response(JSON.stringify({ botId: "bot-1", sessionId: "s1", generation: 2, capturedAt, exited: false, screenText: "ok" }), { status: 200 });
     const result = await send(fetchImpl, { text: "x", sessionId: "s1", generation: 2 });
     expect(result.content[0].text).toContain("Captured at: 2026-09-21T01:02:03.000Z");
-    expect(result.content[0].text).toContain("State: running");
+    expect(result.content[0].text).toContain("State: shell open (worker status unconfirmed)");
   });
 
   it("surfaces bridge send errors as tool errors", async () => {
