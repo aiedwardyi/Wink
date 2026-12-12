@@ -797,7 +797,19 @@ export class ProviderRegistry {
   ): Promise<Probe> {
     const id = entry.instanceId;
     const since = this.holdSeq;
-    if (this.logins.verifying(id)) return Promise.resolve(this.probed.get(id) ?? CHECKING);
+    const signal = this.logins.verificationSignal(id);
+    if (signal) {
+      const live = entry.live;
+      const current = () => this.probed.get(id) ?? CHECKING;
+      if (!opts?.refresh || !live?.joinSignInCheck || live.account) return Promise.resolve(current());
+      const generation = this.logins.generation(id);
+      return live.joinSignInCheck(signal).then((answer) => {
+        // Only a refresh that outlasted the login waiter needs to publish its answer.
+        if (answer.authenticated && !signal.aborted && this.logins.generation(id) === generation &&
+            this.logins.state(id) === "failed" && !this.signingOut.has(id)) this.signInChanged(id, live, answer);
+        return current();
+      });
+    }
     const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
     if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {

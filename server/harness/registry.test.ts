@@ -280,7 +280,7 @@ describe("ProviderRegistry", () => {
     } finally { await registry.disposeAll(); }
   });
 
-  it("offers retry after a stalled Claude verification without interrupting renewal", async () => {
+  it.each(["stall", "focus", "cancel"] as const)("bounds Claude verification while a refresh can join the same renewal (%s)", async (scenario) => {
     const dir = mkdtempSync(join(testHome(), "login-check-"));
     const script = join(dir, "login.cjs");
     writeFileSync(script, "process.exit(0)");
@@ -293,15 +293,26 @@ describe("ProviderRegistry", () => {
       vi.useFakeTimers();
       const check = vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, cb) => { answer = cb; });
       const settled = registry.settleSignIn("a", registry.logins.generation("a"));
-      await vi.advanceTimersByTimeAsync(6000);
+      await vi.advanceTimersByTimeAsync(4500);
+      const refresh = scenario === "stall" ? undefined : registry.describe({ refresh: true });
+      if (scenario === "cancel") await registry.logins.cancel("a");
+      await vi.advanceTimersByTimeAsync(1500);
       expect(check).toHaveBeenCalledTimes(1);
       expect(check.mock.calls[0][2].timeout).toBeUndefined();
-      expect.soft((await registry.describeKnown())[0]).toMatchObject({ loginState: "failed", snapshot: { state: "available", authChecked: true } });
+      if (scenario !== "cancel") expect.soft((await registry.describeKnown())[0]).toMatchObject({ loginState: "failed", snapshot: { state: "available", authChecked: true } });
+      await vi.advanceTimersByTimeAsync(250);
       answer(null, JSON.stringify({ loggedIn: true }));
       await settled;
       await vi.advanceTimersByTimeAsync(0);
-      expect(registry.logins.state("a")).toBe("failed");
-      expect(registry.signedIn("a")).not.toBe(true);
+      expect(check).toHaveBeenCalledTimes(1);
+      if (scenario === "focus") {
+        expect((await refresh)![0]!.snapshot.authenticated).toBe(true);
+        expect(registry.signedIn("a")).toBe(true);
+      } else {
+        expect((await refresh)?.[0]?.snapshot.authenticated).not.toBe(true);
+        expect(registry.logins.state("a")).toBe(scenario === "cancel" ? "cancelled" : "failed");
+        expect(registry.signedIn("a")).not.toBe(true);
+      }
     } finally {
       vi.useRealTimers();
       vi.restoreAllMocks();

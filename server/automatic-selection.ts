@@ -32,7 +32,8 @@ const AUTO_FIRST = { driverKind: "claudeAgent", model: "claude-opus-5-5", effort
 
 /** A provider-qualified choice may be local even if its config has gone
  * missing. Don't send its first question to a different engine. */
-export function hasExplicitProvider(selection: ModelSelection): boolean {
+export function hasExplicitProvider(selection: ModelSelection, localModel?: string): boolean {
+  if (selection.model === localModel) return true;
   const route = decodeProviderModel(selection.model);
   return !!route && route.host !== "openai";
 }
@@ -46,6 +47,7 @@ export function supportsAutomaticBot(candidate: AutomaticCandidate, required: re
 export function resolveAutomaticSelection(input: {
   candidates: readonly AutomaticCandidate[];
   current?: ModelSelection;
+  localModel?: string;
   continuity?: { instanceId?: string; model?: string };
   required?: readonly AutomaticCapability[];
   requireAccess?: boolean;
@@ -59,13 +61,14 @@ export function resolveAutomaticSelection(input: {
   const model = (entry: AutomaticCandidate) => savedModel(entry.instanceId) ||
     (entry.driverKind === AUTO_FIRST.driverKind ? AUTO_FIRST.model : entry.defaultModel);
   const connected = (entry: AutomaticCandidate) => !entry.pendingSignIn && hasEngineAccess(entry);
-  const providerInstance = input.requireAccess && input.current && hasExplicitProvider(input.current)
+  const providerInstance = input.requireAccess && input.current && hasExplicitProvider(input.current, input.localModel)
     ? input.current.instanceId : undefined;
   const eligible = input.candidates.filter(
     (candidate) =>
       (!providerInstance || candidate.instanceId === providerInstance) &&
       supportsAutomaticBot(candidate, required) &&
-      (!input.requireAccess || connected(candidate) || independentProvider(candidate.driverKind, model(candidate), candidate.providerLoopback)),
+      (!input.requireAccess || connected(candidate) || (candidate.instanceId === providerInstance && input.localModel === model(candidate)) ||
+        independentProvider(candidate.driverKind, model(candidate), candidate.providerLoopback)),
   );
   const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];
   const signedIn = eligible.filter((candidate) => input.requireAccess ? connected(candidate) : candidate.authenticated !== false);

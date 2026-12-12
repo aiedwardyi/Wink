@@ -1018,7 +1018,7 @@ async function resolvedBotSelection(
     if (purpose === "send") rememberAutomaticAvailability(described);
     const candidates = described.map(automaticCandidate);
     chosen = resolveAutomaticSelection({ candidates, ...preferred.input });
-    if (!chosen && preferred.input.requireAccess && !hasExplicitProvider(preferred.input.current) &&
+    if (!chosen && preferred.input.requireAccess && !hasExplicitProvider(preferred.input.current, preferred.input.localModel) &&
         candidates.some((entry) => supportsAutomaticBot(entry, preferred.input.required))) {
       throw Object.assign(new Error(SIGN_IN_UNCONFIRMED), { status: 409 });
     }
@@ -1068,17 +1068,19 @@ function automaticRequiresAccess(bot: BotRecord, task?: TaskRecord) {
 }
 
 // route: the saved selection with a bare local model ID resolved to its qualified route.
-function automaticBotSelection(bot: BotRecord, task?: TaskRecord, fallbackId?: string, route?: ModelSelection) {
+function automaticBotSelection(
+  bot: BotRecord, task?: TaskRecord, fallbackId?: string, route?: { current: ModelSelection; localModel?: string },
+) {
   const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
   const requireAccess = automaticRequiresAccess(bot, task);
-  const current = requireAccess ? route ?? bot.modelSelection : bot.modelSelection;
+  const { current, localModel } = requireAccess && route ? route : { current: bot.modelSelection };
   const preferredIds = [...new Set([continuityId, current.instanceId, fallbackId].filter(Boolean))];
   const preferred = preferredIds.flatMap((instanceId) => {
     const instance = registry.get(instanceId!);
     return instance ? [liveAutomaticCandidate(instance)] : [];
   });
   const input = {
-    current: botAccounts.normalizeEffort(current),
+    current: botAccounts.normalizeEffort(current), localModel,
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
     requireAccess,
@@ -1105,11 +1107,12 @@ function describeInstances(probe: "cached" | "refresh" | "rescan" = "cached") {
   return describeInFlight;
 }
 
-async function defaultSelection(current?: ModelSelection) {
-  if (current) current = await botAccounts.automaticRoute(current);
+async function defaultSelection(saved?: ModelSelection) {
+  const { current, localModel } = saved ? await botAccounts.automaticRoute(saved) : {};
+  const input = { current, localModel, requireAccess: true };
   const preferred = current && registry.get(current.instanceId);
   if (preferred) {
-    const selection = resolveAutomaticSelection({ candidates: [liveAutomaticCandidate(preferred)], current, requireAccess: true });
+    const selection = resolveAutomaticSelection({ candidates: [liveAutomaticCandidate(preferred)], ...input });
     if (selection) return selection;
   }
   const described = await describeInstances();
@@ -1119,8 +1122,8 @@ async function defaultSelection(current?: ModelSelection) {
   // spawn ENOENT — the single worst first-run experience, and the one every
   // user with no CLIs used to get. An empty selection is honest: the UI shows
   // the setup path instead of a bot that cannot answer.
-  const selection = resolveAutomaticSelection({ candidates: described.map(automaticCandidate), current, requireAccess: true });
-  if (!selection && current && hasExplicitProvider(current)) {
+  const selection = resolveAutomaticSelection({ candidates: described.map(automaticCandidate), ...input });
+  if (!selection && current && hasExplicitProvider(current, localModel)) {
     throw Object.assign(new Error("model is unavailable"), { status: 409 });
   }
   return selection ?? {
