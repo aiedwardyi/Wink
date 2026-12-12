@@ -1,3 +1,5 @@
+import type { RuntimeEvent } from "./contracts.ts";
+
 // Stall watchdog for dispatched turns.
 //
 // ask_bot has a 4-minute ceiling, while room turns have a separately
@@ -36,7 +38,7 @@ export interface TurnWatchdogOptions {
 }
 
 export class TurnWatchdog {
-  private turns = new Map<string, WatchedTurn>();
+  private turns = new Map<string | symbol, WatchedTurn & { interrupt?: () => void }>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private opts: TurnWatchdogOptions;
 
@@ -63,10 +65,9 @@ export class TurnWatchdog {
     this.turns.clear();
   }
 
-  /** A turn was dispatched on this thread. */
-  watch(threadId: string, botId: string): void {
+  private newTurn(threadId: string, botId: string): WatchedTurn {
     const at = this.now();
-    this.turns.set(threadId, {
+    return {
       threadId,
       botId,
       startedAt: at,
@@ -74,7 +75,28 @@ export class TurnWatchdog {
       waitingOnHuman: false,
       toolsInFlight: new Set(),
       quiet: false,
-    });
+    };
+  }
+
+  /** A turn was dispatched on this thread. */
+  watch(threadId: string, botId: string): void {
+    this.turns.set(threadId, this.newTurn(threadId, botId));
+  }
+
+  /** A retained engine shares the sweep but never owns the foreground slot
+   * or its quiet indicator. Its permission requests are denied automatically. */
+  watchDiverted(threadId: string, botId: string, interrupt: () => void) {
+    const key = Symbol(threadId);
+    const turn = { ...this.newTurn(threadId, botId), interrupt };
+    this.turns.set(key, turn);
+    return {
+      activity: (event: RuntimeEvent) => {
+        turn.lastEventAt = this.now();
+        if (event.type === "item.started" && event.itemType === "tool" && event.itemId) turn.toolsInFlight.add(event.itemId);
+        if (event.type === "item.completed" && event.itemType === "tool" && event.itemId) turn.toolsInFlight.delete(event.itemId);
+      },
+      settle: () => this.turns.delete(key),
+    };
   }
 
   private heard(turn: WatchedTurn): void {
@@ -119,18 +141,18 @@ export class TurnWatchdog {
   }
 
   /** Visible for tests; the interval calls this. */
-  sweep(): void {
-    const at = this.now();
-    for (const turn of this.turns.values()) {
+  sweep(at = this.now()): void {
+    for (const [key, turn] of this.turns) {
       if (turn.waitingOnHuman || at - turn.lastEventAt < this.opts.stallMs) continue;
       if (turn.toolsInFlight.size > 0) {
-        if (turn.quiet) continue;
+        if (turn.interrupt || turn.quiet) continue;
         turn.quiet = true;
         this.opts.onQuiet(turn);
         continue;
       }
-      this.turns.delete(turn.threadId);
-      this.opts.onStall(turn);
+      this.turns.delete(key);
+      if (turn.interrupt) turn.interrupt();
+      else this.opts.onStall(turn);
     }
   }
 }

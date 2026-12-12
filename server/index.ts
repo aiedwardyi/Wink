@@ -22,7 +22,7 @@ import { currentModelEffort, defaultModelEffort, isEffortOffered } from "../shar
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../shared/codex-astra.ts";
-import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
+import { canDeleteWhileWorking, runThread } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 
@@ -322,7 +322,7 @@ import {
 } from "./turn-context.ts";
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
-import { foldContinuationStart, joinRunningTurn } from "./continuation-turn.ts";
+import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationUsage } from "./continuation-turn.ts";
 import { switchHeld } from "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
@@ -640,9 +640,13 @@ utilityParentPort?.on("message", (event) => {
   }
 });
 
-const bus = new EventBus();
-bus.attach(registry.instances());
-const providerReload = new ProviderReload(registry, bus, instanceConfigs(cfg, accounts.snapshot));
+const providerEvents = new EventBus();
+providerEvents.attach(registry.instances());
+const providerReload = new ProviderReload(registry, providerEvents, instanceConfigs(cfg, accounts.snapshot));
+const bus = routeContinuations(providerEvents, {
+  previousEngine, started: broadcastContinuationState, watch: watchContinuation,
+  note: continuationNote, deny: denyContinuationRequest, settled: continuationSettled,
+});
 
 // ── peer-agent comms wiring ────────────────────────────────────────────
 // A shared secret guards the localhost-only /api/internal endpoints the
@@ -2077,8 +2081,17 @@ async function stopBotWork(bot: BotRecord): Promise<void> {
   limitWaits.cancel(bot.id);
   // a running turn dies with its bot, including one on a room's thread
   const instance = botAccounts.instance(bot);
+  const diverted = [];
+  for (const threadId of bus.divertedThreads()) {
+    if (threadId !== bot.threadId && !bot.tasks?.some(task => task.threadId === threadId)) continue;
+    for (const id of bus.stopDiverted(threadId)) {
+      if (threadId === bot.threadId && id === instance?.instanceId) continue;
+      diverted.push(registry.get(id)?.adapter.interruptTurn(threadId).catch(() => {}));
+    }
+  }
   for (const group of store.groups.filter((g) => g.busyBotId === bot.id)) await botAccounts.instance(bot, group.threadId)?.adapter.interruptTurn(group.threadId).catch(() => {});
   await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
+  await Promise.all(diverted);
   // a warm child from an engine the bot has left is not the current engine's to stop
   warmPool.retire({ threadId: bot.threadId }, "bot deleted");
   stopScreenPoller(bot.id);
@@ -4029,6 +4042,60 @@ bus.subscribe((event: RuntimeEvent) => {
   }
 });
 
+function previousEngine(threadId: string, instanceId: string) {
+  // A dispatched turn owns its captured account until it settles, even
+  // when the picker already shows a different pending model.
+  const running = providerReload.current(threadId);
+  if (running) return running.instanceId !== instanceId;
+  const bot = store.botByThread(threadId);
+  if (!bot) return false;
+  if (botAccounts.catalogInstanceId(bot.modelSelection) !== instanceId) return true;
+  const last = store.taskByThread(bot.id, threadId);
+  return (last?.lastInstanceId !== undefined && last.lastInstanceId !== instanceId) ||
+    (last?.lastModel !== undefined && last.lastModel !== bot.modelSelection.model);
+}
+
+function continuationNote(threadId: string, text: string) {
+  const bot = store.botByThread(threadId);
+  if (!bot) return;
+  store.appendMessage(threadId, { role: "bot", kind: "note", text: redactSecretsInText(text), origin: profileSyncSettings.deviceId });
+  paneWake.noteArrived(bot.id, threadId);
+}
+
+function broadcastContinuationState(threadId: string) {
+  // wireBot sees the live session without giving it foreground ownership.
+  const bot = store.botByThread(threadId);
+  if (bot && !bot.busy) broadcast({ kind: "bot", bot: wireBot(bot) });
+}
+
+function watchContinuation(threadId: string, instanceId: string, turnId: string, markStopped: () => void) {
+  const bot = store.botByThread(threadId);
+  if (!bot) return;
+  return watchdog.watchDiverted(threadId, bot.id, () => {
+    markStopped();
+    void registry.get(instanceId)?.adapter.interruptTurn(threadId, turnId)
+      .catch((error) => console.warn("background turn interrupt failed", error));
+  });
+}
+
+function continuationSettled(threadId: string, usage: ContinuationUsage) {
+  const bot = store.botByThread(threadId);
+  if (bot) store.addTaskUsage(bot.id, threadId, usage);
+  // The driver released its session. Give queued user text first use of
+  // any new note, without settling the foreground provider or watchdog.
+  drainQueuedSends();
+  paneWake.settled();
+  drainConnectorResumes();
+  drainSecretResumes();
+  drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
+  broadcastContinuationState(threadId);
+}
+
+function denyContinuationRequest(threadId: string, instanceId: string, requestId: string) {
+  void registry.get(instanceId)?.adapter.respondToRequest(threadId, requestId, { behavior: "deny", message: BACKGROUND_DENY_NOTE })
+    .catch((error) => console.warn("background request denial failed", error));
+}
+
 // Continuation turns carry the provider's own turnId. Disowned ones settle
 // without touching the bot, which is busy on another thread.
 const disownedTurnIds = new Set<string>();
@@ -5692,11 +5759,18 @@ store.holdThreads(() => dispatchedThreads.values());
 const roomLanes = createRoomLanes();
 const laneHandoffs = createLaneHandoffs();
 
+function liveDivertedThread(botId: string): string | undefined {
+  for (const threadId of bus.divertedThreads()) {
+    if (store.taskByThread(botId, threadId) && threadHasLiveTurn(threadId)) return threadId;
+  }
+}
+
 /** Live ownership resolved BY BOT: this bot still holds the thread it was
  * working on, or the thread being asked about is held by someone. Both
  * matter — one provider process per bot, and one turn per thread. */
 function botHasLiveTurn(botId: string, threadId?: string): boolean {
   if (threadId !== undefined && threadHasLiveTurn(threadId)) return true;
+  if (liveDivertedThread(botId)) return true;
   const owned = dispatchedThreads.get(botId);
   if (owned === undefined || owned === threadId) return false;
   if (threadHasLiveTurn(owned)) return true;
@@ -9063,6 +9137,8 @@ applyBrandLeadBot({
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
+  continuations: bus,
+  liveDivertedThread,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   prepareLaunch,
   afterStartup: () => startupTiming.settled(),
@@ -10007,7 +10083,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         store,
         rooms: notesHomeRooms,
         owner: () => cfg.profile?.name?.trim() || "User",
-        working: (bot) => workingThreadId({ busy: Boolean(bot.busy), viewedThreadId: bot.threadId, liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}) })
+        working: (bot) => botChatRoutes.workingTask(bot)
           ?? store.groups.find((group) => group.busyBotId === bot.id)?.threadId ?? null,
       });
     }
@@ -10299,15 +10375,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     if (m && method === "DELETE") {
       const bot = store.bot(m[1]);
-      if (bot) {
-        const working = workingThreadId({
-          busy: Boolean(bot.busy),
-          viewedThreadId: bot.threadId,
-          liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
-        });
-        if (!canDeleteWhileWorking(m[2], working)) {
-          return json(res, 409, { error: "this task is running — stop it first" });
-        }
+      if (bot && !canDeleteWhileWorking(m[2], botChatRoutes.workingTask(bot))) {
+        return json(res, 409, { error: "this task is running — stop it first" });
       }
       const syncTarget = threadSyncTarget(m[2]);
       const updated = store.deleteTask(m[1], m[2]);
