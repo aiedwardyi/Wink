@@ -583,7 +583,7 @@ const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", wait
 /** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. A live row names no ask, so it has no tap. */
 function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {
   const { t } = useI18n();
-  const ticking = jobs.some((job) => job.state === "working");
+  const ticking = jobs.some((job) => job.state === "working" || job.state === "unreachable");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!ticking) return;
@@ -594,6 +594,23 @@ function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: 
   return (
     <ul data-group-jobs className="min-h-0 shrink-0 overflow-y-auto">
       {jobs.map((job) => {
+        if (job.id.startsWith("helper:")) {
+          const time = new Date(job.since);
+          return (
+            <li key={job.id}>
+              <div data-group-job={job.id} data-job-state={job.state} className={cn(ENTRY_CLASS, "px-3")}>
+                <WorkerMark provider={null} />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="break-words font-medium text-ink">{job.bot} · {job.id.slice(7)}</span>
+                  <span data-job-meta className="break-words text-[12.5px] text-ink-secondary">
+                    {job.pc} · <time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
+                  </span>
+                </span>
+                <WorkerStatus state={job.state === "unreachable" ? "ended" : JOB_MARK[job.state]} label={t(job.state === "unreachable" ? "groupJobs.unknown" : JOB_LABEL[job.state])} />
+              </div>
+            </li>
+          );
+        }
         const target = job.askId && (job.state === "done" && job.answerId ? job.answerId : job.askId);
         const minutes = Math.max(0, Math.floor((now - job.since) / 60_000));
         const meta = [

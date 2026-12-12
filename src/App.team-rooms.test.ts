@@ -1109,6 +1109,27 @@ describe("Group Workers tab", () => {
     const crew = (messages: Message[]): Group => ({ ...teamRoom([{ id: "p-jj", name: "JJ" }], messages), memberIds: ["nova"], busyBotId: "nova", hasMore: true });
     const rows = () => [...$("[data-group-jobs]")!.querySelectorAll<HTMLElement>("[data-group-job]")];
 
+    it("shows shared Home rounds without exposing a private pane or a nonmember job", async () => {
+      const group = crew(asks(10, 12));
+      group.helpers = [
+        { id: "one", botId: "nova", pc: "Home", state: "done", at: minute },
+        { id: "two", botId: "nova", pc: "Home", state: "queued", at: minute + 1, after: "one" },
+        { id: "private", botId: "unrelated", pc: "Away", state: "working", at: minute },
+      ];
+      await boot({ groups: [group] });
+      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
+      const shared = (await openWorkers()).filter(row => row.dataset.groupJob?.startsWith("helper:"));
+      expect(shared.map(row => [row.dataset.groupJob, row.dataset.jobState])).toEqual([["helper:two", "queued"], ["helper:one", "done"]]);
+      for (const row of shared) {
+        expect(row.textContent).toContain("Nova");
+        expect(row.textContent).toContain("Home");
+        expect(row.querySelector("time")).not.toBeNull();
+        expect(row.closest("button")).toBeNull();
+        expect(row.textContent).not.toContain("No answer posted");
+      }
+    });
+
     it("never lists a finished ask as a worker", async () => {
       await boot({ groups: [crew(asks(10, 12))] });
       await act(async () => store.dispatch!({ type: "select", id: "g1" }));
@@ -1136,6 +1157,29 @@ describe("Group Workers tab", () => {
       await vi.waitFor(() => expect($("[data-side-panel]")?.textContent).toContain("No bots working in Design team right now."), { timeout: 5_000 });
       expect($("[data-group-jobs] [data-group-job]")).toBeNull();
     });
+  });
+
+  it("keeps the last confirmed Home finish and marks a disconnected job unknown on a joined PC", async () => {
+    const view = {
+      roomId: "r9", status: "joined", link: "offline", me: ben,
+      state: { roomName: "Design team", host: "Ada", people: [ben], bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
+      helpers: [
+        { id: "one", botId: "pixel", pc: "Home", state: "done", at: minute },
+        { id: "two", botId: "pixel", pc: "Home", state: "working", at: minute + 1 },
+      ],
+      working: [], online: [], entries: [],
+    };
+    await boot({ route: call => {
+      if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
+      if (call.path === "/api/joined/rooms/r9") return reply({ room: view });
+      return undefined;
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+    const rows = await openWorkers();
+    expect(rows.map(row => row.dataset.jobState)).toEqual(["unreachable", "done"]);
+    expect(rows[0]!.textContent).toContain("Unknown");
+    expect(rows[1]!.textContent).toContain("Pixel");
+    expect(rows[1]!.textContent).toContain("Home");
   });
 
   it("opens on a joined PC from the header: a live row names bot, PC and status; a finished ask is not a row", async () => {

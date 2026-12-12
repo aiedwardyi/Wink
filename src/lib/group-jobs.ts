@@ -2,6 +2,7 @@
 // and each bot row names the line its turn answered. A person's line never makes a job, and a row with no tie is not one.
 import { askWhyFits, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
 import type { ToolStep } from "../../shared/tool-step";
+import type { HelperStatus } from "../../shared/helper-job";
 import type { Message } from "@/state/store";
 import type { JoinedEntry } from "./team-rooms";
 
@@ -27,6 +28,7 @@ export interface JobBot { id: string; name: string; owner?: string; hidden?: boo
 export interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
 
 export interface GroupJobsInput {
+  helpers?: readonly HelperStatus[];
   lines: readonly JobLine[];
   bots: readonly JobBot[];
   people: ReadonlyArray<{ id: string; name: string }>;
@@ -157,8 +159,23 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   return [...now, ...[...active, ...finished].map(({ line: _line, ...each }) => each)];
 }
 
-/** The Workers tab's rows: workers on now, as a 1:1 chat lists them. A finished job is history, so older pages paging in never add a row. */
-export const workerJobs = (input: GroupJobsInput): GroupJob[] => groupJobs(input).filter((job) => !ENDED.has(job.state));
+/** Only explicit helper receipts can add a finished row to Workers. */
+export function workerJobs(input: GroupJobsInput): GroupJob[] {
+  const live = groupJobs(input).filter((job) => !ENDED.has(job.state));
+  if (!input.helpers?.length) return live;
+  const bots = new Map(input.bots.filter((bot) => !bot.hidden).map((bot) => [bot.id, bot]));
+  const helpers = new Map<string, GroupJob>();
+  for (const { id, botId, pc, state, at } of input.helpers) {
+    const bot = bots.get(botId);
+    if (!bot || !id || !pc || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) continue;
+    const prior = helpers.get(id);
+    if (prior && (ENDED.has(prior.state) || prior.since >= at)) continue;
+    const offline = !ENDED.has(state) && !roomBotReachable(bot, input);
+    helpers.set(id, { id: `helper:${id}`, botId, bot: bot.name, pc, state: offline ? "unreachable" : state, since: at });
+  }
+  const rows = [...helpers.values()].sort((a, b) => b.since - a.since);
+  return [...live, ...rows.filter((row) => !ENDED.has(row.state)), ...rows.filter((row) => ENDED.has(row.state)).slice(0, FINISHED_MAX)];
+}
 
 /** A joined PC's log lines: a bot entry answers the line it replies to. */
 export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>

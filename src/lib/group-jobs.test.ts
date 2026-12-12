@@ -7,7 +7,7 @@ import { expectBehavior, fragile } from "../../server/testing/fragile.ts";
 import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopped-reply.ts";
 import { turnUnread } from "../../server/turn-reply.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
-import { groupJobs, hostJobLines, joinedJobLines, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
+import { groupJobs, hostJobLines, joinedJobLines, workerJobs, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
 import type { JoinedEntry } from "./team-rooms";
 
 const ada = { kind: "host" as const, id: "host", name: "Ada" };
@@ -430,4 +430,19 @@ describe("job lines", () => {
       ["m1", "host", "Ada", undefined, undefined], ["m3", "bot", "Pixel", "m1", "failed"], ["m4", "bot", "Pixel", "m1", undefined], ["m5", "person", "Ben", undefined, undefined],
     ]);
   });
+});
+
+it("reports a remote helper successor as queued after its first job finishes", () => {
+  const helpers = [
+    { id: "round-one", botId: "pixel", pc: "Home", state: "done", at: 110 },
+    { id: "round-two", botId: "pixel", pc: "Home", state: "queued", at: 120, after: "round-one" },
+  ] as const;
+  for (const me of [host.me, { id: ben.id }]) {
+    const snapshot = { ...input([], { me }), helpers };
+    expect(workerJobs(snapshot)).toEqual([
+      expect.objectContaining({ id: "helper:round-two", botId: "pixel", bot: "Pixel", pc: "Home", state: "queued", since: 120 }),
+      expect.objectContaining({ id: "helper:round-one", botId: "pixel", bot: "Pixel", pc: "Home", state: "done", since: 110 }),
+    ]);
+    expect(workerJobs({ ...snapshot, bots: [mochi] })).toEqual([]);
+  }
 });

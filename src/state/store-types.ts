@@ -229,6 +229,7 @@ export interface Group {
   /** True while a member turn or queued room operation is in flight. */
   working?: boolean;
   waitingBotIds?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
   messages: Message[];

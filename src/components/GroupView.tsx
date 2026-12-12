@@ -1228,6 +1228,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       ...readMembers(),
       lines: hostJobLines(group.messages, hostName),
       queued: group.waitingBotIds,
+      helpers: group.helpers,
       needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };
   }, [group, hostName, readMembers]);

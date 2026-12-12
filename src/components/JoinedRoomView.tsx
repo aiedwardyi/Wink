@@ -119,9 +119,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     lines: joinedJobLines(entries ?? []),
+    helpers: room?.helpers,
     needs: new Set(room?.waiting),
     heard: entries?.at(-1)?.at,
-  }), [readMembers, entries, room?.waiting]);
+  }), [readMembers, entries, room?.waiting, room?.helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
