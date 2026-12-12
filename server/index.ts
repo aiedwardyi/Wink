@@ -3964,6 +3964,8 @@ function continuationSettled(threadId: string) {
   // any new note, without settling the foreground provider or watchdog.
   drainQueuedSends();
   paneWake.settled();
+  drainConnectorResumes();
+  drainSecretResumes();
   broadcastContinuationState(threadId);
 }
 

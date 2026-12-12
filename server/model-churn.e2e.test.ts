@@ -4,6 +4,7 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -11,7 +12,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { ModelSelection } from "./contracts.ts";
 import { readTaskResumePacket } from "./task-state.ts";
 import { waitForExit } from "./testing/cleanup.ts";
-import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
+import { harnessFetch, harnessToken, spawnHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -38,6 +39,12 @@ let stderr = "";
 let picks = 0;
 let sent = 0;
 let processes = 0;
+let connected = false;
+const broker = createHttpServer((req, res) => {
+  if (req.url === "/v1/catalog") return res.end(JSON.stringify({ items: [{ slug: "probe", name: "Probe App" }] }));
+  if (req.url === "/v1/connectors?services=probe") return res.end(JSON.stringify({ services: { probe: { connected } } }));
+  res.writeHead(404).end();
+});
 // A live connection belongs to one process lifetime, even if Windows
 // recycles its PID during a long run. Never signal a process by saved PID.
 const engines = new Map<Socket, string>();
@@ -54,6 +61,9 @@ type Snapshot = Bot & { busy: boolean; messages: Row[]; modelSelection: ModelSel
 
 type ChatRequest = { text: string; deliver?: "after" } | { threadId?: string; requireSettled?: boolean };
 type RequestBody = ChatRequest | { modelSelection: ModelSelection; holdForSwitch?: boolean; notifications?: boolean }
+  | { botId: string; threadId: string; slugs: string[]; resumeKey: string }
+  | { fromBotId: string; fromThreadId: string; credentialId: "custom"; service: { name: string; host: string } }
+  | { customKeys: Record<string, { name: string; header: string; prefix: string; key: string }> }
   | { fromBotId: string; fromThreadId: string; goal: string; asks: { ask: string; status: string }[] };
 async function api(method: string, path: string, body?: RequestBody, token?: string) {
   const headers = new Headers({ "content-type": "application/json" });
@@ -68,7 +78,9 @@ async function api(method: string, path: string, body?: RequestBody, token?: str
 }
 
 beforeAll(async () => {
-  const port = await freePortBlock([0, 1, 2]);
+  const port = await freePortBlock([0, 1, 2, 3]);
+  broker.listen(port + 3, "127.0.0.1");
+  await once(broker, "listening");
   tracker.listen(port + 2, "127.0.0.1");
   await once(tracker, "listening");
   base = "http://127.0.0.1:" + port;
@@ -114,6 +126,7 @@ beforeAll(async () => {
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec"].map(key => [key, process.env[key]])),
       HOME: home, USERPROFILE: home, OMB_PORT: String(port), CODEX_HOME: file(".codex"),
+      OMB_COMPOSIO_BROKER_URL: "http://127.0.0.1:" + (port + 3), OMB_COMPOSIO_BROKER_TOKEN: "a".repeat(64),
       APPDATA: file("AppData/Roaming"), LOCALAPPDATA: file("AppData/Local"),
     },
   });
@@ -129,6 +142,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   stream?.close();
+  broker.close();
   if (child?.connected) child.send("done");
   await waitForExit(child, { graceMs: 10_000 });
   tracker.close();
@@ -479,5 +493,65 @@ it.each(["fail", "empty", "ok"])("drains a queued send as soon as a previous eng
     expect(wire[0].prompt.match(/background task done/g) ?? []).toHaveLength(result === "ok" ? 1 : 0);
   } finally {
     await post(bot, "interrupt", {});
+  }
+});
+
+async function connectProbe(bot: Bot) {
+  connected = false;
+  const { messageIds } = await api("POST", "internal/connectors/request", {
+    botId: bot.id, threadId: bot.threadId, resumeKey: "probe-app", slugs: ["probe"],
+  }, await harnessToken(base));
+  connected = true;
+  const status = await api("GET", `bots/${bot.id}/connector-cards/${messageIds[0]}/status?threadId=${bot.threadId}`);
+  expect(status.connected).toBe(true);
+}
+
+async function provideProbeKey(bot: Bot) {
+  const host = `probe-${bot.id}.example`;
+  const name = "Probe Key";
+  const { messageId } = await api("POST", "internal/request-credential", {
+    fromBotId: bot.id, fromThreadId: bot.threadId, credentialId: "custom", service: { name, host },
+  }, await harnessToken(base));
+  await api("PUT", "config?secretStorage=external", {
+    customKeys: { [host]: { name, header: "authorization", prefix: "Bearer ", key: "dummy-probe-key" } },
+  });
+  expect((await post(bot, "secret-cards/" + messageId + "/provided", { threadId: bot.threadId })).resumed).toBe(true);
+}
+
+// Exercise each card alone. An unrelated foreground completion would
+// drain both queues and hide a missing wake-up on the diverted path.
+it.each([
+  ["connector", "empty"], ["connector", "fail"],
+  ["credential", "empty"], ["credential", "fail"],
+  ["both", "queued"],
+])("resumes %s after a diverted wake (%s)", async (card, result) => {
+  const { bot } = await heldWake();
+  const before = receipts().length;
+  const queued = result === "queued" ? ticket() : undefined;
+  const expected: string[] = [];
+  try {
+    if (card !== "credential") {
+      await connectProbe(bot);
+      expected.push("Wink connection update: the user securely connected Probe App");
+    }
+    if (card !== "connector") {
+      await provideProbeKey(bot);
+      expected.push("Wink credential update: the user securely provided Probe Key");
+    }
+    if (queued) {
+      expect((await post(bot, "messages", { text: queued, deliver: "after" })).queued).toBe(true);
+      expected.unshift(queued);
+    }
+    expect(receipts()).toHaveLength(before);
+  } finally {
+    writeFileSync(file("result"), queued ? "empty" : result);
+  }
+  await vi.waitFor(() => expect(receipts().length - before).toBe(expected.length), { timeout: 3000 });
+  await idle(bot);
+  const wire = receipts().slice(before);
+  expect(wire.map(r => r.prompt)).toEqual(expected.map(text => expect.stringContaining(text)));
+  for (const r of wire) {
+    expect(r.reply).toMatch(/ by codex$/);
+    expect(r.prompt).not.toContain("dummy-probe-key");
   }
 });
