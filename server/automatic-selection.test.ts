@@ -100,6 +100,16 @@ describe("automatic usage ranking", () => {
 });
 
 describe("resolveAutomaticSelection", () => {
+  it.each(["qwen", "claude-sonnet-5-5"])("follows the endpoint for %s even when another engine is ready", (model) => {
+    const current = { instanceId: "claude", model };
+    const local = candidate("claude", { driverKind: "claudeAgent", authenticated: false, baseUrlLoopback: true });
+    const other = candidate("codex", { driverKind: "codex", authenticated: true });
+    const input = { current, requireAccess: true };
+    expect(resolveAutomaticSelection({ ...input, candidates: [local, other] })).toMatchObject(current);
+    expect(resolveAutomaticSelection({ ...input, candidates: [{ ...local, available: false }, other] })).toBeNull();
+    expect(resolveAutomaticSelection({ ...input, candidates: [{ ...local, baseUrlLoopback: false }] })).toBeNull();
+  });
+
   it("uses the configured local default without granting access to a cloud model on that CLI", () => {
     const local = candidate("codex", {
       driverKind: "codex", authenticated: false, defaultModel: "llamacpp::qwen", providerLoopback: { llamacpp: true },

@@ -54,7 +54,7 @@ interface BotReceipt { id: string; threadId: string; modelSelection: ModelSelect
 type InstanceInfo = NonNullable<Parameters<typeof defaultModelSelection>[0]>[number];
 
 type LocalConfig = { providerId: string; configured: boolean; lan?: boolean };
-type ClaudeRoute = "bare" | "mixed" | "loopback" | "loopback-mixed";
+type ClaudeRoute = "bare" | "mixed" | "loopback" | "loopback-mixed" | "loopback-only-url" | "loopback-other-model";
 async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "unknown" | ClaudeRoute | LocalConfig, run: (fixture: {
   request: <T>(path: string, method?: string, payload?: unknown) => Promise<T>;
   instances: () => Promise<InstanceInfo[]>;
@@ -66,11 +66,15 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
   const base = `http://127.0.0.1:${port}`;
   const marker = join(home, "claude.signed");
   const local = typeof scenario === "object";
-  const loopback = scenario === "loopback" || scenario === "loopback-mixed";
+  const loopback = scenario === "loopback" || scenario === "loopback-mixed" || scenario === "loopback-only-url" || scenario === "loopback-other-model";
+  const environment = loopback ? {
+    ANTHROPIC_BASE_URL: "http://127.0.0.1:9188",
+    ANTHROPIC_MODEL: scenario === "loopback-only-url" ? undefined : scenario === "loopback-other-model" ? "llama" : "qwen",
+  } : undefined;
   const bare = scenario === "bare" || scenario === "mixed" || loopback;
   const instances = bare ? {
-    chosen: { ...provider(home, "claude", "normal"), ...(loopback && { environment: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9188", ANTHROPIC_MODEL: "qwen" } }) },
-    ...(scenario === "mixed" || scenario === "loopback-mixed" ? { other: provider(home, "codex") } : {}),
+    chosen: { ...provider(home, "claude", "normal"), environment },
+    ...(scenario === "mixed" || scenario === "loopback-mixed" || scenario === "loopback-other-model" ? { other: provider(home, "codex") } : {}),
   }
     : local && scenario.lan ? { chosen: provider(home, "codex") }
     : scenario === "routing" || local
@@ -79,7 +83,7 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
     : { chosen: provider(home, "claude", scenario) };
   if (bare) {
     mkdirSync(join(home, ".claude"), { recursive: true });
-    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify(loopback ? {} : { customModels: ["qwen"] }));
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify(environment?.ANTHROPIC_MODEL === "qwen" ? {} : { customModels: ["qwen"] }));
   }
   if (local) {
     mkdirSync(join(home, ".codex"), { recursive: true });
@@ -96,7 +100,7 @@ process.on("message", message => { if (message === "fixture-stop") process.emit(
 const network = fetch;
 globalThis.fetch = (url, ...args) => {
   if (${bare}) {
-    if (${loopback}) throw new Error("No built-in hosts");
+    if (${loopback && scenario !== "loopback-other-model"}) throw new Error("No built-in hosts");
     if (require("node:fs").existsSync(${JSON.stringify(marker + ".offline")})) throw new Error("Ollama offline");
     if (String(url) === "http://127.0.0.1:11434/v1/models") return Response.json({ data: [{ id: "qwen" }] });
     if (String(url) === "http://127.0.0.1:11434/api/ps") return Response.json({ models: [{ name: "qwen" }] });
@@ -256,18 +260,18 @@ it("sends a saved automatic bot's first question through the configured LAN prov
   });
 });
 
-it.each(["bare", "mixed", "offline", "loopback", "loopback-mixed"] as const)("keeps a saved bare local Claude model on the first automatic send (%s)", { timeout: 45000 }, async (scenario) => {
+it.each(["bare", "mixed", "offline", "loopback", "loopback-mixed", "loopback-only-url", "loopback-other-model"] as const)("keeps a saved bare local Claude model on the first automatic send (%s)", { timeout: 45000 }, async (scenario) => {
   await withFreshServer(scenario === "offline" ? "mixed" : scenario, async ({ request, instances, marker, home }) => {
     const saved = { instanceId: "chosen", model: "qwen", mode: "automatic" };
     const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Local", modelSelection: { ...saved, mode: "pinned" } });
-    if (scenario === "loopback") {
+    if (scenario === "bare") {
       await request(`bots/${bot.id}`, "PATCH", { modelSelection: { ...saved, model: "claude-sonnet-5-5" } });
       await expect(request(`bots/${bot.id}/messages`, "POST", { text: "subscription", threadId: bot.threadId, actedAt: Date.now() }))
         .rejects.toThrow("409: This account's sign-in isn't confirmed yet.");
     }
     await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
     const loopback = scenario.startsWith("loopback");
-    if (scenario !== "bare" && scenario !== "loopback") {
+    if ((await instances()).some((row) => row.instanceId === "other")) {
       await request("instances/other/sign-in", "POST", { device: false });
       await vi.waitFor(async () => {
         expect((await instances()).find((row) => row.instanceId === "other")?.snapshot.authenticated).toBe(true);

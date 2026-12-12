@@ -916,6 +916,7 @@ const automaticCandidate = (entry: Awaited<ReturnType<typeof registry.describe>>
   driverKind: entry.driverKind,
   defaultModel: entry.models.default,
   providerLoopback: entry.models.providerLoopback,
+  baseUrlLoopback: entry.models.baseUrlLoopback,
   available: entry.snapshot.state === "available",
   authenticated: entry.snapshot.authenticated,
   access: entry.access,
@@ -955,6 +956,7 @@ function liveAutomaticCandidate(instance: ProviderInstance): AutomaticCandidate 
     driverKind: instance.driverKind,
     defaultModel: instance.models.default,
     providerLoopback: instance.models.providerLoopback,
+    baseUrlLoopback: instance.models.baseUrlLoopback,
     available: automaticAvailability.get(instance.instanceId) !== false,
     authenticated: providerSnapshots.get(instance.instanceId)?.authenticated,
     access: registry.engineAccess(instance.driverKind),
@@ -1011,7 +1013,7 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
 async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise<ModelSelection> {
   const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
   const requireAccess = !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId);
-  const { current, localModel } = requireAccess ? await botAccounts.automaticRoute(bot.modelSelection) : { current: bot.modelSelection };
+  const current = requireAccess ? await botAccounts.automaticRoute(bot.modelSelection) : bot.modelSelection;
   const preferredIds = [...new Set([continuityId, current.instanceId].filter(Boolean))];
   const preferred = preferredIds.flatMap((instanceId) => {
     const instance = registry.get(instanceId!);
@@ -1019,7 +1021,6 @@ async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise
   });
   const input = {
     current: botAccounts.normalizeEffort(current),
-    localModel,
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
     requireAccess,
@@ -1030,7 +1031,7 @@ async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise
     rememberAutomaticAvailability(described);
     const candidates = described.map(automaticCandidate);
     selection = resolveAutomaticSelection({ candidates, ...input });
-    if (!selection && input.requireAccess && !hasExplicitProvider(current, localModel) &&
+    if (!selection && input.requireAccess && !hasExplicitProvider(current, candidates) &&
         candidates.some((entry) => supportsAutomaticBot(entry, input.required))) {
       throw Object.assign(new Error(SIGN_IN_UNCONFIRMED), { status: 409 });
     }
@@ -1061,8 +1062,8 @@ function describeInstances(probe: "cached" | "refresh" | "rescan" = "cached") {
 }
 
 async function defaultSelection(saved?: ModelSelection) {
-  const { current, localModel } = saved ? await botAccounts.automaticRoute(saved) : {};
-  const input = { current, localModel, requireAccess: true };
+  const current = saved && await botAccounts.automaticRoute(saved);
+  const input = { current, requireAccess: true };
   const preferred = current && registry.get(current.instanceId);
   if (preferred) {
     const selection = resolveAutomaticSelection({ candidates: [liveAutomaticCandidate(preferred)], ...input });
@@ -1075,8 +1076,9 @@ async function defaultSelection(saved?: ModelSelection) {
   // spawn ENOENT — the single worst first-run experience, and the one every
   // user with no CLIs used to get. An empty selection is honest: the UI shows
   // the setup path instead of a bot that cannot answer.
-  const selection = resolveAutomaticSelection({ candidates: described.map(automaticCandidate), ...input });
-  if (!selection && current && hasExplicitProvider(current, localModel)) {
+  const candidates = described.map(automaticCandidate);
+  const selection = resolveAutomaticSelection({ candidates, ...input });
+  if (!selection && current && hasExplicitProvider(current, candidates)) {
     throw Object.assign(new Error("model is unavailable"), { status: 409 });
   }
   return selection ?? {

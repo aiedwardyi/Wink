@@ -129,7 +129,7 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
-import { independentProvider } from "../../shared/local-models";
+import { providerDestination } from "../../shared/local-models";
 import { hasEngineAccess } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
@@ -1062,7 +1062,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
     signInEngine.snapshot.state === "available" &&
     !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
-  const showSignIn = signInEngine && !independentProvider(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models.providerLoopback) &&
+  const showSignIn = signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
     (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);

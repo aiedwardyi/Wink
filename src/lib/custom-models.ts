@@ -1,14 +1,15 @@
 // Custom picker: search the live inject list.
 import type { InstanceInfo } from "@/state/store";
-import { independentProvider } from "../../shared/local-models.ts";
+import { providerDestination } from "../../shared/local-models.ts";
 import { pickerInstances, withPickerEffort } from "./cross-model-picker";
 
 export function providerModelChoices(instances: InstanceInfo[]) {
   return pickerInstances(instances).flatMap((instance) => {
     if (instance.snapshot.state !== "available") return [];
     return instance.models.options.flatMap((option) => {
-      const provider = option.custom && independentProvider(instance.driverKind, option.id, instance.models.providerLoopback);
-      if (!provider) return [];
+      if (!option.custom) return [];
+      const provider = providerDestination(instance.driverKind, option.id, instance.models);
+      if (!provider?.kind) return [];
       const label = provider.kind === "configured" ? `${provider.host} · ${option.label}` : option.label;
       return [{
         kind: provider.kind,

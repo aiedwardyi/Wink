@@ -257,14 +257,16 @@ describe("a sign-in the install window already opened", () => {
     }
   });
 
-  it.each(["unchanged", "signed in elsewhere", "model removed"])("keeps a first Windows bot's local choice with the fleet %s", async (change) => {
+  it.each(["unchanged", "signed in elsewhere", "model removed", "loopback URL"])("keeps a first Windows bot's local choice with the fleet %s", async (change) => {
     const { host, fetchMock, cleanup } = await installThenSignInPending([], "win32");
     try {
       const available = claude({ state: "available", authenticated: false });
-      available.models.options = [{ id: "ollama::qwen", label: "Local Model", custom: true }];
+      const model = change === "loopback URL" ? "qwen" : "ollama::qwen";
+      if (change === "loopback URL") available.models.baseUrlLoopback = true;
+      available.models.options = [{ id: model, label: "Local Model", custom: true }];
       await act(async () => store.dispatch!({ type: "instances", instances: [available] }));
       const submit = await chooseProviderModel(host);
-      if (change !== "unchanged") {
+      if (change === "signed in elsewhere" || change === "model removed") {
         const codex = {
           ...claude({ state: "available", authenticated: true }), instanceId: "codex", driverKind: "codex", displayName: "Codex",
           models: { default: "gpt-fake-default", options: [] },
@@ -283,7 +285,7 @@ describe("a sign-in the install window already opened", () => {
       }
       await act(async () => submit.click());
       const request = fetchMock.mock.calls.find(([path, init]) => path === "/api/bots" && init?.method === "POST");
-      expect(JSON.parse(String(request?.[1]?.body)).modelSelection).toEqual({ mode: "pinned", instanceId: "claude", model: "ollama::qwen" });
+      expect(JSON.parse(String(request?.[1]?.body)).modelSelection).toEqual({ mode: "pinned", instanceId: "claude", model });
     } finally {
       await cleanup();
     }

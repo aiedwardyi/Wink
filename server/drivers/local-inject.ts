@@ -330,9 +330,8 @@ export async function mergeLocalInject(
   if (vitest === "true" && probe !== "1") return catalog;
   const extras = await probeLocalInjects(env, fetchImpl);
   if (!extras.length) return catalog;
-  const liveApiIds = new Set(extras.map((extra) => extra.model));
-  // A settings leftover that is just the API id of a live inject is not a
-  // second model — Custom should only offer the host:: row.
+  // A bare slug aliases the live inject only when it has no endpoint of its own.
+  const liveApiIds = new Set(catalog.baseUrlLoopback === undefined ? extras.map((extra) => extra.model) : []);
   const options = catalog.options
     .filter((option) => decodeInjectId(option.id) || !option.custom || !liveApiIds.has(option.id))
     .map((option) => ({ ...option }));

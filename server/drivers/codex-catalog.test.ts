@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CODEX_ASTRA_EFFORTS, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { CodexDriver } from "./codex.ts";
 import { mergeLocalInject } from "./local-inject.ts";
-import { independentProvider } from "../../shared/local-models.ts";
+import { providerDestination } from "../../shared/local-models.ts";
 import {
   awaitDyingAppServers,
   decodeCodexSelection,
@@ -234,7 +234,7 @@ base_url = "file:///tmp"
     });
     const catalog = await readCodexModelCatalog({ HOME: home }, async () => Response.json({ data: [{ id: "qwen" }] }));
     expect(JSON.stringify(catalog)).not.toContain("://");
-    expect(catalog.options.filter((row) => independentProvider("codex", row.id, catalog.providerLoopback)?.kind === "local").map((row) => row.id))
+    expect(catalog.options.filter((row) => providerDestination("codex", row.id, catalog)?.kind === "local").map((row) => row.id))
       .toEqual(["llamacpp::qwen", "other::qwen"]);
   });
 

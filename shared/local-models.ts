@@ -1,15 +1,27 @@
 export type ProviderKind = "local" | "configured";
 
-// Codex routes named providers independently of ChatGPT. The active config
-// establishes the route, while loopback determines how Connect labels it.
-export function independentProvider(driverKind: string | undefined, id: string, providerLoopback?: Record<string, boolean>): { kind: ProviderKind; host: string } | null {
-  if (driverKind !== "claudeAgent" && driverKind !== "codex" && driverKind !== "grokAgent") return null;
+/** Destination facts from the active CLI configuration. Never publish URLs or keys. */
+export interface ModelDestinations {
+  baseUrlLoopback?: boolean;
+  providerLoopback?: Record<string, boolean>;
+}
+
+/** A missing named provider still binds the selection to that engine, but
+ * cannot grant access. Only loopback gets the local label in Connect. */
+export function providerDestination(
+  driverKind: string | undefined, id: string, destinations?: ModelDestinations,
+): { kind: ProviderKind | null; host: string } | null {
   const route = decodeProviderModel(id);
-  if (!route || route.host === "openai") return null;
-  if (driverKind === "codex" && providerLoopback && Object.hasOwn(providerLoopback, route.host)) {
-    return { kind: providerLoopback[route.host] ? "local" : "configured", host: route.host };
+  if (!route) return driverKind === "claudeAgent" && destinations?.baseUrlLoopback
+    ? { kind: "local", host: "anthropic" } : null;
+  const { host } = route;
+  if (host === "openai") return null;
+  const providers = destinations?.providerLoopback;
+  if (driverKind === "codex" && providers && Object.hasOwn(providers, host)) {
+    return { kind: providers[host] ? "local" : "configured", host };
   }
-  return HOST_BY_ID.has(route.host) ? { kind: "local", host: route.host } : null;
+  const inject = driverKind === "claudeAgent" || driverKind === "codex" || driverKind === "grokAgent";
+  return { kind: inject && HOST_BY_ID.has(host) ? "local" : null, host };
 }
 
 export interface LocalHost {
@@ -35,7 +47,7 @@ export const INJECT_SEP = "::";
 const HOST_BY_ID = new Map(LOCAL_HOSTS.map((host) => [host.id, host]));
 export const LOCAL_MODEL_ID = /^[\w][\w./:+-]*$/;
 
-export function decodeProviderModel(id: string | null | undefined): { host: string; model: string } | null {
+function decodeProviderModel(id: string | null | undefined): { host: string; model: string } | null {
   if (!id) return null;
   const sep = id.indexOf(INJECT_SEP);
   if (sep <= 0) return null;

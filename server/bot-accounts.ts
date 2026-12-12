@@ -1,3 +1,4 @@
+import { providerDestination } from "../shared/local-models.ts";
 import { currentModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
@@ -115,9 +116,10 @@ export class BotAccounts {
 
   async automaticRoute(selection: ModelSelection) {
     const instance = this.registry.get(this.catalogInstanceId(selection));
+    if (providerDestination(instance?.driverKind, selection.model, instance?.models)) return selection;
     const model = await instance?.resolveLocalModel?.(selection.model);
     if (model === null) throw new AccountError("model is unavailable");
-    return { current: model && model !== selection.model ? { ...selection, model } : selection, localModel: model };
+    return model ? { ...selection, model } : selection;
   }
 
   automaticCandidate(candidate: AutomaticCandidate, lookup: (id: string) => AutomaticCandidate | undefined): AutomaticCandidate {

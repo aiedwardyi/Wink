@@ -243,8 +243,8 @@ async function resolveLocalModel(
   env: Record<string, string | undefined>,
   catalog?: ModelCatalog,
 ): Promise<string | null | undefined> {
-  if (!model || decodeInjectId(model) || STATIC_CLAUDE_MODELS.options.some((option) => option.id === model)) return undefined;
-  if (model === env.ANTHROPIC_MODEL && env.ANTHROPIC_BASE_URL && isAllowedOrigin(env.ANTHROPIC_BASE_URL)) return model;
+  // Discovery must never replace an explicit endpoint with a different host.
+  if (!model || env.ANTHROPIC_BASE_URL || decodeInjectId(model) || STATIC_CLAUDE_MODELS.options.some((option) => option.id === model)) return undefined;
   const resolved = resolveInjectId(model, await probeLocalInjects(env));
   if (resolved !== model) return resolved;
   // If a known local host just disappeared, Auto must not try the cloud.
@@ -281,7 +281,7 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
   try {
     settings = JSON.parse(readFileSync(join(claudeConfigDir(env), "settings.json"), "utf8")) as Record<string, unknown>;
   } catch {
-    return STATIC_CLAUDE_MODELS;
+    if (!env.ANTHROPIC_BASE_URL) return STATIC_CLAUDE_MODELS;
   }
 
   const extras = [
@@ -300,7 +300,10 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
     seen.add(extra.id);
     options.push({ id: extra.id, label: extra.label, custom: true });
   }
-  return { default: STATIC_CLAUDE_MODELS.default, options };
+  return {
+    default: STATIC_CLAUDE_MODELS.default, options,
+    ...(env.ANTHROPIC_BASE_URL && { baseUrlLoopback: isAllowedOrigin(env.ANTHROPIC_BASE_URL) }),
+  };
 }
 
 // Resolved from the server root, never relative to this file: bundling inlines
