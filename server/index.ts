@@ -636,7 +636,7 @@ const providerEvents = new EventBus();
 providerEvents.attach(registry.instances());
 const providerReload = new ProviderReload(registry, providerEvents, instanceConfigs(cfg, accounts.snapshot));
 const bus = routeContinuations(providerEvents, {
-  previousEngine, note: continuationNote, deny: denyContinuationRequest, settled: continuationSettled,
+  previousEngine, started: broadcastContinuationState, note: continuationNote, deny: denyContinuationRequest, settled: continuationSettled,
 });
 
 // ── peer-agent comms wiring ────────────────────────────────────────────
@@ -3953,13 +3953,18 @@ function continuationNote(threadId: string, text: string) {
   paneWake.noteArrived(bot.id, threadId);
 }
 
+function broadcastContinuationState(threadId: string) {
+  // wireBot sees the live session without giving it foreground ownership.
+  const bot = store.botByThread(threadId);
+  if (bot && !bot.busy) broadcast({ kind: "bot", bot: wireBot(bot) });
+}
+
 function continuationSettled(threadId: string) {
   // The driver released its session. Give queued user text first use of
   // any new note, without settling the foreground provider or watchdog.
   drainQueuedSends();
   paneWake.settled();
-  const bot = store.botByThread(threadId);
-  if (bot && !bot.busy) broadcast({ kind: "bot", bot: wireBot(bot) });
+  broadcastContinuationState(threadId);
 }
 
 function denyContinuationRequest(threadId: string, instanceId: string, requestId: string) {

@@ -394,12 +394,32 @@ it("delivers the previous engine's completion once during a new engine's tool ca
 async function heldWake() {
   const { bot, pid } = await switchWithJob();
   const next = ticket();
+  const sentAt = stream.frames.length;
   await post(bot, "messages", { text: next });
   await idle(bot, ack(next, codex));
+  await stream.until(f => f.kind === "bot" && f.bot.id === bot.id && !f.bot.busy && stream.frames.indexOf(f) >= sentAt);
+  const from = stream.frames.length;
   gate("wake");
   await vi.waitFor(async () => expect((await read(bot)).busy).toBe(true), { timeout: 3000 });
-  return { bot, pid };
+  return { bot, pid, from };
 }
+
+it("shows an open chat as busy only while the previous engine is running", async () => {
+  const { bot, from } = await heldWake();
+  const state = (busy: boolean, since: number) => stream.until(f =>
+    f.kind === "bot" && f.bot.id === bot.id && f.bot.busy === busy && stream.frames.indexOf(f) >= since);
+  let releasedAt: number;
+  try {
+    const frame = await state(true, from);
+    expect(frame.bot).toMatchObject({ modelSelection: codex, workingThreadId: null });
+  } finally {
+    releasedAt = stream.frames.length;
+    writeFileSync(file("result"), "empty");
+  }
+  await state(false, releasedAt);
+  expect((await read(bot)).busy).toBe(false);
+  expect(stream.frames.slice(from).filter(f => f.event?.threadId === bot.threadId && f.event.providerInstanceId === "job")).toEqual([]);
+});
 
 it("Stop releases a previous engine's running continuation before its result", async () => {
   const { bot, pid } = await heldWake();

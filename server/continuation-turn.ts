@@ -26,6 +26,7 @@ export interface ContinuationBus extends EventSource {
  * Decide once at start, so another pick mid-wake cannot split the turn. */
 export function routeContinuations(source: EventSource, deps: {
   previousEngine(threadId: string, instanceId: string): boolean;
+  started(threadId: string): void;
   note(threadId: string, text: string): void;
   deny(threadId: string, instanceId: string, requestId: string): void;
   settled(threadId: string): void;
@@ -39,17 +40,21 @@ export function routeContinuations(source: EventSource, deps: {
     if (!turnId || !providerInstanceId) return;
     let owners = turns.get(threadId);
     let turn = owners?.get(providerInstanceId);
+    let first = false;
     if (event.type === "turn.started" && turn?.turnId !== turnId && deps.previousEngine(threadId, providerInstanceId)) {
       if (!owners) {
         owners = new Map();
         turns.set(threadId, owners);
+        first = true;
       }
       turn = { turnId, text: [], delta: "", stopped: false };
       owners.set(providerInstanceId, turn);
     }
     if (!owners || turn?.turnId !== turnId) return;
     diverted.add(event);
-    if (event.type === "content.delta" && event.streamKind === "assistant_text") {
+    if (first) {
+      deps.started(threadId);
+    } else if (event.type === "content.delta" && event.streamKind === "assistant_text") {
       turn.delta += event.delta;
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
       turn.text.push(event.text);
