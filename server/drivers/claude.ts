@@ -300,9 +300,10 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
     seen.add(extra.id);
     options.push({ id: extra.id, label: extra.label, custom: true });
   }
+  const baseUrlLoopback = env.ANTHROPIC_BASE_URL ? isAllowedOrigin(env.ANTHROPIC_BASE_URL) : undefined;
   return {
-    default: STATIC_CLAUDE_MODELS.default, options,
-    ...(env.ANTHROPIC_BASE_URL && { baseUrlLoopback: isAllowedOrigin(env.ANTHROPIC_BASE_URL) }),
+    default: baseUrlLoopback && typeof envModel === "string" && seen.has(envModel) ? envModel : STATIC_CLAUDE_MODELS.default,
+    options, baseUrlLoopback,
   };
 }
 

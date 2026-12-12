@@ -207,6 +207,31 @@ describe("a sign-in the install window already opened", () => {
     }
   });
 
+  it.each([true, false, undefined])("offers only the built-in default when Claude runs locally (loopback %s)", async (baseUrlLoopback) => {
+    const { host, fetchMock, cleanup } = await installThenSignInPending([], "win32");
+    try {
+      const available = claude({ state: "available", authenticated: false });
+      const model = "claude-sonnet-5-5";
+      available.models = { default: model, baseUrlLoopback, options: [
+        { id: "claude-opus-5-5", label: "Opus" }, { id: model, label: "Sonnet" },
+      ] };
+      await act(async () => store.dispatch!({ type: "instances", instances: [available] }));
+      if (!baseUrlLoopback) {
+        expect(host.textContent).not.toContain("Use a local model");
+        expect(host.querySelector('[data-engine-connect="claude"] [data-sign-in]')).not.toBeNull();
+        return;
+      }
+      const submit = await chooseProviderModel(host);
+      await act(async () => submit.click());
+      const request = fetchMock.mock.calls.find(([path, init]) => path === "/api/bots" && init?.method === "POST");
+      expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+        modelSelection: { mode: "pinned", instanceId: "claude", model }, requireAvailableModel: true,
+      });
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("does not offer a remote Codex custom model as local on Connect", async () => {
     const { host, cleanup } = await installThenSignInPending([], "win32");
     try {
