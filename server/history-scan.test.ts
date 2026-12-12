@@ -32,7 +32,8 @@ const cache = () => readFileSync(join(input.dataDir, "history-cache.json"), "utf
 
 beforeEach(() => {
   vi.stubEnv("TZ", "America/Los_Angeles");
-  const home = createFixtureHome("history-scan-");
+  // Windows TEMP can use a short name. The scanner skips aliased roots.
+  const home = fs.realpathSync.native(createFixtureHome("history-scan-"));
   input = { home, dataDir: join(home, ".orbit"), cutoff, owned: [] };
   mkdirSync(input.dataDir);
   claude = join(home, ".claude", "projects", "private-project", "native-session.jsonl");

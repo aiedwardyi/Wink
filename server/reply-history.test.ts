@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -53,7 +53,9 @@ async function historyServer() {
   const home = createFixtureHome("history-");
   const data = join(home, ".orbit");
   const port = String(28000 + Math.floor(Math.random() * 10000));
-  const folder = join(home, ".claude", "projects", "private-project");
+  // Keep the registered harness home even when TEMP uses a Windows short name.
+  const claudeHome = join(realpathSync.native(home), ".claude");
+  const folder = join(claudeHome, "projects", "private-project");
   mkdirSync(folder, { recursive: true });
   const base = { entrypoint: "cli", timestamp: "2024-06-01T12:00:00Z", sessionId: "private-session" };
   writeFileSync(join(folder, "private-session.jsonl"), [
@@ -62,7 +64,7 @@ async function historyServer() {
   ].map(row => JSON.stringify(row) + "\n").join(""));
   const server = spawnHarness(process.execPath, [join(import.meta.dirname, "index.ts")], {
     env: { ...process.env, HOME: home, USERPROFILE: home, OMB_PORT: port, OMB_DATA_DIR: data, OMB_APP_VERSION: "1.0.0",
-      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", OMB_SSE_HEARTBEAT_MS: "250" },
+      CLAUDE_CONFIG_DIR: claudeHome, ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", OMB_SSE_HEARTBEAT_MS: "250" },
     windowsHide: true,
   });
   onTestFinished(async () => {
