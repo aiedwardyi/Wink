@@ -1005,16 +1005,18 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
 
 async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise<ModelSelection> {
   const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
-  const preferredIds = [...new Set([continuityId, bot.modelSelection.instanceId].filter(Boolean))];
+  const requireAccess = !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId);
+  const current = requireAccess ? await botAccounts.automaticRoute(bot.modelSelection) : bot.modelSelection;
+  const preferredIds = [...new Set([continuityId, current.instanceId].filter(Boolean))];
   const preferred = preferredIds.flatMap((instanceId) => {
     const instance = registry.get(instanceId!);
     return instance ? [liveAutomaticCandidate(instance)] : [];
   });
   const input = {
-    current: bot.modelSelection,
+    current,
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
-    requireAccess: !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId),
+    requireAccess,
   };
   let selection = resolveAutomaticSelection({ candidates: preferred, ...input });
   if (!selection) {
@@ -1053,6 +1055,7 @@ function describeInstances(probe: "cached" | "refresh" | "rescan" = "cached") {
 }
 
 async function defaultSelection(current?: ModelSelection) {
+  if (current) current = await botAccounts.automaticRoute(current);
   const preferred = current && registry.get(current.instanceId);
   if (preferred) {
     const selection = resolveAutomaticSelection({ candidates: [liveAutomaticCandidate(preferred)], current, requireAccess: true });

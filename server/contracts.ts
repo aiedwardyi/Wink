@@ -524,6 +524,8 @@ export interface ProviderInstance {
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
+  /** Resolve a bare model before automatic routing. Null means a known local route was lost. */
+  resolveLocalModel?(model: string): Promise<string | null | undefined>;
   loginConfig?(): { cli: string; env: Record<string, string | undefined> };
   /** When CLI logout fails, returns whether the fallback finished signing out. */
   signOutWithoutCli?(failure: import("./engine-login.ts").LoginCapture["error"]): Promise<boolean>;

@@ -31,6 +31,7 @@ const status = ${JSON.stringify(status)};
 if (${name === "claude"}) {
   process.env.FAKE_CLAUDE_AUTH = signedIn ? "in" : status === "unknown" ? "malformed" : "out";
   process.env.FAKE_CLAUDE_MODE = "bench-quiet";
+  process.env.FAKE_CLAUDE_DUMP = marker + ".turn";
   if (signedIn && args === "auth status --json" && !existsSync(marker + ".reading")) {
     writeFileSync(marker + ".reading", "");
     process.on("exit", () => writeFileSync(marker + ".answered", ""));
@@ -40,8 +41,8 @@ if (${name === "claude"}) {
       while (!existsSync(marker + ".release") && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
     }
   }
-} else if (!signedIn) {
-  process.env.FAKE_CODEX_MODE = "logged-out";
+} else {
+  if (!signedIn) process.env.FAKE_CODEX_MODE = "logged-out";
   process.env.FAKE_CODEX_DUMP = ${JSON.stringify(join(home, "codex-turn.json"))};
 }
 await import(${JSON.stringify(transport.href)});
@@ -53,7 +54,7 @@ interface BotReceipt { id: string; threadId: string; modelSelection: ModelSelect
 type InstanceInfo = NonNullable<Parameters<typeof defaultModelSelection>[0]>[number];
 
 type LocalConfig = { providerId: string; configured: boolean; lan?: boolean };
-async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "unknown" | LocalConfig, run: (fixture: {
+async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "unknown" | "bare" | "mixed" | LocalConfig, run: (fixture: {
   request: <T>(path: string, method?: string, payload?: unknown) => Promise<T>;
   instances: () => Promise<InstanceInfo[]>;
   marker: string;
@@ -64,11 +65,17 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
   const base = `http://127.0.0.1:${port}`;
   const marker = join(home, "claude.signed");
   const local = typeof scenario === "object";
-  const instances = local && scenario.lan ? { chosen: provider(home, "codex") }
+  const bare = scenario === "bare" || scenario === "mixed";
+  const instances = bare ? { chosen: provider(home, "claude", "normal"), ...(scenario === "mixed" ? { other: provider(home, "codex") } : {}) }
+    : local && scenario.lan ? { chosen: provider(home, "codex") }
     : scenario === "routing" || local
     ? { first: provider(home, "claude", local ? "normal" : "unknown"), chosen: provider(home, "codex") }
     : scenario === "cancel" ? { chosen: provider(home, "claude", "held"), other: provider(home, "codex") }
     : { chosen: provider(home, "claude", scenario) };
+  if (bare) {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ customModels: ["qwen"] }));
+  }
   if (local) {
     mkdirSync(join(home, ".codex"), { recursive: true });
     const id = scenario.providerId;
@@ -83,6 +90,12 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
 process.on("message", message => { if (message === "fixture-stop") process.emit("SIGTERM"); });
 const network = fetch;
 globalThis.fetch = (url, ...args) => {
+  if (${bare}) {
+    if (require("node:fs").existsSync(${JSON.stringify(marker + ".offline")})) throw new Error("Ollama offline");
+    if (String(url) === "http://127.0.0.1:11434/v1/models") return Response.json({ data: [{ id: "qwen" }] });
+    if (String(url) === "http://127.0.0.1:11434/api/ps") return Response.json({ models: [{ name: "qwen" }] });
+    throw new Error("Offline fixture");
+  }
   if (String(url) === "http://127.0.0.1:9188/v1/models" || String(url) === "http://192.168.1.24:9188/v1/models") {
     return Response.json({ data: [{ id: "qwen" }] });
   }
@@ -93,6 +106,7 @@ globalThis.fetch = (url, ...args) => {
     cwd: join(server, ".."),
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+      ...(bare ? { OPENMAUSBOT_PROBE_LOCAL_INJECT: "1" } : {}),
       OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), ORBIT_REMOTE_AUTO: "0",
       OMB_BOX_API: "http://127.0.0.1:1", OMB_COMPOSIO_API: "http://127.0.0.1:1/api/v3.1",
     },
@@ -110,7 +124,7 @@ globalThis.fetch = (url, ...args) => {
     await vi.waitFor(async () => expect((await harnessFetch(`${base}/api/health`)).ok).toBe(true), { timeout: 16000, interval: 100 });
     const before = await request<{ instances: InstanceInfo[] }>("instances?refresh=1");
     expect(before.instances.find((row) => row.instanceId === "chosen")?.snapshot.state).toBe("available");
-    if (!local && scenario !== "unknown") await request("instances/chosen/sign-in", "POST", { device: false });
+    if (!bare && !local && scenario !== "unknown") await request("instances/chosen/sign-in", "POST", { device: false });
     await run({ request, marker, home, instances: async () => (await request<{ instances: InstanceInfo[] }>("instances")).instances });
   } finally {
     writeFileSync(marker + ".release", "");
@@ -233,6 +247,37 @@ it("sends a saved automatic bot's first question through the configured LAN prov
     }));
     expect(defaultModelSelection(rows)).toMatchObject(saved);
     expect(await request("bots", "POST", { name: "Second", modelSelection: saved })).toMatchObject({ bot: { modelSelection: saved } });
+  });
+});
+
+it.each(["bare", "mixed", "offline"] as const)("keeps a saved bare local Claude model on the first automatic send (%s)", { timeout: 45000 }, async (scenario) => {
+  await withFreshServer(scenario === "offline" ? "mixed" : scenario, async ({ request, instances, marker, home }) => {
+    const saved = { instanceId: "chosen", model: "qwen", mode: "automatic" };
+    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Local", modelSelection: { ...saved, mode: "pinned" } });
+    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+    if (scenario !== "bare") {
+      await request("instances/other/sign-in", "POST", { device: false });
+      await vi.waitFor(async () => {
+        expect((await instances()).find((row) => row.instanceId === "other")?.snapshot.authenticated).toBe(true);
+      }, { timeout: 10000 });
+    }
+    const text = "안녕하세요 automatic";
+    const send = () => request(`bots/${bot.id}/messages`, "POST", { text, threadId: bot.threadId, actedAt: Date.now() });
+    if (scenario === "offline") {
+      writeFileSync(marker + ".offline", "");
+      await expect(send()).rejects.toThrow("409");
+      return;
+    }
+    await send();
+    const { bots } = await request<{ bots: BotReceipt[] }>("bots?messages=0");
+    expect(bots.find((row) => row.id === bot.id)?.modelSelection).toMatchObject({ ...saved, model: "ollama::qwen" });
+    await vi.waitFor(() => expect(existsSync(marker + ".turn")).toBe(true), { timeout: 16000 });
+    const { argv, env, prompt } = JSON.parse(readFileSync(marker + ".turn", "utf8"));
+    expect(prompt.message.content).toContain(text);
+    expect(argv[argv.indexOf("--model") + 1]).toBe(saved.model);
+    expect(env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:11434");
+    const dump = join(home, "codex-turn.json");
+    if (existsSync(dump)) expect(readFileSync(dump, "utf8")).not.toContain(text);
   });
 });
 
