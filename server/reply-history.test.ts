@@ -1,12 +1,16 @@
 import { once } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 
+import { createProxyHandler } from "../companion/src/proxy.ts";
 import { DATA_DIR } from "./config.ts";
 import { insertMessage } from "./message-db.ts";
 import { replyActivity } from "./reply-activity.ts";
-import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
+import { harnessFetch, harnessToken, spawnHarness } from "./testing/harness-auth.ts";
+import { openSse } from "./testing/sse.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 import { openWhatsNew } from "./whats-new.ts";
 
@@ -45,7 +49,7 @@ it("captures the pre-store install signal only once, even after bots are cleared
   expect(openWhatsNew(restored, "1.0.0").fresh).toBe(false);
 });
 
-it("serves the first open immediately and fills it from the idle worker without exporting session data", async () => {
+async function historyServer() {
   const home = createFixtureHome("history-");
   const data = join(home, ".orbit");
   const port = String(28000 + Math.floor(Math.random() * 10000));
@@ -58,20 +62,49 @@ it("serves the first open immediately and fills it from the idle worker without 
   ].map(row => JSON.stringify(row) + "\n").join(""));
   const server = spawnHarness(process.execPath, [join(import.meta.dirname, "index.ts")], {
     env: { ...process.env, HOME: home, USERPROFILE: home, OMB_PORT: port, OMB_DATA_DIR: data, OMB_APP_VERSION: "1.0.0",
-      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1" },
+      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", OMB_SSE_HEARTBEAT_MS: "250" },
     windowsHide: true,
   });
-  const get = async () => (await harnessFetch(`http://127.0.0.1:${port}/api/activity`)).json();
-  try {
-    await vi.waitFor(async () => expect(await get()).toMatchObject({ total: 0 }), { timeout: 15000 });
-    expect(existsSync(join(data, "history-cache.json"))).toBe(false);
-    await vi.waitFor(async () => expect(await get()).toMatchObject({ total: 1, localOnly: true }), { interval: 250, timeout: 14000 });
-    expect(JSON.stringify(await get())).not.toContain("private-");
-  } finally {
+  onTestFinished(async () => {
     if (server.exitCode === null) {
       const exited = once(server, "exit");
       server.kill();
       await exited;
     }
-  }
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  const get = async () => (await harnessFetch(origin + "/api/activity")).json();
+  await vi.waitFor(async () => expect(await get()).toMatchObject({ total: 0 }), { timeout: 15000 });
+  const filled = () => vi.waitFor(async () => expect(await get()).toMatchObject({ total: 1, localOnly: true }), { interval: 250, timeout: 14000 });
+  return { origin, data, get, filled };
+}
+
+it("serves the first open immediately and fills it from the idle worker without exporting session data", async () => {
+  const { data, get, filled } = await historyServer();
+  expect(existsSync(join(data, "history-cache.json"))).toBe(false);
+  await filled();
+  expect(JSON.stringify(await get())).not.toContain("private-");
+}, 35000);
+
+it("keeps the history fill off a paired companion's event stream", async () => {
+  const { origin, filled } = await historyServer();
+  const token = await harnessToken(origin);
+  const proxy = createServer(createProxyHandler({
+    harnessPort: Number(new URL(origin).port), harnessToken: () => token,
+    authenticate: key => key === "paired" ? { id: "phone", cloudDesktopAccess: false } : null,
+    redeem: () => ({ error: "disabled" }), serverName: () => "fixture",
+  }));
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  onTestFinished(() => { proxy.close(); });
+  const { port } = z.object({ port: z.number() }).parse(proxy.address());
+  const phone = await openSse(`http://127.0.0.1:${port}/api/events`, { authorization: "Bearer paired" });
+  onTestFinished(phone.close);
+  const desktop = await openSse(origin + "/api/events");
+  onTestFinished(desktop.close);
+  await filled();
+  await desktop.until(event => event.kind === "activity.changed");
+  const afterFill = Date.now();
+  await phone.until(event => event.kind === "ping" && event.now > afterFill);
+  expect(phone.frames.map(event => event.kind)).not.toContain("activity.changed");
 }, 35000);

@@ -99,7 +99,7 @@ export function createReplyHistory(options: HistoryOptions) {
     catch { cutoff = 0; }
     if (cutoff !== undefined) {
       dirty = true;
-      publish([]);
+      if (!cutoff) publish([]);
       schedule(IDLE_MS);
     }
   }

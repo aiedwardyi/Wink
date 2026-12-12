@@ -1,4 +1,5 @@
 // Loaded only in the low-priority child. Never import the server or its stores here.
+import { createHash, type Hash } from "node:crypto";
 import fs, {
   closeSync, fstatSync, lstatSync, readFileSync, readdirSync, realpathSync, type BigIntStats,
 } from "node:fs";
@@ -6,7 +7,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
-import { checkpointMatches, dayOf, decode, keyOf, parser, sameSession, sessionKey, type Engine, type Transcript } from "./history-readers.ts";
+import { dayOf, decode, keyOf, parser, sessionKey, type Engine, type Transcript } from "./history-readers.ts";
 import type { EarlierReplies } from "./reply-activity.ts";
 
 export interface ScanInput {
@@ -20,9 +21,9 @@ export interface ScanInput {
 }
 
 type Stamp = { identity: string; size: number; mtime: string };
-type Entry = Transcript & Stamp & { engine: Engine; zone: string };
+type Entry = Transcript & Stamp & { engine: Engine; checkpoint: number; prefix: string };
 type Cache = { version: number; cutoff: number; files: Record<string, Entry> };
-const VERSION = 1;
+const VERSION = 2;
 
 function load(path: string, cutoff: number): Cache {
   try {
@@ -95,51 +96,60 @@ function sameFile(a: Stamp, b: Stamp) {
 const plain = (info: BigIntStats) => info.isFile() && info.nlink === 1n;
 const MAX_LINE = 8 * 1024 * 1024;
 
-// Bounded even on a multi-GB file without newlines. Offsets address bytes, not UTF-16 characters.
-function lines(fd: number, offset: number, size: number, visit: ReturnType<typeof parser>) {
+function* chunks(fd: number, offset: number, size: number) {
   const chunk = Buffer.allocUnsafe(256 * 1024);
-  let start = offset;
-  let pieces: Buffer[] = [];
   const pause = new Int32Array(new SharedArrayBuffer(4));
   while (offset < size) {
     const n = fs.readSync(fd, chunk, 0, Math.min(size - offset, chunk.length), offset);
     if (!n) throw new Error("truncated");
-    const bytes = chunk.subarray(0, n);
+    yield chunk.subarray(0, n);
+    offset += n;
+    if (offset < size) Atomics.wait(pause, 0, 0, 2);
+  }
+}
+
+// Bounded even on a multi-GB file without newlines. Offsets address bytes, not UTF-16 characters.
+function lines(fd: number, state: Entry, cutoff: number, hash: Hash) {
+  const visit = parser(state.engine, state, cutoff);
+  let offset = state.offset;
+  let start = offset;
+  let pieces: Buffer[] = [];
+  for (const bytes of chunks(fd, offset, state.size)) {
     let pos = 0;
     for (;;) {
       const next = bytes.indexOf(10, pos);
       if (next === -1) break;
       const part = bytes.subarray(pos, next);
       const end = offset + next + 1;
-      visit(end - start > MAX_LINE ? null : decode(pieces.length ? Buffer.concat([...pieces, part]) : part), start, end);
+      visit(end - start > MAX_LINE ? null : decode(pieces.length ? Buffer.concat([...pieces, part]) : part), end);
+      if (state.offset === end) state.checkpoint = start;
       start = end;
       pieces = [];
       pos = next + 1;
     }
-    offset += n;
-    if (pos < n && offset - start <= MAX_LINE) pieces.push(Buffer.from(bytes.subarray(pos)));
-    if (offset < size) Atomics.wait(pause, 0, 0, 2);
+    // Snapshot only through the last closed turn. The remaining bytes will be replayed.
+    const closed = Math.max(0, state.offset - offset);
+    if (closed) state.prefix = hash.update(bytes.subarray(0, closed)).copy().digest("base64url");
+    hash.update(bytes.subarray(closed));
+    offset += bytes.length;
+    if (pos < bytes.length && offset - start <= MAX_LINE) pieces.push(Buffer.from(bytes.subarray(pos)));
   }
   // A partial last line will be retried on the next change.
 }
 
-function recordAt(fd: number, from: number, to: number) {
-  const length = to - from;
-  if (length <= 0 || length > MAX_LINE) return null;
-  const bytes = Buffer.allocUnsafe(length);
-  if (fs.readSync(fd, bytes, 0, length, from) !== length || bytes.at(-1) !== 10) return null;
-  return decode(bytes);
-}
-
 function appended(fd: number, prior: Entry, info: Stamp) {
-  if (prior.veto || !prior.offset || prior.size >= info.size || prior.identity !== info.identity) return false;
-  // A growing rewrite can retain the final turn but replace the ownership metadata.
-  const header = recordAt(fd, prior.header, prior.headerEnd);
-  const terminal = recordAt(fd, prior.checkpoint, prior.offset);
-  return header && sameSession(prior, prior.engine, header) && terminal && checkpointMatches(prior, prior.engine, terminal);
+  if (prior.veto || !prior.offset || prior.size >= info.size || prior.identity !== info.identity) return;
+  // Reject shifted records before streaming the full prefix, which can be several GB.
+  const length = prior.offset - prior.checkpoint;
+  if (length <= 0 || length > MAX_LINE) return;
+  const last = Buffer.allocUnsafe(length);
+  if (fs.readSync(fd, last, 0, length, prior.checkpoint) !== length || last.indexOf(10) !== length - 1) return;
+  const hash = createHash("sha256");
+  for (const bytes of chunks(fd, 0, prior.checkpoint)) hash.update(bytes);
+  if (hash.update(last).copy().digest("base64url") === prior.prefix) return hash;
 }
 
-function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: number, zone: string) {
+function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: number) {
   const stat = lstatSync(path, { bigint: true });
   if (!plain(stat)) return prior;
   const info = stamp(stat);
@@ -151,11 +161,12 @@ function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: nu
       return plain(current) && sameFile(info, stamp(current));
     };
     if (!stable()) return prior;
-    const state: Entry = prior && appended(fd, prior, info)
-      ? { ...structuredClone(prior), ...info }
-      : { ...info, engine, zone, session: "", header: 0, headerEnd: 0, veto: false, days: {}, offset: 0, checkpoint: 0, marker: "" };
-    lines(fd, state.offset, info.size, parser(engine, state, cutoff));
-    if (state.veto) state.days = {};
+    const hash = prior && appended(fd, prior, info);
+    const state: Entry = prior && hash
+      ? { ...prior, ...info, replies: [...prior.replies] }
+      : { ...info, engine, session: "", veto: false, replies: [], offset: 0, checkpoint: 0, prefix: "" };
+    lines(fd, state, cutoff, hash ?? createHash("sha256"));
+    if (state.veto) state.replies = [];
     return stable() && sameFile(info, stamp(lstatSync(path, { bigint: true }))) ? state : prior;
   } finally {
     closeSync(fd);
@@ -177,7 +188,6 @@ function paneKeys(userData?: string): string[] {
 export function scanHistory(input: ScanInput): EarlierReplies[] {
   const path = join(input.dataDir, "history-cache.json");
   const cutoff = Math.min(input.cutoff, Date.now());
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const cache = load(path, cutoff);
   const owned = new Set([...input.owned, ...paneKeys(input.userData)]);
   let changed = cache.cutoff !== cutoff;
@@ -186,7 +196,7 @@ export function scanHistory(input: ScanInput): EarlierReplies[] {
     const key = keyOf(file);
     const prior = cache.files[key];
     try {
-      const next = read(file, engine, prior?.zone === zone && cache.cutoff === cutoff ? prior : undefined, cutoff, zone);
+      const next = read(file, engine, prior, cutoff);
       if (next && prior !== next) {
         cache.files[key] = next;
         changed = true;
@@ -197,31 +207,25 @@ export function scanHistory(input: ScanInput): EarlierReplies[] {
   for (const entry of entries) if (entry.veto) owned.add(entry.session);
   const seen = new Set<string>();
   const sums = new Map<string, EarlierReplies>();
-  const lastDay = dayOf(cutoff - 1);
   for (const entry of entries) {
-    const { engine, session, days } = entry;
+    const { engine, session } = entry;
     if (!session || !(engine === "claudeAgent" || engine === "codex")) continue;
     if (owned.has(session) && !entry.veto) {
       entry.veto = true;
-      entry.days = {};
+      entry.replies = [];
       changed = true;
       continue;
     }
     if (entry.veto) continue;
-    for (const [day, ids] of Object.entries(days)) {
-      if (day > lastDay || !/^(19|20)\d\d-\d\d-\d\d$/.test(day)) {
-        delete days[day];
-        changed = true;
-        continue;
-      }
+    if (cutoff < cache.cutoff) entry.replies = entry.replies.filter(([, at]) => at < cutoff);
+    for (const [id, at] of entry.replies) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const day = dayOf(at);
       const key = engine + day;
       const row = sums.get(key) ?? { engine, day, count: 0 };
-      for (const id of ids) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        row.count++;
-      }
-      if (row.count) sums.set(key, row);
+      row.count++;
+      sums.set(key, row);
     }
   }
   cache.cutoff = cutoff;

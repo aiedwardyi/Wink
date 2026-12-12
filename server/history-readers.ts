@@ -58,14 +58,10 @@ function completionTime(value: Field) {
 
 export type Transcript = {
   session: string;
-  header: number;
-  headerEnd: number;
   veto: boolean;
-  days: Record<string, string[]>;
+  replies: [id: string, at: number][];
   // Last closed turn. Replay an unfinished turn from here instead of saving its contents.
   offset: number;
-  checkpoint: number;
-  marker: string;
 };
 
 type Reader = (state: Transcript, complete: (id: string, time: Field) => void) => (row: RecordFields) => void;
@@ -153,42 +149,20 @@ const readers = { claudeAgent: claude, codex };
 export type Engine = keyof typeof readers;
 
 export function parser(engine: Engine, state: Transcript, cutoff: number) {
-  let start = 0;
   let end = 0;
   const complete = (id: string, time: Field) => {
     const at = completionTime(time);
     if (!Number.isFinite(at)) return;
-    const key = keyOf(engine + ":" + id);
     state.offset = end;
-    state.checkpoint = start;
-    state.marker = keyOf(key + at);
-    if (at < cutoff) (state.days[dayOf(at)] ??= []).push(key);
+    if (at < cutoff) state.replies.push([keyOf(engine + ":" + id), at]);
   };
   let accept = readers[engine](state, complete);
-  return (row: RecordFields | null, from: number, to: number) => {
-    start = from;
+  return (row: RecordFields | null, to: number) => {
     end = to;
     if (!row) {
       accept = readers[engine](state, complete); // never bridge a corrupt or oversized line
       return;
     }
     accept(row);
-    if (state.session && !state.headerEnd) {
-      state.header = from;
-      state.headerEnd = to;
-    }
   };
-}
-
-export function checkpointMatches(state: Transcript, engine: Engine, row: RecordFields) {
-  const id = engine === "claudeAgent" ? row.message?.id : row.payload?.turn_id;
-  const closed = engine === "claudeAgent" ? row.message?.stop_reason === "end_turn" && row.entrypoint === "cli"
-    : row.payload?.type === "task_complete";
-  return closed && identifier(id) && state.marker === keyOf(keyOf(engine + ":" + id) + completionTime(row.timestamp));
-}
-
-export function sameSession(state: Transcript, engine: Engine, row: RecordFields) {
-  const probe = { ...state, session: "", veto: false };
-  readers[engine](probe, () => {})(row);
-  return !probe.veto && probe.session === state.session;
 }

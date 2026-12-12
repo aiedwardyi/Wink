@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { sessionKey } from "./history-readers.ts";
 import { scanHistory, type ScanInput } from "./history-scan.ts";
-import { historyBoundary } from "./reply-history.ts";
+import { createReplyHistory, historyBoundary } from "./reply-history.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 
 let input: ScanInput;
@@ -132,6 +132,55 @@ it("rechecks session ownership on a growing rewrite even when the last completio
   save(codex, meta({ originator: "openmausbot" }), ...turn("same"), ...turn("later"));
   expect(scan()).toEqual([]);
 });
+
+it("rechecks middle ownership metadata when both ends of a growing transcript match", () => {
+  const rewrite = (originator: string, ...tail: unknown[]) =>
+    save(codex, meta(), ...turn("first"), meta({ originator }), ...turn("second"), ...tail);
+  rewrite("externalcli");
+  expect(scan()[0]?.count).toBe(2);
+  rewrite("openmausbot", ...turn("third"));
+  expect(scan()).toEqual([]);
+});
+
+it("splits a deleted UTC day at the restored local midnight", () => {
+  vi.stubEnv("TZ", "UTC");
+  const restored = Date.UTC(2025, 5, 1, 20);
+  input.cutoff = historyBoundary(input.dataDir, cutoff, () => false)(null);
+  save(codex, meta(), ...turn("early", Date.UTC(2025, 5, 1, 14)), ...turn("same", restored));
+  expect(scan()).toEqual([{ engine: "codex", day: "2025-06-01", count: 2 }]);
+  unlinkSync(codex);
+  vi.stubEnv("TZ", "Asia/Seoul");
+  input.cutoff = historyBoundary(input.dataDir, null, () => true)(restored);
+  expect(input.cutoff).toBe(Date.UTC(2025, 5, 1, 15));
+  expect(scan()).toEqual([{ engine: "codex", day: "2025-06-01", count: 1 }]);
+});
+
+it("keeps deleted history visible when an unrelated session starts", async () => {
+  vi.stubEnv("HOME", input.home);
+  vi.stubEnv("USERPROFILE", input.home);
+  vi.stubEnv("CODEX_HOME", join(input.home, ".codex"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(input.home, ".claude"));
+  vi.stubEnv("OMB_USER_DATA", input.home);
+  save(codex, meta(), ...turn("first"));
+  const changed = vi.fn();
+  const history = createReplyHistory({
+    dataDir: input.dataDir, firstStart: cutoff, joined: () => false, firstReply: () => null,
+    busy: () => false, cursors: () => [], changed,
+  });
+  try {
+    history.start();
+    const rows = [{ engine: "codex", day: "2025-11-02", count: 1 }];
+    await vi.waitFor(() => expect(history.current()).toEqual(rows), { timeout: 10000 });
+    unlinkSync(codex);
+    history.driven("unrelated");
+    expect(history.current()).toEqual(rows);
+    expect(changed).toHaveBeenCalledTimes(1);
+    history.driven("native-thread");
+    await vi.waitFor(() => expect(history.current()).toEqual([]), { timeout: 10000 });
+  } finally {
+    history.close();
+  }
+}, 25000);
 
 it("never crosses a malformed line or opens history indexes, nested agents or hard links", () => {
   save(claude, user);

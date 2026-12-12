@@ -737,7 +737,7 @@ function authorizedComms(header: string | string[] | undefined, path: string): b
   return commsCallers.allows(header, path, bootToken);
 }
 function desktopRequest(req: IncomingMessage, relay: boolean) {
-  return !relay && isLoopbackHost(req.headers.host) && bootToken(req.headers.authorization);
+  return !relay && !req.headers["x-openmausbot-companion"] && isLoopbackHost(req.headers.host) && bootToken(req.headers.authorization);
 }
 function bootToken(header: string | string[] | undefined): boolean {
   const expected = Buffer.from(`Bearer ${COMMS_TOKEN}`);
