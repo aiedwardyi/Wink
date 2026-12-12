@@ -26,6 +26,8 @@ vi.mock("@/state/store", async (importOriginal) => {
 import { I18nProvider, applyLocale } from "@/lib/i18n";
 
 import { RoomToolChip } from "./GroupView";
+import { ErrorRow } from "./ChatView";
+import { chatUsageLimit } from "../../server/drivers/rate-limits";
 
 describe("RoomToolChip", () => {
   let host: HTMLDivElement;
@@ -99,13 +101,47 @@ describe("RoomToolChip", () => {
     expect(chips.map((chip) => chip.querySelector("span.truncate")?.textContent)).toEqual(["@Atlas에게 보낸 메시지", "@Atlas의 답장"]);
   });
 
-  it("localizes a session limit in a Korean group without promising automatic resumption", async () => {
-    localStorage.setItem("omb-locale", "ko");
-    const resetsAt = Date.now() + 3600_000;
-    const name = "error: You've hit your session limit · resets 3am (America/Los_Angeles)";
-    await renderRows([{ id: "limit", at: Date.now(), role: "bot", kind: "activity", tool: { name, usageLimit: { resetsAt } } }]);
-    const time = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(resetsAt);
-    expect(host.querySelector("[data-engine-details-body]")?.textContent).toBe(`5시간 한도에 도달했어요 · ${time} 초기화`);
+  const at = Date.UTC(2027, 0, 1, 5);
+  const session = at + 3600_000;
+  const weekly = at + 75 * 3600_000;
+  const la = "10pm (America/Los_Angeles)";
+  const dated = "Jan 4, 12am (America/Los_Angeles)";
+  const seoul = "9:20pm (Asia/Seoul)";
+  const suffix = "(error type rate_limit, HTTP 429)";
+  const clockOnly = chatUsageLimit("claude", `API Error: You've hit your session limit · resets ${seoul} ${suffix}`, [], true, Date.UTC(2027, 0, 1, 12))!;
+  const generic = chatUsageLimit("claude", `You've hit your limit · resets ${la} ${suffix}`, [
+    { id: "five_hour", usedPercent: 100, resetsAt: session },
+    { id: "seven_day", usedPercent: 100, resetsAt: weekly },
+  ], true, at)!;
+
+  describe.each(["ko", "en"] as const)("provider resets in chat and group (%s)", (locale) => {
+    it.each([
+      // Pre-update rows only stored the scheduling reset, possibly null.
+      [at, `You've hit your session limit · resets ${la} ${suffix}`, { resetsAt: weekly }, la, session],
+      [at, `You've hit your weekly limit · resets ${dated}`, { resetsAt: null }, dated, weekly],
+      [Date.UTC(2027, 0, 1, 12), clockOnly.message, clockOnly.usageLimit, seoul, Date.UTC(2027, 0, 1, 12, 20)],
+      [at, generic.message, generic.usageLimit, la, session],
+    ] as const)("uses the message received at %i: %s", async (receivedAt, message, usageLimit, reported, expected) => {
+      localStorage.setItem("omb-locale", locale);
+      const tool = { name: `error: ${message}`, usageLimit };
+      host = document.createElement("div");
+      root = createRoot(host);
+      await act(async () => root.render(createElement(I18nProvider, null,
+        createElement(ErrorRow, { botId: "bot", message, usageLimit, receivedAt }),
+        createElement(RoomToolChip, { message: { id: "limit", at: receivedAt, role: "bot", kind: "activity", tool } }))));
+      const clock = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      const time = clock.format(expected);
+      const english = reported.endsWith(`(${clock.resolvedOptions().timeZone})`) ? message : message.replace(reported, time);
+      const reasons = host.querySelectorAll("[data-engine-details-body]");
+      expect(reasons).toHaveLength(2);
+      for (const reason of reasons) {
+        if (locale === "en") expect.soft(reason.textContent).toBe(english);
+        else {
+          expect.soft(reason.textContent).toContain(`${time} 초기화`);
+          expect.soft(reason.textContent).not.toMatch(/[a-z]/i);
+        }
+      }
+    });
   });
 
   it("titles the chip in Korean in a room", async () => {

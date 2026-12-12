@@ -209,6 +209,7 @@ function TaskTimeline({ messages, busy }: { messages: Message[]; busy: boolean }
 export function ErrorRow({
   botName,
   message,
+  receivedAt,
   onRetry,
   retryDisabled,
   setupInstance,
@@ -222,6 +223,7 @@ export function ErrorRow({
   identities,
 }: {
   message: string;
+  receivedAt?: number;
   botName?: string;
   onRetry?: () => void;
   retryDisabled?: boolean;
@@ -250,7 +252,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
@@ -872,6 +874,7 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
+                    receivedAt={m.at}
                     onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
                     setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}

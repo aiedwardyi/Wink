@@ -2,7 +2,7 @@
 // RateLimitWindow. Parsers are total: a window with a missing or malformed
 // fill level is dropped rather than thrown mid-stream, and a window is only
 // ever built from a fill level the provider actually sent.
-import type { RateLimitWindow, UsageLimit } from "../contracts.ts";
+import type { RateLimitWindow } from "../contracts.ts";
 
 const MINUTES_PER_DAY = 24 * 60;
 const FIVE_HOURS = 5 * 60;
@@ -85,45 +85,13 @@ export function codexSingleWindow(snapshot: { primary?: unknown; secondary?: unk
     && windows.length === 1 && ["five_hour", "seven_day"].includes(windows[0].id) && windows[0].usedPercent >= 0;
 }
 
-// Claude omits the year. Resolve it once at receipt, in the reported zone,
-// so a reopened row keeps the same instant even across New Year.
-function datedReset(message: string, now: number): number | null {
-  const match = /\bresets\s+([a-z]{3})\s+(\d{1,2}),\s+(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)\s+\(([\w/+-]+)\)/i.exec(message);
-  if (!match) return null;
-  const [, name, day, hour, minute = "0", period, timeZone] = match;
-  const month = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ").indexOf(name.toLowerCase());
-  if (month < 0) return null;
-  try {
-    const clock = new Intl.DateTimeFormat("en-US", {
-      timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23",
-    });
-    const parts = (at: number) => Object.fromEntries(clock.formatToParts(at).map(p => [p.type, Number(p.value)]));
-    const local = parts(now);
-    const monthDiff = local.month - 1 - month;
-    const year = local.year + (monthDiff > 6 ? 1 : monthDiff < -6 ? -1 : 0);
-    const hours = Number(hour) % 12 + (period.toLowerCase() === "pm" ? 12 : 0);
-    const target = Date.UTC(year, month, Number(day), hours, Number(minute));
-    if (new Date(target).getUTCMonth() !== month) return null;
-    // Correct the UTC guess by the zone offset at the target, checking again
-    // across DST changes. A nonexistent local time never matches.
-    let at = target;
-    for (let i = 0; i < 3; i++) {
-      const p = parts(at);
-      const delta = target - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
-      if (delta === 0) return at;
-      at += delta;
-    }
-  } catch { /* Unrecognized provider time zone. */ }
-  return null;
-}
-
 export function chatUsageLimit(
   provider: "claude" | "codex",
   failure: unknown,
   windows: readonly RateLimitWindow[] = [],
   subscription = true,
   now = Date.now(),
-): { message: string; usageLimit: UsageLimit } | null {
+): { message: string; usageLimit: { resetsAt: number | null; model?: boolean } } | null {
   if (!subscription) return null;
   const body = isRecord(failure) ? failure : {};
   const error = isRecord(body.error) ? body.error : body;
@@ -142,16 +110,9 @@ export function chatUsageLimit(
     || (windows.length > 0 && spent.length === 0))) return null;
   const resets = [body, error, ...(isRecord(kind) ? [kind] : [])].flatMap((detail) =>
     ["resetsAt", "resets_at", "resetAt", "reset_at"].map((key) => epochMs(detail[key])));
-  const known = [...resets, ...spent.map((w) => w.resetsAt)].filter((at): at is number => at !== null);
-  const resetsAt = known.length ? Math.max(...known) : null;
-  const usageLimit: UsageLimit = { resetsAt, ...(modelCap && { model: true }) };
-  if (provider === "claude") {
-    const id = /\bsession limit\b/i.test(message) ? "five_hour" : /\bweekly limit\b/i.test(message) ? "seven_day" : null;
-    const reason = id ? spent.find(w => w.id === id)?.resetsAt ?? resets.find(at => at !== null) : resetsAt;
-    const reasonResetsAt = reason ?? datedReset(message, now);
-    if (reasonResetsAt !== resetsAt) usageLimit.reasonResetsAt = reasonResetsAt;
-  }
-  return { message: message || "Usage limit reached", usageLimit };
+  resets.push(...spent.map((w) => w.resetsAt));
+  const known = resets.filter((at): at is number => at !== null);
+  return { message: message || "Usage limit reached", usageLimit: { resetsAt: known.length ? Math.max(...known) : null, ...(modelCap && { model: true }) } };
 }
 
 /** Grok Build ACP `x.ai/billing` / CLI `/usage`: one weekly included pool.

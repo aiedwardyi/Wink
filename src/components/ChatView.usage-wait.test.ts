@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, translate, type LocaleId } from "@/lib/i18n";
-import type { UsageLimit } from "../../server/contracts";
+import type { Message } from "@/state/store";
 import { chatUsageLimit } from "../../server/drivers/rate-limits";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { ErrorRow } from "./ChatView";
@@ -21,7 +21,7 @@ it("L6: the Korean weekly line says the limit is still reached", () => {
 
 async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, {
   model, message = "Provider detail", reset = Date.now() + 60 * 60_000, usageLimit = { resetsAt: reset, model },
-}: { model?: boolean; message?: string; reset?: number | null; usageLimit?: UsageLimit } = {}) {
+}: { model?: boolean; message?: string; reset?: number | null; usageLimit?: NonNullable<Message["tool"]>["usageLimit"] } = {}) {
   localStorage.setItem("omb-locale", locale);
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -68,6 +68,9 @@ it.each(["ko", "en"] as const)("keeps the session reset separate from the later 
   try {
     expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(locale === "ko"
       ? `5시간 한도에 도달했어요 · ${time} 초기화` : `You've hit your session limit · resets ${time} ${suffix}`);
+    await view.render(undefined);
+    const countdown = usageLimitReset(session)!;
+    expect(view.host.textContent).toContain(translate(locale, countdown.key, countdown.vars));
   } finally { await view.close(); }
 });
 
