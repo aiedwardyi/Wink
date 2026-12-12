@@ -127,6 +127,10 @@ import { useReplyDraft } from "@/lib/drafts";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
+import { defaultModelSelection } from "@/lib/default-engine";
+import { firstLaunchConnectInstances } from "@/lib/engine-rail";
+import { providerDestination } from "../../shared/local-models";
+import { hasEngineAccess } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
@@ -1048,7 +1052,18 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
   const shownEngine = usageAccount(state.instances, shownModelSelection(bot).instanceId);
   // Turns run on the routed Main account, so the base row's sign-in says nothing about this bot.
-  const signInEngine = usageAccount(state.instances, bot.modelSelection.instanceId);
+  // An automatic bot created before any subscription is ready has no route yet.
+  // Offer a login without assigning that engine or bypassing dispatch verification.
+  const needsConnection = bot.modelSelection.mode === "automatic" && !bot.modelSelection.instanceId &&
+    !defaultModelSelection(state.instances);
+  const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
+    (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
+  const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
+  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
+    signInEngine.snapshot.state === "available" &&
+    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
+  const showSignIn = signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
+    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
@@ -2094,7 +2109,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
+        <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
             ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>

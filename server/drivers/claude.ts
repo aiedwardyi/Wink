@@ -26,6 +26,7 @@ import { ATTACHMENTS_DIR, sniffImageMime } from "../attachments.ts";
 import { BACKGROUND_DENY_NOTE, guardInput } from "../auto-approve.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { augmentedPath } from "../env-path.ts";
+import { isAllowedOrigin } from "../http-helpers.ts";
 import { brokerSocketPath, cliVersion, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { inputDigest } from "../repeat-detector.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
@@ -79,6 +80,8 @@ const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().op
 // One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
 // once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
 const authLines = new Map<string, { tail: Promise<unknown>; check?: Promise<string> }>();
+const verifications = new WeakMap<AbortSignal, Promise<string>>();
+const AUTH_STATUS_MS = 3000;
 type ClaudeAuth = { signedIn?: boolean; account?: string; identity?: string; engineSignedIn?: boolean };
 
 function inAuthLine<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -131,22 +134,36 @@ export function claudeAuthStatus(
   env: NodeJS.ProcessEnv,
   run: typeof execCli = execCli,
   account?: AccountContext,
-  deadlineMs = 3000,
+  deadlineMs = AUTH_STATUS_MS,
 ): Promise<ClaudeAuth> {
   const check = claudeAuthCheck(cli, env, run, account, `${cli}\n${account?.home ?? claudeConfigDir(env)}`);
-  // How long a list waits before it draws what it has; the check itself runs on.
+  return waitForClaudeAuth(check, account, deadlineMs);
+}
+
+// Only bound the caller's wait. The CLI may be renewing credentials.
+function waitForClaudeAuth(check: Promise<string>, account: AccountContext | undefined, deadlineMs: number): Promise<ClaudeAuth> {
   return new Promise((resolve) => {
     const deadline = setTimeout(() => resolve({}), deadlineMs);
-    void check.finally(() => clearTimeout(deadline)).then((stdout) => resolve(claudeAuthAnswer(stdout, account)));
+    void check.then((stdout) => resolve(claudeAuthAnswer(stdout, account)), () => resolve({})).finally(() => clearTimeout(deadline));
   });
 }
 
 /** `work` runs alone in the login's line, right after a check that ends after this call, with that check's answer
  * (the one running or waiting, else a new one); a check asked meanwhile starts after `work`. A sign-out logs out in `work`. */
-function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>): Promise<T> {
+function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T> {
   const key = `${cli}\n${account?.home ?? claudeConfigDir(env)}`;
+  const line = authLines.get(key);
+  if (opts?.fresh && line) line.check = undefined;
   const check = claudeAuthCheck(cli, env, run, account, key);
   authLines.get(key)!.check = undefined;
+  if (opts?.fresh) {
+    if (opts.signal) verifications.set(opts.signal, check);
+    // A post-login check can queue behind a running check. Allow both their
+    // usual wait, keeping later checks and logout behind the actual renewal.
+    const result = waitForClaudeAuth(check, account, 2 * AUTH_STATUS_MS).then(work);
+    void inAuthLine(key, () => result);
+    return result;
+  }
   return inAuthLine(key, () => check.then((stdout) => work(claudeAuthAnswer(stdout, account))));
 }
 
@@ -221,14 +238,17 @@ const CLAUDE_MODEL_ID = /^[a-z0-9][a-z0-9._:/-]*$/i;
 /** Rewrite a leftover API slug (`orcarouter/Qwen…`) to `host::model` when a
  *  local host is serving it, so the turn injects instead of asking for /login.
  *  Official cloud ids and already-encoded inject ids skip the probe. */
-async function resolveClaudeTurnModel(
+async function resolveLocalModel(
   model: string | null | undefined,
   env: Record<string, string | undefined>,
+  catalog?: ModelCatalog,
 ): Promise<string | null | undefined> {
-  if (!model || decodeInjectId(model) || STATIC_CLAUDE_MODELS.options.some((option) => option.id === model)) {
-    return model;
-  }
-  return resolveInjectId(model, await probeLocalInjects(env)) ?? model;
+  // Discovery must never replace an explicit endpoint with a different host.
+  if (!model || env.ANTHROPIC_BASE_URL || decodeInjectId(model) || STATIC_CLAUDE_MODELS.options.some((option) => option.id === model)) return undefined;
+  const resolved = resolveInjectId(model, await probeLocalInjects(env));
+  if (resolved !== model) return resolved;
+  // If a known local host just disappeared, Auto must not try the cloud.
+  return catalog?.options.some(({ id }) => decodeInjectId(id)?.model === model) ? null : undefined;
 }
 
 function claudeConfigDir(env: Record<string, string | undefined>): string {
@@ -261,7 +281,7 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
   try {
     settings = JSON.parse(readFileSync(join(claudeConfigDir(env), "settings.json"), "utf8")) as Record<string, unknown>;
   } catch {
-    return STATIC_CLAUDE_MODELS;
+    if (!env.ANTHROPIC_BASE_URL) return STATIC_CLAUDE_MODELS;
   }
 
   const extras = [
@@ -280,7 +300,11 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
     seen.add(extra.id);
     options.push({ id: extra.id, label: extra.label, custom: true });
   }
-  return { default: STATIC_CLAUDE_MODELS.default, options };
+  const baseUrlLoopback = env.ANTHROPIC_BASE_URL ? isAllowedOrigin(env.ANTHROPIC_BASE_URL) : undefined;
+  return {
+    default: baseUrlLoopback && typeof envModel === "string" && seen.has(envModel) ? envModel : STATIC_CLAUDE_MODELS.default,
+    options, baseUrlLoopback,
+  };
 }
 
 // Resolved from the server root, never relative to this file: bundling inlines
@@ -1208,7 +1232,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const guest = guestText(turn);
       const disallowed = [...(config.tools?.length === 0 ? [] : ["AskUserQuestion"]), ...(config.disallowedTools ?? []), ...(turn.readOnly ? WRITE_TOOLS : []), ...(guest ? READ_TOOLS : [])];
       if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
-      const turnModel = input.account ? turn.model : await resolveClaudeTurnModel(turn.model, turnEnvironment);
+      const turnModel = input.account ? turn.model : await resolveLocalModel(turn.model, turnEnvironment) ?? turn.model;
       if (input.account && turnModel && !models.options.some((model) => model.id === turnModel)) throw new Error("Unsupported subscription model");
       if (restart?.turn.settled) return { turnId };
       const injected = input.account ? { model: turnModel, injected: false } : applyClaudeInject({ ...turnEnvironment }, turnModel);
@@ -2321,12 +2345,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       (status) => status.signedIn === true,
     );
     // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
-    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>) =>
+    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
+        opts?.signal?.throwIfAborted();
         authStatus.keep(status);
         if (input.account) admitted = status.signedIn === true;
         return work({ authenticated: status.signedIn, account: status.account, ...(input.account ? { accountIdentity: status.identity, accountAuthenticated: status.engineSignedIn } : {}) });
-      });
+      }, opts);
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
       const version = await new Promise<string | null>((resolve) => cliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, resolve));
@@ -2455,6 +2480,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ...(input.account ? { accountBusy: () => active.size > 0 || helpers > 0 } : {}),
       setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
       afterSignInCheck,
+      async joinSignInCheck(signal) {
+        const check = verifications.get(signal);
+        if (!check) return {};
+        const status = await waitForClaudeAuth(check, input.account, AUTH_STATUS_MS);
+        return { authenticated: status.signedIn, account: status.account };
+      },
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       enabled: input.enabled,
@@ -2462,6 +2493,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return models;
       },
       refreshModels,
+      resolveLocalModel: input.account ? undefined : (model) => resolveLocalModel(model, catalogEnv, models),
       snapshot,
       loginConfig: () => ({ cli: config.cli, env: claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account) }),
       adapter: {

@@ -12,6 +12,7 @@ import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { hasEngineAccess } from "../../shared/model-selection.ts";
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 
@@ -39,13 +40,9 @@ export function needsSignIn(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
 }
 
-// Claude, Codex and Gemini report unknown when their auth check cannot tell, so only a confirmed sign-in is ready.
-const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex", "antigravityAgent"]);
-
-export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access">): boolean {
+export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
   const { state, authenticated } = instance.snapshot;
-  return state === "available" && (instance.access === "custom"
-    || (CONFIRMED_SIGN_IN.has(instance.driverKind) ? authenticated === true : authenticated !== false));
+  return state === "available" && instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated });
 }
 
 /** The first engine check has not answered yet. */
@@ -348,7 +345,10 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
 const DIDNT_FINISH: MessageKey = "engines.didntFinish";
 
 function loginFailure(instance: InstanceInfo): MessageKey {
-  return instance.loginError === "update_offline" ? "engines.updateOffline" : instance.loginError === "update_failed" ? "engines.updateFailed" : DIDNT_FINISH;
+  if (instance.loginError === "device_cap") return "engines.deviceLimit";
+  if (instance.loginError === "update_offline") return "engines.updateOffline";
+  if (instance.loginError === "update_failed") return "engines.updateFailed";
+  return DIDNT_FINISH;
 }
 
 function refusal(error: unknown): MessageKey {
@@ -372,7 +372,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const cancelled = useRef(false);
   const [loginCode, setLoginCode] = useState("");
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
-  const connected = accountReady(current);
+  const connected = current.loginState !== "pending" && accountReady(current);
   const path = `/api/instances/${encodeURIComponent(instance.instanceId)}/sign-in`;
   // Shared rows never carry a sign-in's link, code or paste prompt: the server hands them only to the tab that started it.
   const loadCapture = () => {
@@ -399,7 +399,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       setWaiting(true);
       loadCapture();
     }
-    if (accountReady(instance) || (instance.loginState === "pending" && !joinable(instance))) {
+    if ((instance.loginState !== "pending" && accountReady(instance)) || (instance.loginState === "pending" && !joinable(instance))) {
       setWaiting(false);
       setCapture({});
     }
@@ -413,8 +413,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     if (joinable(next)) loadCapture();
     else setCapture({});
     onUpdated?.(next);
-    if (accountReady(next)) { setWaiting(false); setFailed(false); }
-    else if (!joinable(next)) { setWaiting(false); setFailed(next.loginState !== "pending" && next.loginState !== "cancelled" && loginFailure(next)); }
+    if (next.loginState !== "pending" && accountReady(next)) { setWaiting(false); setFailed(false); }
+    else if (!joinable(next) && next.snapshot.state !== "checking") { setWaiting(false); setFailed(next.loginState !== "pending" && next.loginState !== "cancelled" && loginFailure(next)); }
   });
 
   const start = async () => {

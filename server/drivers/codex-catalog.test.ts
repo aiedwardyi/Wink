@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CODEX_ASTRA_EFFORTS, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { CodexDriver } from "./codex.ts";
+import { mergeLocalInject } from "./local-inject.ts";
+import { providerDestination } from "../../shared/local-models.ts";
 import {
   awaitDyingAppServers,
   decodeCodexSelection,
@@ -204,6 +206,36 @@ describe("readCodexModelCatalog", () => {
         { id: "gpt-5.5", label: "GPT-5.5" },
       ],
     });
+
+    const merged = await mergeLocalInject(
+      { ...catalog!, providerLoopback: { llamacpp: true } },
+      { OPENMAUSBOT_PROBE_LOCAL_INJECT: "1" },
+      async (url) => Response.json({ data: String(url).endsWith(":11434/v1/models") ? [{ id: "qwen" }] : [] }),
+    );
+    expect(merged.providerLoopback).toEqual({ llamacpp: true });
+    expect(merged.options).toEqual([...catalog!.options, expect.objectContaining({ id: "ollama::qwen", custom: true })]);
+  });
+
+  it("uses the active provider's HTTP destination for local access without publishing URLs", async () => {
+    const home = scratchHome({
+      "config.toml": `
+[model_providers.llamacpp]
+base_url = "http://localhost:9188/v1"
+[model_providers.other]
+base_url = "http://[::1]:8080/v1"
+[model_providers.ollama]
+base_url = "https://127.0.0.1.example.org/v1"
+[model_providers.openai]
+base_url = "http://127.0.0.1:9000/v1"
+[model_providers.invalid]
+base_url = "file:///tmp"
+`,
+      "spare.config.toml": '[model_providers.spare]\nbase_url = "http://127.0.0.1:9188/v1"',
+    });
+    const catalog = await readCodexModelCatalog({ HOME: home }, async () => Response.json({ data: [{ id: "qwen" }] }));
+    expect(JSON.stringify(catalog)).not.toContain("://");
+    expect(catalog.options.filter((row) => providerDestination("codex", row.id, catalog)?.kind === "local").map((row) => row.id))
+      .toEqual(["llamacpp::qwen", "other::qwen"]);
   });
 
   it("appends the configured local model and cached catalog slugs as custom", async () => {

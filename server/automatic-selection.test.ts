@@ -100,6 +100,49 @@ describe("automatic usage ranking", () => {
 });
 
 describe("resolveAutomaticSelection", () => {
+  it.each(["qwen", "claude-sonnet-5-5"])("follows the endpoint for %s even when another engine is ready", (model) => {
+    const current = { instanceId: "claude", model };
+    const local = candidate("claude", { driverKind: "claudeAgent", authenticated: false, baseUrlLoopback: true });
+    const other = candidate("codex", { driverKind: "codex", authenticated: true });
+    const input = { current, requireAccess: true };
+    expect(resolveAutomaticSelection({ ...input, candidates: [local, other] })).toMatchObject(current);
+    expect(resolveAutomaticSelection({ ...input, candidates: [{ ...local, available: false }, other] })).toBeNull();
+    expect(resolveAutomaticSelection({ ...input, candidates: [{ ...local, baseUrlLoopback: false }] })).toBeNull();
+  });
+
+  it("uses the configured local default without granting access to a cloud model on that CLI", () => {
+    const local = candidate("codex", {
+      driverKind: "codex", authenticated: false, defaultModel: "llamacpp::qwen", providerLoopback: { llamacpp: true },
+    });
+    const input = { requireAccess: true, candidates: [local] };
+    expect(resolveAutomaticSelection(input)).toMatchObject({ instanceId: "codex", model: "llamacpp::qwen" });
+    expect(resolveAutomaticSelection({ ...input, current: { instanceId: "codex", model: "gpt-6.2-sol" } })).toBeNull();
+    const claude = candidate("claude", { driverKind: "claudeAgent", authenticated: true });
+    expect(resolveAutomaticSelection({ ...input, candidates: [local, claude] })?.instanceId).toBe("claude");
+  });
+
+  it("never switches a lost provider to a signed-in subscription on the first send", () => {
+    const current = { instanceId: "codex", model: "llamacpp::qwen" };
+    const claude = candidate("claude", { driverKind: "claudeAgent", authenticated: true });
+    const codex = candidate("codex", { driverKind: "codex", authenticated: false });
+    for (const candidates of [[claude], [claude, codex], [claude, { ...codex, providerLoopback: { other: false } }]]) {
+      expect(resolveAutomaticSelection({ current, candidates, requireAccess: true })).toBeNull();
+    }
+    const lan = { ...codex, providerLoopback: { llamacpp: false } };
+    expect(resolveAutomaticSelection({ current, candidates: [claude, lan], requireAccess: true })).toMatchObject(current);
+  });
+
+  it("exempts only the selected local model from the subscription check", () => {
+    const instanceId = "codex";
+    const candidates = [candidate(instanceId, { driverKind: "codex", authenticated: false })];
+    const current = { instanceId, model: "ollama::qwen" };
+    const input = { candidates, current, requireAccess: true };
+    expect(resolveAutomaticSelection(input)).toMatchObject(current);
+    expect(resolveAutomaticSelection({ ...input, current: undefined })).toBeNull();
+    expect(resolveAutomaticSelection({ ...input, continuity: { instanceId, model: "openai::test-remote" } })).toBeNull();
+    expect(resolveAutomaticSelection({ ...input, required: ["browserMcp"] })).toBeNull();
+  });
+
   it("never introduces an added account to a fresh exhausted Auto pick", () => {
     expect(resolveAutomaticSelection({ candidates: [
       candidate("claude", { rateLimits: [{ id: "seven_day", usedPercent: 100, resetsAt: null }] }),

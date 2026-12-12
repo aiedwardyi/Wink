@@ -192,7 +192,7 @@ export class AccountLifecycle {
         }
         let capture;
         try {
-          capture = await this.registry.startSignIn(id, device, owner);
+          capture = await this.registry.startSignIn(id, device, owner, true);
           if (!capture) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
         } catch (error) { if (guarded) this.registry.blockAccount(id, blocked); throw error; }
         const generation = logins.generation(id);
@@ -201,7 +201,7 @@ export class AccountLifecycle {
           if (logins.generation(id) !== generation) return;
           const state = logins.state(id);
           const snapshot = state === "cancelled" ? undefined : await this.registry.settleSignIn(id, generation);
-          if (snapshot?.authenticated === true && home && state === "complete") clearCodexPromo(home);
+          if (snapshot?.authenticated === true && home && logins.state(id) === "complete") clearCodexPromo(home);
           if (guarded) this.registry.blockAccount(id, snapshot?.authenticated === true ? false : blocked);
           if (snapshot?.authenticated === true) await this.accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
           // Not awaited: this sign-in's end is awaited inside the queue.
@@ -506,38 +506,48 @@ export class AccountLifecycle {
   }
 
   private async begin(account: AccountRecord, device: boolean, owner: string) {
+    const logins = this.registry.logins;
     const token = {};
     this.results.delete(account.id);
     this.jobs.set(account.id, token);
     let capture;
     try {
-      capture = await this.registry.startSignIn(account.id, device, owner);
+      capture = await this.registry.startSignIn(account.id, device, owner, true);
       if (!capture) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
     } catch (error) {
       this.jobs.delete(account.id);
       throw error;
     }
-    const finished = this.registry.logins.wait(account.id).then(async () => {
+    const generation = logins.generation(account.id);
+    const finished = logins.wait(account.id).then(async () => {
       const queued = this.queue;
       await queued;
-      const probes = this.registry.logins.state(account.id) === "complete"
+      if (this.jobs.get(account.id) !== token || !this.accounts.get(account.id)) return;
+      // A credential check can wait behind a renewal. Keep cancellation and
+      // other accounts free to proceed, then commit only the same job's answer.
+      const checked = await this.registry.readSignInSnapshot(account.id, logins.commandSucceeded(account.id));
+      if (this.jobs.get(account.id) !== token) return;
+      const probes = logins.commandSucceeded(account.id)
         ? await this.duplicateProbes(account) : undefined;
       const snapshots = this.queue === queued ? probes : undefined;
       return this.exclusive(async () => {
         if (this.jobs.get(account.id) !== token || !this.accounts.get(account.id)) return;
-        const state = this.registry.logins.state(account.id);
-        const error = this.registry.logins.capture(account.id).error;
-        const snapshot = await this.registry.get(account.id)?.snapshot({ refresh: true }).catch(() => undefined);
+        const state = logins.state(account.id);
+        const error = logins.capture(account.id).error;
+        const succeeded = logins.commandSucceeded(account.id);
+        const snapshot: ProviderSnapshot = state === "cancelled" ? { state: "unavailable" } : checked;
         this.jobs.delete(account.id);
         if (this.accounts.drains[account.id]) {
+          logins.acknowledge(account.id, false);
           await this.accounts.stop(account.id);
           this.registry.blockAccount(account.id, true);
           return;
         }
-        if (state === "complete" && snapshot?.authenticated === true && snapshot.accountIdentity) {
+        if (succeeded && snapshot.authenticated === true && snapshot.accountIdentity) {
           // A login another slot holds stays there: this sign-in is dropped, and a slot that had an account goes back to signed out.
           const existingId = await this.duplicate(account, snapshot, snapshots);
           if (existingId) {
+            logins.acknowledge(account.id, false);
             this.results.set(account.id, { state: "duplicate", existingId });
             if (this.results.size > 50) this.results.delete(this.results.keys().next().value!);
             if (account.state === "pending") await this.discard(account.id);
@@ -548,15 +558,18 @@ export class AccountLifecycle {
             return;
           }
           await this.accept(this.accounts.get(account.id)!, snapshot, true);
-          this.registry.logins.acknowledge(account.id, true);
+          logins.acknowledge(account.id, true);
         } else {
+          logins.acknowledge(account.id, false);
           this.results.set(account.id, { state: state === "cancelled" ? "cancelled" : "failed", ...(error ? { error } : {}) });
           if (this.results.size > 50) this.results.delete(this.results.keys().next().value!);
           if (account.state === "pending") await this.discard(account.id);
-          else await this.accept(this.accounts.get(account.id)!, snapshot ?? { state: "unavailable" });
+          else await this.accept(this.accounts.get(account.id)!, snapshot);
         }
       }, false);
     }).catch(() => this.exclusive(async () => {
+      if (logins.generation(account.id) === generation) logins.acknowledge(account.id, false);
+      if (this.jobs.has(account.id) && this.jobs.get(account.id) !== token) return;
       this.jobs.delete(account.id);
       const current = this.accounts.get(account.id);
       try {

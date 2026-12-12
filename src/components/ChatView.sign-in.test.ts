@@ -111,6 +111,14 @@ async function render(bot: Bot, instances: InstanceInfo[]) {
 }
 
 describe("ChatView sign-in card follows the account the bot runs on", () => {
+  it.each([true, false])("keeps the cloud sign-in card off a configured provider (loopback %s)", async (loopback) => {
+    const model = "llamacpp::qwen";
+    const codex = { ...base, instanceId: "codex", driverKind: "codex",
+      models: { default: model, options: [], providerLoopback: { llamacpp: loopback } } };
+    const { host } = await render({ ...bot, messages: [], modelSelection: { mode: "automatic", instanceId: "codex", model } }, [codex]);
+    expect(host.querySelector("[data-sign-in-card]")).toBeNull();
+  });
+
   it("hides the card when the base profile is signed out but Main is signed in", async () => {
     const { host } = await render(bot, [base, main]);
     expect(host.textContent).not.toContain(SIGN_IN);

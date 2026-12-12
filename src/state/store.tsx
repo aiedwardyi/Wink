@@ -1093,7 +1093,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "newBot":
       return {
         ...state,
-        createBotOpen: true,
+        createBotOpen: action.providerKind ?? true,
         settingsOpen: false,
         inspectorOpen: false,
         appSettingsOpen: false,

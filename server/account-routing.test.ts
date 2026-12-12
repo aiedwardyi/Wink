@@ -914,7 +914,7 @@ describe("account removal drain", () => {
     await controller.signIn(destination, false, "pc:");
     await controller.settled(destination);
     await controller.resumeDrains();
-    expect(login).toHaveBeenCalledExactlyOnceWith(destination, false, "pc:");
+    expect(login).toHaveBeenCalledExactlyOnceWith(destination, false, "pc:", true);
     expect(accounts.get(source)).toBeUndefined();
     expect(accounts.drains[source]).toBeUndefined();
     expect(controller.bots?.resolve(f.bot).instanceId).toBe(destination);

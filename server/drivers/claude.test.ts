@@ -6,6 +6,7 @@
 // These used to be POSIX-only: the fake CLI is a shebang script Windows
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
+import * as cp from "node:child_process";
 import { spawn as spawnChild } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -13,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { composeMessage, fileAttachment } from "../../src/lib/composer-attachments.ts";
@@ -38,6 +39,7 @@ import { removeTestData } from "../testing/test-home.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
+vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>() }));
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 
@@ -4689,20 +4691,20 @@ SETLOCAL
 CALL :find_dp0
 "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*
 `;
-  const saved = { PATH: process.env.PATH, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA };
   let root: string;
+  let npm: string;
+  let placeholder: string;
   let instance: ProviderInstance | undefined;
 
   const install = (native: boolean) => {
-    const npm = join(root, "AppData", "Roaming", "npm");
-    mkdirSync(join(npm, "node_modules", "@anthropic-ai", "claude-code", "bin"), { recursive: true });
+    mkdirSync(dirname(placeholder), { recursive: true });
     writeFileSync(join(npm, "claude.cmd"), NPM_SHIM);
-    writeFileSync(join(npm, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), PLACEHOLDER);
+    writeFileSync(placeholder, PLACEHOLDER);
     if (!native) return;
     const bin = join(root, ".local", "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "claude.cmd"), `@ECHO off\r\n"%~dp0claude.js" %*\r\n`);
-    writeFileSync(join(bin, "claude.js"), `import(${JSON.stringify(pathToFileURL(FAKE_CLI).href)});\n`);
+    writeFileSync(join(bin, "claude.js"), "");
   };
   const create = async () => {
     instance = await ClaudeDriver.create({
@@ -4717,18 +4719,37 @@ CALL :find_dp0
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "omb-claude-placeholder-"));
-    Object.assign(process.env, { PATH: join(process.env.SystemRoot ?? "C:\\Windows", "System32"), USERPROFILE: root,
-      APPDATA: join(root, "AppData", "Roaming"), LOCALAPPDATA: join(root, "AppData", "Local") });
+    npm = join(root, "AppData", "Roaming", "npm");
+    placeholder = join(npm, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+    vi.stubEnv("USERPROFILE", root);
+    vi.stubEnv("APPDATA", dirname(npm));
+    vi.stubEnv("LOCALAPPDATA", join(root, "AppData", "Local"));
+    vi.stubEnv("ProgramFiles", root);
+    vi.stubEnv("SystemRoot", root);
+    vi.stubEnv("OMB_EXTRA_PATH", undefined);
+    vi.stubEnv("PATH", "");
+    vi.stubEnv("PATHEXT", ".EXE;.CMD");
     resetPathCacheForTests();
+
+    // Keep real PATH discovery, shim parsing and fallback. Starting Node on the runner
+    // can exhaust the version deadline before the fixture ever answers.
+    vi.spyOn(cp, "execFile").mockImplementation((file, args, _options, done) => {
+      if (file === placeholder) throw new Error("Invalid executable");
+      const native = file === process.execPath && args?.[0] === join(root, ".local", "bin", "claude.js");
+      queueMicrotask(() => {
+        if (native && args.length === 2 && args[1] === "--version") done?.(null, "2.1.232 (Claude Code)\n", "");
+        else if (native && args.length === 4 && args.slice(1).join(" ") === "auth status --json") done?.(null, JSON.stringify({ loggedIn: true }), "");
+        else done?.(Object.assign(new Error("CLI failed"), { cmd: file, code: 1 }), "", "");
+      });
+      return new cp.ChildProcess();
+    });
   });
 
   afterEach(async () => {
     await instance?.dispose();
     instance = undefined;
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     resetPathCacheForTests();
     await removeTempDir(root);
   });
@@ -4736,20 +4757,22 @@ CALL :find_dp0
   it("runs the native install when the npm claude ahead of it can't start", async () => {
     install(true);
     expect(await (await create()).snapshot()).toMatchObject({ state: "available", version: "2.1.232 (Claude Code)", authenticated: true });
+    expect(cp.execFile).toHaveBeenNthCalledWith(1, placeholder, ["--version"], expect.anything(), expect.any(Function));
     expect(procs.resolveCli("claude").args[0]).toBe(join(root, ".local", "bin", "claude.js"));
   });
 
   it("runs the native install when a broken npm claude also runs through node.exe", async () => {
     install(true);
-    const npm = join(root, "AppData", "Roaming", "npm");
     writeFileSync(join(npm, "claude.cmd"), `@ECHO off\r\n"%~dp0broken-claude.js" %*\r\n`);
     writeFileSync(join(npm, "broken-claude.js"), "process.exit(1);\n");
     expect(await (await create()).snapshot()).toMatchObject({ state: "available", version: "2.1.232 (Claude Code)" });
+    expect(cp.execFile).toHaveBeenNthCalledWith(1, process.execPath, [join(npm, "broken-claude.js"), "--version"], expect.anything(), expect.any(Function));
   });
 
   it("reads Not installed, not signed out, when the placeholder is the only claude", async () => {
     install(false);
     expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+    expect(cp.execFile).toHaveBeenCalledExactlyOnceWith(placeholder, ["--version"], expect.anything(), expect.any(Function));
   });
 });
 

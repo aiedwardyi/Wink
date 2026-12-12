@@ -30,6 +30,15 @@ describe("readClaudeModelCatalog", () => {
     expect(STATIC_CLAUDE_MODELS.options.map((option) => option.id)).not.toContain("claude-haiku-4-5");
   });
 
+  it.each(["claude-haiku-5-5", "qwen"])("uses the configured default %s on loopback only", (model) => {
+    const env = { HOME: join(tmpdir(), "omb-claude-missing-home"), ANTHROPIC_MODEL: model };
+    const local = readClaudeModelCatalog({ ...env, ANTHROPIC_BASE_URL: "http://127.0.0.1:9188" });
+    expect(local.default).toBe(model);
+    expect(local.options.filter((option) => option.id === model)).toHaveLength(1);
+    expect(readClaudeModelCatalog({ ...env, ANTHROPIC_BASE_URL: "https://127.0.0.1.example.org" }).default)
+      .toBe(STATIC_CLAUDE_MODELS.default);
+  });
+
   it("tags extra settings models as custom and leaves official rows untagged", () => {
     const home = mkdtempSync(join(tmpdir(), "omb-claude-catalog-"));
     scratchDirs.push(home);

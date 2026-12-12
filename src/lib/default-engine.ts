@@ -1,35 +1,53 @@
 // Default engine for new-bot creation, resolved from the available-engine
-// snapshot the client already holds (GET /api/instances). Mirrors the
-// server's resolveAutomaticSelection for the no-requirements case: first
-// available engine with a default model that is not rate-limited out,
-// falling back to the first eligible one; a signed-out engine only when
-// no other is eligible. Sending this explicitly lets
-// POST /api/bots skip full provider discovery (checkedModelSelection does
-// no catalog/health I/O); when nothing is usable the caller omits
-// modelSelection and the server path is unchanged.
-import type { InstanceInfo, ModelSelection } from "@/state/store";
-import { isRetiredEngineKind } from "../../shared/model-selection.ts";
+// snapshot the client already holds (GET /api/instances).
+import type { ModelCatalog, ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
+import { providerDestination } from "../../shared/local-models.ts";
+import { hasEngineAccess, isRetiredEngineKind } from "../../shared/model-selection.ts";
+
+type EngineStatus = { state: string; authenticated?: boolean };
+type DefaultEngineCandidate = {
+  instanceId: string;
+  driverKind: string;
+  accountOf?: string;
+  loginState?: string;
+  access?: string;
+  snapshot: EngineStatus;
+  pickerSnapshot?: EngineStatus;
+  models: Omit<ModelCatalog, "options">;
+  pickerModels?: Omit<ModelCatalog, "options">;
+  rateLimits?: { windows: readonly RateLimitWindow[] };
+};
 
 export function defaultModelSelection(
-  instances: readonly InstanceInfo[] | undefined,
+  instances: readonly DefaultEngineCandidate[] | undefined,
+  { connectedOnly = false } = {},
 ): ModelSelection | null {
   if (!instances) return null;
   const now = Date.now();
   const eligible = instances.filter(
-    (instance) => instance.snapshot.state === "available" && Boolean(instance.models.default) && !isRetiredEngineKind(instance.driverKind),
+    (instance) => (!instance.accountOf || instance.accountOf === instance.instanceId) &&
+      !isRetiredEngineKind(instance.driverKind) &&
+      Boolean((instance.pickerModels ?? instance.models).default) &&
+      (instance.pickerSnapshot ?? instance.snapshot).state === "available",
   );
-  const exhausted = (instance: InstanceInfo): boolean =>
+  const exhausted = (instance: DefaultEngineCandidate): boolean =>
     instance.rateLimits?.windows.some(
       (window) =>
         // A model-only window (seven_day_opus) counts only for that model
-        (!window.id.startsWith("seven_day_") || instance.models.default.includes(window.id.slice(10))) &&
+        (!window.id.startsWith("seven_day_") || (instance.pickerModels ?? instance.models).default.includes(window.id.slice(10))) &&
         Number.isFinite(window.usedPercent) &&
         window.usedPercent >= 100 &&
         !(window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt <= now),
     ) === true;
-  const signedIn = eligible.filter((instance) => instance.snapshot.authenticated !== false);
-  const pool = signedIn.length ? signedIn : eligible;
+  const connected = eligible.filter((instance) => {
+    const snapshot = instance.pickerSnapshot ?? instance.snapshot;
+    return instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated: snapshot.authenticated });
+  });
+  const pool = connected.length || connectedOnly ? connected : eligible.filter((instance) => {
+    const catalog = instance.pickerModels ?? instance.models;
+    return providerDestination(instance.driverKind, catalog.default, catalog)?.kind;
+  });
   const pick = pool.find((instance) => !exhausted(instance)) ?? pool[0];
   if (!pick) return null;
-  return { mode: "automatic", instanceId: pick.instanceId, model: pick.models.default };
+  return { mode: "automatic", instanceId: pick.instanceId, model: (pick.pickerModels ?? pick.models).default };
 }

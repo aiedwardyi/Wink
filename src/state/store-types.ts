@@ -1,6 +1,7 @@
-import type { CloudBackend, EffortLevel, RateLimitWindow } from "../../server/contracts.ts";
+import type { CloudBackend, EffortLevel, ModelCatalog, RateLimitWindow } from "../../server/contracts.ts";
 import type { MausColor, MausMotion } from "@/lib/mascot";
 import type { BotAvatarChoice, BotAvatarCrop } from "../../shared/bot-avatar";
+import type { ProviderKind } from "../../shared/local-models";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { ToolDetail } from "../../shared/tool-detail";
@@ -501,7 +502,7 @@ export interface InstanceInfo {
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
   };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean }> };
+  models: ModelCatalog;
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;
@@ -564,7 +565,7 @@ export interface AppState {
   workspaceOpen: boolean;
   routines: Routine[];
   routineRuns: RoutineRun[];
-  createBotOpen: boolean;
+  createBotOpen: boolean | ProviderKind;
   /** Bumps when a tapped notification asks for its chat, so whatever is open over the chat closes. */
   revealed: number;
   composerFocusBotId: string | null;
@@ -770,7 +771,7 @@ export type Action =
       updatedAt: number;
       flushReason: TaskResumePacket["flushReason"];
     }
-  | { type: "newBot" }
+  | { type: "newBot"; providerKind?: ProviderKind }
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }

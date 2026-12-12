@@ -12,18 +12,21 @@ import { useI18n } from "@/lib/i18n";
 import { trackOnboard } from "@/lib/usage-stats";
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
-  const { t } = useI18n();
+  const { locale, setPreference, t } = useI18n();
   const [step, setStep] = useState(0);
   const [connectSession, setConnectSession] = useState(false);
   const [instances, setInstances] = useState<InstanceInfo[] | null>(null);
-  const [instancesError, setInstancesError] = useState<string | null>(null);
+  const [instancesError, setInstancesError] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
   const browser = !window.ogb;
   const refreshInstancesRef = useRef<() => Promise<void>>(async () => {});
   const dialogRef = useRef<HTMLDivElement>(null);
+  const focusedStep = useRef<number | undefined>(undefined);
+  const verifiedVersion = useRef(0);
   const welcomed = useRef(false);
-  const hasReadyEngine = instances?.some((instance) =>
-    supportedForSetup(instance) && !isRetiredEngineKind(instance.driverKind) && engineReady(instance)) ?? false;
+  const hasReadyEngine = instances?.some((row) =>
+    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
+    engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot })) ?? false;
 
   useEffect(() => {
     let active = true;
@@ -31,7 +34,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     let recheck: ReturnType<typeof setTimeout> | undefined;
     const refresh = (probe: boolean) => {
       if (pending) return pending;
-      setInstancesError(null);
+      const version = verifiedVersion.current;
+      setInstancesError(false);
       pending = fetch(probe ? "/api/instances?refresh=1" : "/api/instances")
         .then((response) => {
           // A browser without this PC's cookie, not a broken engine check.
@@ -53,14 +57,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           }
           if (!active) return;
           setSignedOut(!data);
-          if (data) setInstances(data.instances ?? []);
+          if (data && version === verifiedVersion.current) setInstances(data.instances ?? []);
           // Setup reads no instances frames; ask again until every first check lands.
           if ((data?.instances as InstanceInfo[] | undefined)?.some((row) => row.snapshot.state === "checking")) recheck = setTimeout(() => void refresh(false), 500);
         })
         .catch(() => {
           if (active) {
             setSignedOut(false);
-            setInstancesError(t("onboarding.enginesError"));
+            if (version === verifiedVersion.current) setInstancesError(true);
           }
         }).finally(() => { pending = undefined; });
       return pending;
@@ -82,10 +86,13 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     const controls = () => [...dialog.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
     )];
-    const primary = step === 1 && hasReadyEngine
-      ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
-    // The last step takes focus itself, so a held Enter cannot skip it.
-    (step === 2 ? dialog : primary ?? controls()[0])?.focus();
+    const focused = document.activeElement;
+    if (focusedStep.current !== step || !dialog.contains(focused) || focused?.matches(":disabled")) {
+      const primary = step === 1 && hasReadyEngine ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
+      // The last step takes focus itself, so a held Enter cannot skip it.
+      (step === 2 ? dialog : primary ?? controls()[0])?.focus();
+      focusedStep.current = step;
+    }
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
       const focusable = controls();
@@ -102,7 +109,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     };
     dialog.addEventListener("keydown", onKey);
     return () => dialog.removeEventListener("keydown", onKey);
-  }, [step, instances, instancesError, signedOut]);
+  }, [step, instances, instancesError, signedOut, hasReadyEngine]);
 
   const hidden = browser && instances === null && !signedOut && !instancesError;
   // A browser on a PC that already has bots closes setup before showing it.
@@ -119,8 +126,16 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     window.matchMedia?.("(pointer: coarse)").matches);
 
   const retryInstances = () => {
-    setInstancesError(null);
+    setInstancesError(false);
     return refreshInstancesRef.current();
+  };
+
+  const updateVerified = (verified: InstanceInfo) => {
+    verifiedVersion.current += 1;
+    setInstancesError(false);
+    setInstances((current) => current?.map((row) => row.instanceId === verified.instanceId ? verified
+      : verified.accountMain && row.instanceId === verified.accountOf
+        ? { ...row, pickerSnapshot: verified.snapshot, pickerModels: verified.models } : row) ?? null);
   };
 
   const finish = () => {
@@ -128,6 +143,12 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     trackOnboard("ready");
     setStep(2);
   };
+
+  const checkError = instancesError && (
+    <div role="alert" className="w-full rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12.5px] text-danger">
+      {t("onboarding.enginesError")} {t("onboarding.enginesErrorHint")}
+    </div>
+  );
 
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
@@ -169,11 +190,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               {t("onboarding.welcomeBody")}
             </p>
 
-            {instancesError && (
-              <div role="alert" className="mt-4 w-full rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12.5px] text-danger">
-                {instancesError} {t("onboarding.enginesErrorHint")}
-              </div>
-            )}
+            {instancesError && <div className="mt-4 w-full">{checkError}</div>}
             <button
               type="button"
               disabled={!instances && !instancesError}
@@ -198,31 +215,30 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
                 {!emptyConnect ? t("onboarding.enginesFound") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
               </p>
             </div>
-            {emptyConnect && instances ? <div className="mt-5 flex min-h-0 flex-col">
-              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
-            </div> : <>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
-              {instancesError ? (
-                <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12.5px] text-danger">
-                  {instancesError} {t("onboarding.enginesErrorHint")}
-                </div>
-              ) : !instances ? (
+              {checkError}
+              {instances ? (
+                <>
+                  <EngineConnect instances={instances} onRefresh={retryInstances} onVerified={updateVerified} recheckOnFocus={false} tiles
+                    footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
+                  {!emptyConnect && <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>}
+                </>
+              ) : !instancesError && (
                 <div className="flex items-center justify-center gap-2 py-12 text-[13px] text-ink-secondary">
                   <Loader2 size={15} className="animate-spin" /> {t("onboarding.checking")}
                 </div>
-              ) : (
-                <>
-                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles
-                    footer={{ back: () => setStep(0), open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
-                  <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>
-                </>
               )}
             </div>
-            {(instancesError || !instances) && <div className="mt-5 flex shrink-0 items-center gap-2.5">
-              <button type="button" onClick={() => setStep(0)} className="rounded-xl px-4 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>
-              <button type="button" onClick={instancesError ? retryInstances : finish} disabled={!instancesError && !hasReadyEngine} className="rounded-xl bg-accent px-4 py-2.5 text-[14px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{instancesError ? t("onboarding.tryAgain") : t("onboarding.continue")}</button>
+            {(!instances || instancesError) && <div className="mt-3 flex shrink-0 justify-end gap-2.5">
+              {!instances && <button type="button" onClick={() => setStep(0)} className="rounded-xl px-4 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>}
+              {instancesError && <button type="button" onClick={retryInstances} className="rounded-xl px-4 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.tryAgain")}</button>}
             </div>}
-            </>}
+          </div>
+        )}
+        {!signedOut && step !== 2 && (
+          <div className="flex shrink-0 justify-center gap-2 pb-3 text-[12px] text-ink-secondary">
+            <button type="button" lang="ko" aria-pressed={locale === "ko"} onClick={() => setPreference("ko")} className="rounded-md px-2 py-1 hover:bg-control aria-pressed:font-semibold aria-pressed:text-ink">한국어</button>
+            <button type="button" lang="en" aria-pressed={locale === "en"} onClick={() => setPreference("en")} className="rounded-md px-2 py-1 hover:bg-control aria-pressed:font-semibold aria-pressed:text-ink">English</button>
           </div>
         )}
       </div>
