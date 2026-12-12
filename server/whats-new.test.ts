@@ -15,10 +15,29 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
 
 const seenFile = () => JSON.parse(readFileSync(join(root, "whats-new.json"), "utf8"));
+
+async function openWithLockedHistory(whileLocked?: (open: ReturnType<typeof openWhatsNew>) => void) {
+  const path = join(root, "whats-new.json");
+  const lock = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$ErrorActionPreference='Stop'; $file=[IO.File]::Open($env:LOCK_TARGET,'Open','Read','None'); [Console]::WriteLine('held'); [void][Console]::ReadLine(); $file.Dispose()",
+  ], { env: { ...process.env, LOCK_TARGET: path }, windowsHide: true, timeout: 10_000 });
+  const exited = once(lock, "exit");
+  try {
+    const [status] = await Promise.race([once(lock.stdout, "data"), exited]);
+    expect(String(status).trim()).toBe("held");
+    const open = openWhatsNew(root, "1.0.330");
+    whileLocked?.(open);
+    return open;
+  } finally {
+    lock.stdin.end("\r\n");
+    await exited;
+  }
+}
 
 describe("whats new", () => {
   it("never shows on a fresh install, then offers the next update", () => {
@@ -35,25 +54,51 @@ describe("whats new", () => {
       const original = JSON.stringify({ seen: "1.0.329", themes });
       const path = join(root, "whats-new.json");
       writeFileSync(path, original);
-      const lock = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        "$ErrorActionPreference='Stop'; $file=[IO.File]::Open($env:LOCK_TARGET,'Open','Read','None'); [Console]::WriteLine('held'); [void][Console]::ReadLine(); $file.Dispose()",
-      ], { env: { ...process.env, LOCK_TARGET: path }, windowsHide: true, timeout: 10_000 });
-      const exited = once(lock, "exit");
-      let open;
-      try {
-        const [status] = await Promise.race([once(lock.stdout, "data"), exited]);
-        expect(String(status).trim()).toBe("held");
-        open = openWhatsNew(root, "1.0.330");
-        expect(open.pending()).toBeNull();
-      } finally {
-        lock.stdin.end("\r\n");
-        await exited;
-      }
+      const open = await openWithLockedHistory();
+      expect(open.pending()).toBeNull();
       expect(readFileSync(path, "utf8")).toBe(original);
       open.markTheme("snow");
       expect(seenFile()).toEqual({ seen: "1.0.330", themes: [...(themes ?? []), "snow"] });
     },
   );
+
+  it.runIf(process.platform === "win32")("skips a theme save while history is still locked and retries on the next save", async () => {
+    const path = join(root, "whats-new.json");
+    const original = JSON.stringify({ seen: "1.0.329", themes: ["lagoon"] });
+    writeFileSync(path, original);
+    const open = await openWithLockedHistory((notes) => notes.markTheme("snow"));
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(open.themes()).toEqual([]);
+    open.markTheme("snow");
+    expect(seenFile()).toEqual({ seen: "1.0.330", themes: ["lagoon", "snow"] });
+  });
+
+  it.runIf(process.platform === "win32")("keeps a newer release and all themes when history unlocks after startup", async () => {
+    writeFileSync(join(root, "whats-new.json"), JSON.stringify({ seen: "1.0.331", themes: ["lagoon"] }));
+    const open = await openWithLockedHistory();
+    open.markTheme("snow");
+    expect(seenFile()).toEqual({ seen: "1.0.331", themes: ["lagoon", "snow"] });
+    expect(openWhatsNew(root, "1.0.331").pending()).toBeNull();
+  });
+
+  it.runIf(process.platform === "win32")("recovers theme history before placing or acknowledging release notes", async () => {
+    writeFileSync(join(root, "bots.json"), "[]");
+    const saved = { seen: "1.0.329", themes: ["lagoon"] };
+    writeFileSync(join(root, "whats-new.json"), JSON.stringify(saved));
+    (await openWithLockedHistory()).place("1.0.330", "m1");
+    expect(seenFile()).toEqual({ ...saved, anchor: { release: "1.0.330", id: "m1" } });
+    (await openWithLockedHistory()).markSeen("1.0.330");
+    expect(seenFile()).toEqual({ ...saved, seen: "1.0.330" });
+  });
+
+  it("logs the disk error when the first release cannot be saved", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => {
+      throw Object.assign(new Error("write"), { code: "ENOSPC" });
+    });
+    expect(openWhatsNew(root, "1.0.330").pending()).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("ENOSPC"));
+  });
 
   it("keeps the first release in memory if the initial save fails", () => {
     const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => {
@@ -195,8 +240,8 @@ describe("whats new", () => {
 
   it("does not count a theme whose record failed to write", () => {
     const dir = join(root, "data");
-    writeFileSync(dir, "");
     const open = openWhatsNew(dir, "");
+    writeFileSync(dir, "");
     expect(() => open.markTheme("snow")).toThrow();
     expect(open.themes()).toEqual([]);
     rmSync(dir);

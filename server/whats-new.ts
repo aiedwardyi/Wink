@@ -40,19 +40,32 @@ function writeSaved(dataDir: string, saved: Saved): void {
 /** Must run before the store loads: a fresh install is told apart by having no bots.json yet. */
 export function openWhatsNew(dataDir: string, version: string) {
   const release = releaseOf(version);
-  const saved = readSaved(dataDir);
+  let saved = readSaved(dataDir);
   let { seen, anchor, themes } = saved ?? {};
   if (release && seen === undefined && !existsSync(join(dataDir, "bots.json"))) {
     seen = release;
     try {
       if (saved) writeSaved(dataDir, { seen, themes });
-    } catch {
+    } catch (error) {
       // The next normal save includes the first release even if this write failed.
+      const code = error instanceof Error && "code" in error ? error.code : "unknown error";
+      console.warn(`Could not save the first release in ${FILE}: ${code}`);
     }
+  }
+  // Don't start an atomic replacement until we know what was in the locked file.
+  function recoverHistory(): boolean {
+    if (saved !== null) return true;
+    saved = readSaved(dataDir);
+    if (!saved) return false;
+    if (saved.seen && (!seen || newerRelease(saved.seen, seen))) seen = saved.seen;
+    anchor = saved.anchor;
+    themes = saved.themes;
+    return true;
   }
   // The client holds the notes and names the one it showed, so a stale client's older card can't use up a newer one.
   const showable = (shown: unknown): shown is string =>
-    Boolean(release) && typeof shown === "string" && releaseOf(shown) === shown && !newerRelease(shown, release!) && (seen === undefined || newerRelease(shown, seen));
+    Boolean(release) && typeof shown === "string" && releaseOf(shown) === shown && !newerRelease(shown, release!) &&
+    recoverHistory() && (seen === undefined || newerRelease(shown, seen));
   return {
     // No record on an install that already has bots means it ran a build from before this file.
     pending: () => (release && (seen === undefined || newerRelease(release, seen)) ? { release, seen: seen ?? null, anchor } : null),
@@ -68,8 +81,7 @@ export function openWhatsNew(dataDir: string, version: string) {
     themes: () => themes ?? [],
     markTheme: (theme: unknown) => {
       if (typeof theme !== "string" || !/^[a-z-]{1,40}$/.test(theme) || themes?.includes(theme)) return;
-      // A first-run marker held in memory can now share the save with earlier themes.
-      if (saved === null && !themes) themes = readSaved(dataDir)?.themes;
+      if (!recoverHistory()) return;
       const next = themes?.includes(theme) ? themes : [...(themes ?? []), theme];
       writeSaved(dataDir, { seen, anchor, themes: next });
       themes = next;
