@@ -1,16 +1,19 @@
 // A focused setup card shared by onboarding, the model picker, and runtime
 // errors. The command has one inline copy action and one primary next step;
 // unusable model lists stay out of the way until the engine is ready.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
-import { api, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } from "@/state/store";
+import { api, useEngineLoginRefresh, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
+import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -89,17 +92,103 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
-export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<"running" | "opened" | "copied"> {
+type InstallStatus = "running" | "opened" | "copied";
+
+let pasteOwner: string | undefined;
+let clipboardQueue = Promise.resolve();
+const pasteListeners = new Set<() => void>();
+const subscribeToPaste = (listener: () => void) => {
+  pasteListeners.add(listener);
+  return () => { pasteListeners.delete(listener); };
+};
+const getPasteOwner = () => pasteOwner;
+function setPasteOwner(owner: string | undefined) {
+  if (pasteOwner === owner) return;
+  pasteOwner = owner;
+  for (const listener of pasteListeners) listener();
+}
+
+export function useInstallPasteOwner() {
+  return useSyncExternalStore(subscribeToPaste, getPasteOwner, () => undefined);
+}
+
+// Install fallbacks can write in the main process before Terminal activation
+// settles. Serialize them with manual copies so guidance follows write order.
+function withInstallClipboard<T extends InstallStatus>(owner: string, action: () => Promise<T>): Promise<T> {
+  const result = clipboardQueue.then(async () => {
+    const previous = pasteOwner;
+    setPasteOwner(undefined);
+    const status = await action();
+    setPasteOwner(status === "running" ? previous : owner);
+    return status;
+  });
+  clipboardQueue = result.then(() => {}, () => {});
+  return result;
+}
+
+export function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false, owner?: string): Promise<InstallStatus> {
+  const open = () => openEngineInstall(instanceId, command, installOnly);
+  return owner && window.ogb?.platform === "darwin" ? withInstallClipboard(owner, open) : open();
+}
+
+async function openEngineInstall(instanceId: string, command: string, installOnly: boolean): Promise<InstallStatus> {
   if (window.ogb?.openEngineInstall) {
     try {
-      return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      const status = await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      if (status !== "manual") return status;
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
-      if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
+      if (!String(error).includes("No handler registered")) {
+        if (window.ogb.platform === "darwin") throw error;
+        console.error("[engine-install] install failed:", error);
+      }
     }
   }
   return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
     navigator.clipboard.writeText(text),
+  );
+}
+
+const astraCliReady = (row: InstanceInfo) => row.snapshot.state === "available" &&
+  Boolean(row.snapshot.version) && !codexNeedsAstraUpdate(row.snapshot.version);
+
+export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) {
+  const { state, refreshInstances } = useStore();
+  const { t } = useI18n();
+  const instance = state.instances.find((row) => row.instanceId === instanceId);
+  const command = installCommandFor(instance?.install, instance?.installHost);
+  const pasteId = useId();
+  const pasteOwner = useInstallPasteOwner();
+  const [lastStatus, setStatus] = useState<InstallStatus | null>(null);
+  const busy = useRef(false);
+  const ready = instance !== undefined && astraCliReady(instance);
+  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), lastStatus !== null, astraCliReady);
+
+  async function update() {
+    if (!instance || !command || busy.current) return;
+    busy.current = true;
+    try {
+      begin(instance.instanceId);
+      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true, pasteId));
+    } catch {
+      fail(instance.instanceId);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  const failed = instance && attempts[instance.instanceId]?.failed;
+  const mac = window.ogb?.platform === "darwin";
+  const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
+  const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
+    ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
+  return (
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-[13px] text-ink-secondary">
+      <span>{t("chat.codexAstraUpdate")}</span>
+      {!ready && command && <button type="button" className="text-accent underline disabled:opacity-60" title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
+        {status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+      </button>}
+    </div>
   );
 }
 
@@ -114,27 +203,37 @@ export function setupErrorAction(
   return "retry";
 }
 
-function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
+function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false, showMacInstallNote = true }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean; showMacInstallNote?: boolean }) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<"copied" | "opened" | "running" | null>(null);
+  const pasteId = useId();
+  const pasteOwner = useInstallPasteOwner();
+  const [status, setStatus] = useState<InstallStatus | "retry" | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const oneClickInstall = Boolean(installInstanceId && window.ogb?.openEngineInstall);
+  const macInstall = oneClickInstall && window.ogb?.platform === "darwin";
   const canOpen = Boolean(signInInstanceId ? window.ogb?.openEngineSignIn : (installInstanceId && window.ogb?.openEngineInstall) || window.ogb?.openInstallTerminal);
   const automaticSignIn = Boolean(signInInstanceId && !/\bYOUR_[A-Z0-9_]+\b/.test(command));
 
-  const settle = (next: "copied" | "opened" | "running") => {
+  useEffect(() => {
+    if (!macInstall || status !== "running") return;
+    const timer = setTimeout(() => setStatus("retry"), INSTALL_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [macInstall, status]);
+
+  const settle = (next: InstallStatus) => {
     setStatus(next);
-    window.setTimeout(() => setStatus(null), 2200);
+    if (!macInstall) window.setTimeout(() => setStatus(null), 2200);
   };
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(command);
+      const write = async () => { await navigator.clipboard.writeText(command); return "copied" as const; };
+      await (macInstall ? withInstallClipboard(pasteId, write) : write());
       setCopyFailed(false);
       settle("copied");
     } catch {
-      if (installInstanceId && !canOpen) setCopyFailed(true);
+      if (macInstall || (installInstanceId && !canOpen)) setCopyFailed(true);
       // The command remains selectable when clipboard access is blocked.
     }
   };
@@ -142,6 +241,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   const openTerminal = async () => {
     if (busy) return;
     setBusy(true);
+    if (macInstall) { setStatus(null); setCopyFailed(false); }
     try {
       if (signInInstanceId) {
         try {
@@ -152,7 +252,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         return;
       }
       if (installInstanceId) {
-        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly));
+        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly, pasteId));
         return;
       }
       settle(
@@ -168,6 +268,23 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
       setBusy(false);
     }
   };
+
+  if (macInstall) {
+    const ownedStatus = status === "running" || status === "retry" || pasteOwner === pasteId ? status : null;
+    const phase = busy ? "running" : copyFailed ? "failed" : ownedStatus;
+    const guide = macInstallGuide(t, instance.displayName, phase, command);
+    return <EngineGuide driverKind={instance.driverKind} {...guide} help={phase || showMacInstallNote ? guide.help : undefined} command={command}>
+      <div className="flex flex-col items-end gap-1.5">
+        <button type="button" disabled={busy} onClick={() => void openTerminal()} className={ENGINE_GUIDE_BUTTON}>
+          {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
+        </button>
+        <button type="button" disabled={phase === "running"} onClick={() => void copy()} aria-label={t("engine.copyCommand")}
+          className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink">
+          <Copy size={12} />{t("native.copy")}
+        </button>
+      </div>
+    </EngineGuide>;
+  }
 
   return (
     <div className="mt-3">
@@ -408,6 +525,7 @@ export function EngineSetup({
   className,
   intent = "cloud",
   signIn = false,
+  showMacInstallNote = true,
 }: {
   instance: InstanceInfo;
   className?: string;
@@ -415,6 +533,7 @@ export function EngineSetup({
   intent?: "cloud" | "inject";
   /** Force the sign-in card when the snapshot has no `authenticated` field. */
   signIn?: boolean;
+  showMacInstallNote?: boolean;
 }) {
   const { t } = useI18n();
   const install = instance.install;
@@ -422,6 +541,7 @@ export function EngineSetup({
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
   const command = signInOnly ? signInCommand : installCommand;
+  const macInstall = Boolean(command && !signInOnly && window.ogb?.platform === "darwin" && window.ogb.openEngineInstall);
   const oneClick = signInOnly && Boolean(install?.login || instance.driverKind === "antigravityAgent");
   const title = signInOnly
     ? t("engine.signInTo", { name: instance.displayName })
@@ -448,8 +568,8 @@ export function EngineSetup({
   }
 
   return (
-    <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
-      <div className="flex items-start gap-2.5">
+    <div className={cn(!macInstall && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
+      {!macInstall && <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-inset text-ink-secondary">
           {signInOnly ? <LogIn size={14} /> : <Download size={14} />}
         </span>
@@ -457,12 +577,12 @@ export function EngineSetup({
           <div className="text-[13px] font-semibold text-ink">{title}</div>
           <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{description}</p>
         </div>
-      </div>
+      </div>}
 
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} showMacInstallNote={showMacInstallNote} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

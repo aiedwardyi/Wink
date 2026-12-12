@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { parse } from "smol-toml";
-import { currentModel, offeredModel } from "../shared/replaced-models.ts";
+import { currentModelEffort } from "../shared/model-effort.ts";
+import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { OFFICIAL_CODEX_PROVIDER, readCodexModelProvider } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
@@ -14,7 +15,7 @@ import type { InstanceConfigMap, ModelCatalog } from "./contracts.ts";
 import type { createSpawnUsage } from "./spawn-usage.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
-import { workerSession } from "./worker-session.ts";
+import { CODEX_EFFORT_CONFIG, workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
 import { isWindowsQuote } from "../electron/worker-session.mjs";
@@ -111,25 +112,44 @@ const AGY_VALUES = new Set(["--add-dir", "--agent", "--conversation", "-r", "--r
 const OPTION_VALUES = new Map([["antigravityAgent", AGY_VALUES], ["claudeAgent", VALUES], ["codex", CODEX_VALUES]]);
 
 /** A pane typed with an id Wink replaced starts on its replacement; another Codex provider keeps its own model names. */
-function withCurrentModel(driver: string, args: string[], context?: { codexHome?: string; geminiModels?: ModelCatalog }): string[] {
+function withCurrentModel(driver: string, args: string[], context?: { codexHome?: string; geminiModels?: ModelCatalog; confirmedModel?: (id: string) => boolean }): string[] {
   const stop = args.findIndex((arg) => arg === "--" || arg === "--%");
   const end = stop === -1 ? args.length : stop;
   const catalog = context?.geminiModels;
-  const model = (id: string) => catalog ? offeredModel(driver, catalog, id) : currentModel(driver, id);
+  const model = (id: string) => {
+    if (catalog) return offeredModel(driver, catalog, id);
+    const current = currentModel(driver, id);
+    return context?.confirmedModel?.(current) ? current : savedModel(driver, id);
+  };
   const out = [...args];
+  const effortOverrides = new Map<number, string>();
   for (let index = 0; index < end; index++) {
+    const config = driver === "codex" && codexConfigArg(args[index], args[index + 1]);
+    if (config && index + config.count <= end) {
+      index += config.count - 1;
+      const value = config.value ?? "";
+      const match = CODEX_EFFORT_CONFIG.exec(value);
+      if (match) {
+        const [, prefix, saved, suffix] = match;
+        const effort = currentModelEffort(driver, saved);
+        if (effort !== saved) effortOverrides.set(index, args[index].slice(0, -value.length) + prefix + effort + suffix);
+      }
+      continue;
+    }
     const inline = /^(--model=)(.+)$/.exec(args[index]);
     if (inline) out[index] = `${inline[1]}${model(inline[2])}`;
     else if (/^(?:--model|-m)$/.test(args[index])) { if (++index < end) out[index] = model(args[index]); }
     else if (OPTION_VALUES.get(driver)?.has(args[index])) index++;
   }
-  if (driver === "codex" && out.some((arg, index) => arg !== args[index]) && !usesOpenAI(args, end, context?.codexHome)) return args;
-  return out;
+  const selected = driver === "codex" && out.some((arg, index) => arg !== args[index]) && !usesOpenAI(args, end, context?.codexHome) ? [...args] : out;
+  for (const [index, value] of effortOverrides) selected[index] = value;
+  return selected;
 }
 
 type GeminiModels = (instanceId: string) => ModelCatalog | undefined;
+type ConfirmedModel = (instanceId: string, model: string) => boolean;
 
-export function workerCommand(command: string, unmanaged = false, plain?: { environment: NodeJS.ProcessEnv; geminiModels?: GeminiModels }) {
+export function workerCommand(command: string, unmanaged = false, plain?: { environment: NodeJS.ProcessEnv; geminiModels?: GeminiModels; confirmedModel?: ConfirmedModel }) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(command)) throw new Error("Ambiguous worker launch control input");
   let rest = command.trim();
   const environment: Record<string, string> = {};
@@ -157,7 +177,8 @@ export function workerCommand(command: string, unmanaged = false, plain?: { envi
   const original = argTokens.map(({ value }) => value);
   const codexHome = engine.driver === "codex" && plain ? home?.value ?? baseAccount(engine.base, engine.driver, plain.environment).home : undefined;
   const geminiModels = engine.driver === "antigravityAgent" ? plain?.geminiModels?.(engine.base) : undefined;
-  const args = withCurrentModel(engine.driver, original, { codexHome, geminiModels });
+  const confirmedModel = !home && plain?.confirmedModel ? (id: string) => plain.confirmedModel!(engine.base, id) : undefined;
+  const args = withCurrentModel(engine.driver, original, { codexHome, geminiModels, confirmedModel });
   const offset = command.trimEnd().length - rest.length;
   const rewritten = args.reduceRight((text, arg, index) => {
     if (arg === original[index]) return text;
@@ -165,7 +186,8 @@ export function workerCommand(command: string, unmanaged = false, plain?: { envi
     const raw = rest.slice(start, end);
     const from = original[index].replace(/^--model=/, "");
     const to = arg.replace(/^--model=/, "");
-    const replacement = raw.includes(from) ? raw.replace(from, to) : arg;
+    const replacement = raw.includes(from) ? raw.replace(from, to)
+      : /model_reasoning_effort/.test(from) ? raw.replace(/\b(?:ultra|persistent)(?=[\\"'\s]*$)/, "max") : arg;
     return text.slice(0, offset + start) + replacement + text.slice(offset + end);
   }, command);
   return { kind: "managed" as const, executable, args, rewritten: rewritten !== command ? rewritten : undefined, environment, home, ...engine };
@@ -213,6 +235,7 @@ export function createWorkerLaunch(options: {
   accounts?(): readonly WorkerAccount[];
   credit?(): CodexCredit | undefined;
   geminiModels?: GeminiModels;
+  confirmedModel?: ConfirmedModel;
 }) {
   const deps = withCodexCredit(options);
   const onCredit = (text: string) => {
@@ -231,7 +254,7 @@ export function createWorkerLaunch(options: {
   };
   return async (input: { botId: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true }) => {
     const enabled = deps.enabled();
-    const plain = enabled || input.resume || input.mode === "send" ? undefined : { environment: input.environment, geminiModels: deps.geminiModels };
+    const plain = enabled || input.resume || input.mode === "send" ? undefined : { environment: input.environment, geminiModels: deps.geminiModels, confirmedModel: deps.confirmedModel };
     let requested: ReturnType<typeof workerCommand> | undefined;
     try { requested = workerCommand(input.command, input.mode === "send", plain); } catch {}
     if (!enabled && !input.resume && requested?.kind === "managed" && requested.driver === "codex") {
@@ -285,7 +308,11 @@ export function createWorkerLaunch(options: {
     if (!deps.available(account.id, account.generation)) throw new Error("Worker account is unavailable");
     if (command.driver === "codex") requireCodexPromoAccount(account.home, account.generation);
     const geminiModels = command.driver === "antigravityAgent" ? deps.geminiModels?.(account.id) : undefined;
-    const modelArgs = geminiModels ? withCurrentModel(command.driver, command.args, { geminiModels }) : command.args;
+    const modelArgs = withCurrentModel(command.driver, command.args, {
+      codexHome: command.driver === "codex" ? account.home : undefined,
+      geminiModels,
+      confirmedModel: (id) => deps.confirmedModel?.(account.id, id) === true,
+    });
     let args = modelArgs;
     if (args.includes("--")) throw new Error("Conflicting worker account selector");
     let workerSettings = false;

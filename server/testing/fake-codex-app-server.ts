@@ -7,6 +7,7 @@
 //   FAKE_CODEX_MODE   happy (default) | approval | resume | stream | windows-command |
 //                     mcp-elicitation | logged-in-stdout | logged-out | unauthorized
 //                     | bench-quiet (no tool items — latency floor)
+//                     | accepted (wait for Stop before showing work)
 //                     | usage-calls (two model calls: `last` per call, `total` the thread)
 //                     | approval-pair (two approvals in one stdout chunk, then exits)
 //   FAKE_CODEX_ELICIT  "server/tool" the mcp-elicitation asks about (default agents/list_bots);
@@ -26,13 +27,16 @@
 //   thread/fork answers a new thread id and echoes `ephemeral`; the params land in the dump's calls
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
-import { readFileSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.env.FAKE_CODEX_MODE ?? "happy";
+const astraRejection = process.env.FAKE_CODEX_ASTRA_REJECTION;
+const version = process.env.FAKE_CODEX_VERSION ?? "0.147.0";
+let selectedModel: string | undefined;
 
 if (process.argv[2] === "--version") {
-  process.stdout.write("codex-cli 0.147.0\n");
+  process.stdout.write(`codex-cli ${version}\n`);
   process.exit(0);
 }
 if (process.argv[2] === "login" && process.argv[3] === "status") {
@@ -151,7 +155,7 @@ process.stdin.on("data", (chunk) => {
 
     switch (msg.method) {
       case "initialize":
-        out({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
+        out({ jsonrpc: "2.0", id: msg.id, result: { ok: true, userAgent: `codex/${version}` } });
         break;
       case "plugin/reconcile":
         out(process.env.FAKE_CODEX_RECONCILE_ERROR
@@ -191,6 +195,14 @@ process.stdin.on("data", (chunk) => {
           });
         }
         break;
+      case "account/rateLimits/read": {
+        const file = process.env.FAKE_CODEX_PLAN;
+        if (file) {
+          writeFileSync(file + ".reads", "1", { flag: "a" });
+          out({ jsonrpc: "2.0", id: msg.id, result: { rateLimits: JSON.parse(readFileSync(file, "utf8")) } });
+        } else out({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      }
       case "account/read": {
         let apiKey = false;
         if (process.env.CODEX_HOME) {
@@ -201,6 +213,7 @@ process.stdin.on("data", (chunk) => {
       }
       case "thread/resume":
         if (mode === "resume") {
+          selectedModel = msg.params?.model;
           out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params?.threadId } } });
           if (process.env.FAKE_CODEX_USAGE_REPLAY) {
             notify("thread/tokenUsage/updated", {
@@ -214,7 +227,8 @@ process.stdin.on("data", (chunk) => {
         }
         break;
       case "thread/start":
-        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: "fake-codex-model" } });
+        selectedModel = msg.params?.model;
+        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection ? selectedModel : "fake-codex-model" } });
         break;
       case "config/read":
         out({ jsonrpc: "2.0", id: msg.id, result: { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}") } });
@@ -238,6 +252,32 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "turn/start": {
+        if (process.env.FAKE_CODEX_TURN_LOG) {
+          appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text }) + "\n");
+        }
+        if (selectedModel === "gpt-6.3-astra" && astraRejection) {
+          const message = readFileSync(astraRejection, "utf8");
+          if (message) {
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
+            const error = { message, codexErrorInfo: "badRequest" };
+            notify("error", { error, willRetry: false, threadId: "codex-thread-1", turnId: "native-turn-1" });
+            notify("turn/completed", { turn: { status: "failed", error } });
+            break;
+          }
+        }
+        const plan = process.env.FAKE_CODEX_PLAN;
+        if (plan) {
+          const rateLimits = JSON.parse(readFileSync(plan, "utf8"));
+          writeFileSync(plan + ".turns", JSON.stringify(msg.params.input) + "\n", { flag: "a" });
+          const spent = [rateLimits.primary, rateLimits.secondary].find(window => window?.usedPercent >= 100);
+          if (spent) {
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "limited" } } });
+            notify("turn/started", { turn: { id: "limited" } });
+            notify("account/rateLimits/updated", { rateLimits });
+            notify("turn/completed", { turn: { status: "failed", error: { codexErrorInfo: "usageLimitExceeded", message: "Plan spent", resets_at: spent.resetsAt } } });
+            break;
+          }
+        }
         if (mode === "text-rate-limited") {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "HTTP 429" } });
           break;
@@ -287,6 +327,10 @@ process.stdin.on("data", (chunk) => {
         }
         out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
         notify("turn/started", { threadId: "codex-thread-1", turn: { id: "native-turn-1" } });
+        if (mode === "accepted") {
+          notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 7, outputTokens: 0 } } });
+          break;
+        }
         if (mode.startsWith("steer")) {
           notify("item/agentMessage/delta", { delta: "working" });
           for (const [i, message] of JSON.parse(process.env.FAKE_CODEX_COMMENTARY ?? "[]").entries()) notify("item/completed", { item: { id: `c${i + 1}`, type: "agentMessage", ...message } });
@@ -306,7 +350,7 @@ process.stdin.on("data", (chunk) => {
         if (mode === "mcp-elicitation") {
           const [serverName, named] = (process.env.FAKE_CODEX_ELICIT ?? "agents/list_bots").split("/");
           // with the catalog mounted the model reaches these only through the gateway (tool-catalog.ts OPTIONAL)
-          const hidden = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "link_room_fix", "post_to_group", "board_search", "board_post", "wake_me", "web_read"];
+          const hidden = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "link_room_fix", "post_to_group", "board_search", "board_post", "wake_me", "web_read"];
           const tool = serverName === "agents" && process.env.WINK_MCP_AGENTS_OMB_WINK_TOOL_CATALOG === "1" && hidden.includes(named) ? "call_wink_tool" : named;
           out({
             jsonrpc: "2.0",

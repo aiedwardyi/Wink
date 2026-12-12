@@ -77,6 +77,11 @@ function offeredEfforts(read, [file, name, key]) {
   let init;
   if (name) init = initializer(file, text, name);
   else walk(parseSource(file, text), (node) => { if (!init && ts.isPropertyAssignment(node) && nameOf(node) === key) init = node.initializer; });
+  // Codex now references shared levels. Older catalog snapshots list them inline.
+  if (init && ts.isIdentifier(init)) {
+    const shared = "shared/model-effort.ts";
+    init = initializer(shared, read(shared), init.text);
+  }
   const efforts = init ? strings(init) : [];
   if (!efforts.length) throw new Error(`${file}: no efforts found in ${name ?? key}; point WINK_EFFORTS in scripts/model-watch.mjs at where Wink lists them now`);
   return efforts;

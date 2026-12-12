@@ -10,11 +10,12 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { contextMenuTemplate } from "./context-menu.mjs";
+import { translate } from "./i18n.mjs";
 import { saveImageCopy } from "./open-file.mjs";
 import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
-const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { nativePageLook } = require("./skin-overlay.cjs");
 const LOOK = nativePageLook("precision", "sans-serif", "");
@@ -471,10 +472,12 @@ const LABEL = "abcdefghijklmnop";
 const RELAY_PC = `${LABEL}.wink.test`;
 
 // Runs main's real openDeviceWindow with no window, browser or tailscale call.
-function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, externalError, cookies = [], relayCookies = [] } = {}) {
-  const source = openDeviceWindowSource(readFileSync(new URL("./main.mjs", import.meta.url), "utf8"));
+function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, externalError, cookies = [], relayCookies = [], roster = [], remote = [] } = {}) {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const helpers = main.slice(main.indexOf("async function deviceData("), main.indexOf("// The PC's login cookie"));
   const external = [], windows = [], pages = [], saved = [], logs = [];
-  let listener, closed = false, shown = 0;
+  let listener, title, closed = false, shown = 0;
+  const contents = new EventEmitter(), events = new EventEmitter();
   const offline = async () => { throw new TypeError("no network in tests"); };
   const win = {
     show: () => void shown++,
@@ -483,17 +486,22 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
       id: 1,
       session: { webRequest: { onCompleted: (_filter, callback) => { listener = callback; } } },
       getURL: () => pages.at(-1),
-      on: () => {},
+      on: contents.on.bind(contents),
       setWindowOpenHandler: () => {},
     },
-    on: () => {},
+    on: events.on.bind(events),
+    setTitle: (value) => { title = value; },
     once: () => {},
     off: () => {},
     close: () => { closed = true; },
+    isMinimized: () => false,
     isDestroyed: () => closed,
-    loadURL: async (url) => void pages.push(url),
+    loadURL: async (url) => {
+      pages.push(url);
+      contents.emit("did-navigate", {}, url, 200);
+    },
   };
-  const open = vm.runInNewContext(`(async ${source})`, {
+  const open = vm.runInNewContext(`${helpers}\n(async ${openDeviceWindowSource(main)})`, {
     GOOGLE_CLIENT: teamRelay ? { id: "id", secret: "secret", teamRelay } : null,
     shell: { openExternal: async (url) => {
       if (externalError) throw externalError;
@@ -501,31 +509,36 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
       void browse?.(url);
     } },
     localTailnet: async () => tailnet,
-    session: { fromPartition: (name) => ({ cookies: {
-      get: async ({ url }) => (name !== DEVICE_WINDOW_PARTITION ? [] : url === "https://home.tail1234.ts.net" ? cookies : url === `https://${RELAY_PC}` ? relayCookies : []),
-      set: async (cookie) => void saved.push([name, cookie]),
-    } }) },
+    AbortSignal, SERVER_PORT: 8799, serverToken: "local",
+    fetch: async (href, options) => Response.json({ devices: href === "http://127.0.0.1:8799/api/devices" && options.headers.Authorization === "Bearer local" ? roster : [] }),
+    session: { fromPartition: (name) => ({
+      fetch: async (href, options) => Response.json({ devices: href === `https://${RELAY_PC}/api/devices` && !options.headers ? remote : [] }),
+      cookies: {
+        get: async ({ url }) => (name !== DEVICE_WINDOW_PARTITION ? [] : url === "https://home.tail1234.ts.net" ? cookies : url === `https://${RELAY_PC}` ? relayCookies : []),
+        set: async (cookie) => void saved.push([name, cookie]),
+      },
+    }) },
     readyRelayDeviceUrl: (host, base) => readyRelayDeviceUrl(host, base, request),
     relayHandOffReady: (origin) => relayHandOffReady(origin, request ?? offline),
     relayHandOff: (origin, options) => relayHandOff(origin, { ...options, request: request ?? offline, wait: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve()) }),
     PHONE_COOKIE, os: { hostname: () => "Laptop" }, URL, AbortController,
     relayDeviceUrl,
     deviceWindowUrl,
-    openOrFocus: (byOrigin, key, create) => {
+    openOrFocus: (byOrigin, key, create, refresh) => openOrFocus(byOrigin, key, () => {
       windows.push(key);
-      byOrigin.set(key, create());
-    },
+      return create();
+    }, refresh),
     deviceWindows: new Map(),
     deviceLinkPages: new WeakMap(),
     devicePairing: new WeakMap(),
     deviceLoads: new Map(),
-    deviceWindowTitle, deviceLinkPage, deviceUnreachablePage, sameDesktopViewerOrigin,
-    nativeLook: () => LOOK, app: { getPath: () => "" },
+    deviceWindowName, deviceWindowTitle, normalizedHost, deviceLinkPage, deviceUnreachablePage, sameDesktopViewerOrigin,
+    nativeLook: () => LOOK, app: { isPackaged: true, getPath: () => "" },
     serveNativeFonts: () => {}, FONTS_DIR: "",
-    BrowserWindow: function () { return win; }, desktopViewerWindowOptions: () => ({}),
-    WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key) => key,
+    BrowserWindow: function (options) { title = options.title; return win; }, desktopViewerWindowOptions: () => ({}),
+    WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key, vars) => vars ? translate("en", key, vars) : key,
     setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
-    watchDeviceLoad: () => ({}), slog: (line) => void logs.push(line), deviceConnectingPage: () => "",
+    watchDeviceLoad: () => ({ reloadIfStuck() {} }), slog: (line) => void logs.push(line), deviceConnectingPage,
     startDeviceWindow: async (window, loading, url) => {
       await window.loadURL(url ?? loading);
       if (!url) window.show();
@@ -536,7 +549,8 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     listener?.({ statusCode, url, resourceType: "xhr", webContentsId: 1 });
     await new Promise(setImmediate);
   }
-  return { open, external, windows, pages, saved, logs, complete, closed: () => closed, shown: () => shown };
+  const pageTitle = () => events.emit("page-title-updated", { preventDefault() {} });
+  return { open, external, windows, pages, saved, logs, complete, pageTitle, title: () => title, closed: () => closed, shown: () => shown };
 }
 
 /** Lets a window's background sign-in run until `done`, or a moment when there is nothing to wait on. */
@@ -722,6 +736,7 @@ test("a never-signed-in tailnet PC with a ready relay opens the Wink window and 
   await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
   assert.equal(device.windows.length, 1);
   assert.deepEqual(device.windows, [`https://${RELAY_PC}`]);
+  assert.equal(device.title(), "Wink - Home");
   assert.ok(new URL(device.external[0]).searchParams.has("app"));
   assert.equal(device.external.length, 1);
   assert.equal(device.pages.at(-1), `https://${RELAY_PC}/`);
@@ -987,7 +1002,7 @@ function homeWindowOnWork({ relayPc = "", origin = "https://home.tail1234.ts.net
     safeExternalUrl: (target) => target,
     shell: { openExternal: async (target) => void calls.external.push(target) },
     activateMainWindow: () => void calls.focused++,
-    openDeviceWindow: async (host, name) => void calls.opened.push([host, name]),
+    openDeviceWindow: async (...args) => void calls.opened.push(args),
   });
   const go = (target) => {
     let prevented = false;
@@ -1008,7 +1023,7 @@ test("picking this PC in another PC's window focuses the main window, never the 
 test("picking a third PC in another PC's window opens its own window", () => {
   const { calls, go } = homeWindowOnWork();
   assert.equal(go("https://laptop.tail1234.ts.net/"), true);
-  assert.deepEqual(calls.opened, [["laptop.tail1234.ts.net", "laptop"]]);
+  assert.deepEqual(calls.opened.map(([host]) => host), ["laptop.tail1234.ts.net"]);
   assert.deepEqual(calls.external, []);
   assert.equal(calls.focused, 0);
 });
@@ -1021,6 +1036,65 @@ test("other links from a PC window still open in the browser", () => {
   assert.deepEqual(calls.external, links);
   assert.deepEqual(calls.opened, []);
   assert.equal(calls.focused, 0);
+});
+
+test("a relay menu pick keeps the listed PC name through first sign-in", async () => {
+  const { calls, go } = homeWindowOnWork();
+  go(`https://${RELAY_PC}/`);
+  await new Promise(setImmediate);
+  const pc = handOffPc();
+  const device = openDevice({ ...pc, roster: [{ host: "studio.tail1234.ts.net", relayHost: RELAY_PC, name: "Studio" }] });
+  await device.open(...calls.opened[0]);
+  await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
+  assert.equal(device.saved.length, 1);
+  device.pageTitle();
+  assert.equal(device.title(), "Wink - Studio");
+  assert.match(decodeURIComponent(device.pages[0]), />Connecting to Studio<\/h2>/);
+});
+
+test("a tailnet menu pick uses the listed name on the link page", async () => {
+  const { calls, go } = homeWindowOnWork({ origin: "https://laptop.tail1234.ts.net/" });
+  const host = "home.tail1234.ts.net";
+  go(`https://${host}/`);
+  await new Promise(setImmediate);
+  const device = openDevice({ tailnet: "tail1234.ts.net", roster: [{ host, name: "Studio" }] });
+  await device.open(...calls.opened[0]);
+  await device.complete(401);
+  assert.equal(device.title(), "Wink - Studio");
+  assert.match(decodeURIComponent(device.pages.at(-1)), />Wink - Studio<\/h2>/);
+});
+
+test("a PC missing from the list supplies its own name after sign-in", async () => {
+  const device = openDevice({ ...handOffPc(), remote: [{ name: "Other", current: false }, { name: "Studio", current: true }] });
+  await device.open(RELAY_PC, LABEL);
+  await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
+  device.pageTitle();
+  assert.equal(device.title(), "Wink - Studio");
+});
+
+test("a PC known only to the source picker still has a name before sign-in", async () => {
+  const host = "abcdefghijklmnox.wink.test";
+  const { calls, go } = homeWindowOnWork({ relayPc: RELAY_PC, origin: `https://${RELAY_PC}/`, tailnet: "" });
+  go(`https://${host}/`);
+  await new Promise(setImmediate);
+  const device = openDevice({ ...handOffPc(), remote: [{ host, name: "Studio" }] });
+  await device.open(...calls.opened[0]);
+  await settle(() => device.pages.at(-1) === `https://${host}/`);
+  assert.match(decodeURIComponent(device.pages[0]), />Connecting to Studio<\/h2>/);
+  assert.equal(device.title(), "Wink - Studio");
+});
+
+test("picking an open PC with its newly known name updates its title and link page", async () => {
+  const host = "home.tail1234.ts.net";
+  const device = openDevice({ tailnet: "tail1234.ts.net" });
+  await device.open(host, "home");
+  assert.equal(device.title(), "Wink - home");
+  await device.complete(401);
+  await device.open(host, "Studio");
+  device.pageTitle();
+  assert.equal(device.windows.length, 1);
+  assert.equal(device.title(), "Wink - Studio");
+  assert.match(decodeURIComponent(device.pages.at(-1)), />Wink - Studio<\/h2>/);
 });
 
 test("titles the window with the PC name", () => {
@@ -1222,7 +1296,7 @@ test("picking PCs in a relay PC's window follows the PC menu rules, never the br
   assert.equal(go(`https://${laptop}/`), true);
   await new Promise(setImmediate);
   assert.equal(calls.focused, 1);
-  assert.deepEqual(calls.opened, [[laptop, laptop.split(".")[0]]]);
+  assert.deepEqual(calls.opened.map(([host]) => host), [laptop]);
   assert.deepEqual(calls.external, []);
 });
 

@@ -1,5 +1,6 @@
 import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
+import { currentModelEffort } from "../../shared/model-effort.ts";
 
 type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from">;
 
@@ -45,18 +46,19 @@ export function workerProvider(model: string | null): string | null {
   return PROVIDERS.find(([pattern]) => pattern.test(model))?.[1] ?? null;
 }
 
-const EFFORT_RE = /^(?:(?:extra|x)[\s-]*high|minimal|low|medium|high|max)\b/;
+const EFFORT_RE = /^(?:(?:extra|x)[\s-]*high|minimal|low|medium|high|max|ultra|persistent)\b/;
 
 /** Third label part, lowercased; `extra high` in any spelling reads as `xhigh`, and a trailing note like `high API` is dropped. */
-function normalizeEffort(part: string | undefined): string | null {
+function normalizeEffort(part: string | undefined, provider: string | null): string | null {
   const effort = EFFORT_RE.exec((part ?? "").trim().toLowerCase())?.[0];
   if (!effort) return null;
+  if (effort === "ultra" || effort === "persistent") return provider === "codex" ? currentModelEffort(provider, effort) : null;
   return effort.endsWith("high") && effort !== "high" ? "xhigh" : effort;
 }
 
 export function parseWorkerLabel(label: string | null | undefined) {
   const [nick, model, effort] = (label ?? "").split("|").map((part) => part.trim());
-  return { nick: nick || null, model: model || null, effort: normalizeEffort(effort) };
+  return { nick: nick || null, model: model || null, effort: normalizeEffort(effort, workerProvider(model || null)) };
 }
 
 const URGENCY = { waiting: 0, failed: 1, working: 2, done: 3, ended: 4 } satisfies Record<WorkerShownState, number>;

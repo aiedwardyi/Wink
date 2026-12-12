@@ -50,16 +50,17 @@ describe("managed Companion origin endpoint", () => {
     expect(first.socketPath).not.toBe(second.socketPath);
     expect(validCompanionOriginTarget(first)).toBe(true);
     expect(validCompanionOriginTarget({ pid: process.pid, socketPath: "http://127.0.0.1:8810" })).toBe(false);
-    if (process.platform !== "win32") {
-      expect(fs.statSync(first.directory).mode & 0o777).toBe(0o700);
-      expect(path.dirname(first.socketPath)).toBe(first.directory);
-      expect(path.dirname(first.directory)).toBe(fs.realpathSync("/tmp"));
-    }
   });
 
-  it("cleans only the exact endpoint it allocated", () => {
+  it.skipIf(process.platform === "win32")("POSIX: places the socket in a private temporary directory", () => {
     const allocated = endpoint();
-    if (process.platform === "win32") return;
+    expect(fs.statSync(allocated.directory).mode & 0o777).toBe(0o700);
+    expect(path.dirname(allocated.socketPath)).toBe(allocated.directory);
+    expect(path.dirname(allocated.directory)).toBe(fs.realpathSync("/tmp"));
+  });
+
+  it.skipIf(process.platform === "win32")("POSIX: cleans only the exact endpoint it allocated", () => {
+    const allocated = endpoint();
     const foreign = path.join(allocated.directory, "keep-me");
     fs.writeFileSync(foreign, "safe");
     cleanupCompanionOriginEndpoint(allocated);

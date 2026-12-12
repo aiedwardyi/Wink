@@ -191,6 +191,7 @@ export interface Message {
     /** the provider refuses this signed-in account; `name` carries its own line */
     accountRefused?: boolean;
     accountId?: string;
+    updateInstanceId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
     usageWait?: UsageWaitView;

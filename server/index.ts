@@ -18,9 +18,10 @@ import {
 import type { AskEnd } from "../shared/ask-end.ts";
 import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
-import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { currentModelEffort, defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../shared/codex-astra.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
@@ -154,6 +155,7 @@ import { nextUsageOrder, parseUsageOrderBody, usageOrderStatus } from "./usage-o
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, museCheckModel, usageRefreshResponse, usageReportWithAge } from "./usage-refresh.ts";
 import { createUsageSwapRefresh } from "./usage-swap-refresh.ts";
 import { usageStatusText } from "./usage-status.ts";
+import { createPcLoadPeerAuth, createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, PC_LOAD_PROOF_HEADER, PC_LOAD_STALE_MS, pcLoadText, type ReceivedPcLoad } from "./pc-load.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
@@ -162,6 +164,8 @@ import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./wo
 import { ComputerControl } from "./computer-control.ts";
 import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesForTurn, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, withoutTurnNotes, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
+import { codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
+import { exhaustedWindow } from "./drivers/rate-limits.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
@@ -304,6 +308,7 @@ import {
   nativeSessionTokenBudget,
   reportedWindow,
   replayMessageText,
+  type ResumeSeed,
   resumeSessionUnseeded,
   sessionPromptFor,
   shouldRecycleProviderSession,
@@ -391,12 +396,14 @@ import {
   deviceNameSchema,
   heldRemovals,
   listDevices,
+  recordDeviceLoad,
   loadDeviceName,
   machineKey,
   namedDevicePeers,
   pickerDevices,
   saveDeviceName,
   writeDeviceRecord,
+  type DeviceListItem,
 } from "./device-sync.ts";
 import { PhoneAccess } from "./phone-access.ts";
 import { createDevicePresence } from "./device-presence.ts";
@@ -446,6 +453,7 @@ import {
   mergeCreatedSections,
   mergeSyncedModelSelection,
   planProfileImport,
+  portableSyncModel,
   profileImportDue,
   syncedDeleteChoice,
   syncedInFolder,
@@ -987,11 +995,11 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
   const live = store.bot(bot.id);
   if (!live || !sameModelSelection(live.modelSelection, saved)) return selection;
   const line = !kind || selection.model === saved.model ? null
-    : keyMove ? GEMINI_KEY_MODEL_MOVED : currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
+    : keyMove ? GEMINI_KEY_MODEL_MOVED : savedModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
   if (line) {
     store.patchBot(bot.id, { modelSelection: { ...chosen, model: selection.model } });
     store.appendMessage(task?.threadId ?? live.activeThreadId ?? live.threadId, { role: "bot", kind: "activity", tool: { name: line, ok: true } });
-  } else if (automatic && !sameModelSelection(chosen, saved)) {
+  } else if (automatic && !sameModelSelection(chosen, saved) && (!kind || currentModel(kind, saved.model) === savedModel(kind, saved.model))) {
     store.patchBot(bot.id, { modelSelection: chosen });
   }
   return selection;
@@ -1005,7 +1013,7 @@ async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise
     return instance ? [liveAutomaticCandidate(instance)] : [];
   });
   const input = {
-    current: bot.modelSelection,
+    current: botAccounts.normalizeEffort(bot.modelSelection),
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
   };
@@ -1099,9 +1107,8 @@ function checkedModelSelection(
     if (!target) {
       return { ok: false, status: 400, error: `model instance "${selection.instanceId}" is unavailable` };
     }
-    const offered =
-      selection.model === target.models.default ||
-      target.models.options.some((option) => option.id === selection.model);
+    const resolvedModel = currentModel(target.driverKind, selection.model);
+    const offered = resolvedModel === target.models.default || target.models.options.some((option) => option.id === resolvedModel);
     if (!offered) {
       return {
         ok: false,
@@ -1459,8 +1466,46 @@ const keepGoing = new KeepGoing({
   },
 });
 
+function waitControlKey(bot: BotRecord, instanceId: string, choice = bot.modelSelection) {
+  return createHash("sha256").update(JSON.stringify([
+    choice, bot.pendingModelSelection, instanceConfigs(cfg, accounts.snapshot)[instanceId],
+    ...(accounts.snapshot.length ? [accounts.defaultFor(choice.instanceId), bot.pendingModelSelection && accounts.defaultFor(bot.pendingModelSelection.instanceId)] : []),
+    store.findLastOnPath(bot.threadId, (message) => lastUserInstruction([message]) !== null)?.id,
+  ])).digest("hex");
+}
+
+function waitLoginKey(id: string) {
+  const config = instanceConfigs(cfg, accounts.snapshot)[id];
+  if (config?.driver !== "codex") return undefined;
+  if (registry.accountBlocked(id) || providerSnapshots.get(id)?.authenticated === false) return null;
+  if (config.account) return accounts.get(id)?.identity ?? null;
+  return codexLoginKey(codexTurnAuth({ ...process.env, ...config.environment })) ?? null;
+}
+
 const limitWaits = new LimitWaits({
   deviceId: () => profileSyncSettings.deviceId,
+  loginKey: waitLoginKey,
+  handoff: (row) => {
+    const bot = store.bot(row.botId);
+    if (!bot || bot.pendingModelSelection || hasQueuedSends(bot.id) || registry.get(row.selection.instanceId)?.driverKind !== "claudeAgent") return;
+    const required = automaticRequirements(bot);
+    for (const instance of registry.instances()) {
+      if (instance.driverKind !== "codex" || instance.account || !instance.enabled) continue;
+      const candidate = liveAutomaticCandidate(instance);
+      if (candidate.authenticated !== true || exhaustedWindow(candidate.rateLimits)) continue;
+      const choice = resolveAutomaticSelection({ candidates: [candidate], required });
+      if (!choice || decodeCodexSelection(choice.model).modelProvider !== OFFICIAL_CODEX_PROVIDER) continue;
+      let selection: ModelSelection;
+      try { selection = botAccounts.resolve({ modelSelection: choice }, required); }
+      catch { continue; }
+      const id = selection.instanceId;
+      if (!registry.accountAvailable(id, true) || codexPromoStatus(id, accounts.get(id)?.generation ?? 0)) continue;
+      const loginKey = waitLoginKey(id);
+      if (!loginKey) continue;
+      return { selection, loginKey, controlKey: waitControlKey(bot, id, choice),
+        activate: () => store.patchBot(bot.id, { modelSelection: choice }) };
+    }
+  },
   canRead: (selection) => {
     const instance = registry.get(selection.instanceId);
     const config = instanceConfigs(cfg, accounts.snapshot)[selection.instanceId];
@@ -1470,11 +1515,7 @@ const limitWaits = new LimitWaits({
   current: (botId, instanceId) => {
     const bot = store.bot(botId);
     if (!bot || !store.taskByThread(bot.id, bot.threadId) || bot.paneWakePaused) return null;
-    const controlKey = createHash("sha256").update(JSON.stringify([
-      bot.modelSelection, bot.pendingModelSelection, instanceConfigs(cfg, accounts.snapshot)[instanceId ?? bot.modelSelection.instanceId],
-      ...(accounts.snapshot.length ? [accounts.defaultFor(bot.modelSelection.instanceId), bot.pendingModelSelection && accounts.defaultFor(bot.pendingModelSelection.instanceId)] : []),
-      store.findLastOnPath(bot.threadId, (message) => lastUserInstruction([message]) !== null)?.id,
-    ])).digest("hex");
+    const controlKey = waitControlKey(bot, instanceId ?? bot.modelSelection.instanceId);
     return { threadId: bot.threadId, controlKey, busy: botHasActiveTurn(botId) || hasQueuedSends(botId) };
   },
   usage: async (row) => {
@@ -1518,6 +1559,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   return {
     ...rest,
     ...botClears(bot),
+    modelSelection: botAccounts.normalizeEffort(rest.modelSelection),
     // A stopped bot is not ready until its driver lets the thread go: a
     // client that reads `busy: false` sends immediately, and a send inside
     // that gap is held rather than dispatched. Clients queue on busy, so the
@@ -1531,7 +1573,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
     workingThreadId: activeThreadId ?? null,
     keepGoing: keepGoing.view(bot.id),
     // null, not omitted: an applied pick must clear the client's copy
-    pendingModelSelection: rest.pendingModelSelection ?? null,
+    pendingModelSelection: rest.pendingModelSelection ? botAccounts.normalizeEffort(rest.pendingModelSelection) : null,
     avatarUrl: rest.avatarUrl ?? null,
     // null, not omitted: a cleared folder must overwrite a stale client cwd
     cwd: rest.cwd ?? null,
@@ -1661,6 +1703,8 @@ function importSyncAvatar(folder: string, avatarAsset: unknown): string | null {
 
 function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unknown> {
   const avatarAsset = syncAvatarAssetForBot(bot, folder);
+  const selection = bot.modelSelection;
+  const kind = registry.get(selection.instanceId)?.driverKind ?? cfg.instances?.[selection.instanceId]?.driver;
   return {
     name: bot.name,
     title: bot.title,
@@ -1673,10 +1717,10 @@ function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unk
     sectionId: syncSectionId(bot.section),
     pinned: Boolean(bot.pinned),
     chiefOfStaff: Boolean(bot.chiefOfStaff),
-    instanceId: bot.modelSelection.instanceId,
-    model: bot.modelSelection.model,
-    effort: bot.modelSelection.effort ?? null,
-    modelMode: bot.modelSelection.mode ?? null,
+    instanceId: selection.instanceId,
+    model: portableSyncModel(kind, selection.model),
+    effort: currentModelEffort(kind, selection.effort) ?? null,
+    modelMode: selection.mode ?? null,
     approvePeerComms: Boolean(bot.approvePeerComms),
     memoryNotes: bot.memoryNotes ?? null,
     projectNotes: bot.projectNotes ?? null,
@@ -2539,6 +2583,10 @@ let deviceName = loadDeviceName(DATA_DIR);
 let deviceLaptop = false;
 const removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
+const pcLoad = createPcLoadSampler();
+const pcLoadPeerAuth = createPcLoadPeerAuth(DATA_DIR);
+const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
+const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
 
 function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
@@ -2565,6 +2613,7 @@ function publishDeviceRecord(removing?: string): boolean {
         chatSync: 2,
         machine: deviceMachine,
         removed,
+        loadKey: REMOTE_HOST && pcLoadPeerAuth.publicKey(),
       },
       now,
     );
@@ -2593,11 +2642,38 @@ function startDevicePresence(): void {
   });
 }
 
-const devicePresence = createDevicePresence();
-const syncedDevices = () => {
+const devicePresence = createDevicePresence(fetch, undefined, (device) => device.loadKey && profileSyncSettings.folder
+  ? pcLoadPeerAuth.headers(profileSyncSettings.deviceId, device.host, device.loadKey) : undefined);
+function currentPcLoad(now = Date.now()) {
+  const latest = pcLoad.latest();
+  return latest && latest.at <= now && now - latest.at < PC_LOAD_MS && pcLoad.sampleAgeMs() < PC_LOAD_MS
+    ? latest : pcLoad.sample();
+}
+
+function resolveDeviceLoads(devices: readonly DeviceListItem[], now: number, localHost: string | undefined) {
+  const loads = new Map<string, ReceivedPcLoad & { ttlMs: number }>();
+  for (const device of devices) {
+    if (device.offline || device.checking) continue;
+    if (device.current) {
+      const load = currentPcLoad(now);
+      if (load) loads.set(device.deviceId, { ...load, receivedAt: load.at, ttlMs: PC_LOAD_STALE_MS - pcLoad.sampleAgeMs() });
+    } else {
+      const live = devicePresence.liveLoad(device.host, localHost);
+      if (live) {
+        loads.set(device.deviceId, { ...live.sample, receivedAt: now - live.ageMs, ttlMs: PC_LOAD_STALE_MS - live.ageMs });
+      } else if (!device.loadKey && device.load && devicePresence.allowsLoad(device.host, localHost, device.load)) {
+        const ttlMs = Math.min(PC_LOAD_STALE_MS - (now - device.load.receivedAt), devicePresence.barrier(device.host, localHost)?.ttlMs ?? 0);
+        if (ttlMs > 0) loads.set(device.deviceId, { ...device.load, ttlMs });
+      }
+    }
+  }
+  return loads;
+}
+
+const syncedDevices = (withLoad = false, now = Date.now()) => {
   // A joining PC lists the other PCs as their records land, before the join finishes.
-  const folder = profileSyncSettings.folder ?? googleSync.joinMirror();
-  return folder ? listDevices(folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [];
+  const folder = syncedDeviceFolder();
+  return folder ? listDevices(folder, profileSyncSettings.deviceId, now, undefined, googleSync.deviceKnown, withLoad ? pcLoadReceipt : undefined) : [];
 };
 const remoteRetry = remoteHostRetry(process.env, PORT, (host) => {
   if (host === REMOTE_HOST) return;
@@ -2756,6 +2832,7 @@ const googleSync = createGoogleSync({
   kindsReady: () => googleKindsReady,
   pull: pullSyncedThread,
   picture: (name) => broadcast({ kind: "picture", name }),
+  device: (path) => recordDeviceLoad(path, pcLoadReceipt, Date.now()),
   memory: (botSyncId) => peerMemoryLanded(botSyncId, profileSyncSettings.botMap, (botId) => botHasActiveTurn(botId), syncMemory),
   uploaded: () => phoneAccess.poke(),
   openThread: () => threadRoutes.openThread(),
@@ -2862,12 +2939,16 @@ function messageWindow(threadId: string, messageId: string, limit: number) {
 interface SseClient {
   res: ServerResponse;
   desktop: boolean;
+  /** A resumed client already has these frames from its cursor or the replay. */
+  replayedThrough: number;
   /** Live screen frames carry a base64 desktop capture every few seconds
    * while a bot works. A client that isn't showing the computer panel —
    * a phone on cellular, most of all — should not pay for them. */
   screens: boolean;
 }
 const sseClients = new Set<SseClient>();
+type SseFirstText = { turnId: string; seq: number; sent: WeakSet<SseClient> };
+const sseFirstText = new Map<string, SseFirstText>();
 
 /** Every frame is numbered, and the last thousand are kept, so a client
  * whose connection dropped can ask for what it missed instead of
@@ -2990,10 +3071,27 @@ function writeBroadcastFrame(payload: Record<string, unknown>, alreadyMasked = f
   // detection stays honest, but never retain their base64 payloads.
   replayBuffer.push(replaySlot(seq, kind, safe, frame));
   if (replayBuffer.length > REPLAY_MAX) replayFloor = replayBuffer.shift()!.seq;
+
+  // A masked prefix can be empty. Wait for the first frame the client can show.
+  const event = kind === "runtime" ? safe.event as RuntimeEvent | undefined : undefined;
+  let firstText: SseFirstText | undefined;
+  if (event?.turnId) {
+    const seen = sseFirstText.get(event.threadId);
+    if (event.type === "turn.completed" && seen?.turnId === event.turnId) {
+      sseFirstText.delete(event.threadId);
+    } else if (event.type === "content.delta" && (event.streamKind ?? "assistant_text") === "assistant_text" && event.delta) {
+      firstText = seen?.turnId === event.turnId ? seen : { turnId: event.turnId, seq, sent: new WeakSet() };
+      if (firstText !== seen) sseFirstText.set(event.threadId, firstText);
+    }
+  }
   for (const client of [...sseClients]) {
     if (!wants(client, kind)) continue;
     try {
       client.res.write(frame);
+      if (firstText && firstText.seq > client.replayedThrough && !firstText.sent.has(client)) {
+        firstText.sent.add(client);
+        sendNow(client.res);
+      }
     } catch {
       sseClients.delete(client);
     }
@@ -3284,7 +3382,7 @@ const liveTurnIdByThread = new Map<string, string>();
 const settledTurnIdByThread = new Map<string, string>();
 // Thread → what its running 1:1 turn certifies on completion: the summary id
 // (null: none) it was dispatched with, for the session it resumed or started.
-const turnSeeds = new TurnSeeds();
+const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean }>();
 // Thread → the system text its running 1:1 turn leaves its session holding.
 const systemSeeds = new TurnSeeds<{ instanceId: string; cursor: unknown; system: string }>();
 const summaryRepair = createSummaryRepair({
@@ -3664,7 +3762,7 @@ const usageBoard = createUsageBoard({
     get drains() { return accounts.drains; },
   },
   names: accountNames, rateLimits: rateLimitsByInstance, history: createUsageHistory(DATA_DIR),
-  accountChanged: (id, ready) => { checkMuseUsage.invalidate(id); void refreshSwappedUsage(id, ready); },
+  accountChanged: (id, ready) => { limitWaits.verifyLogins(id); checkMuseUsage.invalidate(id); void refreshSwappedUsage(id, ready); },
   runs: async (timeoutMs) => {
     const result = await liveWorkerRuns(terminalBridgeAccess, {}, timeoutMs);
     return result.known ? { known: true, runs: result.runs.map((run) => ({ ...run, label: run.label ?? "" })) } : result;
@@ -3729,6 +3827,7 @@ const workerLaunch = createWorkerLaunch({
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
   accounts: () => accounts.snapshot, credit: codexCreditFor,
   geminiModels: (id) => registry.get(id)?.models,
+  confirmedModel: (id, model) => registry.get(id)?.confirmedModel?.(model) === true,
   available: (id, generation) => !registry.accountBlocked(id) && Boolean(registry.get(id))
     && (generation === 0 ? !registry.get(id)?.account : accounts.get(id)?.state === "ready" && registry.get(id)?.account?.generation === generation),
 });
@@ -3742,7 +3841,7 @@ const accountRuntime = createAccountRuntime({
     usageBoard.touch(); void accountUpdates(id);
   },
   rateLimits: rateLimitsByInstance, saveRateLimits: () => { saveRateLimits(rateLimitsByInstance, DATA_DIR); usageBoard.touch(); }, usage: refreshUsage, availability: automaticAvailability,
-  invalidateWaits: (id) => limitWaits.store.all().filter((row) => row.selection.instanceId === id).forEach((row) => limitWaits.cancel(row.botId, row.id)),
+  invalidateWaits: (id) => limitWaits.invalidateAccount(id),
   botActive: (id) => botHasActiveTurn(id) || hasQueuedSends(id), terminal: () => terminalBridgeAccess, configBusy: () => providerConfigBusy,
   onMainChanged: (change) => { accountNotices.mainChanged(change); usageBoard.recordMain(change); },
   number: (id) => accountNames.get(id)?.number,
@@ -4256,7 +4355,7 @@ bus.subscribe((event: RuntimeEvent) => {
     const observedAt = event.observedAt ?? event.createdAt;
     const current = rateLimitsByInstance.get(event.providerInstanceId);
     if (!current || Date.parse(observedAt) >= Date.parse(current.observedAt)) {
-      const report = { windows: event.windows, observedAt };
+      const report = { windows: event.windows, observedAt, ...(event.singleWindow && { singleWindow: true }) };
       rateLimitsByInstance.set(event.providerInstanceId, report);
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(event.providerInstanceId, report);
@@ -4324,7 +4423,11 @@ bus.subscribe((event: RuntimeEvent) => {
       if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId)) {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
-        if (seed?.instanceId === event.providerInstanceId) seed.cursor = event.sessionId;
+        if (seed?.instanceId === event.providerInstanceId) {
+          seed.cursor = event.sessionId;
+          // Astra announces the attempt that showed work, even if it later stops.
+          if (seed.astra && event.model) store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, event.model);
+        }
         const systemSeed = systemSeeds.get(event.threadId);
         if (systemSeed?.instanceId === event.providerInstanceId) {
           // a fresh session holds the system text it launched with, even if this turn stops
@@ -4333,6 +4436,15 @@ bus.subscribe((event: RuntimeEvent) => {
         }
       }
       break;
+    case "turn.notice": {
+      const update = event.notice === "codex-astra-update";
+      pushMessage({ role: "bot", kind: "activity", tool: {
+        name: update ? CODEX_ASTRA_UPDATE : CODEX_ASTRA_FALLBACK,
+        ok: true,
+        ...(update ? { updateInstanceId: event.providerInstanceId } : {}),
+      } });
+      break;
+    }
     case "item.completed":
       if (event.itemType === "assistant_text") {
         if (persistPeerUserReply(store, event, lastReply)) break;
@@ -4796,8 +4908,12 @@ bus.subscribe((event: RuntimeEvent) => {
         ? store.patchRow(event.threadId, previousId, { role: "bot", kind: "activity", tool })
         : pushMessage({ role: "bot", kind: "activity", tool });
       if (event.signedOut && event.providerInstanceId) void accountRuntime.signedOut(event.providerInstanceId).catch(() => console.error("Signed-out account could not be saved"));
-      if (event.usageLimit && row) limitWaits.failed(event.threadId, event.turnId, event.usageLimit, row.id,
-        [...new Set(["five_hour", "seven_day", ...(rateLimitsByInstance.get(event.providerInstanceId ?? "")?.windows.map((window) => window.id) ?? [])])]);
+      if (event.usageLimit && row) {
+        const report = rateLimitsByInstance.get(event.providerInstanceId ?? "");
+        const required = report?.singleWindow ? [] : ["five_hour", "seven_day"];
+        limitWaits.failed(event.threadId, event.turnId, event.usageLimit, row.id,
+          [...new Set([...required, ...(report?.windows.map((window) => window.id) ?? [])])], event.loginKey);
+      }
       // a setup error means the engine could not even start: the bot is
       // dead until something changes, not merely idle. The next successful
       // dispatch moves it to working; turn.completed (which follows a setup
@@ -4811,6 +4927,15 @@ bus.subscribe((event: RuntimeEvent) => {
       turnUsage.set(event.threadId, { input: event.input, output: event.output, cachedInput: event.cachedInput });
       break;
     case "turn.completed": {
+      if (event.model && event.provider === "codex" && event.providerInstanceId && turnOwnerId &&
+          !staleTurnEvent(event.threadId, event.turnId)) {
+        if (bot) store.markTaskDispatched(bot.id, event.threadId, event.providerInstanceId, event.model);
+        const saved = store.bot(turnOwnerId)?.modelSelection;
+        if (event.model === CODEX_ASTRA.id && saved && savedModel("codex", saved.model) !== event.model &&
+            currentModel("codex", saved.model) === event.model && botAccounts.catalogInstanceId(saved) === event.providerInstanceId) {
+          store.patchBot(turnOwnerId, { modelSelection: { ...saved, model: event.model } });
+        }
+      }
       const verifyOwner = event.turnId ? turnRegistry.get(event.turnId) : undefined;
       const verifyStartedAt = turnStartedAtMs.get(event.threadId) ?? Date.now();
       const verifyDisposition = turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt: turnInterruptedAt.get(event.threadId) ?? 0, dispatchedAt: turnDispatchedAt.get(event.threadId) ?? 0, stopReason: event.stopReason });
@@ -4882,6 +5007,15 @@ bus.subscribe((event: RuntimeEvent) => {
         if (!superseded && !disowned && (event.promptAccepted || event.ok && !interrupted)) heldQuestions.delete(event.threadId);
         if (!superseded && !disowned) {
           const seed = turnSeeds.take(event.threadId, event.turnId);
+          const systemSeed = systemSeeds.take(event.threadId, event.turnId);
+          // Stop can land after Codex accepted the prompt but before its first output.
+          if (seed?.astra && seed.instanceId === event.providerInstanceId && event.promptAccepted && event.acceptedSession) {
+            const { sessionId, model } = event.acceptedSession;
+            seed.cursor = sessionId;
+            if (systemSeed?.instanceId === seed.instanceId) systemSeed.cursor = sessionId;
+            store.setResumeCursor(bot.id, seed.instanceId, sessionId, event.threadId);
+            store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, model);
+          }
           if (seed && turnSeedsSession({
             ok: event.ok,
             interrupted,
@@ -4897,7 +5031,6 @@ bus.subscribe((event: RuntimeEvent) => {
               ...(seed.nativeReplay ? { nativeReplay: true } : {}),
             });
           }
-          const systemSeed = systemSeeds.take(event.threadId, event.turnId);
           if (systemSeed && turnSeedsSession({
             ok: event.ok,
             interrupted,
@@ -4933,7 +5066,7 @@ bus.subscribe((event: RuntimeEvent) => {
             if (event.ok && !interrupted) fileTurnLeftovers(event.threadId, turnRows);
           }
           boardCalls.turnEnded(event.threadId, event.ok && !interrupted);
-          limitWaits.settled(event.threadId, event.turnId, event.ok);
+          limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted);
           // settled → idle; a setup failure already marked it dead, keep that
           if (store.bot(bot.id)?.activity !== "dead") store.setActivity(bot.id, "idle");
           clearSendRunning(bot.id);
@@ -4941,6 +5074,9 @@ bus.subscribe((event: RuntimeEvent) => {
           memoryPass.onSettled(bot.id, event.threadId, flushNotes);
           if (!store.groupByThread(event.threadId)) {
             const summaries = () => {
+              // Summary preparation resolves Auto from the last engine. Let
+              // the continuation settle first so it cannot undo a handoff.
+              if (event.stopReason === "usage_limit" && limitWaits.held(bot.id)) return;
               summaryBuild.onSettled(bot.id, event.threadId);
               summaryRepair.onSettled(bot.id, event.threadId);
             };
@@ -5769,7 +5905,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     store.titleTaskFromFirstMessage(bot.id, text, threadId);
   }
 
-  const selection = opts?.runOn === "cloud" ? bot.modelSelection : await resolvedBotSelection(bot, task);
+  // A claimed wait has already chosen its Main. Task continuity still points
+  // at the exhausted engine until this turn actually starts.
+  const selection = opts?.runOn === "cloud" ? bot.modelSelection : opts?.limitWaitId
+    ? botAccounts.resolve(bot, automaticRequirements(bot)) : await resolvedBotSelection(bot, task);
   // A nested turn's caller holds its instance until the reply lands, so
   // waiting here would deadlock a pending reload (ask_bot times out at 4m).
   if (opts?.runOn !== "cloud" && !commsDepth) await providerReload.wait(selection.instanceId);
@@ -5788,7 +5927,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   }
   const instanceId = instance.instanceId;
   startingHolds.set(bot.id, accountRuntime.holdStarting(instanceId, instance.account?.generation ?? 0));
-  const model = opts?.runOn === "cloud" ? instance.models.default : selection.model;
+  const requestedModel = opts?.runOn === "cloud" ? instance.models.default : selection.model;
+  const model = instance.modelForTurn?.(requestedModel) ?? requestedModel;
+  const codexModel = instance.driverKind === "codex" ? decodeCodexSelection(requestedModel) : undefined;
+  const astra = codexModel?.modelProvider === OFFICIAL_CODEX_PROVIDER && codexModel.model === CODEX_ASTRA.id;
   // a cloud routine borrows the instance default model, so it borrows no
   // per-bot effort either
   const effort = opts?.runOn === "cloud" ? undefined : selection.effort;
@@ -5796,7 +5938,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // A selection can be persisted while its engine is offline. Re-check when
   // the engine returns so an old or unsupported value never reaches a CLI.
   // Model-aware like the save path: a 4.6 xhigh carried onto 4.5 stops here.
-  if (effort && !isEffortOffered(instance.driverKind, model, effort, instance.adapter.capabilities.effortLevels ?? [])) {
+  if (effort && !isEffortOffered(instance.driverKind, requestedModel, effort, instance.adapter.capabilities.effortLevels ?? [])) {
     throw Object.assign(
       new Error(`effort "${effort}" is not offered by this bot's engine — choose another level in settings`),
       { status: 409 },
@@ -5914,8 +6056,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const requestText = composeUserTurnPrompt(text, {
     replyTo: opts?.replyTo, messages: messagesBeforeSummary, userName: cfg.profile?.name?.trim() || "User", ...reactions,
   });
-  const codexReplayEligible = instance.driverKind === "codex" && !rewound && !recovering &&
-    decodeCodexSelection(model).modelProvider === OFFICIAL_CODEX_PROVIDER;
+  const codexReplayEligible = !rewound && !recovering && codexModel?.modelProvider === OFFICIAL_CODEX_PROVIDER;
   const replayRoom = codexReplayEligible ? codexResumeReplayRoom(task, instanceId, model) : 0;
   const requestTokens = codexReplayEligible
     ? estimateContextTokens([{ text: requestText }, { text: durableTaskRecordText }]) + (notesBeforeSummary?.tokens ?? 0)
@@ -6357,6 +6498,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       supersededIds,
     }),
     instanceId,
+    astra,
     cursor: resume ? task.resumeCursors[instanceId] : undefined,
     ...(codexHistory ? { nativeReplay: true } : {}),
   });
@@ -6762,7 +6904,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           (detailedRepliesEnabled(cfg) ? DETAILED_REPLY_INSTRUCTIONS : ALWAYS_REPLY_INSTRUCTIONS) +
           DEFAULT_RULES +
           accessRules(live.adapter.access?.({ approval, ...(readOnly ? { readOnly } : {}), cwd, leanStartup, integrations }), integrations) +
-          (opts?.keepGoingWake ? "" : keepGoing.rules(bot.id)) +
+          (opts?.keepGoingWake ? "" : keepGoing.rules(bot.id, threadId)) +
           // a joined room's session answers everyone there, so it never carries the owner's About You
           tracePart("memory", roomTaskThreads().has(threadId) ? "" : aboutYouPrompt(bot.id)) +
           tracePart("memory", privateWorkspace ? memorySystemPrompt(bot.id, false, memoryNotesEnabled(cfg, bot)) : "") +
@@ -6856,18 +6998,24 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         }
         logSummaryWait();
         if (opts?.limitWaitId && !limitWaits.canDispatch(opts.limitWaitId, selection)) throw new Error("Usage wait cancelled before dispatch");
-        if (!opts?.automationSource && !routineTurnThreads.has(threadId) && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) {
+        if (opts?.automationSource) {
+          if (opts.rootStart?.kind === "scheduled" && routines?.checkCancelled(opts.rootStart.fireKey)) {
+            throw Object.assign(new Error("routine cancelled before dispatch"), { cancelled: true });
+          }
+        } else if (!routineTurnThreads.has(threadId) && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) {
           limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
         }
         pendingInterruptThreads.started(threadId, bot.id, epoch);
         const input = guestTurnInput({
+          ...(opts?.limitWaitId && { canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection) }),
           ...(trace ? { trace } : {}),
           threadId,
           text,
-          model,
+          model: requestedModel,
           effort,
           leanStartup,
           resumeCursor,
+          resumeModel: astra ? task.lastModel : undefined,
           resumeFallback: resumeCursor !== undefined ? { text: withLate(resumeFallback) } : undefined,
           ...(nativeReplayPrefix ? { nativeReplayPrefix } : {}),
           transcript: transcript.map((message) => ({ role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text })),
@@ -6914,8 +7062,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (started.turnId && settledTurnIdByThread.get(threadId) !== started.turnId) liveTurnIdByThread.set(threadId, started.turnId);
       // dispatched: the rewind is spent
       if (rewound) store.patchBot(bot.id, { rewound: false });
-      // and this engine now owns the thread's most recent turn
-      store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      // Astra may fall back before showing work. Its session.started records the owner.
+      if (!astra) {
+        store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      }
       // a turn can settle before dispatch returns, and a poller started
       // after its own turn.completed would never be torn down — it would
       // keep polling the box forever, carrying dead per-turn state. busy
@@ -7059,6 +7209,26 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
 }
 
 startupTiming.mark("boot.routines");
+/** Shared by the calendar, Stop and the scheduler. A preparing turn has no session yet. */
+async function interruptRoutineTurn(botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) {
+  const bot = store.bot(botId);
+  if (!bot || (turnStartClaims.get(botId) ?? bot.activeThreadId) !== threadId) return;
+  if (turnId && runningTurnIdByThread.get(threadId) !== turnId) return;
+  const dispatched = turnDispatchedAt.get(threadId);
+  const epoch = bumpTurnEpoch(botId);
+  markThreadInterrupted(threadId, botId, epoch - 1);
+  const instance = runOn === "cloud"
+    ? registry.instances().find((candidate) => candidate.driverKind === "boxAgent") ?? null
+    : botAccounts.instance(bot, threadId);
+  await instance?.adapter.interruptTurn(threadId, turnId).catch(() => {});
+  // A provider can settle synchronously and let a held send take ownership.
+  if (currentTurnEpoch(botId) !== epoch || turnDispatchedAt.get(threadId) !== dispatched) return;
+  const current = runningTurnIdByThread.get(threadId);
+  if (current && current !== turnId) return;
+  closeOpenApprovals(threadId);
+  if (bot.activeThreadId === threadId) releaseInterruptedBot(botId, threadId);
+}
+
 routines = new RoutineManager({
   emit: broadcast,
   botState: (botId, threadId) => routineBotState({
@@ -7094,7 +7264,7 @@ routines = new RoutineManager({
         new Set(),
         line,
         onDispatchError,
-        () => routines!.isCancelled(run.id),
+        () => routines!.checkCancelled(run.id),
         undefined,
         run.cardMessageId ? new Set([run.cardMessageId]) : undefined,
         rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id }),
@@ -7114,16 +7284,7 @@ routines = new RoutineManager({
       onDispatchError,
     });
   },
-  interruptTurn: async (botId, threadId, runOn) => {
-    const bot = store.bot(botId);
-    const instance = runOn === "cloud"
-      ? registry.instances().find((candidate) => candidate.driverKind === "boxAgent") ?? null
-      : bot
-        ? botAccounts.instance(bot, threadId)
-        : null;
-    await instance?.adapter.interruptTurn(threadId).catch(() => {});
-    closeOpenApprovals(threadId);
-  },
+  interruptTurn: interruptRoutineTurn,
   onRunChanged: syncRoutineRunToSource,
   onInterval: () => { keepGoing.tick(); void limitWaits.tick().catch((error) => console.error("limit-waits: check failed", error)); },
   onRunFailed: (run) => {
@@ -9117,6 +9278,25 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!store.bot(url.searchParams.get("self") ?? "")) return json(res, 403, { error: "unknown sender" });
         return json(res, 200, { text: usageStatusText(await usageBoard.read(), routineTimeZone()) });
       }
+      if (method === "GET" && path === "/api/internal/pc-load") {
+        const source = commsCallers.resolve(req.headers.authorization);
+        const bot = source && store.bot(source.botId);
+        if (!source || !bot || source.botId !== url.searchParams.get("self")) return json(res, 403, { error: "unknown sender" });
+        const { botId, threadId } = source;
+        if (guestRoomTurn(botId, threadId) || peerTurnSource.has(threadId) || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
+          return json(res, 403, { error: "PC load is only available in the owner's own chats." });
+        }
+        const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
+        const others = (await devicePresence.refreshLoads(syncedDevices(true), REMOTE_HOST, remoteRetry.status().state === "checking")).filter((device) => !device.current);
+        const now = Date.now();
+        const here = { deviceId: profileSyncSettings.deviceId, name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, lastSeen: now };
+        const devices = [here, ...others];
+        const loads = resolveDeviceLoads(devices, now, REMOTE_HOST);
+        return json(res, 200, { text: pcLoadText(devices.map((device) => ({ ...device, load: loads.get(device.deviceId) })), now, {
+          panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,
+          hosts: loadRemoteHosts(),
+        }) });
+      }
       if (method === "GET" && path === "/api/internal/routines") {
         return await internalRoutes.listRoutines(res, url);
       }
@@ -9362,24 +9542,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     const runMatch = path.match(/^\/api\/routine-runs\/([\w-]+)\/(cancel|seen)$/);
     if (runMatch && method === "POST") {
-      const live = runMatch[2] === "cancel"
-        ? routines!.listRuns().find((candidate) => candidate.id === runMatch[1] && candidate.status === "running")
-        : undefined;
-      const bot = live ? store.bot(live.botId) : undefined;
-      const inFlight = Boolean(bot && (bot.busy || botHasActiveTurn(bot.id)));
-      // a turn still preparing has no session to interrupt yet
-      if (bot) bumpTurnEpoch(bot.id);
       const run = runMatch[2] === "cancel"
         ? await routines!.cancelRun(runMatch[1])
         : routines!.markSeen(runMatch[1]);
-      if (live && bot && inFlight) releaseInterruptedBot(bot.id, runThread(live) ?? bot.threadId);
       return run ? json(res, 200, { run }) : json(res, 404, { error: "no such active run" });
     }
 
     // ── events stream ──
     if (method === "GET" && path === "/api/events") {
       traceOpenSse(url, sseClients.size);
-      const client: SseClient = { res, screens: url.searchParams.get("screens") !== "off", desktop: desktopRequest(req, relay) };
+      const client: SseClient = {
+        res,
+        replayedThrough: 0,
+        screens: url.searchParams.get("screens") !== "off",
+        desktop: desktopRequest(req, relay),
+      };
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -9419,6 +9596,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         for (const buffered of replayBuffer) {
           if (buffered.seq > since && buffered.frame && wants(client, buffered.kind)) res.write(buffered.frame);
         }
+        client.replayedThrough = lastSeq;
       }
 
       sseClients.add(client);
@@ -9556,9 +9734,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "POST" && path === BOARD_ROUTES.reply) return await boardRoutes.reply(req, res);
     if (method === "POST" && path === BOARD_ROUTES.remove) return await boardRoutes.remove(req, res);
     if (method === "GET" && path === "/api/devices") {
-      const listed = syncedDevices();
-      const devices = pickerDevices(relay ? listed : devicePresence(listed, REMOTE_HOST, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), Date.now(), !relay && isLoopbackHost(req.headers.host));
-      return json(res, 200, { devices });
+      const withLoad = url.searchParams.get("load") === "1";
+      const now = Date.now();
+      const listed = syncedDevices(withLoad, now);
+      const localHost = relay ? undefined : REMOTE_HOST;
+      const picked = pickerDevices(relay ? listed : devicePresence(listed, localHost, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
+      // The picker uses the live connection revision to drop an old reading even if no poll saw the PC offline.
+      const devices = picked.map(({ load: _load, loadKey: _loadKey, machine: _machine, removed: _removed, chatSync: _chatSync, ...device }) => ({
+        ...device,
+        presence: devicePresence.barrier(device.host, localHost)?.revision,
+      }));
+      if (!withLoad) return json(res, 200, { devices });
+      res.setHeader("Cache-Control", "no-store");
+      const readings = resolveDeviceLoads(picked, now, localHost);
+      const loads = Object.fromEntries([...readings].map(([id, { cpu, memUsed, memTotal }]) => [id, { cpu, memUsed, memTotal }]));
+      const loadTtlMs = Object.fromEntries([...readings].map(([id, { ttlMs }]) => [id, Math.floor(ttlMs)]));
+      return json(res, 200, { devices, ...(readings.size > 0 && { loads, loadTtlMs }) });
     }
     if (method === "DELETE" && path.startsWith("/api/devices/")) {
       if (!credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Manage devices on this PC" });
@@ -10165,7 +10356,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // child proves it is OURS by echoing its pid (a stray dev server has
     // the same API shape but a different pid)
     if (method === "GET" && path === "/api/health") {
-      return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR) });
+      const load = relay ? undefined : currentPcLoad();
+      const proof = req.headers[PC_LOAD_PROOF_HEADER];
+      const shareLoad = load && REMOTE_HOST && hostMatchesRemote(req.headers.host, REMOTE_HOST) && typeof proof === "string"
+        && profileSyncSettings.folder && pcLoadPeerAuth.verifies(proof, REMOTE_HOST, (id) =>
+          syncedDevices().find((device) => device.deviceId === id && !device.current && !device.checking)?.loadKey);
+      if (shareLoad) res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), ...(!relay && pcLoad.health()), ...(shareLoad && { load }) });
     }
 
     // ── inspector: a thread's runtime events + native protocol tee ──
@@ -10615,6 +10812,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 startupTiming.mark("boot.sync");
 startupTiming.measure("sync", syncAllThreads);
 limitWaits.reconcile();
+void limitWaits.restoreLogins(id => registry.accountChecking(id) && registry.get(id)?.driverKind === "codex", startupTiming.waitFor("accounts"))
+  .catch(error => console.error("limit-waits: account restoration failed", error));
 setImmediate(() => void limitWaits.tick().catch((error) => console.error("limit-waits: startup failed", error)));
 setImmediate(drainQueuedSends);
 googleSync.resume();

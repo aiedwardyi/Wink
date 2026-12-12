@@ -10,7 +10,7 @@ import { localMediaFile, registerMediaImageIpc } from "./media-file.mjs";
 import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
-import { openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
+import { openBlankTerminal } from "./terminal-launch.mjs";
 import { openEngineSignIn } from "./engine-signin.mjs";
 import { registerEngineInstall } from "./engine-install.mjs";
 import { createGoogleAccountController, createGoogleSessionPush, googleClient, googleServerEnv, watchDevServer } from "./google-signin.mjs";
@@ -120,7 +120,7 @@ const { createDisplayMediaGuard, invokeDisplayMediaCallback, selectCaptureSource
 );
 const { STAGE_PREFIX: APPIMAGE_CUA_STAGE_PREFIX } = require("./cua-linux-bundle.cjs");
 const { desktopViewerWindowOptions, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
-const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { handleDeviceLinkedFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const { setDevicePermissions } = require("./device-permissions.cjs");
 const { setMainPermissions } = require("./main-permissions.cjs");
@@ -1252,20 +1252,31 @@ async function localTailnet(fresh = false) {
   return cachedTailnet;
 }
 
-/** This PC's relay host from its own Wink, or "". */
-async function ownRelayHost() {
+// Only loopback gets the app token. A PC window reads its own picker with its session cookie.
+async function deviceData(path, origin) {
   try {
+    const options = { redirect: "error", signal: AbortSignal.timeout(2000) };
     const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
-    const response = await fetch(`http://127.0.0.1:${port}/api/phone-relay/status`, {
-      headers: serverToken ? { Authorization: `Bearer ${serverToken}` } : {},
-      redirect: "error",
-      signal: AbortSignal.timeout(2000),
-    });
-    const host = response.ok ? (await response.json())?.host : "";
-    return typeof host === "string" ? host : "";
+    const response = origin
+      ? await session.fromPartition(DEVICE_WINDOW_PARTITION).fetch(origin + path, options)
+      : await fetch(`http://127.0.0.1:${port}${path}`, { ...options, headers: serverToken ? { Authorization: `Bearer ${serverToken}` } : {} });
+    return response.ok ? await response.json() : null;
   } catch {
-    return "";
+    return null;
   }
+}
+
+async function ownRelayHost() {
+  return (await deviceData("/api/phone-relay/status"))?.host;
+}
+
+async function listedDeviceName(origin, ...hosts) {
+  const rows = (await deviceData("/api/devices", origin))?.devices;
+  if (!Array.isArray(rows)) return "";
+  const row = rows.find((pc) => hosts.length
+    ? hosts.includes(pc?.host) || hosts.includes(pc?.relayHost)
+    : pc?.current === true);
+  return deviceWindowName(row?.name);
 }
 
 // The PC's login cookie lives only in its window's session, so the browser would get a 401.
@@ -1283,7 +1294,7 @@ async function openDeviceLinkedFile(devices, target, name) {
   }
 }
 
-async function openDeviceWindow(rawHost, rawName, relayHost) {
+async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
   const base = GOOGLE_CLIENT?.teamRelay;
   // A PC that also has a relay host takes it as soon as Tailscale stops.
   const tailnet = relayDeviceUrl(rawHost, base) ? "" : await localTailnet(Boolean(relayDeviceUrl(relayHost, base)));
@@ -1294,6 +1305,13 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
     return false;
   }
   const url = relayPc ? new URL(`https://${relayPc}/`) : deviceWindowUrl(rawHost, tailnet);
+  // A jump inside a PC window carries only the address. Its picker may already know a PC missing here.
+  const hosts = [url.hostname, normalizedHost(rawHost), relayDeviceUrl(relayHost, base) && relayHost].filter(Boolean);
+  let picked = deviceWindowName(rawName);
+  if (!picked || hosts.some((host) => host === picked || host.split(".")[0] === picked)) {
+    picked = await listedDeviceName(null, ...hosts);
+    if (!picked && pickerOrigin) picked = await listedDeviceName(pickerOrigin, ...hosts);
+  }
   // A window with no session for that host signs in with Google through the browser once; a PC whose Wink can't hand that over opens in the browser.
   const signedOut = Boolean(relayPc) && !deviceWindows.has(url.origin)
     && !(await session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.get({ url: url.origin, name: PHONE_COOKIE })).length;
@@ -1311,7 +1329,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
     && !(await session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.get({ url: url.origin })).length;
   if (unpaired) {
     const relayReady = await relayHandOffReady(`https://${relayHost}`);
-    if (relayReady) return openDeviceWindow(relayHost, rawName);
+    if (relayReady) return openDeviceWindow(relayHost, picked);
     const ready = relayReady === false && await readyRelayDeviceUrl(relayHost, base);
     if (ready && await shell.openExternal(ready).then(() => true, () => false)) {
       slog(`device window ${url.hostname}: browser`);
@@ -1320,8 +1338,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
   }
   slog(`device window ${url.hostname}: ${handOff === null ? "unreachable" : "window"}`);
   openOrFocus(deviceWindows, url.origin, () => {
-    const title = deviceWindowTitle(rawName, url.hostname);
-    const name = typeof rawName === "string" && rawName.trim() ? rawName.trim().slice(0, 64) : url.hostname;
+    let name = picked || url.hostname.split(".")[0];
+    let title = deviceWindowTitle(name, url.hostname);
     const look = nativeLook();
     const win = new BrowserWindow({
       ...desktopViewerWindowOptions(),
@@ -1336,7 +1354,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       },
       ...verifyProbe?.windowOptions(),
     });
-    const linkPage = deviceLinkPage({
+    const linkPage = () => deviceLinkPage({
       host: url.host,
       title,
       heading: title,
@@ -1346,8 +1364,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       invalid: nativeText("packaged.deviceLinkInvalid"),
       look,
     });
-    const connectingPage = deviceConnectingPage({ title, heading: nativeText("packaged.deviceConnecting", { name }), look });
-    const failurePage = deviceUnreachablePage({
+    const connectingPage = () => deviceConnectingPage({ title, heading: nativeText("packaged.deviceConnecting", { name }), look });
+    const failurePage = () => deviceUnreachablePage({
       host: url.host,
       title,
       heading: nativeText("packaged.deviceUnreachable", { name }),
@@ -1355,7 +1373,25 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       retry: nativeText("packaged.deviceRetry"),
       look,
     });
-    if (!relayPc) deviceLinkPages.set(win, linkPage);
+    if (!relayPc) deviceLinkPages.set(win, linkPage());
+    const rename = (next) => {
+      if (!next || next === name || win.isDestroyed()) return;
+      const page = win.webContents.getURL();
+      const linking = page === deviceLinkPages.get(win);
+      const connecting = page === connectingPage();
+      name = next;
+      title = deviceWindowTitle(name, url.hostname);
+      win.setTitle(title);
+      if (!relayPc) deviceLinkPages.set(win, linkPage());
+      if (linking || connecting) void win.loadURL(linking ? deviceLinkPages.get(win) : connectingPage()).catch(() => {});
+    };
+    win.webContents.on("did-navigate", async (_event, target, code) => {
+      if (code !== 200 || !sameDesktopViewerOrigin(target, url.origin)) return;
+      // After sign-in the PC can identify itself, even before its record has synced here.
+      const current = await listedDeviceName(url.origin);
+      if (current) rename(current);
+      else if (!picked) rename(await listedDeviceName(null, ...hosts));
+    });
     if (relayPc) {
       // Home sends a signed-out window to its pair page; the browser signs in with Google and this window claims it.
       let pairing = false;
@@ -1363,7 +1399,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
         if (pairing) return;
         pairing = true;
         deviceLoads.get(win)?.hold?.();
-        if (win.webContents.getURL() !== connectingPage) void win.loadURL(connectingPage).catch(() => {});
+        const loading = connectingPage();
+        if (win.webContents.getURL() !== loading) void win.loadURL(loading).catch(() => {});
         const stop = new AbortController();
         const abort = () => stop.abort();
         win.once("closed", abort);
@@ -1385,7 +1422,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
         slog(`device window ${url.hostname}: sign-in ${result}`);
         // A refused hand-off keeps the browser sign-in this PC had before; anything else waits on Retry.
         if (result === "refused" && await shell.openExternal(relayDeviceUrl(relayPc, base)).then(() => true, () => false)) return void win.close();
-        void win.loadURL(failurePage).catch(() => {});
+        void win.loadURL(failurePage()).catch(() => {});
       });
     } else if (!unpaired && relayDeviceUrl(relayHost, base)) {
       // A login cookie Home no longer takes also answers 401: that window hands off the same way.
@@ -1396,7 +1433,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
         const ready = await readyRelayDeviceUrl(relayHost, base);
         if (ready && await shell.openExternal(ready).then(() => true, () => false)) return void (win.isDestroyed() || win.close());
         devicePairing.delete(win);
-        if (!win.isDestroyed() && win.webContents.getURL() !== linkPage) void win.loadURL(linkPage);
+        if (!win.isDestroyed() && win.webContents.getURL() !== deviceLinkPages.get(win)) void win.loadURL(deviceLinkPages.get(win));
       });
     }
     const devices = win.webContents.session;
@@ -1443,7 +1480,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
     win.webContents.on("before-input-event", (event, input) => {
       routeWindowZoomKeys(event, input, win.webContents);
     });
-    win.webContents.on("will-navigate", (event, target) => {
+    win.webContents.on("will-navigate", async (event, target) => {
       if (linkedFile(target)) {
         event.preventDefault();
         return;
@@ -1459,8 +1496,8 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       const pc = devicePickTarget(target, tailnet, cachedSelfHost, base);
       if (pc === "self") return activateMainWindow();
       // Over the relay the menu names this PC by its own relay host.
-      if (pc && relayDeviceUrl(pc, base)) return void ownRelayHost().then((own) => (own === pc ? activateMainWindow() : openDeviceWindow(pc, pc.split(".")[0])));
-      if (pc) return void openDeviceWindow(pc, pc.split(".")[0]);
+      if (pc && relayDeviceUrl(pc, base) && await ownRelayHost() === pc) return activateMainWindow();
+      if (pc) return void openDeviceWindow(pc, "", "", url.origin);
       const open = safeExternalUrl(target);
       if (open) void shell.openExternal(open);
     });
@@ -1471,19 +1508,24 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
         void devicePairing.get(win)?.();
       }
     });
-    deviceLoads.set(win, watchDeviceLoad(win.webContents, {
+    const load = watchDeviceLoad(win.webContents, {
       host: url.hostname,
       url: url.toString(),
-      failurePage,
+      get failurePage() { return failurePage(); },
       log: slog,
-    }));
+    });
+    deviceLoads.set(win, { ...load, rename });
     if (pairNow) {
-      void startDeviceWindow(win, connectingPage).then(() => {
+      void startDeviceWindow(win, connectingPage()).then(() => {
         if (!win.isDestroyed()) void devicePairing.get(win)?.();
       });
-    } else void startDeviceWindow(win, connectingPage, url.toString()).catch(() => {});
+    } else void startDeviceWindow(win, connectingPage(), url.toString()).catch(() => {});
     return win;
-  }, (existing) => deviceLoads.get(existing)?.reloadIfStuck());
+  }, (existing) => {
+    const load = deviceLoads.get(existing);
+    load?.rename(picked);
+    load?.reloadIfStuck();
+  });
   return true;
 }
 
@@ -1869,7 +1911,7 @@ ipcMain.handle("engine:open-terminal", async (_event, command) => {
 
 registerEngineInstall(ipcMain, {
   trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin()),
-  open: (install) => openInstallTerminal({ ...install, locale: uiLocale() }),
+  locale: uiLocale,
   copy: (command) => clipboard.writeText(command),
   server: () => {
     if (app.isPackaged && !serverToken) throw new Error("Server is not ready");

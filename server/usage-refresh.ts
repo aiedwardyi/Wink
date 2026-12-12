@@ -12,7 +12,7 @@ import type { RateLimitWindow } from "./contracts.ts";
 import { acpChildEnv } from "./drivers/acp/core.ts";
 import { grokSupport } from "./drivers/acp/grok.ts";
 import { classifyMuseError, museDefaultCli, resolveWslMuseCli, withWslKeySharing } from "./drivers/acp/muse.ts";
-import { antigravityRateLimitWindows, codexRateLimitWindows, grokRateLimitWindows, museUsageReport, usageLimitFromError } from "./drivers/rate-limits.ts";
+import { antigravityRateLimitWindows, codexRateLimitWindows, codexSingleWindow, grokRateLimitWindows, museUsageReport, usageLimitFromError } from "./drivers/rate-limits.ts";
 import { createMspChannel, MspRpcError, uuidv7 } from "./drivers/msp/protocol.ts";
 import { augmentedPath, toWslPath } from "./env-path.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
@@ -713,6 +713,7 @@ export function createUsageRefresh(deps: {
         const env = options.account ? accountLaunch(options.account, driver, [], merged).env : merged;
         const home = env.HOME || env.USERPROFILE || homedir();
         let windows: RateLimitWindow[];
+        let singleWindow = false;
         let observedAt: string | undefined;
         if (driver === "codex") {
           const payload = await (deps.rpc ?? readUsageRpc)(options.cli || "codex", env, options.account);
@@ -726,6 +727,7 @@ export function createUsageRefresh(deps: {
           const result = z.object({ rateLimits: z.json(), rateLimitsByLimitId: z.record(z.string(), z.json()).optional() }).parse(payload);
           const rateLimits = codexUsage.parse(result.rateLimits);
           windows = codexRateLimitWindows(rateLimits);
+          singleWindow = codexSingleWindow(rateLimits, windows);
           for (const [id, snapshot] of Object.entries(result.rateLimitsByLimitId ?? {})) {
             // the map lists the default bucket again under its own limitId
             if (id === (rateLimits.limitId ?? "codex")) continue;
@@ -760,7 +762,7 @@ export function createUsageRefresh(deps: {
           observedAt = report.observedAt;
         }
         if (!windows.length) throw new Error("refresh");
-        const report = { windows, observedAt: observedAt ?? new Date(clock()).toISOString() };
+        const report = { windows, observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
         if (observedAt !== undefined && usableReport(previous) && Date.parse(report.observedAt) <= Date.parse(previous.observedAt)) {
           return { report: previous, status: "retained", retryAt };
         }

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WORKSPACES_DIR } from "./workspace.ts";
 import {
@@ -51,6 +51,29 @@ afterEach(() => {
 });
 
 describe("resolveProjectFolder", () => {
+  it("compiles each mention pattern once per folder resolution", () => {
+    const project = folder("FixtureNeedle");
+    const resolve = (userTexts: string[]) => resolveProjectFolder({
+      userTexts, recentPaths: [project], searchRoots: [], scoutName: () => null, isPrivateWorkspace: () => false,
+    });
+    const lines = Array.from({ length: 200 }, (_, i) => `ordinary fixture line ${i}`);
+    let compilations = 0;
+    vi.stubGlobal("RegExp", new Proxy(RegExp, {
+      construct(target, args) {
+        if (args[1] === "iu" && String(args[0]).includes("FixtureNeedle")) compilations++;
+        return Reflect.construct(target, args);
+      },
+    }));
+    try {
+      expect(resolve(lines)).toEqual({ cwd: null, source: null });
+      expect(compilations).toBe(1);
+      expect(resolve(["FixtureNeedle에서 add tests", ...lines])).toEqual({ cwd: project, source: "named" });
+      expect(compilations).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps an explicit pin over a named path, a scouted name, and remembered", () => {
     const pinned = folder("pinned");
     const named = folder("orbit", { "README.md": "# Orbit\n\nDesktop workspace.\n" });

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { closedAskNotes } from "./ask-user.ts";
@@ -27,9 +28,16 @@ const messaging = source.slice(source.indexOf("      const canMessage ="), sourc
 const preparation = source.slice(source.indexOf("  const folded = currentTurnEpoch"), source.indexOf("\n  const persona = [", source.indexOf("  const folded = currentTurnEpoch")));
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const start = source.indexOf(marker) + marker.length;
-const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start)).replace("(base: string)", "(base)").replace("const late: string[]", "const late");
+const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start));
 const delivery = source.slice(source.indexOf("      if (holdNotes) newestPaneNoteId = undefined;"), source.indexOf("      store.markReactionsDelivered", start));
-const runDispatch = new Function("scope", `with (scope) { return (async () => {${messaging}\n${preparation}\nconst started = await (async () => {${dispatch}})();\n${delivery}\nreturn started;})(); }`);
+const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  ${messaging}
+  ${preparation}
+  const started = await (async () => {${dispatch}})();
+  ${delivery}
+  return started;
+} }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
+const runDispatch = new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<unknown>;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -44,11 +52,12 @@ afterEach(() => {
 
 describe("summary grace dispatch", () => {
   it("omits continuation rules from a scheduler dispatch", () => {
-    const line = source.split("\n").find((line) => line.includes("keepGoing.rules(bot.id)"))!.trim().replace(/\s*\+$/, "");
-    const rules = new Function("opts", "keepGoing", "bot", `return ${line};`);
-    const keepGoing = { rules: () => ` ${KEEP_GOING_RULES}` };
-    expect(rules(keepGoingTurnOptions("thread"), keepGoing, { id: "bot" })).toBe("");
-    expect(rules({}, keepGoing, { id: "bot" })).toContain(KEEP_GOING_RULES);
+    const line = source.split("\n").find((line) => line.includes("keepGoing.rules("))!.trim().replace(/\s*\+$/, "");
+    const rules = new Function("opts", "keepGoing", "bot", "threadId", `return ${line};`);
+    const keepGoing = { rules: vi.fn(() => ` ${KEEP_GOING_RULES}`) };
+    expect(rules(keepGoingTurnOptions("thread"), keepGoing, { id: "bot" }, "thread")).toBe("");
+    expect(rules({}, keepGoing, { id: "bot" }, "thread")).toContain(KEEP_GOING_RULES);
+    expect(keepGoing.rules).toHaveBeenCalledWith("bot", "thread");
   });
 
   it.each([
@@ -180,6 +189,7 @@ describe("summary grace dispatch", () => {
         expect(planSummaryGrace({ ...graceInputs, grace: { ...summaryGrace, recycle: plannedRecycle } })).toEqual({ safe: false, reason: "session-recycle" });
       }
       const seed = { cursor: "session" as unknown, compactionId: null as string | null };
+      const model = "claude-opus-5-5";
       const scope = {
         currentTurnEpoch: () => 1, epoch: 1, tracePart, trace: currentTurnTrace(),
         accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
@@ -210,7 +220,7 @@ describe("summary grace dispatch", () => {
         inlineNotes: null, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
-        pendingInterruptThreads: { started: () => {} }, model: "claude-opus-5-5", effort: undefined,
+        pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
         leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
       };
       const dispatched = runDispatch(scope);
@@ -330,6 +340,7 @@ describe("summary grace dispatch", () => {
     const sendTurn = vi.fn(async (_turn: { text: string; nativeReplayPrefix?: string }) => ({ turnId: "turn" }));
     const live = { adapter: { capabilities: { pinnedSystem: false }, sendTurn, access: () => ({}), hasBackgroundWork: () => false } };
     const instance = { driverKind: "codex", adapter: live.adapter };
+    const model = "gpt-6.2-sol";
     const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
       currentTurnEpoch: () => 1, epoch: 1, tracePart, trace: currentTurnTrace(),
@@ -361,7 +372,7 @@ describe("summary grace dispatch", () => {
       inlineNotes: null, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: () => false,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
-      pendingInterruptThreads: { started: () => {} }, model: "gpt-6.2-sol", effort: undefined,
+      pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
       leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     };
     await runDispatch(scope);

@@ -1,5 +1,5 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
-import { defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
+import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 
@@ -17,7 +17,7 @@ const ENGINES = [
 
 const MODELS = new Map<string, string[]>(Object.entries({
   claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-  codex: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   grokAgent: ["grok-4.7"],
   museAgent: ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"],
 }));
@@ -124,9 +124,10 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 }
 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
-  if (!instance || selection.effort !== undefined) return selection;
-  const effort = defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
-  return effort ? { ...selection, effort } : selection;
+  if (!instance) return selection;
+  const effort = currentModelEffort(instance.driverKind, selection.effort)
+    ?? defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
+  return effort === selection.effort ? selection : { ...selection, effort };
 }
 
 export function selectPickerEffort(current: ModelSelection, option: PickerEffort): ModelSelection {

@@ -136,12 +136,17 @@ describe("orbit-web pane route", () => {
 });
 
 describe("orbit-web job token", () => {
-  it("is written at each boot for this user only, and a restart replaces it", () => {
+  it.skipIf(process.platform === "win32")("POSIX: keeps the job token private", () => {
+    const dir = jobDir();
+    writeWebJob(dir, "http://127.0.0.1:8799");
+    expect(statSync(join(dir, WEB_JOB_FILE)).mode & 0o777).toBe(0o600);
+  });
+
+  it("is written at each boot and a restart replaces it", () => {
     const dir = jobDir();
     const first = writeWebJob(dir, "http://127.0.0.1:8799");
     const file = join(dir, WEB_JOB_FILE);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ url: "http://127.0.0.1:8799", token: first });
-    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     const second = writeWebJob(dir, "http://127.0.0.1:8799");
     expect(second).toMatch(/^[a-f0-9]{64}$/);
     expect(second).not.toBe(first);

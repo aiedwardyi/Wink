@@ -1,6 +1,7 @@
 {
   "build": "da92037e8aab4bb83648ba0eb027ce5d7f06ebf3",
   "stills": {
+    "glass-waves": "b829132e55097c4c",
     "samurai-ink": "7de9c594bc513e11",
     "night-rain": "758de3d91fb95c07",
     "warp": "71acd769b2b068d8",
@@ -13,6 +14,7 @@
   },
   "widths": {
     "360": {
+      "glass-waves": 0.003,
       "samurai-ink": 0.011,
       "night-rain": 0.006,
       "warp": 0.008,
@@ -24,6 +26,7 @@
       "snow-night": 0.007
     },
     "375": {
+      "glass-waves": 0.003,
       "samurai-ink": 0.011,
       "night-rain": 0.006,
       "warp": 0.008,
@@ -35,6 +38,7 @@
       "snow-night": 0.007
     },
     "390": {
+      "glass-waves": 0.003,
       "samurai-ink": 0.011,
       "night-rain": 0.006,
       "warp": 0.007,
@@ -46,6 +50,7 @@
       "snow-night": 0.015
     },
     "393": {
+      "glass-waves": 0.003,
       "samurai-ink": 0.011,
       "night-rain": 0.006,
       "warp": 0.007,
@@ -57,6 +62,7 @@
       "snow-night": 0.015
     },
     "412": {
+      "glass-waves": 0.003,
       "samurai-ink": 0.012,
       "night-rain": 0.006,
       "warp": 0.008,
@@ -68,6 +74,7 @@
       "snow-night": 0.007
     },
     "430": {
+      "glass-waves": 0.003,
       "samurai-ink": 0.013,
       "night-rain": 0.006,
       "warp": 0.007,
@@ -79,6 +86,7 @@
       "snow-night": 0.017
     },
     "900x1000": {
+      "glass-waves": 0.031,
       "samurai-ink": 0.018,
       "night-rain": 0.03,
       "warp": 0.077,
