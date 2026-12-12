@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
+import * as usage from "@/lib/usage-board-client";
+import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { Bot, InstanceInfo, ModelSelection } from "@/state/store";
 
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
@@ -75,6 +77,48 @@ afterEach(async () => {
 });
 
 describe("ModelPicker cross navigation", () => {
+  it.each(["en", "ko"] as const)("shows the highlighted engine's Main limit in %s until reset", async (locale) => {
+    vi.stubGlobal("localStorage", window.localStorage);
+    persistPreference(locale);
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 12) });
+    const board = structuredClone(usageBoardFixture);
+    const claude = board.engines.find((row) => row.base === "claude")!;
+    const spent = claude.accounts[1]!;
+    claude.mainId = spent.id;
+    spent.windows[0]!.resetsAt = Date.now() + 60_000;
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board });
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"]), engine("codex", "codex", ["gpt-6.3-astra"])];
+    const status = () => document.querySelector(".model-cross-options .rounded-full");
+    const ready = locale === "en" ? "Ready" : "준비됨";
+    try {
+      await mount({ instanceId: "codex", model: "gpt-6.3-astra" });
+      expect(status()?.textContent).toBe(ready);
+      await key("ArrowUp");
+      expect(status()?.textContent).toBe(locale === "en" ? "Limit reached" : "한도 도달");
+      expect(status()?.classList.contains("text-danger")).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(status()?.textContent).toBe(ready);
+    } finally {
+      snapshot.mockRestore();
+      vi.useRealTimers();
+      persistPreference("en");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("checks only the highlighted model's limits on the Main instance before the board arrives", async () => {
+    const base = engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    mock.instances = [base, { ...base, instanceId: "second", accountOf: "claude", accountMain: true,
+      rateLimits: { observedAt: new Date().toISOString(), windows: [
+        { id: "seven_day", usedPercent: 99.9, resetsAt: null },
+        { id: "seven_day_opus", usedPercent: 100, resetsAt: null },
+      ] } }];
+    await mount({ instanceId: "claude", model: "claude-opus-5-5" });
+    expect(document.querySelector(".model-cross-options .text-danger")?.textContent).toBe("Limit reached");
+    await key("ArrowDown");
+    expect(document.querySelector(".model-cross-options .text-success")?.textContent).toBe("Ready");
+  });
+
   it.each([["mono-hud", false], ["mono-hud", true], ["servo-gray", false], ["servo-gray", true]] as const)("keeps %s's open selector in Precision (contained %s)", async (skin, contained) => {
     mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"])];
     try {

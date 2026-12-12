@@ -109,6 +109,18 @@ export function windowExpired(resetsAt: number | null | undefined, now = Date.no
   return hasFiniteCost(resetsAt) && resetsAt <= now;
 }
 
+export function modelLimitReached(
+  windows: readonly Pick<RateLimitWindow, "id" | "usedPercent" | "resetsAt">[] | undefined,
+  model: string,
+  now: number,
+): boolean {
+  return windows?.some((window) =>
+    // A model-only window (seven_day_opus) counts only for that model.
+    (!window.id.startsWith("seven_day_") || model.includes(window.id.slice(10))) &&
+    Number.isFinite(window.usedPercent) && window.usedPercent >= 100 && !windowExpired(window.resetsAt, now),
+  ) === true;
+}
+
 /** Used percent for display. A passed reset makes the last fill history. */
 export function windowFillPercent(
   window: { usedPercent: unknown; resetsAt?: number | null },
