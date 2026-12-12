@@ -349,6 +349,50 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  it("assembles 221 active helpers and recent finishes without exposing a partial update", async () => {
+    let stream!: ServerResponse;
+    const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    const helpers = Array.from({ length: 241 }, (_, n) => ({
+      id: "job-" + n, botId: "pixel", pc: "Home", at: 100 + n, state: n < 221 ? "queued" : "done",
+    }));
+    const send = (offset: number, end: number) => stream.write(`data: ${JSON.stringify({
+      kind: "status", working: [], online: [], helpers: helpers.slice(offset, end), offset, more: end < helpers.length,
+    })}\n\n`);
+    send(0, 200);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(c.room("r1")?.helpers).toBeUndefined();
+    send(200, 241);
+    await until(() => c.room("r1")?.helpers?.length === 241);
+    expect(c.room("r1")?.helpers).toEqual(helpers);
+  });
+
+  it("shows a remote finish and queued successor to the joined room and its own bot thread only", async () => {
+    const { setMyRoomBotTurn } = await import("./joined.ts");
+    let stream!: ServerResponse;
+    const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    const teamBots = [{ id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id }];
+    setJoinedState("r1", { ...STATE, teamBots });
+    setMyRoomBotTurn("r1", "tb-a", "group-thread", 1);
+    const helpers = [
+      { id: "one", botId: "pixel", pc: "Home", state: "done", at: 110 },
+      { id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120, after: "one" },
+    ];
+    stream.write(`data: ${JSON.stringify({ kind: "status", working: [], online: [], helpers })}\n\n`);
+    await until(() => c.room("r1")?.helpers?.length === 2);
+    expect(c.helperRows("a", "group-thread")).toEqual(helpers);
+    expect(c.helperRows("a", "private-thread")).toBeUndefined();
+    expect(c.helperRows("b", "group-thread")).toBeUndefined();
+    expect(c.room("other")).toBeNull();
+    endJoined("r1", "removed");
+    expect(c.helperRows("a", "group-thread")).toBeUndefined();
+  });
+
   const statusTail = (c: GuestClient) => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
 
   async function liveRoom(onStatus: (res: ServerResponse, bots: string[]) => void, onStream = quietDoor) {

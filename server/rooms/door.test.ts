@@ -123,7 +123,7 @@ interface Stream {
 }
 
 /** Drops `reactions` frames unless asked, so order checks read as before. */
-function openStream(roomId: string, key: string, after: number | string, withReactions = false): Promise<Stream> {
+function openStream(roomId: string, key: string, after: number | string, withReactions = false, withStatus = false): Promise<Stream> {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port: relayPort, path: `/room/v1/rooms/${roomId}/stream?after=${after}`, headers: { host: HOST, authorization: `Bearer ${key}` }, agent: false }, (res) => {
       const stream: Stream = {
@@ -153,7 +153,7 @@ function openStream(roomId: string, key: string, after: number | string, withRea
           if (block.startsWith(": ")) stream.pings += 1;
           else if (block.startsWith("data: ")) {
             const frame = JSON.parse(block.slice(6)) as DoorFrame;
-            if ((withReactions || frame.kind !== "reactions") && frame.kind !== "status") stream.frames.push(frame);
+            if ((withReactions || frame.kind !== "reactions") && (withStatus || frame.kind !== "status")) stream.frames.push(frame);
           }
         }
       });
@@ -260,6 +260,89 @@ afterEach(() => {
 });
 
 describe("door routes", () => {
+  it("keeps 221 active helpers and the last 20 authorized finishes after an owner leaves", async () => {
+    const { sharedHelpers, roomHelpers } = await import("./door.ts");
+    const { addTeamBot, removeTeamBot } = await import("./team-bots.ts");
+    const group = peopleRoom();
+    const roomId = group.hosted.roomId;
+    const other = peopleRoom("Other");
+    const mina = await joined(group, "Mina");
+    const dan = await joined(group, "Daniel");
+    const owner = { roomId, personId: mina.personId, botId: addTeamBot(roomId, mina.personId, "Pixel", "blue", []).id };
+    const gone = { roomId, personId: dan.personId, botId: addTeamBot(roomId, dan.personId, "Old", "pink", []).id };
+    const jobs = roomHelpers();
+    const finish = (seat: typeof owner, id: string) => {
+      jobs.reserve(seat, id, "Home");
+      jobs.take(seat, id);
+      jobs.started(seat, id);
+      jobs.exited(seat, id, 0);
+    };
+    for (let i = 0; i < 221; i++) jobs.reserve(owner, "active-" + i, "Home");
+    for (let i = 0; i < 23; i++) finish(owner, "done-" + i);
+    vi.setSystemTime(clock + 100);
+    for (let i = 0; i < 230; i++) jobs.reserve(gone, "hidden-" + i, "Away");
+    for (let i = 0; i < 25; i++) finish(gone, "left-" + i);
+    removeTeamBot(roomId, gone.botId);
+    const rows = sharedHelpers(roomId);
+    expect(rows.filter(row => row.state === "queued")).toHaveLength(221);
+    expect(rows.filter(row => row.state === "done")).toHaveLength(20);
+    expect(rows.every(row => row.botId === owner.botId)).toBe(true);
+    expect(sharedHelpers(other.hosted.roomId)).toEqual([]);
+    const lookup = (id: string) => post(`/room/v1/rooms/${roomId}/status`, { helper: { botId: owner.botId, lookup: id } }, { key: mina.key });
+    for (const id of ["active-99", "done-9"]) {
+      expect((await lookup(id)).body.helpers).toEqual([expect.objectContaining({ id, pc: "Home" })]);
+    }
+    expect((await lookup("left-1")).body.helpers).toEqual([]);
+    const stream = await openStream(roomId, mina.key, 0, false, true);
+    try {
+      const frames = await stream.until(all => all.some(f => f.kind === "status" && f.helpers?.length));
+      await stream.until(all => all.flatMap(f => f.kind === "status" ? f.helpers ?? [] : []).length === 241);
+      for (const frame of frames) if (frame.kind === "status") expect(frame.helpers?.length ?? 0).toBeLessThanOrEqual(200);
+    } finally { await shut(stream); }
+  });
+
+  it("delivers a member's Home rounds to this room only and rejects other senders", async () => {
+    const { sharedHelpers } = await import("./door.ts");
+    const group = peopleRoom();
+    const room = group.hosted.roomId;
+    const other = peopleRoom("Other");
+    const owner = await joined(group, "Mina");
+    const peer = await joined(group, "Daniel");
+    const stranger = await joined(other, "Pat");
+    const path = `/room/v1/rooms/${room}`;
+    const added = await post(path + "/bots", { name: "Pixel", color: "blue" }, { key: owner.key });
+    const botId = added.body.bot.id;
+    const status = (key: string, helper: object) => post(path + "/status", { helper: { botId, ...helper } }, { key });
+    const first = { jobId: "one", pc: "Home" };
+    expect((await status(peer.key, first)).status).toBe(403);
+    expect((await status(stranger.key, first)).status).not.toBe(200);
+    const { run } = (await status(owner.key, first)).body;
+    expect(run).toBeTruthy();
+    const receipt = { pane: "a".repeat(64), run };
+    expect((await status(owner.key, { ...receipt, event: "start" })).status).toBe(200);
+    expect((await status(owner.key, { jobId: "two", pc: "Home", after: "one" })).body.helpers[0].state).toBe("queued");
+    const stream = await openStream(room, peer.key, 0, false, true);
+    try {
+      await stream.until(frames => frames.some(f => f.kind === "status" && f.helpers?.some(j => j.state === "working")));
+      const exit = { ...receipt, event: "exit", code: 0 };
+      expect((await status(peer.key, exit)).status).toBe(403);
+      expect((await status(owner.key, exit)).status).toBe(200);
+      await stream.until(frames => frames.some(f => f.kind === "status" && f.helpers?.some(j => j.state === "done")));
+      const rows = sharedHelpers(room);
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ botId, pc: "Home", state: "done", id: "one" }),
+        expect.objectContaining({ botId, pc: "Home", state: "queued", id: "two" }),
+      ]));
+      expect(sharedHelpers(other.hosted.roomId)).toEqual([]);
+      expect(sharedHelpers(room, "unrelated")).toEqual([]);
+      expect(JSON.stringify(stream.frames)).not.toContain(run);
+      expect(JSON.stringify(stream.frames)).not.toContain(receipt.pane);
+      expect((await status(owner.key, first)).body.run).toBeUndefined();
+    } finally {
+      await shut(stream);
+    }
+  });
+
   it("shares only the picture id and pushes replacement and removal to both guests", async () => {
     const group = peopleRoom();
     const mina = await joined(group, "Mina");
