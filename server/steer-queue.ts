@@ -708,16 +708,21 @@ export function cancelQueuedSends(botId: string): ReturnedSend[] {
 /** Drop room participations for one stopped group task. */
 export function cancelQueuedRoomParticipations(groupId: string, threadId: string): number {
   let cancelled = 0;
+  const report: Array<(reason: string) => void> = [];
   for (const [key, entry] of queues) {
     const items = entry.items.filter((item) => {
       const remove = isRoomItem(item) && item.groupId === groupId && entry.threadId === threadId;
-      if (remove) cancelled += 1;
+      if (remove) {
+        cancelled += 1;
+        if (item.hop > 0 && item.onDispatchError) report.push(item.onDispatchError);
+      }
       return !remove;
     });
     if (items.length === entry.items.length) continue;
     if (items.length === 0) queues.delete(key);
     else queues.set(key, { botId: entry.botId, threadId: entry.threadId, items });
   }
+  for (const failed of report) failed("the group was stopped");
   return cancelled;
 }
 

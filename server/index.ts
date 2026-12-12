@@ -59,6 +59,7 @@ import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.ts";
+import { groupMentionTargets, groupPostChain } from "./group-mentions.ts";
 import { ghRun } from "./map-pr.ts";
 import { mapGit } from "./map-git.ts";
 import { openCallIntro } from "./call-intro.ts";
@@ -72,7 +73,7 @@ import { askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, 
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
-import { captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
+import { botChainStopped, captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
 import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { roomNotification, roomPing, type RoomAlert } from "./rooms/alerts.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./rooms/door.ts";
@@ -2176,6 +2177,7 @@ type GroupTurnOperation = {
 // queued behind that speaker. Keep that operation visible for its whole
 // lifetime so polling clients cannot mistake a handoff for completion.
 const groupTurnOperations = new Map<string, Set<GroupTurnOperation>>();
+const groupStoppedAt = new WeakMap<GroupRecord, { threadId: string; at: number }>();
 
 function groupIsWorking(group: GroupRecord): boolean {
   return Boolean(group.busyBotId) || Boolean(groupTurnOperations.get(group.id)?.size);
@@ -2200,6 +2202,8 @@ function finishGroupTurnOperation(groupId: string, operation: GroupTurnOperation
 }
 
 function cancelGroupTurnOperations(groupId: string, threadId: string) {
+  const group = store.group(groupId);
+  if (group) groupStoppedAt.set(group, { threadId, at: tickTurnClock() });
   for (const operation of groupTurnOperations.get(groupId) ?? []) {
     if (operation.threadId === threadId) operation.cancelled = true;
   }
@@ -7542,8 +7546,28 @@ function resolveAndSendRoutine(
 // fresh session with bounded room context. A member's reply may @mention
 // teammates, who answer in turn. Shared rooms count answers against the original entry.
 const groupQueues = new Map<string, Promise<void>>();
-// shares the spoken set; a bot id never holds this separator
-const chainEdge = (from: string, to: string) => `${from}>${to}`;
+
+function routeGroupPost(group: GroupRecord, bot: BotRecord, row: Message, sourceThreadId: string) {
+  const { threadId } = group;
+  const live = turnRegistry.current(sourceThreadId);
+  const source = live?.botId === bot.id ? turnRegistry.get(live.turnId) : undefined;
+  const history = groupPostChain(source, group);
+  const sameThread = source?.threadId === threadId ? source.roomMentionChain : undefined;
+  const hop = source?.depth ?? 0;
+  const readOnly = source?.roomMentionChain?.readOnly ?? false;
+  const lastStop = groupStoppedAt.get(group);
+  const stopped = () => Boolean(
+    group.hosted && botChainStopped(group.hosted.roomId) ||
+    live && staleTurnEvent(sourceThreadId, live.turnId) ||
+    lastStop?.threadId === threadId && lastStop.at > (turnDispatchedAt.get(sourceThreadId) ?? 0)
+  );
+  for (const next of groupMentionTargets(store, group, threadId, bot.id, row.text ?? "", { ...history, depth: hop, limit: MAX_COMMS_DEPTH, readOnly, stopped, active: Boolean(source) })) {
+    void enqueueDrainedRoomTurn(next.id, threadId, {
+      groupId: group.id, hop: hop + 1, spoken: history.spoken, rootId: source?.rootId ?? undefined,
+      instructionId: sameThread?.instructionId, chainAsk: sameThread?.chainAsk, onDispatchError: next.notice,
+    });
+  }
+}
 
 // Same memory-only wait as 1:1 steer-queue while the room remains active.
 // Group Stop drops this queued participation before it can drain later.
@@ -7603,7 +7627,7 @@ function enqueueDrainedRoomTurn(
   const previous = groupQueues.get(room.groupId) ?? Promise.resolve();
   const next = previous.then(async () => {
     if (operation.cancelled) {
-      fail("the room turn was cancelled");
+      fail("the group was stopped");
       return;
     }
     // Prior group work can run long enough for a remove/archive. Recheck
@@ -7782,11 +7806,17 @@ async function runGroupMemberTurn(
   const ownsThread = group?.dm
     ? group.threadId === threadId
     : Boolean(group && store.groupTaskByThread(group.id, threadId));
-  if (!group || !bot || !ownsThread || hostedTurnRefused(group, threadId, botId, authority)) return false;
+  if (!group || !ownsThread || hostedTurnRefused(group, threadId, botId, authority)) return false;
+  if (hop && (!bot || bot.hidden || !group.memberIds.includes(botId))) {
+    onDispatchError?.("the bot is unavailable in this group");
+    return true;
+  }
+  if (!bot) return false;
   const askId = authority ?? chainAsk;
   const entryId = cardContinuation ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
   const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
   if (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
+    if (hop) onDispatchError?.("the bot already answered this group turn");
     if (authority) moveAsk(authority, "queued", "done");
     // a skipped turn may hold the drain's only wakeup for this bot
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, drainQueuedSends, botHasActiveTurn));
@@ -8061,9 +8091,16 @@ async function runClaimedGroupMemberTurn(
   // Connected-app discovery is intentionally awaited before a provider owns
   // the bot. An interrupt during that setup window must still stop the queued
   // room operation before it starts a process.
-  if (isCancelled?.() || hostedTurnRefused(group, threadId, bot.id, authority)) return false;
+  if (isCancelled?.()) {
+    if (hop) onDispatchError?.("the group was stopped");
+    return false;
+  }
+  if (hostedTurnRefused(group, threadId, bot.id, authority)) return false;
   // removed from the group during setup: skip it, the rest still answer
-  if (!roomTurnStillAssigned(groupId, threadId, bot.id)) return true;
+  if (!roomTurnStillAssigned(groupId, threadId, bot.id) || (hop && store.bot(bot.id)?.hidden)) {
+    if (hop) onDispatchError?.("the bot is unavailable in this group");
+    return true;
+  }
   // A 1:1 or another room turn may have claimed this bot while connected-app
   // setup was in flight. Re-check immediately before the synchronous claim so
   // one bot can never own two provider processes.
@@ -8151,6 +8188,10 @@ async function runClaimedGroupMemberTurn(
   const cwd = groupTurnCwd(workspace, () => store.pinGroupCwd(group.id, threadId), bot.cwd);
   // the owner's own lane keeps Claude's @file attach; a guest's words never get it
   const access: AccessTurn = { approval: bot.autoApprove && works ? "auto" : "ask", ...(lane || guestReadOnly ? { readOnly: true } : {}), ...(lane && !guestAsked ? { ownerText: true } : {}) };
+  const roomMentionChain = {
+    spoken, notices: new Set<string>(), readOnly: !works || guestReadOnly || lane,
+    instructionId: cardContinuation ? undefined : dispatchedInstructionId, chainAsk: asked,
+  };
   const roomSystem =
     system +
     projectFolderPrompt(cwd, workspace) +
@@ -8214,7 +8255,7 @@ async function runClaimedGroupMemberTurn(
     // through startClaimedTurn, which recycles the native session after
     // Orbit compaction or a pre-compact fat soak.
     keepRoomTurnInstruction = true;
-    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop, rootId: rootForStart(threadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, threadId, text) });
+    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop, rootId: rootForStart(threadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, threadId, text), roomMentionChain });
     const accountNote = accountNotices.forTurn(bot.id);
     if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
     dispatchAdapterTurn(threadId, () => {
@@ -8225,6 +8266,7 @@ async function runClaimedGroupMemberTurn(
       if (!live) return Promise.reject(new Error(`${bot.name}'s model is unavailable`));
       if (!lane) workerTurns.capture(bot.id, threadId, live);
       pendingInterruptThreads.started(threadId, turnKey, epoch);
+      turnDispatchedAt.set(threadId, tickTurnClock());
       if (cwd) turnCwdByThread.set(threadId, cwd);
       else turnCwdByThread.delete(threadId);
       wordlessReply.dispatched(threadId, typed);
@@ -8257,6 +8299,7 @@ async function runClaimedGroupMemberTurn(
         providerReload.settled(threadId);
         workerTurns.settled(threadId);
         if (err?.cancelled) {
+          if (hop && isCancelled?.()) onDispatchError?.("the group was stopped");
           watchdog.settle(threadId);
           finish("dispatch_failed");
           return;
@@ -8304,17 +8347,11 @@ async function runClaimedGroupMemberTurn(
     drainSecretResumes();
   }
 
-  // chained mentions: a repeat pair is two bots tagging back and forth, so it ends the chain.
-  // A read-only turn hands work to no bot: the next one would run without the asker's limits.
-  if (works && !isCancelled?.() && replyText.trim() && (!group.hosted || published)) {
-    const members = group.memberIds
-      .map((id) => store.bot(id))
-      .filter((b): b is NonNullable<typeof b> => Boolean(b) && b!.id !== bot.id);
-    for (const next of roomResponders(replyText, members, { kind: "mentions" })) {
-      if (isCancelled?.()) return false;
-      if (spoken.has(chainEdge(bot.id, next.id))) continue;
-      spoken.add(chainEdge(bot.id, next.id));
-      if (!(await runGroupMemberTurn(groupId, threadId, next.id, hop + 1, spoken, undefined, undefined, isCancelled, dispatchedInstructionId, undefined, rootId, undefined, undefined, asked))) {
+  if (outcome === "settled" && replyText.trim() && (!group.hosted || published || isCancelled?.())) {
+    const stopped = () => Boolean(isCancelled?.()) || currentTurnEpoch(turnKey) !== epoch;
+    const targets = groupMentionTargets(store, group, threadId, bot.id, replyText, { ...roomMentionChain, depth: hop, limit: MAX_COMMS_DEPTH, stopped });
+    for (const next of targets) {
+      if (!(await runGroupMemberTurn(groupId, threadId, next.id, hop + 1, spoken, undefined, next.notice, isCancelled, cardContinuation ? undefined : dispatchedInstructionId, undefined, rootId, undefined, undefined, asked))) {
         return false;
       }
     }
@@ -9450,7 +9487,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const body = groupPostSchema.safeParse(await readBody(req));
         if (guestRoomTurn(source.botId, source.threadId)) return json(res, 403, { error: "Only the owner can ask you to post to a group." });
         if (!body.success) return json(res, 400, { error: `post_to_group needs a group name and text up to ${ROOM_TEXT_MAX} characters.` });
-        const posted = roomFixes!.postToGroup(source.botId, body.data);
+        const live = turnRegistry.current(source.threadId);
+        const turnRootId = live?.botId === source.botId && !staleTurnEvent(source.threadId, live.turnId)
+          ? roomTurnRoots.get(source.threadId)
+          : undefined;
+        const posted = roomFixes!.postToGroup(source.botId, body.data, {
+          threadId: source.threadId,
+          turnRootId,
+          onPosted: (group, bot, row) => routeGroupPost(group, bot, row, source.threadId),
+        });
         return "error" in posted ? json(res, posted.error === "unknown sender" ? 403 : 400, posted) : json(res, 200, posted);
       }
       // terminal_spawn, before the pane opens: the playbook hold, or the engine's usage left.

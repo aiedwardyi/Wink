@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { autoVerdict } from "../auto-approve.ts";
+import { groupMentionTargets } from "../group-mentions.ts";
 import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
@@ -37,6 +38,16 @@ function load(name: string, deps: Record<string, unknown>) {
   expect(node).toBeDefined();
   return new Function(...Object.keys(deps), `${js(node!.getText(index))}\nreturn ${name};`)(...Object.values(deps));
 }
+
+const roomRunner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
+const mentionLoop = roomRunner.slice(roomRunner.indexOf('  if (outcome === "settled" && replyText.trim()'), roomRunner.lastIndexOf("  return true;"));
+const handoff = new Function("store", "groupMentionTargets", "runGroupMemberTurn", "args", js(`
+  const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
+  const { works = true, guestReadOnly = false, lane = false, outcome = "settled", cardContinuation, cancelled = false } = args;
+  const roomMentionChain = { spoken, notices: new Set(), readOnly: !works || guestReadOnly || lane };
+  const isCancelled = () => cancelled, turnKey = bot.id, epoch = 0, currentTurnEpoch = () => 0, MAX_COMMS_DEPTH = 1;
+  return (async () => { ${mentionLoop} })();
+`));
 
 /** What a guest from before bots in rooms accepts for an entry. */
 const oldEntry = z.object({
@@ -339,15 +350,6 @@ describe("a teammate's line in a shared bot group", () => {
       store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
       roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
     });
-    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
-    const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
-    expect(chain).toContain("await runGroupMemberTurn");
-    const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
-      const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
-      const works = true;
-      const isCancelled = () => false;
-      return (async () => { ${chain} })();
-    `));
     const runs: Array<[string, number]> = [];
     const claimed = async (...args: unknown[]) => {
       const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , , chainAsk, turnRootId] = args as [
@@ -361,7 +363,7 @@ describe("a teammate's line in a shared bot group", () => {
       const replyText = botId === lead.id ? scenario === "no handoff" ? "My part is done." : "@Helper can you check?" : "Checked.";
       store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
       const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
-      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
+      await handoff(store, groupMentionTargets, run, {
         group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
       });
       return true;
@@ -424,14 +426,6 @@ describe("a teammate's line in a shared bot group", () => {
 
     let busy: string | undefined = helper.id;
     const botHasActiveTurn = (id: string) => id === busy;
-    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
-    const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
-    const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
-      const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
-      const works = true;
-      const isCancelled = () => false;
-      return (async () => { ${chain} })();
-    `));
     const listeners: Array<(event: { type: string; threadId: string; turnId: string; ok: boolean }) => void> = [];
     const completed = (threadId = group.threadId) => {
       for (const listener of listeners) listener({ type: "turn.completed", threadId, turnId: "turn", ok: true });
@@ -447,7 +441,7 @@ describe("a teammate's line in a shared bot group", () => {
       store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
       completed();
       const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
-      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
+      await handoff(store, groupMentionTargets, run, {
         group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
       });
       return true;
@@ -749,19 +743,21 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(refusedFor(true)).toEqual({ refused: false, ended: 0 });
   });
 
-  it("lets a read-only turn @ no other bot, since the next one would run without the asker's limits", () => {
-    const runner = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
-    const chains: ts.IfStatement[] = [];
-    const walk = (node: ts.Node) => {
-      if (ts.isIfStatement(node) && node.thenStatement.getText(index).includes("roomResponders(replyText")) chains.push(node);
-      ts.forEachChild(node, walk);
-    };
-    walk(runner);
-    expect(chains).toHaveLength(1);
-    const chains_ = (works: boolean, published = true) => new Function("works", "isCancelled", "replyText", "group", "published", `return Boolean(${chains[0]!.expression.getText(index)});`)(works, undefined, "@Sora-Code take this", group, published);
-    expect(chains_(true)).toBe(true);
-    expect(chains_(false)).toBe(false);
-    expect(chains_(true, false)).toBe(false);
+  it.each([
+    [{ works: false }, "the turn was read-only"],
+    [{ guestReadOnly: true }, "the turn was read-only"],
+    [{ lane: true }, "the turn was read-only"],
+    [{ cancelled: true }, "the group was stopped"],
+  ] as const)("shows a notice instead of starting the handoff when %j", async (blocked, reason) => {
+    const helper = store.createBot({ name: "Helper" });
+    group = store.patchGroup(group.id, { memberIds: [wink, helper.id] }) as HostedGroup;
+    const run = vi.fn(async () => true);
+    await handoff(store, groupMentionTargets, run, {
+      group, groupId: group.id, threadId: group.threadId, bot: store.bot(wink), hop: 0,
+      spoken: new Set(), replyText: "@Helper take this", published: true, ...blocked,
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(store.messagesFor(group.threadId).at(-1)?.tool?.name).toBe(`error: Helper wasn't asked: ${reason}.`);
   });
 
   it("marks Board posts from a joined room's task as room posts, and clears no read-only mark it never set", () => {
@@ -799,6 +795,25 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(settleAsk(ask!.id, true)).not.toBeNull();
     store.patchBot(wink, { autoApprove: false });
     expect(readOnlyRoomTurn(wink, group.threadId)).toBe(false);
+  });
+
+  it("refuses a group post from a read-only 1:1 turn", async () => {
+    const source = { botId: wink, threadId: store.bot(wink)!.threadId };
+    readOnlyTurnThreads.add(source.threadId);
+    const readOnlyRoomTurn = load("readOnlyRoomTurn", { store, readOnlyTurnThreads, readOnlyAskTurn, teammateAskTurn });
+    const guestRoomTurn = load("guestRoomTurn", { store, readOnlyRoomTurn, joinedGuestThreads: new Set(), teammateAskTurn });
+    const route = 'if (method === "POST" && path === "/api/internal/post-to-group")';
+    const start = index.text.indexOf(route) + route.length;
+    const end = index.text.indexOf("\n      // terminal_spawn", start);
+    const postToGroup = vi.fn();
+    const json = vi.fn();
+    const post = new Function("req", "res", "commsCallers", "readBody", "groupPostSchema", "guestRoomTurn", "roomFixes", "json",
+      js(`return (async () => ${index.text.slice(start, end)})();`));
+    const body = { group: group.name, text: "@Helper check this" };
+    await post({ headers: {} }, {}, { resolve: () => source }, async () => body, z.object({ group: z.string(), text: z.string() }), guestRoomTurn, { postToGroup }, json);
+    expect(json.mock.calls[0]?.[1]).toBe(403);
+    expect(postToGroup).not.toHaveBeenCalled();
+    readOnlyTurnThreads.delete(source.threadId);
   });
 
   it("never approves a step on a read-only turn, in a room or a joined room's task", async () => {
