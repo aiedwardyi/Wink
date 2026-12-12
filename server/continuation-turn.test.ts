@@ -59,7 +59,7 @@ describe("previous engine continuations", () => {
     const deny = vi.fn();
     const live = vi.fn();
     let current = "new";
-    routeContinuations(source, { previousEngine: (_, id) => id !== current, note, deny }).subscribe(live);
+    routeContinuations(source, { previousEngine: (_, id) => id !== current, note, deny, settled: vi.fn() }).subscribe(live);
     source.publish({ ...base, type: "turn.started" });
     source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "first" });
     source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "first" });
@@ -79,7 +79,7 @@ describe("previous engine continuations", () => {
     const source = new EventBus(vi.fn());
     const note = vi.fn();
     const live = vi.fn();
-    routeContinuations(source, { previousEngine: () => true, note, deny: vi.fn() }).subscribe(live);
+    routeContinuations(source, { previousEngine: () => true, note, deny: vi.fn(), settled: vi.fn() }).subscribe(live);
     for (const turnId of ["failed", "done"]) {
       source.publish({ ...base, turnId, type: "turn.started" });
       source.publish({ ...base, turnId, type: "content.delta", streamKind: "assistant_text", delta: turnId });
@@ -87,6 +87,36 @@ describe("previous engine continuations", () => {
     }
     expect(note).toHaveBeenCalledExactlyOnceWith("thread", "done");
     expect(live).not.toHaveBeenCalled();
+  });
+
+  it("fences stopped output until settlement and leaves other threads and the foreground watchdog alone", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const settled = vi.fn();
+    const bus = routeContinuations(source, { previousEngine: (_, id) => id === "old", note, deny: vi.fn(), settled });
+    const { watchdog } = rig(fakeBot());
+    bus.subscribe(event => {
+      if (event.type === "turn.started") watchdog.watch(event.threadId, "bot");
+      if (event.type === "turn.completed") watchdog.settle(event.threadId);
+    });
+    const foreground = { ...base, providerInstanceId: "new", turnId: "live" };
+    const other = { ...base, threadId: "other", turnId: "other-wake" };
+    for (const turn of [foreground, base, other]) source.publish({ ...turn, type: "turn.started" });
+    expect(bus.stopDiverted("thread")).toEqual(["old"]);
+    expect(bus.hasDiverted("thread")).toBe(true);
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "late" });
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(bus.hasDiverted("thread")).toBe(false);
+    expect(bus.hasDiverted("other")).toBe(true);
+    expect(settled).toHaveBeenCalledExactlyOnceWith("thread");
+    expect(note).not.toHaveBeenCalled();
+    expect(watchdog.watching("thread")).toBe(true);
+    source.publish({ ...other, type: "content.delta", streamKind: "assistant_text", delta: "kept" });
+    source.publish({ ...other, type: "turn.completed", ok: true });
+    expect(note).toHaveBeenCalledExactlyOnceWith("other", "kept");
+    source.publish({ ...foreground, type: "turn.completed", ok: true });
+    expect(watchdog.watching("thread")).toBe(false);
+    expect(settled).toHaveBeenCalledTimes(2);
   });
 });
 

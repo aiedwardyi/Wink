@@ -635,7 +635,9 @@ utilityParentPort?.on("message", (event) => {
 const providerEvents = new EventBus();
 providerEvents.attach(registry.instances());
 const providerReload = new ProviderReload(registry, providerEvents, instanceConfigs(cfg, accounts.snapshot));
-const bus = routeContinuations(providerEvents, { previousEngine, note: continuationNote, deny: denyContinuationRequest });
+const bus = routeContinuations(providerEvents, {
+  previousEngine, note: continuationNote, deny: denyContinuationRequest, settled: continuationSettled,
+});
 
 // ── peer-agent comms wiring ────────────────────────────────────────────
 // A shared secret guards the localhost-only /api/internal endpoints the
@@ -3951,6 +3953,15 @@ function continuationNote(threadId: string, text: string) {
   paneWake.noteArrived(bot.id, threadId);
 }
 
+function continuationSettled(threadId: string) {
+  // The driver released its session. Give queued user text first use of
+  // any new note, without settling the foreground provider or watchdog.
+  drainQueuedSends();
+  paneWake.settled();
+  const bot = store.botByThread(threadId);
+  if (bot && !bot.busy) broadcast({ kind: "bot", bot: wireBot(bot) });
+}
+
 function denyContinuationRequest(threadId: string, instanceId: string, requestId: string) {
   void registry.get(instanceId)?.adapter.respondToRequest(threadId, requestId, { behavior: "deny", message: BACKGROUND_DENY_NOTE })
     .catch((error) => console.warn("background request denial failed", error));
@@ -5610,7 +5621,10 @@ function botHasActiveTurn(botId: string, threadId?: string): boolean {
   if (turnStartClaims.has(botId)) return true;
   const bot = store.bot(botId);
   if (!bot) return false;
-  return Boolean(bot.busy) || botHasLiveTurn(botId, threadId);
+  // Queue drains ask by bot alone. A diverted wake can outlive the
+  // foreground dispatch, or be the only work on this chat.
+  return Boolean(bot.busy) || botHasLiveTurn(botId, threadId) ||
+    (threadId === undefined && bus.hasDiverted(bot.threadId) && threadHasLiveTurn(bot.threadId));
 }
 
 /** A startTurn 409 that means "not yet", not "never": the caller holds its
@@ -8928,6 +8942,7 @@ applyBrandLeadBot({
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
+  continuations: bus,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   prepareLaunch,
   afterStartup: () => startupTiming.settled(),

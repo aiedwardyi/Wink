@@ -82,7 +82,9 @@ beforeAll(async () => {
     claude: engine("claude", "claudeAgent", "claude-cli", {
       FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_DUMP: file("dump"), FAKE_CLAUDE_EFFORT_LOG: file("efforts"),
     }),
-    job: engine("job", "claudeAgent", "claude-cli", { FAKE_CLAUDE_MODE: "background-task", FAKE_CLAUDE_TASK_GATE: file("wake") }),
+    job: engine("job", "claudeAgent", "claude-cli", {
+      FAKE_CLAUDE_MODE: "background-task", FAKE_CLAUDE_TASK_GATE: file("wake"), FAKE_CLAUDE_WAKE_RESULT: file("result"),
+    }),
     codex: engine("codex", "codex", "codex-app-server", { FAKE_CODEX_TOOL_GATE: file("tool") }),
     gemini: engine("gemini", "antigravityAgent", "agy-cli"),
     grok: engine("grok", "grokAgent", "acp-cli"),
@@ -334,9 +336,9 @@ it("drops a delayed switch rerun after a newer Stop", async () => {
   expect(await rerun(true)).toBe(0);
 });
 
-async function background(overlap: boolean) {
-  const before = receipts().length;
+async function switchWithJob() {
   rmSync(file("wake"), { force: true });
+  rmSync(file("result"), { force: true });
   const job = { ...claude, instanceId: "job" };
   const bot = await create(job);
   const first = ticket();
@@ -348,6 +350,12 @@ async function background(overlap: boolean) {
   // crosses the other engines while the same background CLI is alive.
   if (count > 1) for (const model of others) await pick(bot, model);
   await pick(bot, codex);
+  return { bot, pid, first, job };
+}
+
+async function background(overlap: boolean) {
+  const before = receipts().length;
+  const { bot, pid, first, job } = await switchWithJob();
   const next = ticket();
   const from = stream.frames.length;
   if (overlap) gate("tool");
@@ -356,6 +364,7 @@ async function background(overlap: boolean) {
     if (overlap) await toolStarted(bot, from);
     else await idle(bot, ack(next, codex));
     expect([...engines.values()]).toContain(pid + " job");
+    writeFileSync(file("result"), "ok");
     gate("wake");
     await stream.until(f => f.threadId === bot.threadId && f.message?.kind === "note" && f.message.text === "background task done");
     if (overlap) expect((await read(bot)).busy).toBe(true);
@@ -378,4 +387,52 @@ it("delivers the background completion once after the new engine goes idle", asy
 });
 it("delivers the previous engine's completion once during a new engine's tool call", async () => {
   await background(true);
+});
+
+// Wait for init, keeping the old CLI inside its continuation until the test
+// releases the result. A delay before init would leave the chat idle.
+async function heldWake() {
+  const { bot, pid } = await switchWithJob();
+  const next = ticket();
+  await post(bot, "messages", { text: next });
+  await idle(bot, ack(next, codex));
+  gate("wake");
+  await vi.waitFor(async () => expect((await read(bot)).busy).toBe(true), { timeout: 3000 });
+  return { bot, pid };
+}
+
+it("Stop releases a previous engine's running continuation before its result", async () => {
+  const { bot, pid } = await heldWake();
+  await post(bot, "interrupt", { threadId: bot.threadId });
+  const tag = ticket();
+  try {
+    await vi.waitFor(async () => expect((await read(bot)).busy).toBe(false), { timeout: 1250 });
+    expect((await post(bot, "messages", { text: tag })).queued).not.toBe(true);
+  } finally {
+    writeFileSync(file("result"), "ok");
+  }
+  await vi.waitFor(() => expect([...engines.values()]).not.toContain(pid + " job"), { timeout: 5000 });
+  const done = await idle(bot, ack(tag, codex));
+  expect(done.messages.filter(m => m.kind === "note")).toEqual([]);
+});
+
+it.each(["fail", "empty", "ok"])("drains a queued send as soon as a previous engine settles (%s)", async result => {
+  const { bot } = await heldWake();
+  const tag = ticket();
+  expect((await post(bot, "messages", { text: tag, deliver: "after" })).queued).toBe(true);
+  const before = receipts().length;
+  const start = performance.now();
+  writeFileSync(file("result"), result);
+  try {
+    // Well below the pane wake debounce, even on a cold fake engine.
+    await vi.waitFor(() => expect(receipts()[before]?.reply).toBe(ack(tag, codex)), { timeout: 1250, interval: 25 });
+    console.log({ result, queueDrainMs: Math.round(performance.now() - start) });
+    const done = await idle(bot, ack(tag, codex));
+    expect(done.messages.filter(m => m.kind === "note").map(m => m.text)).toEqual(result === "ok" ? ["background task done"] : []);
+    const wire = receipts().slice(before);
+    expect(wire.map(r => r.reply)).toEqual([ack(tag, codex)]);
+    expect(wire[0].prompt.match(/background task done/g) ?? []).toHaveLength(result === "ok" ? 1 : 0);
+  } finally {
+    await post(bot, "interrupt", {});
+  }
 });

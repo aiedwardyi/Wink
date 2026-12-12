@@ -133,6 +133,22 @@ describe("no reply switch acknowledgement", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("stops the diverted owner and only interrupts a live foreground turn (live = %s)", async live => {
+    if (!live) store.setActivity(bot.id, "idle");
+    const wake = vi.fn(async () => {});
+    const result = await request("interrupt", { threadId: bot.threadId }, "", {
+      botHasActiveTurn: () => true,
+      turnStartClaims: new Map(),
+      instanceForBot: () => ({ instanceId: "foreground", adapter: { interruptTurn } }),
+      continuations: { stopDiverted: () => ["previous"] },
+      registry: { get: (id: string) => id === "previous" ? { adapter: { interruptTurn: wake } } : null },
+    });
+    expect(result.status).toBe(200);
+    expect(wake).toHaveBeenCalledExactlyOnceWith(bot.threadId);
+    expect(interruptTurn).toHaveBeenCalledTimes(live ? 1 : 0);
+    expect(release).toHaveBeenCalledTimes(live ? 1 : 0);
+  });
+
   fragile("K3 an empty-queue Switch reruns the original prompt once on the new model", async () => {
     const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Run the report" });
     heldUntil = 0;

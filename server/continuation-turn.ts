@@ -8,6 +8,18 @@ interface EventSource {
   subscribe(listener: RuntimeEventListener): () => void;
 }
 
+interface DivertedTurn {
+  turnId: string;
+  text: string[];
+  delta: string;
+  stopped: boolean;
+}
+
+export interface ContinuationBus extends EventSource {
+  hasDiverted(threadId: string): boolean;
+  stopDiverted(threadId: string): string[];
+}
+
 /** A retained engine can wake on a thread now owned by another engine.
  * Keep its events in the provider log, but out of every live subscriber:
  * even its completion would release the foreground watchdog and provider.
@@ -16,18 +28,26 @@ export function routeContinuations(source: EventSource, deps: {
   previousEngine(threadId: string, instanceId: string): boolean;
   note(threadId: string, text: string): void;
   deny(threadId: string, instanceId: string, requestId: string): void;
-}): EventSource {
+  settled(threadId: string): void;
+}): ContinuationBus {
   const diverted = new WeakSet<RuntimeEvent>();
-  const turns = new Map<string, { threadId: string; instanceId: string; text: string[]; delta: string }>();
+  // Each adapter can own one turn per thread. None of these owns the
+  // foreground provider slot, even when it is the only adapter running.
+  const turns = new Map<string, Map<string, DivertedTurn>>();
   source.subscribe((event) => {
     const { threadId, providerInstanceId, turnId } = event;
     if (!turnId || !providerInstanceId) return;
-    let turn = turns.get(turnId);
-    if (!turn && event.type === "turn.started" && deps.previousEngine(threadId, providerInstanceId)) {
-      turn = { threadId, instanceId: providerInstanceId, text: [], delta: "" };
-      turns.set(turnId, turn);
+    let owners = turns.get(threadId);
+    let turn = owners?.get(providerInstanceId);
+    if (event.type === "turn.started" && turn?.turnId !== turnId && deps.previousEngine(threadId, providerInstanceId)) {
+      if (!owners) {
+        owners = new Map();
+        turns.set(threadId, owners);
+      }
+      turn = { turnId, text: [], delta: "", stopped: false };
+      owners.set(providerInstanceId, turn);
     }
-    if (!turn || turn.instanceId !== providerInstanceId || turn.threadId !== threadId) return;
+    if (!owners || turn?.turnId !== turnId) return;
     diverted.add(event);
     if (event.type === "content.delta" && event.streamKind === "assistant_text") {
       turn.delta += event.delta;
@@ -37,12 +57,26 @@ export function routeContinuations(source: EventSource, deps: {
     } else if (event.type === "request.opened" && event.requestId) {
       deps.deny(threadId, providerInstanceId, event.requestId);
     } else if (event.type === "turn.completed") {
-      turns.delete(turnId);
-      const text = [...turn.text, turn.delta].join("\n\n").trim();
-      if (event.ok && text) deps.note(threadId, text);
+      owners.delete(providerInstanceId);
+      if (!owners.size) turns.delete(threadId);
+      try {
+        const text = [...turn.text, turn.delta].join("\n\n").trim();
+        if (!turn.stopped && event.ok && text) deps.note(threadId, text);
+      } finally {
+        deps.settled(threadId);
+      }
     }
   });
   return {
+    hasDiverted: (threadId) => turns.has(threadId),
+    stopDiverted(threadId) {
+      const owners = turns.get(threadId);
+      if (!owners) return [];
+      // Interrupt may synchronously emit completion. Keep filtering through
+      // that event, including a successful result that raced Stop.
+      for (const turn of owners.values()) turn.stopped = true;
+      return [...owners.keys()];
+    },
     subscribe: (listener) => source.subscribe((event) => {
       if (!diverted.has(event)) listener(event);
     }),

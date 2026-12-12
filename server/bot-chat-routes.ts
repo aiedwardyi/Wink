@@ -10,6 +10,7 @@ import { askUserCardPatchSchema, closedAskNotes, settledAsk } from "./ask-user.t
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import * as composio from "./composio.ts";
 import type { AppConfig } from "./config.ts";
+import type { ContinuationBus } from "./continuation-turn.ts";
 import type { PrepareFocus, ProviderInstance, RequestOutcome } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -46,6 +47,7 @@ type BotChatRouteDeps = {
   cfg: AppConfig;
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
   registry: ProviderRegistry;
+  continuations?: Pick<ContinuationBus, "hasDiverted" | "stopDiverted">;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   prepareLaunch?: (bot: BotRecord, instance: ProviderInstance) => Pick<PrepareFocus, "fresh" | "resume"> | null;
   afterStartup?: () => Promise<void>;
@@ -688,7 +690,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const inFlight = Boolean(busyGroup || bot.busy || botHasActiveTurn(bot.id));
       cancelUsageWait?.(bot.id);
       if (requireSettled && !inFlight) return json(res, 200, { ok: true, stopped: false, returned: [] });
-      if (requireSettled && (!instance || busyGroup)) return json(res, 409, { error: "the waiting turn cannot be interrupted" });
+      if (requireSettled && (busyGroup || (!instance && !deps.continuations?.hasDiverted(bot.threadId)))) {
+        return json(res, 409, { error: "the waiting turn cannot be interrupted" });
+      }
       const stop = beginStop(bot, requireSettled);
       if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
       taskResumes.forgetBot(bot.id);
@@ -698,7 +702,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });
       const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? bot.threadId;
-      if (inFlight) {
+      const diverted = deps.continuations?.stopDiverted(stoppedThreadId) ?? [];
+      // A wake alone has no foreground dispatch or task packet to interrupt.
+      // When both are active, Stop reaches both owners on this thread.
+      const foreground = !diverted.length || bot.busy || turnStartClaims.has(bot.id);
+      if (inFlight && foreground) {
         const epoch = bumpTurnEpoch(bot.id) - 1;
         markThreadInterrupted(stoppedThreadId, bot.id, epoch);
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
@@ -707,12 +715,20 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
         closeOpenApprovals(busyGroup.threadId);
       }
-      await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
+      if (diverted.length) {
+        const stops = diverted.map(id => deps.registry.get(id)?.adapter.interruptTurn(stoppedThreadId).catch(() => {}));
+        if (foreground && instance && !diverted.includes(instance.instanceId)) {
+          stops.push(instance.adapter.interruptTurn(stoppedThreadId).catch(() => {}));
+        }
+        await Promise.all(stops);
+      } else {
+        await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
+      }
       closeOpenApprovals(bot.threadId);
-      if (stoppedThreadId !== bot.threadId && stoppedThreadId !== busyGroup?.threadId) {
+      if (!diverted.length && stoppedThreadId !== bot.threadId && stoppedThreadId !== busyGroup?.threadId) {
         await instance?.adapter.interruptTurn(stoppedThreadId).catch(() => {});
       }
-      if (inFlight) releaseInterruptedBot(bot.id, stoppedThreadId);
+      if (inFlight && foreground) releaseInterruptedBot(bot.id, stoppedThreadId);
       if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
       return json(res, 200, { ok: true, returned });
     },
