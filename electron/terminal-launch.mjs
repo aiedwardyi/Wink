@@ -250,8 +250,17 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
       CLOSE_WINDOW,
     ].join("\n");
   }
-  const markFailure = failureFile ? ` || (wink_install_status=$?; : > '${failureFile.replaceAll("'", "'\\''")}'; exit "$wink_install_status")` : "";
-  return `echo '${installingLine(driverKind, locale)}'\n(\nset -o pipefail\n${command}\n)${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""} && exit${markFailure}`;
+  const steps = `(\nset -o pipefail\n${command}\n)${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""}`;
+  // Ctrl+C can skip the interactive shell's trailing commands. Catch it in
+  // the foreground job without changing the user's shell traps.
+  const attempt = failureFile ? [
+    "(",
+    `wink_install_failed() { : > '${failureFile.replaceAll("'", "'\\''")}'; exit "$1"; }`,
+    "trap 'wink_install_failed 130' INT",
+    `${steps} || wink_install_failed $?`,
+    ")",
+  ].join("\n") : steps;
+  return `echo '${installingLine(driverKind, locale)}'\n${attempt} && exit`;
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {

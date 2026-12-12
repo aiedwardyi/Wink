@@ -2,6 +2,7 @@ import "./ProfileFields.test-dom.ts";
 import { execFile, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { spawn as spawnPty } from "node-pty";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,9 +167,13 @@ const shell = process.platform === "win32"
   ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe")
   : process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
 
-function failInstaller(dispatchScript: string) {
+function installerScript(dispatchScript: string): string {
   const dispatch = dispatchScript.match(/^do script (.+) in terminalTab$/m);
-  const script: string = JSON.parse(dispatch![1]);
+  return JSON.parse(dispatch![1]);
+}
+
+function failInstaller(dispatchScript: string) {
+  const script = installerScript(dispatchScript);
   return execFileSync(shell, ["-c", `export PATH=/usr/bin:/bin\ncurl() { return 22; }\n${script}\necho still-open:$?`], { encoding: "utf8", windowsHide: true, timeout: 10000 });
 }
 
@@ -421,6 +426,37 @@ describe("Mac first launch", () => {
     b.closeTab();
     await press();
     expect(b.calls).toEqual(["dispatch", "focus", "focus", "focus", "dispatch"]);
+  });
+
+  it("dispatches once more after Ctrl+C returns a live install to the prompt", async () => {
+    vi.useRealTimers();
+    const b = bridge(0);
+    await b.install("claude");
+    const pty = spawnPty(shell, process.platform === "darwin" ? ["-f", "-i"] : ["--noprofile", "--norc", "-i"], {
+      cols: 160, env: { ...process.env, TERM: "dumb", HISTFILE: "/dev/null", PS1: "ready> " },
+    });
+    let output = "";
+    let exited = false;
+    pty.onExit(() => { exited = true; });
+    pty.onData((data) => { output += data; });
+    const waitFor = (text: string) => vi.waitFor(() => expect(output).toContain(text), { timeout: 5000 });
+    try {
+      await waitFor("ready>");
+      pty.write("export PATH=/usr/bin:/bin; curl() { echo waiting-$$ >&2; sleep 60; return 22; }; claude() { return 22; }\r");
+      pty.write(installerScript(b.dispatchScript).replaceAll("\n", "\r") + "\r");
+      await vi.waitFor(() => expect(output).toMatch(/waiting-\d+/), { timeout: 5000 });
+      output = "";
+      pty.write("\x03");
+      await waitFor("ready>");
+      pty.write("echo interrupted-$?\r");
+      await waitFor("interrupted-130");
+      await b.install("claude");
+      await b.install("claude");
+      expect(b.calls).toEqual(["dispatch", "dispatch", "focus"]);
+    } finally {
+      pty.write("exit\r");
+      await vi.waitFor(() => expect(exited).toBe(true), { timeout: 3000 }).catch(() => pty.kill());
+    }
   });
 
   it("Try Again starts a fresh install after the shell fails and leaves its tab open", async () => {
