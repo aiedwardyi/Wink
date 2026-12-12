@@ -206,8 +206,9 @@ export function createBackgroundJobs(deps: Dependencies) {
     tool, receive: (value: unknown) => receive(record.parse(value)),
     begin(turn: Turn) { turns.set(turn.threadId, turn); },
     end(threadId: string) { turns.delete(threadId); },
-    context(threadId: string, switched: boolean) {
-      if (switched) retireCommands(threadId);
+    context(threadId: string, switched: boolean, codexEffort?: string) {
+      if (switched) retireCommands(threadId, "switched");
+      else if (codexEffort !== undefined) retireCommands(threadId, { codexEffort });
       const pending = stopped.get(threadId);
       const lines = pending?.slice() ?? [];
       if (switched) for (const { job, owner } of entries.values()) {

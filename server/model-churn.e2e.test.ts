@@ -89,6 +89,7 @@ beforeAll(async () => {
     }),
     job: engine("job", "claudeAgent", "claude-cli", { FAKE_CLAUDE_MODE: "background-task", FAKE_CLAUDE_TASK_GATE: file("wake") }),
     codex: engine("codex", "codex", "codex-app-server", { FAKE_CODEX_TOOL_GATE: file("tool") }),
+    watcher: engine("watcher", "codex", "codex-app-server", { FAKE_CODEX_MODE: "native-watcher" }),
     gemini: engine("gemini", "antigravityAgent", "agy-cli"),
     grok: engine("grok", "grokAgent", "acp-cli"),
     muse: engine("muse", "museAgent", "msp-cli", { META_API_KEY: "fixture-meta-key" }),
@@ -175,6 +176,33 @@ async function record(bot: Bot) {
   await api("POST", "internal/task-state", {
     fromBotId: bot.id, fromThreadId: bot.threadId, goal, asks: [{ ask, status: "open" }],
   }, token);
+}
+
+const watcher = { ...codex, instanceId: "watcher" };
+for (const [change, target] of [
+  ["model", { ...watcher, model: "gpt-6.2" }],
+  ["engine", claude],
+  ["effort", { ...watcher, effort: "medium" }],
+] as const) {
+  it("reports a stopped Codex watcher only on the first turn after changing " + change, async () => {
+    const bot = await create(watcher);
+    const send = async (model: ModelSelection) => {
+      const tag = ticket();
+      await post(bot, "messages", { text: tag });
+      await idle(bot, ack(tag, model));
+      return receipts().at(-1)!;
+    };
+    const first = await send(watcher);
+    await pick(bot, target);
+    const replacement = await send(target);
+    const next = await send(target);
+    // Release the warm Codex slot before the next case.
+    if (target.instanceId === watcher.instanceId) await pick(bot, claude);
+    expect(replacement.pid).not.toBe(first.pid);
+    expect(next.pid).toBe(replacement.pid);
+    const notices = [first, replacement, next].map(r => r.prompt.match(/Stopped "npm run watch" in /g)?.length ?? 0);
+    expect(notices).toEqual([0, 1, 0]);
+  });
 }
 
 it("delivers every queued request once across streamed text, tools and effort changes", async () => {

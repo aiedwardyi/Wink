@@ -568,6 +568,10 @@ function createPermissionBroker(opts: {
       p.finish(behavior, message, "system");
     }
   };
+  const denyAll = () => {
+    closed = true;
+    drain();
+  };
   return {
     answer(askId: string, behavior: AskBehavior, message?: string): boolean {
       const p = pending.get(askId);
@@ -579,9 +583,9 @@ function createPermissionBroker(opts: {
     pause() {
       drain();
     },
+    denyAll,
     close() {
-      closed = true;
-      drain();
+      denyAll();
       try {
         server.close();
       } catch {}
@@ -1147,6 +1151,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // already owns this CLI, interrupt only the prompt and fence the CLI.
     const interrupt = (threadId: string, s: Session) => {
       if (hasLiveBackgroundWork(s)) {
+        // Windows can drop a connected helper before its first write on close.
+        // Fence this pipe now. A replacement gets its own generation.
+        if (process.platform === "win32" && s.broker) {
+          const broker = s.broker;
+          s.broker = undefined;
+          broker.denyAll();
+          s.child.once("close", broker.close);
+        }
         void writeControl(s, threadId, { type: "control_request", request_id: newId(), request: { subtype: "interrupt" } });
         retire(threadId, s);
       } else {

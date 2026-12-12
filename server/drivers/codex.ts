@@ -596,7 +596,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         rpcPending.clear();
         active.delete(threadId);
         if (ok && server.commands.size) {
-          retainCommands(child, threadId, cwd, server.commands);
+          retainCommands(child, threadId, cwd, server.commands, turn.effort ?? "");
           server.commands.clear();
         }
         // kept before turn.completed: the queue drain on it sends the next turn at once

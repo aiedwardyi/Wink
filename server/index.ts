@@ -6258,7 +6258,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const syncNotes = threadSyncV2?.notes(threadId) ?? [];
   const mailParts = mailForTurn(store, threadId, paneNoteIds, modelContextWindow, paneTokens);
   const accountNote = accountNotices.forTurn(bot.id);
-  const jobContext = !opts?.readOnly && !opts?.webReader && bot.shareTerminalWithChat !== false ? jobs.context(threadId, selectionChanged || rewound) : undefined;
+  const jobContext = !opts?.readOnly && !opts?.webReader && bot.shareTerminalWithChat !== false
+    ? jobs.context(threadId, selectionChanged || rewound, instance.driverKind === "codex" ? effort ?? "" : undefined)
+    : undefined;
   const accountNotes = accountNote.text ? [accountNote.text] : [];
   if (jobContext) accountNotes.push(...jobContext.lines);
   const turnNotes = [...accountNotes, ...paneNotes, ...mailParts.map((part) => part.text), ...routineCards, ...quickAnswers, ...roomEchoes, ...callLines, ...stoppedNotes, ...closedAsk, ...askNotes, ...syncNotes, ...recallNotes];

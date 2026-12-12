@@ -3332,7 +3332,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await create("background-hang");
     await instance.adapter.sendTurn({ threadId: "t-helper-stop", text: "one", approval: "auto", attended: true });
     await vi.waitFor(() => expect(instance.adapter.hasBackgroundWork!("t-helper-stop")).toBe(true));
-    // the proxy's connection outlives Stop; the CLI tree does not
+    // The proxy's connection outlives Stop on the parked CLI.
     const conn = await connectSocket(permissionSocketPath("t-helper-stop"));
     const nextAnswer = answerQueue(conn);
 
@@ -3343,6 +3343,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     conn.write(JSON.stringify({ t: "ask", id: "ask-stopped", tool: "Bash", input: { command: "git status" } }) + "\n");
     await expect(answer).resolves.toMatchObject({ id: "ask-stopped", behavior: "deny", message: "Wink: the turn ended" });
     expect(recorder.events.some((e) => e.type === "request.opened")).toBe(false);
+
+    const replacement = await instance.adapter.sendTurn({ threadId: "t-helper-stop", text: "two", approval: "auto", attended: true });
+    await recorder.until(e => e.type === "session.started" && e.turnId === replacement.turnId);
+    const late = nextAnswer();
+    conn.write(JSON.stringify({ t: "ask", id: "ask-old", tool: "Bash", input: { command: "git status" } }) + "\n");
+    await expect(late).resolves.toMatchObject({ id: "ask-old", behavior: "deny", message: "Wink: the turn ended" });
+    expect(recorder.events.some(e => e.type === "request.opened")).toBe(false);
     conn.end();
   });
 

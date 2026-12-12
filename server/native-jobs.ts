@@ -33,22 +33,24 @@ export function finishNativeJob(job: NativeJob, result?: string) {
 
 // Only unfinished command items left behind by a settled turn count. Do not
 // infer a background job from a shell string, a PID or a successful tool call.
-const owners = new Map<ChildProcess, Map<string, NativeJob>>();
-export function retainCommands(child: ChildProcess, threadId: string, cwd: string, open: Map<string, string>) {
+// Match the Codex lease fingerprint: "" is default effort, undefined is another driver.
+const owners = new Map<ChildProcess, { jobs: Map<string, NativeJob>; codexEffort?: string }>();
+export function retainCommands(child: ChildProcess, threadId: string, cwd: string, open: Map<string, string>, codexEffort?: string) {
   if (!open.size) return;
-  let jobs = owners.get(child);
+  let jobs = owners.get(child)?.jobs;
   if (!jobs) {
-    owners.set(child, jobs = new Map());
+    jobs = new Map();
+    owners.set(child, { jobs, codexEffort });
     child.once("close", () => loseCommands(child));
   }
   for (const [id, command] of open) jobs.set(id, nativeJob(threadId, command, cwd));
   if (child.exitCode !== null || child.signalCode !== null) loseCommands(child);
 }
 export function commandEnded(child: ChildProcess, id: string) {
-  owners.get(child)?.delete(id);
+  owners.get(child)?.jobs.delete(id);
 }
 export function loseCommands(child: ChildProcess) {
-  const jobs = owners.get(child);
+  const jobs = owners.get(child)?.jobs;
   if (!jobs) return;
   owners.delete(child);
   for (const job of jobs.values()) finishNativeJob(job);
@@ -56,17 +58,18 @@ export function loseCommands(child: ChildProcess) {
 
 // Retire before assembling the destination prompt. Waiting until sendTurn
 // invalidates the lease would put the restart hint one turn too late.
-export function retireCommands(threadId: string, intentional = false) {
-  for (const jobs of owners.values()) {
+export function retireCommands(threadId: string, reason: "switched" | "stopped" | { codexEffort: string }) {
+  for (const { jobs, codexEffort } of owners.values()) {
+    if (typeof reason === "object" && (codexEffort === undefined || codexEffort === reason.codexEffort)) continue;
     if (![...jobs.values()].some(job => job.threadId === threadId)) continue;
-    if (intentional) jobs.clear();
-    warmPool.retire({ threadId }, intentional ? "stopped" : "model switched");
+    if (reason === "stopped") jobs.clear();
+    warmPool.retire({ threadId }, reason === "stopped" ? "stopped" : "model switched");
     break;
   }
 }
 
 export function stopParked(threadId: string) {
-  retireCommands(threadId, true);
+  retireCommands(threadId, "stopped");
   for (const entry of parked) if (entry.threadId === threadId) entry.end(false);
 }
 
