@@ -104,11 +104,11 @@ export class BotAccounts {
     return selection;
   }
 
-  async automaticRoute(selection: ModelSelection): Promise<ModelSelection> {
+  async automaticRoute(selection: ModelSelection) {
     const instance = this.registry.get(this.catalogInstanceId(selection));
     const model = await instance?.resolveLocalModel?.(selection.model);
     if (model === null) throw new AccountError("model is unavailable");
-    return model && model !== selection.model ? { ...selection, model } : selection;
+    return { current: model && model !== selection.model ? { ...selection, model } : selection, localModel: model };
   }
 
   automaticCandidate(candidate: AutomaticCandidate, lookup: (id: string) => AutomaticCandidate | undefined): AutomaticCandidate {

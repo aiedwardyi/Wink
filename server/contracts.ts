@@ -524,7 +524,7 @@ export interface ProviderInstance {
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
-  /** Resolve a bare model before automatic routing. Null means a known local route was lost. */
+  /** Resolve a bare local model. Undefined leaves access checks intact, null means a known local route was lost. */
   resolveLocalModel?(model: string): Promise<string | null | undefined>;
   loginConfig?(): { cli: string; env: Record<string, string | undefined> };
   /** When CLI logout fails, returns whether the fallback finished signing out. */
@@ -534,6 +534,8 @@ export interface ProviderInstance {
   /** Runs `work` alone on this login right after a sign-in check that ends after the call, with that check's answer; a check asked meanwhile starts after `work`.
    * Where checks and the logout share one line (Claude), a sign-out compares and logs out in `work`. */
   afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T>;
+  /** A focus refresh may wait on this login's verification without starting a new check. */
+  joinSignInCheck?(signal: AbortSignal): Promise<Pick<ProviderSnapshot, "authenticated" | "account">>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
   /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */
