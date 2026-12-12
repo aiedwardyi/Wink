@@ -39,6 +39,7 @@ function harness(start = new Date(2026, 7, 17, 8, 0, 0).getTime()) {
     file: tempFile(),
     now: () => now,
     emit: (payload) => emitted.push(payload),
+    interruptTurn: vi.fn(async () => {}),
     botState: () => bot,
     createTask: (_botId, _title, activate = false) => {
       taskActivations.push(activate);
@@ -425,6 +426,47 @@ describe("RoutineManager", () => {
     expect(h.manager.listRuns()[0]).toMatchObject({ status: "running", sourceThreadId: "bot-chat" });
     expect(h.manager.activeRunForBot("maus-2")?.sourceThreadId).toBe("bot-chat");
     expect(h.taskActivations).toEqual([]);
+  });
+
+  it("counts only running time, including a wait for approval, and ignores a late completion from the expired turn", async () => {
+    const h = harness(0);
+    const work = { name: "Brief", botId: "bot", prompt: "Review", durationMinutes: 1 };
+    h.setBot("busy");
+    h.manager.create({ ...work, schedule: { type: "once", at: 1_000 } });
+    h.setNow(1_000);
+    await h.manager.tick();
+    h.setNow(100_000);
+    h.setBot("ready");
+    await h.manager.tick();
+    const base = { eventId: "event", provider: "fake", threadId: "bot-chat", turnId: "first", createdAt: new Date(100_000).toISOString() };
+    h.manager.handleRuntimeEvent({ ...base, type: "turn.started" }, "bot");
+    h.manager.requestWaiting({ ...base, type: "request.opened", requestType: "question", tool: "ask", summary: "Choose" }, "bot");
+    h.setNow(159_999);
+    await h.manager.tick();
+    expect(h.manager.listRuns()[0]?.status).toBe("waiting");
+    h.setNow(160_000);
+    await Promise.all([h.manager.tick(), h.manager.tick()]);
+    expect(h.options.interruptTurn).toHaveBeenCalledExactlyOnceWith("bot", "bot-chat", "maus", "first");
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "cancelled", startedAt: 100_000, finishedAt: 160_000 });
+    expect(h.manager.listRuns()[0]?.attention).toBeUndefined();
+    h.manager.create({ ...work, schedule: { type: "once", at: 160_000 } });
+    await h.manager.tick();
+    h.manager.handleRuntimeEvent({ ...base, type: "turn.started", turnId: "second" }, "bot");
+    expect(h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", ok: false }, "bot")).toBeNull();
+    expect(h.manager.activeRunForBot("bot")?.status).toBe("running");
+    expect(h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", turnId: "second", ok: true }, "bot")?.status).toBe("completed");
+  });
+
+  it("checks the detached turn's deadline before dispatch between sweeps", async () => {
+    const h = harness(1_000);
+    h.manager.create({ name: "Brief", botId: "bot", prompt: "Review", runOn: "cloud", durationMinutes: 1, schedule: { type: "once", at: 1_000 } });
+    await h.manager.tick();
+    const run = h.manager.listRuns()[0]!;
+    h.setNow(61_000);
+    expect(h.manager.checkCancelled(run.id)).toBe(true);
+    await h.manager.tick();
+    expect(h.options.interruptTurn).toHaveBeenCalledExactlyOnceWith("bot", "thread-1", "cloud", undefined);
+    expect(h.manager.listRuns()[0]?.status).toBe("cancelled");
   });
 
   it("cancels queued work when a routine is paused", async () => {
@@ -1107,7 +1149,7 @@ describe("RoutineManager", () => {
 // startChatTurn and the settle tick are private to index.ts, which these tests must not boot.
 describe("routine server wiring", () => {
   const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-  const startChatTurn = index.slice(index.indexOf("startChatTurn: async"), index.indexOf("interruptTurn: async"));
+  const startChatTurn = index.slice(index.indexOf("startChatTurn: async"), index.indexOf("interruptTurn: interruptRoutineTurn"));
   const claimedRoomTurn = index.slice(index.indexOf("async function runClaimedGroupMemberTurn("), index.indexOf("const roomContext = ["));
 
   it("fires a room run without queueing it in the room, awaiting its turn, or replaying its card", () => {
