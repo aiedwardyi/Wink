@@ -93,7 +93,7 @@ export function ModelPickerControl({
   const quickView = shown === "quick";
   const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(dial, open);
-  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open);
+  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, lightDial);
   const warmStageRef = useRef<HTMLDivElement>(null);
   const warmDialRef = useRef<ModelDialHandle>(null);
   useEffect(() => {

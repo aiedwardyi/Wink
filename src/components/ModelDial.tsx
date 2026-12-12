@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { ArrowDown, ArrowUp, Lock, Square } from "lucide-react";
+import dialSilk from "@/assets/dial-silk.jpg";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerRow } from "@/lib/cross-model-picker";
 import { effortHeat } from "@/lib/effort-heat";
@@ -123,11 +124,11 @@ export function useDialFontWarm(enabled: boolean, open: boolean) {
   }, [desktop, open]);
 }
 
-const faceWarm = { done: false };
+const faceWarm: { done: boolean; silk?: HTMLImageElement } = { done: false };
 
 // A face's first open pays its first style, layout and code warm-up (about twice a later open); desktop pays it once per page at idle,
 // on a hidden face the picker mounts for one frame. True while that face should be mounted.
-export function useDialWarm(enabled: boolean, open: boolean): boolean {
+export function useDialWarm(enabled: boolean, open: boolean, light: boolean): boolean {
   const desktop = useMatch(DIAL_QUERY, enabled);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
@@ -138,6 +139,12 @@ export function useDialWarm(enabled: boolean, open: boolean): boolean {
       idle = window.requestIdleCallback(() => {
         if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
         faceWarm.done = true;
+        // Hidden CSS backgrounds fetch without decoding. Keep the decoded silk for the first visible frame.
+        if (light) {
+          faceWarm.silk = new Image();
+          faceWarm.silk.src = dialSilk;
+          faceWarm.silk.decode().catch(() => undefined);
+        }
         setWarm(true);
       }, { timeout: 3000 });
     }, 2000);
@@ -145,7 +152,7 @@ export function useDialWarm(enabled: boolean, open: boolean): boolean {
       clearTimeout(timer);
       if (idle) window.cancelIdleCallback(idle);
     };
-  }, [desktop, open]);
+  }, [desktop, open, light]);
   useEffect(() => {
     if (!warm) return;
     const frame = requestAnimationFrame(() => setWarm(false));
