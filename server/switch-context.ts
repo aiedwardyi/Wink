@@ -244,7 +244,11 @@ export function packHandoff(input: PackInput) {
   // Leave at least a lookup for the archive even under pressure from a draft or summary.
   const reportCost = reports.reduce((sum, row) => sum + row.cost, 0);
   const archiveReserve = Math.min(reportCost, LOOKUP_TOKENS, Math.max(0, room));
-  const kept = fitWords(words, room - archiveReserve);
+  const latest = history.findLast((row) => row.message.role === "assistant" && messages[row.index]!.kind === "text");
+  // Keep space for an answer or the minimum excerpt before clipping long user messages.
+  const available = Math.max(0, room - archiveReserve);
+  const answerReserve = Math.min(latest?.cost ?? 0, 128, Math.floor(available / 4));
+  const kept = fitWords(words, available - answerReserve);
   const transcript: ReplayMessage[] = [];
   let left = Math.max(0, room - archiveReserve - kept.reduce((sum, row) => sum + row.cost, 0));
   let omitted = 0;
@@ -262,7 +266,6 @@ export function packHandoff(input: PackInput) {
   };
   // The planner's split is a proposed summary boundary. Only the saved summary
   // actually covers rows. Reserve the latest reply even if a tool ran after it.
-  const latest = history.findLast((row) => row.message.role === "assistant" && messages[row.index]!.kind === "text");
   if (latest) keep(latest, left);
   const historyCost = history.reduce((sum, row) => row === latest ? sum : sum + row.cost, 0);
   const overflow = historyCost > left;

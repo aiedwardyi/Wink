@@ -111,6 +111,15 @@ it("defers extracting values from fitting rows until a late send forces a cut", 
   expect(late).toContain("7254");
 });
 
+it("preserves the latest answer after a giant user message", () => {
+  const answer = "Keep this result.";
+  const data = input([user("large", "리뷰🍃".repeat(10_000)), user("answer", answer, { role: "bot" })], 8_000);
+  const { transcript, overhead } = packHandoff(data);
+  expect(transcript.some((row) => row.text.includes("[Wink omitted large UTF-8 bytes"))).toBe(true);
+  expect(transcript.at(-1)?.text).toBe(answer);
+  expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }]) + overhead).toBeLessThan(nativeReplayBudget(data.window));
+});
+
 it.each([900, 3_000])("prioritizes the latest reply and marks real cuts under pressure (%i lines)", (lines) => {
   const earlier = user("old", "Earlier instructions.", { at: boundary - 1 });
   const draft = "First line. " + "리뷰🍃".repeat(lines) + " Last line.";
