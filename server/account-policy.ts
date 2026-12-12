@@ -21,7 +21,7 @@ export function claudeAccountAdmission(status: { loggedIn: boolean; email?: unkn
   const signedIn = status.loggedIn && admitted;
   const email = typeof status.email === "string" ? status.email.trim() : "";
   return { signedIn, ...(account ? { engineSignedIn: status.loggedIn } : {}),
-    ...(account && signedIn && email ? { identity: createHash("sha256").update(email.toLowerCase()).digest("hex") } : {}),
+    ...(signedIn && status.authMethod === "claude.ai" && email && { identity: createHash("sha256").update(email.toLowerCase()).digest("hex") }),
   };
 }
 

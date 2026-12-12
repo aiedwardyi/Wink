@@ -1,3 +1,4 @@
+import { ordered } from "../shared/usage-order.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 
@@ -67,8 +68,7 @@ export function createAccountRoutes(lifecycle: AccountLifecycle, registry: Provi
         const instances = await registry.describeCached();
         // Main goes to the first ready account in the order Usage and Connections show.
         const order = deps.usageOrder?.()?.[lifecycle.accounts.get(id)?.of ?? id] ?? [];
-        const rank = (accountId: string) => order.includes(accountId) ? order.indexOf(accountId) : order.length;
-        const destination = lifecycle.accounts.list().sort((a, b) => rank(a.id) - rank(b.id)).find((account) => {
+        const destination = ordered(lifecycle.accounts.list(), order, row => row.id).find((account) => {
           const instance = instances.find((row) => row.instanceId === account.id);
           if (instance?.snapshot.state !== "available" || instance.snapshot.authenticated !== true) return false;
           try { lifecycle.bots!.destination(id, account.id); return true; }

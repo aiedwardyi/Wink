@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ const cli = (file: string) => fileURLToPath(new URL("./testing/" + file, import.
 const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
 const until = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 35_000, interval: 100 });
 const botSchema = z.object({ id: z.string(), threadId: z.string(), modelSelection: z.object({ instanceId: z.string(), mode: z.string().optional() }) });
-const messageSchema = z.object({ role: z.string(), text: z.string().optional(), tool: z.object({ usageWait: z.object({ state: z.string() }).optional() }).optional() });
+const messageSchema = z.object({ role: z.string(), text: z.string().optional(), tool: z.object({ usageWait: z.object({ state: z.string(), account: z.string().optional() }).optional() }).optional() });
 let home: string;
 let child: ChildProcess | undefined;
 async function stop() {
@@ -30,7 +31,7 @@ async function stop() {
 }
 afterEach(async () => { await stop(); removeTestData(home); });
 
-async function chat(engine: "claude" | "codex", options: { weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean } = {}) {
+async function chat(engine: "claude" | "codex", options: { weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean; alternatives?: number; failAll?: boolean; noReply?: boolean; codexLimit?: boolean; reserved?: string } = {}) {
   const { weekly, tools = false, pinned = engine === "codex", spent } = options;
   home = createFixtureHome("limit-chat-");
   const dir = join(home, ".orbit");
@@ -41,7 +42,7 @@ async function chat(engine: "claude" | "codex", options: { weekly?: boolean; too
   mkdirSync(dir, { recursive: true });
   mkdirSync(codex, { recursive: true });
   const login = (sub: string, revision = 1) => {
-    const claims = Buffer.from(JSON.stringify({ sub, name: "fixture-" + sub, iat: revision })).toString("base64url");
+    const claims = Buffer.from(JSON.stringify({ sub, email: "fixture@example.test", name: "fixture-" + sub, iat: revision })).toString("base64url");
     writeFileSync(join(codex, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { id_token: "x." + claims + ".x" } }));
   };
   const usage = (usedPercent: number) => {
@@ -57,14 +58,51 @@ async function chat(engine: "claude" | "codex", options: { weekly?: boolean; too
     await accounts.identify(main.id, parseCodexAccount({ account: { type: "chatgpt", email: "fixture@example.test" } }).identity);
     await accounts.setDefault("deskCodex", main.id);
   }
-  usage(engine === "codex" || spent ? 100 : 1);
+  const claude = join(home, ".claude");
+  const profiles: { home: string; id: string }[] = [];
+  const accounts = new AccountService(dir, () => ({ deskClaude: { driver: "claudeAgent" }, deskCodex: { driver: "codex" } }));
+  const profile = (folder: string, email: string, fail: boolean) => {
+    mkdirSync(folder, { recursive: true });
+    const auth = join(folder, "status.json");
+    const usage = join(folder, "usage.json");
+    writeFileSync(auth, JSON.stringify({ loggedIn: true, email, authMethod: "claude.ai", configDirectory: folder }));
+    const window = { utilization: 4, resets_at: null };
+    writeFileSync(usage, JSON.stringify({ rate_limits_available: true, rate_limits: { five_hour: window, seven_day: window } }));
+    writeFileSync(join(folder, "fixture.json"), JSON.stringify({
+      FAKE_CLAUDE_MODE: fail ? (options.noReply ? "usage-limit-result" : "usage-limit-after-text") : "happy", FAKE_CLAUDE_AUTH_FILE: auth,
+      FAKE_CLAUDE_GET_USAGE: usage, FAKE_USAGE_CALLS: join(folder, "reads"), FAKE_CLAUDE_PROMPT_LOG: join(folder, "prompts"),
+    }));
+  };
+  profile(claude, "base@example.test", true);
+  for (let i = 0; i < (options.alternatives ?? 0); i++) {
+    const slot = await accounts.add("deskClaude");
+    const email = "slot" + i + "@example.test";
+    profile(slot.home, email, Boolean(options.failAll));
+    await accounts.identify(slot.id, createHash("sha256").update(email).digest("hex"));
+    profiles.unshift(slot);
+  }
+  if (options.reserved) writeFileSync(join(dir, "reserved-logins.json"), JSON.stringify([options.reserved]));
+  usage(engine === "codex" || spent || options.codexLimit ? 100 : 1);
+  let codexSlot;
+  if (options.codexLimit) {
+    codexSlot = await accounts.add("deskCodex");
+    const email = "other@example.test";
+    const claims = Buffer.from(JSON.stringify({ sub: "other", email })).toString("base64url");
+    writeFileSync(join(codexSlot.home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { id_token: "x." + claims + ".x" } }));
+    await accounts.identify(codexSlot.id, createHash("sha256").update(email).digest("hex"));
+    const otherPlan = join(codexSlot.home, "plan.json");
+    const limits = JSON.parse(read(plan));
+    limits.secondary.usedPercent = 20;
+    writeFileSync(otherPlan, JSON.stringify(limits));
+    writeFileSync(join(codexSlot.home, "fixture.json"), JSON.stringify({ FAKE_CODEX_PLAN: otherPlan, FAKE_CODEX_EMAIL: email }));
+  }
   writeFileSync(clock, "+0");
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ features: { memoryNotes: false }, instances: {
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ usageOrder: { orders: { deskClaude: ["deskClaude", ...profiles.map(p => p.id)] } }, features: { memoryNotes: false }, instances: {
     deskClaude: { driver: "claudeAgent", displayName: "Claude", config: { cli: cli("fake-claude-cli.ts"), permissionMode: "acceptEdits" },
-      environment: { CLAUDE_CONFIG_DIR: join(home, ".claude"), CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth",
+      environment: { FAKE_CLAUDE_PROFILES: "1", CLAUDE_CONFIG_DIR: join(home, ".claude"), CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth",
         FAKE_CLAUDE_MODE: "usage-limit-after-text", FAKE_CLAUDE_RESET_AT: String(reset) } },
     deskCodex: { driver: "codex", displayName: "Codex", config: { cli: cli("fake-codex-app-server.ts") },
-      environment: { CODEX_HOME: codex, FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_PLAN: plan } },
+      environment: { FAKE_CODEX_PROFILES: "1", CODEX_HOME: codex, FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_PLAN: plan } },
   } }));
   const entry = join(home, "start.mjs");
   writeFileSync(entry, 'process.on("message", m => { if (m === "shutdown") process.emit("SIGTERM") });\nawait import('
@@ -101,8 +139,15 @@ async function chat(engine: "claude" | "codex", options: { weekly?: boolean; too
   const current = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find(b => b.id === bot.id)!;
   const rows = async () => z.object({ messages: z.array(messageSchema) }).parse(await api("threads/" + bot.threadId + "/messages")).messages;
   const wait = async () => (await rows()).find(row => row.tool?.usageWait)?.tool?.usageWait?.state;
-  await api(path + "/messages", "POST", { text: marker, threadId: bot.threadId, actedAt: Date.now() });
-  return { current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: () => writeFileSync(clock, "+" + (hour + 60_000)),
+  let text = marker;
+  if (options.noReply) {
+    const file = join(dir, "attachments", "fixture-ref.txt");
+    mkdirSync(join(dir, "attachments"), { recursive: true });
+    writeFileSync(file, "Fixture");
+    text += '\n<attached-file path="' + file + '">';
+  }
+  await api(path + "/messages", "POST", { text, threadId: bot.threadId, actedAt: Date.now() });
+  return { profiles, codexSlot, current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: () => writeFileSync(clock, "+" + (hour + 60_000)),
     turns: () => read(plan + ".turns").split("\n").filter(Boolean) };
 }
 
@@ -171,4 +216,70 @@ it.each(["pinned Claude", "exhausted Codex"])("preserves the original wait with 
   await until(async () => expect(await h.wait()).toBe("waiting"));
   expect((await h.current()).modelSelection.instanceId).toBe("deskClaude");
   expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it.each([
+  { scenario: "available alternative", alternatives: 2, failAll: false, calls: 0 },
+  { scenario: "no alternative", alternatives: 0, failAll: false, calls: 1 },
+  { scenario: "two successive limits", alternatives: 2, failAll: true, calls: 1 },
+])("continues in Usage order then hands off once ($scenario)", async ({ alternatives, failAll, calls }) => {
+  const h = await chat("claude", { alternatives, failAll });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  const messages = await h.rows();
+  expect(messages.filter(row => row.role === "user")).toHaveLength(1);
+  expect(h.turns()).toHaveLength(calls);
+  expect((await h.current()).modelSelection).toMatchObject({ mode: "automatic", instanceId: calls ? "deskCodex" : "deskClaude" });
+  const prompts = h.profiles.map(slot => read(join(slot.home, "prompts")));
+  if (alternatives) {
+    expect(prompts.map(Boolean)).toEqual([true, failAll]);
+    expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBe(h.profiles[failAll ? 1 : 0].id);
+    expect(prompts[0]).not.toContain("after an engine switch");
+  }
+  for (const prompt of [...prompts.filter(Boolean), ...h.turns()]) {
+    expect(prompt.split(marker)).toHaveLength(2);
+    expect(prompt).toContain("Work saved so far.");
+  }
+  expect(messages.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toMatch(calls ? /^Codex / : /^Claude /);
+}, 60_000);
+
+it("skips a reserved Claude login without a usage read or prompt", async () => {
+  const h = await chat("claude", { alternatives: 2, reserved: "claude:Slot1@example.test" });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect(read(join(h.profiles[0].home, "reads"))).toBe("");
+  expect(read(join(h.profiles[0].home, "prompts"))).toBe("");
+  expect(read(join(h.profiles[1].home, "prompts"))).toContain(marker);
+  expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it("leaves Auto on Claude when Codex Main is reserved", async () => {
+  const h = await chat("claude", { reserved: "codex:fixture@example.test" });
+  await until(async () => expect(["waiting", "finished"]).toContain(await h.wait()));
+  expect(await h.wait()).toBe("waiting");
+  expect(h.turns()).toHaveLength(0);
+  expect(read(h.plan + ".reads")).toBe("");
+}, 60_000);
+
+it("rotates the actual Codex Main on a new limit after Auto handoff", async () => {
+  const h = await chat("claude", { codexLimit: true });
+  assert(h.codexSlot);
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect((await h.current()).modelSelection).toMatchObject({ instanceId: "deskCodex", mode: "automatic" });
+  expect(h.turns()).toHaveLength(1);
+  expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskCodex).toBe(h.codexSlot.id);
+  const prompt = read(join(h.codexSlot.home, "plan.json.turns"));
+  expect(prompt).toContain(marker);
+  expect(prompt).toContain("Work saved so far.");
+  expect(prompt.trim().split("\n")).toHaveLength(1);
+  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
+}, 60_000);
+
+it("replays the original request when pinned Claude got no answer on its first turn", async () => {
+  const h = await chat("claude", { alternatives: 1, pinned: true, noReply: true });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  const prompt = read(join(h.profiles[0].home, "prompts"));
+  expect(prompt.split(marker)).toHaveLength(2);
+  expect(prompt.split("fixture-ref.txt")).toHaveLength(2);
+  expect(prompt).toContain("after an account change");
+  expect(h.turns()).toHaveLength(0);
+  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
 }, 60_000);

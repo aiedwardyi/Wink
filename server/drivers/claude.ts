@@ -1063,7 +1063,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }, ms);
       s.idleTimer.unref?.();
     };
-    const writeUser = (s: Session, threadId: string, text: string, attachImages = true): Promise<boolean> => {
+    const writeUser = async (s: Session, threadId: string, text: string, attachImages = true, request?: SendTurnInput): Promise<boolean> => {
+      if (request?.expectedIdentity) {
+        const status = await authStatus(true);
+        if (status.identity !== request.expectedIdentity || s.turn?.launch?.request !== request) return false;
+      }
       const content = attachImages ? claudeUserContent(text) : text;
       const promptMsg = { type: "user", message: { role: "user", content } };
       if (!s.child.stdin.writable || s.child.stdin.destroyed) return Promise.resolve(false);
@@ -1074,6 +1078,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const line = JSON.stringify(promptMsg) + "\n";
           if (s.sessionId) s.turn?.trace?.identify({ nativeSessionId: s.sessionId });
           s.turn?.trace?.mark("claude_stdin_write");
+          if (request?.canContinue && !request.canContinue()) return resolve(false);
           s.child.stdin.write(line, (error) => {
             endDispatch?.(error ? "error" : "written");
             if (error) return resolve(false);
@@ -1081,6 +1086,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             appendNative(threadId, { dir: "out", source: "claude.sdk.message", msg: logged });
             resolve(true);
           });
+          request?.onPromptSent?.();
         } catch {
           resolve(false);
         }
@@ -1212,6 +1218,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (input.account && turnModel && !models.options.some((model) => model.id === turnModel)) throw new Error("Unsupported subscription model");
       if (restart?.turn.settled) return { turnId };
       const injected = input.account ? { model: turnModel, injected: false } : applyClaudeInject({ ...turnEnvironment }, turnModel);
+      if (turn.canContinue && (injected.injected || (turn.exactModel && turnModel !== turn.exactModel))) throw new Error("Subscription model changed");
       if (injected.model) args.push("--model", injected.model);
       if (turn.effort) args.push("--effort", turn.effort);
       // read-only: no user, project or local settings, so none of their hooks or enabled plugins run; --settings still applies
@@ -1416,7 +1423,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           closeSession(threadId, "initialize refused");
           throw new Error("claude session did not accept its system prompt");
         }
-        const written = await writeUser(live, threadId, turn.text);
+        const written = await writeUser(live, threadId, turn.text, true, turn);
         if (!written) {
           active.delete(threadId);
           live.turn = null;
@@ -2253,7 +2260,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // prompt over stdin as a stream-json message — never argv (ARG_MAX).
       // stdin stays OPEN: that is what keeps the session alive for a
       // mid-turn steer or the next turn; closeSession() ends it.
-      if (!(await writeUser(session, threadId, turn.text))) {
+      if (!(await writeUser(session, threadId, turn.text, true, turn))) {
         settle(false, "stdin_write_failed");
         closeSession(threadId, "stdin write failed");
       }
@@ -2325,7 +2332,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
         authStatus.keep(status);
         if (input.account) admitted = status.signedIn === true;
-        return work({ authenticated: status.signedIn, account: status.account, ...(input.account ? { accountIdentity: status.identity, accountAuthenticated: status.engineSignedIn } : {}) });
+        return work({ authenticated: status.signedIn, account: status.account, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
       });
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
@@ -2336,7 +2343,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the
       // CLI's own login (Pro/Max): the cost it reports is what the call
       // WOULD bill, not a charge
-      return { state: "available", version, authenticated, account, ...(input.account ? { accountIdentity: identity, accountAuthenticated: engineSignedIn } : {}), billing: "subscription" };
+      return { state: "available", version, authenticated, account, ...(identity && { accountIdentity: identity }), ...(input.account && { accountAuthenticated: engineSignedIn }), billing: "subscription" };
     };
 
     /** Prompts go on stdin, never argv, since they can hold secrets.
@@ -2455,6 +2462,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ...(input.account ? { accountBusy: () => active.size > 0 || helpers > 0 } : {}),
       setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
       afterSignInCheck,
+      subscriptionIdentity: async () => (await authStatus(true)).identity,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       enabled: input.enabled,

@@ -122,14 +122,29 @@ export class BotAccounts {
     };
   }
 
-  useForBots(id: string) {
+  private validateMain(id: string) {
     const account = this.accounts.list().find((row) => row.id === id);
     if (!account) throw new AccountError("Unknown account", 404);
     if (!this.available(id)) throw new AccountError("This account is unavailable or draining. Sign in again in Settings > Connections", 409, "main-unavailable");
     for (const bot of this.visibleBots()) {
       for (const selection of this.selections(bot)) if (selection.instanceId === account.of) this.validate(id, this.offered(id, selection), bot);
     }
-    return this.accounts.setDefault(account.of, id);
+    return account.of;
+  }
+
+  useForBots(id: string, guard?: () => boolean) {
+    return this.accounts.setDefault(this.validateMain(id), id, guard);
+  }
+
+  canRotate(id: string, selection: ModelSelection, requirements: (bot: BotRecord) => AutomaticCapability[], requester: BotRecord) {
+    try {
+      const base = this.validateMain(id);
+      const instance = this.validate(id, selection);
+      const supports = (bot: BotRecord) => requirements(bot).every(capability =>
+        capability === "approvalReview" ? Boolean(instance.reviewPermission) : instance.adapter.capabilities[capability] === true);
+      if (!supports(requester) || this.offered(id, selection).model !== selection.model) return false;
+      return this.visibleBots().every(bot => !this.selections(bot).some(choice => choice.instanceId === base) || supports(bot));
+    } catch { return false; }
   }
 
   // undefined: no Main configured. null: Main configured but unavailable.

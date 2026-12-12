@@ -32,6 +32,9 @@
 import { appendFileSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
+if (process.env.FAKE_CODEX_PROFILES && process.env.CODEX_HOME) {
+  try { Object.assign(process.env, JSON.parse(readFileSync(join(process.env.CODEX_HOME, "fixture.json"), "utf8"))); } catch {}
+}
 const mode = process.env.FAKE_CODEX_MODE ?? "happy";
 const astraRejection = process.env.FAKE_CODEX_ASTRA_REJECTION;
 const version = process.env.FAKE_CODEX_VERSION ?? "0.147.0";
@@ -213,7 +216,7 @@ process.stdin.on("data", (chunk) => {
         if (process.env.CODEX_HOME) {
           try { apiKey = JSON.parse(readFileSync(join(process.env.CODEX_HOME, "auth.json"), "utf8")).auth_mode === "apikey"; } catch {}
         }
-        out({ jsonrpc: "2.0", id: msg.id, result: { account: mode === "logged-out" ? null : apiKey ? { type: "apiKey" } : { type: "chatgpt", email: "fixture@example.test", planType: "pro" } } });
+        out({ jsonrpc: "2.0", id: msg.id, result: { account: mode === "logged-out" ? null : apiKey ? { type: "apiKey" } : { type: "chatgpt", email: process.env.FAKE_CODEX_EMAIL ?? "fixture@example.test", planType: "pro" } } });
         break;
       }
       case "thread/resume":
@@ -233,7 +236,7 @@ process.stdin.on("data", (chunk) => {
         break;
       case "thread/start":
         selectedModel = msg.params?.model;
-        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection ? selectedModel : "fake-codex-model" } });
+        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection || process.env.FAKE_CODEX_PROFILES ? selectedModel : "fake-codex-model" } });
         break;
       case "config/read":
         out({ jsonrpc: "2.0", id: msg.id, result: { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}") } });

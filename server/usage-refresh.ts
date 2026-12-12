@@ -35,7 +35,8 @@ type UsageRefreshStatus =
   | "limit_reached";
 /** `cleared`: the provider answered that this login has no plan quota, so the caller drops the stored report. */
 type Result = { report?: Report; error?: string; retryAt: number; status?: UsageRefreshStatus; resetsAt?: number | null; cleared?: true };
-type Options = { instanceId: string; cli?: string; environment?: NodeJS.ProcessEnv; museModel?: string; account?: AccountContext; fresh?: boolean; tap?: boolean; maxAgeMs?: number };
+type UsageBinding = { identity: string; valid(): boolean };
+type Options = { binding?: UsageBinding; instanceId: string; cli?: string; environment?: NodeJS.ProcessEnv; museModel?: string; account?: AccountContext; fresh?: boolean; tap?: boolean; maxAgeMs?: number };
 const usableReport = (report: Report | undefined): report is Report =>
   Boolean(report && report.windows.length > 0 && Number.isFinite(Date.parse(report.observedAt)));
 const percent = z.number().finite().nonnegative();
@@ -54,7 +55,7 @@ export function usageRefreshResponse(instanceId: string, result: Result, now = D
     status: result.status, resetsAt: result.resetsAt };
 }
 
-export async function readUsageRpc(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext): Promise<JsonValue> {
+export async function readUsageRpc(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext, binding?: UsageBinding): Promise<JsonValue> {
   const home = account?.home ?? codexHome(env);
   if (account) await awaitDyingAppServers(2_000, home);
   return new Promise((resolve, reject) => {
@@ -86,11 +87,20 @@ export async function readUsageRpc(cli: string, env: NodeJS.ProcessEnv, account?
         const message = rpcMessage.parse(parseJson(line));
         if (message.id !== 1 && message.id !== 2 && message.id !== 3) return;
         if (message.error) return finish(undefined, message.error.code);
-        if (message.id === 1) { send("initialized"); send("account/rateLimits/read", 2); if (account) send("account/read", 3); }
-        else if (!account) finish(message.result);
+        if (message.id === 1) {
+          send("initialized");
+          if (!binding) send("account/rateLimits/read", 2);
+          if (account || binding) send("account/read", 3);
+        } else if (!account && !binding) finish(message.result);
         else {
           if (message.id === 2) usage = message.result;
-          if (message.id === 3) identity = message.result;
+          if (message.id === 3) {
+            identity = message.result;
+            if (binding) {
+              if (parseCodexAccount(identity).identity !== binding.identity || !binding.valid()) return finish(undefined, 401);
+              send("account/rateLimits/read", 2);
+            }
+          }
           if (usage !== undefined && identity !== undefined) {
             if (parseCodexAccount(identity).type !== "chatgpt") return finish(undefined, 401);
             finish({ ...z.record(z.string(), z.json()).parse(usage), account: z.object({ account: z.json() }).parse(identity).account });
@@ -693,7 +703,8 @@ export function createUsageRefresh(deps: {
     // Before the epoch: noticing a new sign-in here invalidates this account first.
     const login = driver === "antigravityAgent" ? deps.accountLogin?.(options.instanceId) : undefined;
     // Claude reads are cached per login by its probe below.
-    const key = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
+    const slot = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
+    const key = options.binding ? slot + ":" + options.binding.identity : slot;
     const epoch = epochs.get(options.instanceId);
     const cached = driver === "claudeAgent" ? undefined : cache.get(key);
     if (cached && (!cached.settled || (!options.fresh && !options.tap && clock() < cached.retryAt))) return cached.pending;
@@ -716,7 +727,9 @@ export function createUsageRefresh(deps: {
         let singleWindow = false;
         let observedAt: string | undefined;
         if (driver === "codex") {
-          const payload = await (deps.rpc ?? readUsageRpc)(options.cli || "codex", env, options.account);
+          const rpc = deps.rpc ?? readUsageRpc;
+          const cli = options.cli || "codex";
+          const payload = await (options.binding ? rpc(cli, env, options.account, options.binding) : rpc(cli, env, options.account));
           if (options.account) {
             if (epochs.get(options.instanceId) !== epoch) return { retryAt: 0 };
             const identity = parseCodexAccount(payload);
@@ -756,7 +769,7 @@ export function createUsageRefresh(deps: {
           // One read per login, not per instance: every instance on a config dir shares it.
           const login = options.account?.id ?? (env.CLAUDE_CONFIG_DIR || join(home, ".claude"));
           if (!options.account) credentials.set(options.instanceId, login);
-          const report = await claudeProbe(options.cli || "claude", env, options.account, login, options);
+          const report = await claudeProbe(options.cli || "claude", env, options.account, options.binding ? key : login, options);
           if (!report) return { report: previous, retryAt, status: "no_observation" };
           windows = report.windows;
           observedAt = report.observedAt;

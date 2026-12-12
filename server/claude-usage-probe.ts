@@ -31,7 +31,7 @@ const LEAN_DIR = join(DATA_DIR, "helper");
 // One per config dir and never killed, as claude.ts's auth check: the CLI can be renewing the OAuth token, and a renewal cut short signs the account out.
 const running = new Map<string, ReturnType<typeof spawnCli>>();
 
-export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext): Promise<RateLimitWindow[]> {
+export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext, valid?: () => boolean): Promise<RateLimitWindow[]> {
   const folder = canonicalAccountHome((account ?? baseAccount("claude", "claudeAgent", env)).home);
   if (running.has(folder)) return Promise.reject(new Error("Claude usage unavailable"));
   return new Promise((resolve, reject) => {
@@ -91,6 +91,7 @@ export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: A
         if (message.request_id !== requestId) throw new Error("Unexpected usage response");
         if (requestId === "initialize") {
           z.object({}).parse(message.response);
+          if (valid && !valid()) return finish();
           requestId = "usage";
           send({ subtype: "get_usage", skip_behaviors: true });
         } else {
@@ -130,7 +131,7 @@ export function createClaudeUsageProbe(deps: {
   const reads = new Map<string, ProbeRead>();
   let queue: Promise<unknown> = Promise.resolve();
   const probe = (cli: string, env: NodeJS.ProcessEnv, account: AccountContext | undefined, id = account?.id ?? "",
-    { fresh, tap, maxAgeMs }: { fresh?: boolean; tap?: boolean; maxAgeMs?: number } = {}) => {
+    { fresh, tap, maxAgeMs, binding }: { fresh?: boolean; tap?: boolean; maxAgeMs?: number; binding?: { valid(): boolean } } = {}) => {
     const generation = account?.generation ?? 0;
     const cached = reads.get(id);
     if (cached) {
@@ -143,7 +144,9 @@ export function createClaudeUsageProbe(deps: {
     entry.pending = queue.then(async () => {
       entry.retryAt = now() + 300_000 + Math.floor((deps.random ?? Math.random)() * 30_000);
       try {
-        const windows = await (deps.read ?? readClaudeUsage)(cli, env, account);
+        if (binding && !binding.valid()) return undefined;
+        const read = deps.read ?? readClaudeUsage;
+        const windows = await (binding ? read(cli, env, account, binding.valid) : read(cli, env, account));
         entry.observedAt = now();
         return { windows, observedAt: new Date(Math.min(entry.observedAt, savedAt(env, account, windows) ?? Infinity)).toISOString() };
       } catch { return undefined; }

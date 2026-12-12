@@ -552,7 +552,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         return { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model };
       };
       const first = launchSpec();
-      const auth = input.account ? undefined : codexTurnAuth(first.env);
+      const auth = codexTurnAuth(first.env);
       const account = engineAccount;
       // A stale warm app-server is dropped here, so the wait below covers it too.
       const taken = warmPool.take(warmKey(threadId), first.fingerprint, captured(threadId), astra ? cursorForModel(first.model) ?? undefined : turn.resumeCursor);
@@ -636,7 +636,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const usageFailure = (failure: JsonValue) => {
         const limit = chatUsageLimit("codex", failure, usageWindows,
           [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && !apiKeyAccount);
-        return limit && { ...limit, loginKey: input.account ? account.identity : codexLoginKey(auth) };
+        return limit && { ...limit, loginKey: codexLoginKey(auth), ...(astra && { effectiveModel: actualModel }) };
       };
 
       const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
@@ -736,7 +736,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       };
 
       const tryPreviousAstra = (message: unknown) => {
-        if (!astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested ||
+        if (turn.exactModel || !astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested ||
             !codexRejectedAstra(message)) return false;
         updateVersion = astra.rejected(server.userAgent);
         if (!updateVersion) {
@@ -1154,10 +1154,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           } catch {}
           if (state.settled || stopRequested) return;
         }
-        if (turn.canContinue && input.account) {
+        if (turn.canContinue && (input.account || turn.expectedIdentity)) {
           const current = parseCodexAccount(await request("account/read", { refreshToken: false }));
-          if (!current.identity || current.identity !== account.identity) return settle(false, "interrupted");
+          if (!current.identity || current.identity !== (turn.expectedIdentity ?? account.identity)) return settle(false, "interrupted");
         }
+        if (turn.exactModel && model !== turn.exactModel) return settle(false, "interrupted");
         const cursor = cursorForModel(model);
         // a warm app-server already holds this thread, loaded under the same policy
         let codexThreadId: string | null = warm ? cursor : null;
@@ -1213,6 +1214,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           startedModel = started?.model ?? null;
           if (astra && startedModel) actualModel = startedModel;
         }
+        if (turn.exactModel) {
+          const expected = usingPreviousAstra ? decodeSavedCodexSelection(turn.exactModel) : decodeCodexSelection(turn.exactModel);
+          if ((startedModel && startedModel !== expected.model) || (astra && actualModel !== expected.model)) return settle(false, "interrupted");
+        }
         if (codexThreadId) {
           lastThread.set(threadId, { cwd: turn.cwd ?? homedir(), model, cursor: codexThreadId });
           readOnlyThreads.set(codexThreadId, turn.readOnly === true);
@@ -1256,7 +1261,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         nativeTurnId = null;
         state.turnRequested = true;
         trace?.delivered(resumeFailed ? "fallback-input" : "turn/start", () => ({ current_input: prompt }));
-        const startedTurn = await request("turn/start", {
+        const pendingTurn = request("turn/start", {
           threadId: codexThreadId,
           input: [{ type: "text", text: prompt }],
           // Spread, not `effort: turn.effort ?? null`. Probed against
@@ -1270,6 +1275,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // thread rather than the current one.
           ...(effort ? { effort } : {}),
         });
+        turn.onPromptSent?.();
+        const startedTurn = await pendingTurn;
         nativeTurnId = startedTurn?.turn?.id ?? nativeTurnId;
         trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
         state.promptAccepted = true;

@@ -81,6 +81,7 @@ export interface TurnContextInput {
   rewound: boolean;
   /** A different provider instance last handled this chat. */
   handoff?: boolean;
+  accountChange?: boolean;
   /** this driver instance has no session cursor for this thread */
   fresh: boolean;
   /**
@@ -574,7 +575,7 @@ function replayPreamble(input: TurnContextInput): string {
   if (input.rewound) return REWOUND_PREAMBLE;
   if (input.handoff) {
     const refs = input.memoryText ? " Wink memory supplies file references." : "";
-    return `[You are joining this conversation after an engine switch. Use the supplied conversation history and the MEMORY.md excerpts included in your instructions, if present.${refs} Open referenced files only as the task requires.]`;
+    return `[You are joining this conversation after ${input.accountChange ? "an account change" : "an engine switch"}. Use the supplied conversation history and the MEMORY.md excerpts included in your instructions, if present.${refs} Open referenced files only as the task requires.]`;
   }
   if (input.recycled) {
     return input.recycleReason === "compaction"

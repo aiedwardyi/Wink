@@ -105,12 +105,13 @@ export function chatUsageLimit(
     || (typeof kind === "string" && /auth|billing|quota|overload|capacity|cancel/i.test(kind))) return null;
   const spent = windows.filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || w.resetsAt > now));
   // A per-model cap (Fable, Opus...) leaves the account windows with room, so they cannot corroborate it.
-  const modelCap = provider === "claude" && /(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?!(?:usage|session|weekly) )[a-z][\w.-]* limit\b/i.test(message);
+  const modelCap = (provider === "claude" || (typed && /\b(?:gpt-[\w.-]+|astra) limit\b/i.test(message)))
+    && /(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?!(?:usage|session|weekly) )[a-z][\w.-]* limit\b/i.test(message);
   if (!typed && !modelCap && (provider !== "claude" || !/(?:usage limit (?:reached|exceeded)|(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?:(?:usage|session|weekly) )?limit)/i.test(message)
     || (windows.length > 0 && spent.length === 0))) return null;
   const resets = [body, error, ...(isRecord(kind) ? [kind] : [])].flatMap((detail) =>
     ["resetsAt", "resets_at", "resetAt", "reset_at"].map((key) => epochMs(detail[key])));
-  resets.push(...spent.map((w) => w.resetsAt));
+  if (!modelCap) resets.push(...spent.map((w) => w.resetsAt));
   const known = resets.filter((at): at is number => at !== null);
   return { message: message || "Usage limit reached", usageLimit: { resetsAt: known.length ? Math.max(...known) : null, ...(modelCap && { model: true }) } };
 }

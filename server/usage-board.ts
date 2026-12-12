@@ -403,5 +403,7 @@ export function createUsageBoard(deps: Deps) {
     return () => { listeners.delete(callback); if (!listeners.size) { clearTimeout(frameTimer); frameTimer = undefined; } };
   }
 
-  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
+  const blockedForUsage = (id: string, generation: number) =>
+    unpaid.get(id)?.generation === generation || unverified.get(id)?.generation === generation;
+  return { blockedForUsage, read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
 }

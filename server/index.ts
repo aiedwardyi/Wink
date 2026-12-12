@@ -166,7 +166,8 @@ import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-deli
 import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
 import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
-import { codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
+import { orderedLogins, permitted, type Login } from "./limit-rotation.ts";
+import { codexIdentity, codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
@@ -1455,26 +1456,78 @@ const keepGoing = new KeepGoing({
   },
 });
 
-function waitControlKey(bot: BotRecord, instanceId: string, choice = bot.modelSelection) {
+function waitControlKey(bot: BotRecord, instanceId: string, choice = bot.modelSelection, main: string | null | undefined = accounts.defaultFor(choice.instanceId), independent = false) {
   return createHash("sha256").update(JSON.stringify([
     choice, bot.pendingModelSelection, instanceConfigs(cfg, accounts.snapshot)[instanceId],
-    ...(accounts.snapshot.length ? [accounts.defaultFor(choice.instanceId), bot.pendingModelSelection && accounts.defaultFor(bot.pendingModelSelection.instanceId)] : []),
+    ...(accounts.snapshot.length && !independent ? [main, bot.pendingModelSelection && accounts.defaultFor(bot.pendingModelSelection.instanceId)] : []),
     store.findLastOnPath(bot.threadId, (message) => lastUserInstruction([message]) !== null)?.id,
+    ...(independent ? [automaticRequirements(bot)] : []),
   ])).digest("hex");
 }
 
-function waitLoginKey(id: string) {
+function waitLogin(id: string): Login | undefined {
+  const instance = registry.get(id);
   const config = instanceConfigs(cfg, accounts.snapshot)[id];
-  if (config?.driver !== "codex") return undefined;
-  if (registry.accountBlocked(id) || providerSnapshots.get(id)?.authenticated === false) return null;
-  if (config.account) return accounts.get(id)?.identity ?? null;
-  return codexLoginKey(codexTurnAuth({ ...process.env, ...config.environment })) ?? null;
+  const snapshot = registry.accountSnapshot(id);
+  if (!config || !instance?.enabled || snapshot?.state !== "available" || snapshot.authenticated !== true ||
+      registry.accountBlocked(id) || registry.accountChecking(id) || registry.signingOutNow(id) ||
+      accounts.shownDrain(id) || registry.logins.state(id) === "pending") return;
+  const base = instance.account?.of ?? id;
+  const generation = instance.account?.generation ?? 0;
+  if (registry.cliMissing(id) || registry.cliMissing(base) || usageBoard.blockedForUsage(id, generation)) return;
+  const added = accounts.get(id);
+  if (added && (added.state !== "ready" || added.generation !== generation || !added.identity || added.identity !== snapshot.accountIdentity)) return;
+  if (instance.driverKind === "claudeAgent" && snapshot.accountIdentity) {
+    return { id, base, generation, engine: "claude", identity: snapshot.accountIdentity, loginKey: snapshot.accountIdentity };
+  }
+  if (instance.driverKind !== "codex" || codexPromoStatus(id, generation)) return;
+  const auth = codexTurnAuth(added ? { CODEX_HOME: added.home } : { ...process.env, ...config.environment });
+  const identity = codexIdentity(auth);
+  const loginKey = codexLoginKey(auth);
+  if (!identity || !loginKey || (added && added.identity !== identity)) return;
+  return { id, base, generation, engine: "codex", identity, loginKey };
 }
 
 const limitWaits = new LimitWaits({
   deviceId: () => profileSyncSettings.deviceId,
-  loginKey: waitLoginKey,
-  handoff: (row) => {
+  rotation: {
+    login: waitLogin,
+    snapshot: () => orderedLogins(accounts.list().flatMap(({ id }) => waitLogin(id) ?? []), cfg.usageOrder?.orders),
+    allowed: slot => permitted(DATA_DIR, slot),
+    stored: id => rateLimitsByInstance.get(id),
+    verify: async slot => {
+      if (slot.engine === "codex") return true; // account/read is checked inside the usage RPC.
+      const instance = registry.get(slot.id);
+      return await instance?.subscriptionIdentity?.() === slot.identity;
+    },
+    eligible: (slot, row) => {
+      const bot = store.bot(row.botId);
+      if (!bot || bot.pendingModelSelection || hasQueuedSends(bot.id) || providerConfigBusy) return false;
+      const instance = registry.get(slot.id);
+      if (!instance) return false;
+      if (instance.driverKind !== registry.get(row.selection.instanceId)?.driverKind) return accounts.isDefault(slot.id);
+      const selection = { ...row.selection, instanceId: slot.id };
+      const effective = instance.modelForTurn?.(selection.model) ?? selection.model;
+      return effective === row.effectiveModel && botAccounts.canRotate(slot.id, selection, automaticRequirements, bot);
+    },
+    current: row => {
+      const bot = store.bot(row.botId);
+      const instance = registry.get(row.selection.instanceId);
+      if (!bot || !instance || !store.findLastOnPath(row.threadId, message => message.id === row.messageId) || !accounts.isDefault(row.selection.instanceId) || bot.pendingModelSelection || hasQueuedSends(bot.id) || providerConfigBusy) return false;
+      try {
+        const selection = botAccounts.resolve(bot, automaticRequirements(bot));
+        return sameModelSelection(selection, row.selection) && (!row.effectiveModel ||
+          (instance.modelForTurn?.(selection.model) ?? selection.model) === row.effectiveModel);
+      } catch { return false; }
+    },
+    control: (row, slot, beforeRekey) => {
+      const bot = store.bot(row.botId)!;
+      return waitControlKey(bot, beforeRekey ? row.selection.instanceId : slot.id, bot.modelSelection, slot.base === slot.id ? null : slot.id);
+    },
+    commit: async (id, guard) => { await accountRuntime.useForBots(id, guard); },
+    label: slot => (slot.engine === "claude" ? "Claude " : "Codex ") + (accountNames.get(slot.id)?.number ?? 1),
+  },
+  handoff: (row, accept) => {
     const bot = store.bot(row.botId);
     if (!bot || bot.pendingModelSelection || hasQueuedSends(bot.id) || registry.get(row.selection.instanceId)?.driverKind !== "claudeAgent") return;
     const required = automaticRequirements(bot);
@@ -1489,7 +1542,8 @@ const limitWaits = new LimitWaits({
       catch { continue; }
       const id = selection.instanceId;
       if (!registry.accountAvailable(id, true) || codexPromoStatus(id, accounts.get(id)?.generation ?? 0)) continue;
-      const loginKey = waitLoginKey(id);
+      if (accept && !accept(id)) continue;
+      const loginKey = waitLogin(id)?.loginKey;
       if (!loginKey) continue;
       return { selection, loginKey, controlKey: waitControlKey(bot, id, choice),
         activate: () => store.patchBot(bot.id, { modelSelection: choice }) };
@@ -1505,13 +1559,16 @@ const limitWaits = new LimitWaits({
     const bot = store.bot(botId);
     if (!bot || !store.taskByThread(bot.id, bot.threadId) || bot.paneWakePaused) return null;
     const controlKey = waitControlKey(bot, instanceId ?? bot.modelSelection.instanceId);
-    return { threadId: bot.threadId, controlKey, busy: botHasActiveTurn(botId) || hasQueuedSends(botId) };
+    return { threadId: bot.threadId, controlKey,
+      get requestKey() { return waitControlKey(bot, instanceId ?? bot.modelSelection.instanceId, bot.modelSelection, undefined, true); },
+      busy: botHasActiveTurn(botId) || hasQueuedSends(botId) };
   },
-  usage: async (row) => {
+  usage: async (row, binding) => {
     const instance = registry.get(row.selection.instanceId);
     const config = instanceConfigs(cfg, accounts.snapshot)[row.selection.instanceId];
     if (!instance || !config) return { error: "Usage unavailable", retryAt: Date.now() + 30_000 };
     const result = await refreshUsage(instance.driverKind, {
+      binding,
       instanceId: row.selection.instanceId,
       cli: z.object({ cli: z.string().optional() }).catch({}).parse(config.config).cli,
       environment: config.environment,
@@ -1526,7 +1583,7 @@ const limitWaits = new LimitWaits({
     }
     return { ...result, stored: rateLimitsByInstance.get(row.selection.instanceId) };
   },
-  dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
+  dispatch: (row, prompt): Promise<void> => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {
     if (!store.taskByThread(row.botId, row.threadId)) return;
     const message = store.row(row.threadId, row.messageId);
@@ -4900,7 +4957,7 @@ bus.subscribe((event: RuntimeEvent) => {
         const report = rateLimitsByInstance.get(event.providerInstanceId ?? "");
         const required = report?.singleWindow ? [] : ["five_hour", "seven_day"];
         limitWaits.failed(event.threadId, event.turnId, event.usageLimit, row.id,
-          [...new Set([...required, ...(report?.windows.map((window) => window.id) ?? [])])], event.loginKey);
+          [...new Set([...required, ...(report?.windows.map((window) => window.id) ?? [])])], event.loginKey, event.effectiveModel);
       }
       // a setup error means the engine could not even start: the bot is
       // dead until something changes, not merely idle. The next successful
@@ -6013,7 +6070,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const messagesBeforeSummary = taskRows(store.activePath(threadId));
   holdNotes?.(messagesBeforeSummary);
   let rewound = threadId === bot.threadId && Boolean(bot.rewound);
-  const selectionChanged = task.lastInstanceId !== undefined && (
+  const continuation = limitWaits.continuation(opts?.limitWaitId);
+  const selectionChanged = Boolean(continuation) || task.lastInstanceId !== undefined && (
     task.lastInstanceId !== instanceId ||
     (task.lastModel !== undefined && task.lastModel !== model)
   );
@@ -6062,8 +6120,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     !shouldRecycleProviderSession({ compacted: false, sessionPrompt }) && !instance.adapter.hasBackgroundWork?.(threadId)
     ? { compactionId: task.resumeSeed.compactionId, budgetTokens: nativeReplayBudget(modelContextWindow) - requestTokens }
     : undefined;
-  const eligibleOwner = () => !opts?.guest && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), Boolean(opts?.readOnly || opts?.webReader));
-  const ownerHandoff = selectionChanged && (task.lastInstanceId !== instanceId || instance.adapter.capabilities.sessionModelSwitch === "unsupported") &&
+  const eligibleOwner = () => !opts?.guest && ownerSearchOpen(bot, threadId, notOwnerChats(), Boolean(continuation) || turnStartedByUser(opts), Boolean(opts?.readOnly || opts?.webReader));
+  const ownerHandoff = selectionChanged && (continuation || task.lastInstanceId !== instanceId || instance.adapter.capabilities.sessionModelSwitch === "unsupported") &&
     messagesBeforeSummary.some((row) => row.role === "user" && row.kind === "text" && row.text?.trim() && !skipTranscript.has(row.id)) && eligibleOwner();
   const handoffFallback = !ownerHandoff && !rewound && task.resumeSeed?.handoff && task.resumeSeed.instanceId === instanceId &&
     task.resumeSeed.cursor === task.resumeCursors[instanceId] && eligibleOwner();
@@ -6155,7 +6213,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       recoveryLatestUserText = (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : lastUserInstruction(messages, skipTranscript)?.text) || "";
       durableTaskRecordText = taskRecord
         ? taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord, Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
-            { recovering, latestUserText: ownerHandoff ? "" : recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn })
+            // A rotation packs the interrupted instruction (including attachment paths) as history.
+            { recovering: recovering || Boolean(continuation), latestUserText: ownerHandoff ? "" : recoveryLatestUserText,
+              unsettledRequest: continuation && ownerHandoff ? "" : unsettled, allAsks: statusTurn })
         : "";
       sessionPrompt = sessionPromptFor({ report: task.nativePrompt, cursor: task.resumeCursors[instanceId], model, catalogWindow });
       reactions.delivered = task.reactionsDelivered;
@@ -6254,7 +6314,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const hasPriorUserTurn = activeMessages.some(
     (message) => message.role === "user" && message.kind === "text" && Boolean(message.text?.trim()) && !skipTranscript.has(message.id),
   );
-  const fresh =
+  const fresh = Boolean(continuation) ||
     !rewound &&
     engineIsFresh({
       instanceId,
@@ -6410,7 +6470,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     transcript: turnTranscript,
     rewound,
     fresh,
-    handoff: task.lastInstanceId !== undefined && task.lastInstanceId !== instanceId,
+    handoff: Boolean(continuation) || task.lastInstanceId !== undefined && task.lastInstanceId !== instanceId,
+    accountChange: continuation?.sameEngine ?? (task.lastInstanceId !== instanceId && registry.get(task.lastInstanceId ?? "")?.driverKind === instance.driverKind),
     recycled,
     recycleReason,
     replaysNatively,
@@ -6441,7 +6502,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     text: turnPrompt,
     transcript: turnTranscript,
     rewound,
-    handoff: task.lastInstanceId !== undefined && task.lastInstanceId !== instanceId,
+    handoff: contextInput.handoff,
+    accountChange: contextInput.accountChange,
     fresh: false,
     recycled: true,
     recycleReason: compaction ? "compaction" : "system",
@@ -7024,7 +7086,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             throw Object.assign(new Error("routine cancelled before dispatch"), { cancelled: true });
           }
         } else if (!routineTurnThreads.has(threadId) && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) {
-          limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
+          limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake }, {
+            effectiveModel: model, generation: instance.account?.generation ?? 0,
+            loginKey: instance.driverKind === "claudeAgent" ? registry.accountSnapshot(instanceId)?.accountIdentity : undefined,
+          });
         }
         pendingInterruptThreads.started(threadId, bot.id, epoch);
         let overhead = 0;
@@ -7055,7 +7120,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         });
         paneNoteIds = delivery.ids;
         const input = guestTurnInput({
-          ...(opts?.limitWaitId && { canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection) }),
+          ...(opts?.limitWaitId && {
+            canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection),
+            expectedIdentity: waitLogin(instanceId)?.identity,
+            exactModel: continuation?.sameEngine ? model : undefined,
+            onPromptSent: () => limitWaits.started(opts.limitWaitId!, selection),
+          }),
           ...(trace ? { trace } : {}),
           threadId,
           text: delivery.text,
@@ -10851,7 +10921,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 startupTiming.mark("boot.sync");
 startupTiming.measure("sync", syncAllThreads);
 limitWaits.reconcile();
-void limitWaits.restoreLogins(id => registry.accountChecking(id) && registry.get(id)?.driverKind === "codex", startupTiming.waitFor("accounts"))
+void limitWaits.restoreLogins(() => true, Promise.resolve().then(() => startupTiming.waitFor("probes")))
   .catch(error => console.error("limit-waits: account restoration failed", error));
 setImmediate(() => void limitWaits.tick().catch((error) => console.error("limit-waits: startup failed", error)));
 setImmediate(drainQueuedSends);

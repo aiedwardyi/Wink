@@ -1872,3 +1872,20 @@ describe("sign-out review threads", () => {
     expect(f.controller.busy).toBe(false);
   });
 });
+
+it("checks automatic Main inside AccountService after both queues, preserving a manual winner", async () => {
+  const changed = vi.fn();
+  const f = await fixture(changed);
+  const one = await f.add();
+  const two = await f.add();
+  changed.mockClear();
+  const setDefault = f.accounts.setDefault.bind(f.accounts);
+  vi.spyOn(f.accounts, "setDefault").mockImplementationOnce((base, id, guard) => {
+    void setDefault(base, two.id);
+    return setDefault(base, id, guard);
+  });
+  await expect(f.controller.useForBots(one.id, () => f.accounts.isDefault("claude"))).rejects.toThrow("no longer current");
+  expect(f.accounts.defaultFor("claude")).toBe(two.id);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(changed.mock.calls[0][0].to.id).toBe(two.id);
+});

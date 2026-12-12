@@ -526,6 +526,15 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(instance.adapter.hasSession("t-happy")).toBe(false);
   });
 
+  it.each(["stop", "swap"])("guards the Claude prompt at stdin after a %s during setup", async change => {
+    const log = join(scratch, "prompts");
+    await create("happy", { FAKE_CLAUDE_PROMPT_LOG: log });
+    await instance.adapter.sendTurn({ threadId: "quota", text: "resume",
+      expectedIdentity: change === "swap" ? "other" : undefined, canContinue: () => change !== "stop" });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(existsSync(log)).toBe(false);
+  });
+
   it.each(["usage-limit", "usage-limit-result", "usage-limit-null", "usage-limit-after-text", "usage-limit-close"])("marks subscription exhaustion once before failure: %s", async (mode) => {
     const reset = Math.floor(Date.now() / 1000) + 3600;
     await create(mode, { FAKE_CLAUDE_RESET_AT: String(reset) });

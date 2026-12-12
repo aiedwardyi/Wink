@@ -1421,6 +1421,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ? `${promptTurn.system}\n\n${promptTurn.text}`
                 : promptTurn.text;
             check(entry);
+            if (turn.canContinue && !turn.canContinue()) throw new Error("turn setup cancelled");
             state.promptSent = true;
             let stageSent = false;
             entry.onPromptWrite = () => {

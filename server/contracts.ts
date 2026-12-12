@@ -176,7 +176,7 @@ export type RuntimeEvent = RuntimeEventBase &
     // `signedOut` marks a confirmed sign-out of this account (Claude and Codex only).
     // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string }
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -209,6 +209,9 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 export interface SendTurnInput {
   /** Check a claimed continuation again after the Codex handshake, before sending history. */
   canContinue?: () => boolean;
+  expectedIdentity?: string;
+  exactModel?: string;
+  onPromptSent?: () => void;
   trace?: TurnTrace;
   threadId: ThreadId;
   text: string;
@@ -540,6 +543,8 @@ export interface ProviderInstance {
   signOutWithoutCli?(failure: import("./engine-login.ts").LoginCapture["error"]): Promise<boolean>;
   /** A sign-in is starting. Resolves when it can proceed, with a callback for its outcome. */
   signingIn?(): Promise<(succeeded: boolean) => void>;
+  /** Fresh subscription login proof for a wait, bounded by the existing auth check. */
+  subscriptionIdentity?(): Promise<string | undefined>;
   /** Runs `work` alone on this login right after a sign-in check that ends after the call, with that check's answer; a check asked meanwhile starts after `work`.
    * Where checks and the logout share one line (Claude), a sign-out compares and logs out in `work`. */
   afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>): Promise<T>;

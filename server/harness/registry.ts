@@ -376,6 +376,8 @@ export class ProviderRegistry {
     const entry = this.byId.get(id);
     if (entry?.live) await (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan(), { refresh: true }, true));
   }
+  // Private admission evidence. Public rows and the on-disk probe cache omit identity.
+  accountSnapshot(id: string) { return this.known(id)?.snapshot; }
   accountAvailable(id: string, confirmed = false) {
     const snapshot = this.probed.get(id)?.snapshot;
     return Boolean(this.get(id)?.enabled) && !this.accountBlocked(id) && snapshot?.state !== "unavailable" &&

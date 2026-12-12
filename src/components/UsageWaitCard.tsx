@@ -21,8 +21,13 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const dispatch = useOptionalStoreDispatch();
   const now = useNow();
   const reset = !usageWait ? usageLimitReset(usageLimit.resetsAt, now) : null;
-  const waiting = usageWait?.state === "waiting";
+  const waiting = usageWait?.state === "waiting" || usageWait?.scanning === true;
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
+  if (usageWait?.account) return (
+    <div data-usage-wait="" className="text-[13px] text-ink-secondary">
+      {t("chat.usageContinuing", { account: usageWait.account })}
+    </div>
+  );
   const details = safeProviderText(message, identities);
   return (
     <div className="animate-fade-in flex justify-start">

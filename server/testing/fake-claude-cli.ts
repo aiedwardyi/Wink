@@ -131,6 +131,11 @@ import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
+// A profile fixture lets one server run independent fake subscriptions.
+if (process.env.FAKE_CLAUDE_PROFILES && process.env.CLAUDE_CONFIG_DIR) {
+  const profile = join(process.env.CLAUDE_CONFIG_DIR, "fixture.json");
+  if (existsSync(profile)) Object.assign(process.env, JSON.parse(readFileSync(profile, "utf8")));
+}
 const forked = process.argv.includes("--fork-session");
 const mode = (forked ? process.env.FAKE_CLAUDE_FORK_MODE : process.env.FAKE_CLAUDE_MODE) ?? "happy";
 const authReady = Boolean(process.env.FAKE_CLAUDE_AUTH_GATE && existsSync(process.env.FAKE_CLAUDE_AUTH_GATE));

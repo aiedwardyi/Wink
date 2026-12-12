@@ -10,7 +10,9 @@ const rowSchema = z.object({
   id: z.string(), botId: z.string(), threadId: z.string(), ownerDeviceId: z.string(),
   selection: z.object({ instanceId: z.string(), model: z.string(), effort: z.enum(EFFORT_LEVELS).optional(), mode: z.enum(["automatic", "pinned"]).optional() }),
   controlKey: z.string(), turnId: z.string(), messageId: z.string(),
-  loginKey: z.string().optional(),
+  loginKey: z.string().optional(), generation: z.number().optional(),
+  // Unlike controlKey this excludes Main. A stranded claim stays manual on its original login.
+  requestKey: z.string().optional(), priorControlKey: z.string().optional(), effectiveModel: z.string().optional(),
   createdAt: z.number(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
   probe: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), weekly: z.boolean(),
   requiredWindows: z.array(z.string()), state: z.enum(["waiting", "dispatching", "manual"]),
@@ -18,7 +20,7 @@ const rowSchema = z.object({
 });
 const fileSchema = z.object({ v: z.literal(1), rows: z.array(rowSchema) });
 export type LimitWait = z.infer<typeof rowSchema>;
-export type UsageWaitView = Pick<LimitWait, "id" | "ownerDeviceId" | "weekly"> & { state: LimitWait["state"] | "finished"; resumesAt: number | null; cancelable?: boolean };
+export type UsageWaitView = Pick<LimitWait, "id" | "ownerDeviceId" | "weekly"> & { state: LimitWait["state"] | "finished"; resumesAt: number | null; cancelable?: boolean; account?: string; scanning?: boolean };
 
 export class LimitWaitStore {
   private rows: LimitWait[] = [];

@@ -141,6 +141,24 @@ describe("CodexDriver turns (fake app-server)", () => {
     };
   };
 
+  it("does not substitute an older Astra after a quota rotation", async () => {
+    const fixture = astraFixture();
+    await create({ environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.177.0" } });
+    const model = "gpt-6.3-astra";
+    await instance.adapter.sendTurn({ threadId: "quota", model, exactModel: model, text: "resume", canContinue: () => true });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(fixture.requests().map(request => request.model)).toEqual([model]);
+    expect(recorder.events.some(event => event.type === "runtime.error" && event.usageLimit)).toBe(false);
+  });
+
+  it("checks the live Codex login before writing a continuation", async () => {
+    await create({ mode: "bench-quiet", environment: { CODEX_HOME: scratch } });
+    const sent = vi.fn();
+    await instance.adapter.sendTurn({ threadId: "quota", text: "resume", expectedIdentity: "swapped", canContinue: () => true, onPromptSent: sent });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it("keeps both transient retries after a GPT-6.3 Astra rejection", async () => {
     const fixture = astraFixture();
     const state = join(scratch, "astra-transients");
