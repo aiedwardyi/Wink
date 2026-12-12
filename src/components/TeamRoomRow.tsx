@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { captureTranscriptScroll, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
-import { tailWindowStart } from "@/lib/transcript-window";
+import { tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
 import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { useI18n } from "@/lib/i18n";
 import { openFile, tapOpen, type FileTap } from "@/lib/open-file";
@@ -137,7 +137,6 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
   notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const viewer = useMediaViewer();
   const translation = useRoomTranslation(base, line.entryId ?? line.id, locale);
   const showTranslate = !mine && canTranslate && Boolean(line.text.trim()) && !alreadyInLanguage(line.text, locale);
   const pictures = roomPictures(base, line.files);
@@ -149,13 +148,6 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
   const pinned = notice?.entryId === entryId;
   const message = roomMessage(line);
   const target = { threadId: base, message, copyText: line.text, user: mine, pinned, canPin: Boolean(notice?.set) && (!pinned || notice!.canUnpin), notice: true };
-  // The row's file list is rebuilt every render; keying on it would re-register in a loop.
-  const pictureKey = JSON.stringify(pictures);
-  useEffect(() => {
-    if (!viewer) return;
-    const off = (JSON.parse(pictureKey) as PreviewImage[]).map((picture) => viewer.register({ ...picture, messageId: line.id, id: `${line.id}:${picture.src}` }));
-    return () => off.forEach((stop) => stop());
-  }, [viewer, pictureKey, line.id]);
   return (
     <div className="contents">
       {newDay && <DaySeparator at={line.at} />}
@@ -270,7 +262,12 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const logRef = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const [behind, setBehind] = useState(false);
-  const media = useMemo(() => lines.map(roomMessage), [lines]);
+  const media = useMemo(() => lines.map((line) => {
+    const message = roomMessage(line);
+    if (!line.files.length) return message;
+    const files = line.files.filter((file) => !fileState.deleted.includes(file.id));
+    return { ...message, roomPictures: roomPictures(base, files) };
+  }), [lines, base, fileState.deleted]);
   const previousTop = useRef(0);
   const previousSize = useRef({ height: 0, viewport: 0 });
   const touchY = useRef(0);
@@ -278,26 +275,31 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const reaching = useRef(false);
   const beforePage = useRef<TranscriptScroll | null>(null);
   const [compactWindow, setCompactWindow] = useState(preview || phone);
-  const [windowHead, setWindowHead] = useState(() => preview || phone ? lines[tailWindowStart(lines.length, CHAT_PEEK_WINDOW_SIZE)]?.id : undefined);
+  const tailSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : base.startsWith("/api/joined/rooms/") ? TRANSCRIPT_TAIL_SIZE : 0;
+  const pageSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_WINDOW_SIZE;
+  // null keeps the full list open when older pages arrive.
+  const [windowHead, setWindowHead] = useState<string | null>();
   const locatedHead = windowHead ? lines.findIndex((line) => line.id === windowHead) : -1;
-  if (compactWindow && lines.length && locatedHead < 0) setWindowHead(lines[tailWindowStart(lines.length, CHAT_PEEK_WINDOW_SIZE)].id);
+  const opening = tailSize > 0 && windowHead !== null && locatedHead < 0;
+  const startIndex = opening ? tailWindowStart(lines.length, tailSize) : Math.max(0, locatedHead);
+  if (opening && lines.length) setWindowHead(startIndex > 0 ? lines[startIndex].id : null);
+  if (locatedHead === 0) setWindowHead(null);
   useLayoutEffect(() => {
     if (preview || phone || !compactWindow) return;
     if (!atEnd.current) beforePage.current = captureTranscriptScroll(scrollRef.current);
     setCompactWindow(false);
-    setWindowHead(undefined);
+    setWindowHead(atEnd.current ? undefined : null);
   }, [preview, phone, compactWindow]);
-  const startIndex = Math.max(0, locatedHead);
   const shownLines = peekRows(lines.slice(startIndex), shownRows);
   const earlierLines = startIndex > 0 ? lines : null;
   const loadPage = useCallback(() => {
     if (earlierLines) {
       beforePage.current = captureTranscriptScroll(scrollRef.current);
-      setWindowHead(earlierLines[Math.max(0, startIndex - CHAT_PEEK_WINDOW_SIZE)].id);
+      setWindowHead(startIndex > pageSize ? earlierLines[startIndex - pageSize].id : null);
       return;
     }
     if (!preview) loadOlder?.(() => { beforePage.current = captureTranscriptScroll(scrollRef.current); });
-  }, [loadOlder, preview, startIndex, earlierLines]);
+  }, [loadOlder, preview, startIndex, earlierLines, pageSize]);
   const fill = useCallback(() => {
     const el = scrollRef.current;
     if (!peekSettled) return;
