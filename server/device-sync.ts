@@ -1,5 +1,5 @@
 // Per-PC presence records in the sync folder so a phone can jump between PCs.
-// Records carry only a name, a public tailnet or relay host and a timestamp: never a key or cookie.
+// Presence records can carry a public device key for peer checks.
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -10,6 +10,8 @@ import { z } from "zod";
 
 import { labelFromHost } from "../shared/relay-protocol.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { pcLoadSchema, type createPcLoadReceipts, type PcLoad, type ReceivedPcLoad } from "./pc-load.ts";
+import { isSeatKey } from "./rooms/seat-key.ts";
 
 export const DEVICE_DIR = "devices";
 export const DEVICE_HEARTBEAT_MS = 5 * 60_000;
@@ -30,13 +32,25 @@ const deviceSchema = z.object({
   laptop: z.boolean().optional(),
   chatSync: z.literal(2).optional(),
   machine: z.string().regex(/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/).optional().catch(undefined),
+  loadKey: z.custom<string>(isSeatKey).optional().catch(undefined),
   /** PCs this PC removed from the list, by id, with when; one shows again once it runs Wink after that. */
   removed: z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), z.number().int().nonnegative())
     .refine((value) => Object.keys(value).length <= MAX_DEVICE_FILES).optional().catch(undefined),
+  load: pcLoadSchema.optional().catch(undefined),
 });
 
 export type DeviceRecord = z.infer<typeof deviceSchema>;
-export type DeviceListItem = DeviceRecord & { current: boolean; offline: boolean; checking?: boolean; unreachable?: boolean };
+export type DeviceListItem = Omit<DeviceRecord, "load"> & { current: boolean; offline: boolean; checking?: boolean; unreachable?: boolean; load?: ReceivedPcLoad };
+
+function readDeviceRecord(path: string, readLoad?: (deviceId: string, sample: PcLoad) => ReceivedPcLoad | undefined) {
+  const { load: sample, ...device } = deviceSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+  const load = sample && readLoad?.(device.deviceId, sample);
+  return { ...device, ...(load && { load }) };
+}
+
+export function recordDeviceLoad(path: string, receipt: ReturnType<typeof createPcLoadReceipts>, now: number) {
+  try { readDeviceRecord(path, (deviceId, sample) => receipt(deviceId, sample, now)); } catch { /* Presence can change during sync. */ }
+}
 
 export function namedDevicePeers<T extends { name: string; host: string }>(peers: T[], devices: { name: string; host: string; relayHost?: string }[], teamBase: string | null = null): (T & { relayHost?: string })[] {
   const byHost = new Map(devices.map((device) => [device.host, device]));
@@ -48,7 +62,7 @@ export function namedDevicePeers<T extends { name: string; host: string }>(peers
 }
 
 export function writeDeviceRecord(folder: string, record: Omit<DeviceRecord, "lastSeen">, now: number): void {
-  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined });
+  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
   const directory = join(folder, DEVICE_DIR);
   mkdirSync(directory, { recursive: true });
   writeFileAtomic(join(directory, `${parsed.deviceId}.json`), `${JSON.stringify(parsed, null, 2)}\n`);
@@ -97,7 +111,7 @@ export function deviceDisplayName(saved: string | null, envName: string | undefi
 }
 
 /** Valid records by name; a mirror still catching up leaves peer presence unknown. */
-export function listDevices(folder: string, currentId: string, now: number, limit = MAX_DEVICE_FILES, known: (deviceId: string) => boolean = () => true): DeviceListItem[] {
+export function listDevices(folder: string, currentId: string, now: number, limit = MAX_DEVICE_FILES, known: (deviceId: string) => boolean = () => true, receipt?: ReturnType<typeof createPcLoadReceipts>): DeviceListItem[] {
   const directory = join(folder, DEVICE_DIR);
   let names: string[];
   try {
@@ -105,14 +119,14 @@ export function listDevices(folder: string, currentId: string, now: number, limi
   } catch {
     return [];
   }
+  const readLoad = receipt && ((deviceId: string, sample: PcLoad) => deviceId === currentId ? undefined : receipt(deviceId, sample, now));
   const items: DeviceListItem[] = [];
   for (const name of names.filter((value) => value.endsWith(".json")).sort().slice(0, limit)) {
     try {
-      const parsed = deviceSchema.safeParse(JSON.parse(readFileSync(join(directory, basename(name)), "utf8")));
-      if (!parsed.success) continue;
-      const current = parsed.data.deviceId === currentId;
-      const checking = !current && !known(parsed.data.deviceId);
-      items.push({ ...parsed.data, current, offline: !current && !checking && now - parsed.data.lastSeen > DEVICE_STALE_MS, checking });
+      const device = readDeviceRecord(join(directory, basename(name)), readLoad);
+      const current = device.deviceId === currentId;
+      const checking = !current && !known(device.deviceId);
+      items.push({ ...device, current, offline: !current && !checking && now - device.lastSeen > DEVICE_STALE_MS, checking });
     } catch {}
   }
   const removedAt = new Map<string, number>();

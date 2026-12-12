@@ -35,6 +35,11 @@ function own(dataDir: string): { publicKey: string; privateKey: KeyObject } {
 
 export const seatKey = (dataDir: string): string => own(dataDir).publicKey;
 
+export function deviceSharedKey(dataDir: string, peer: string, context: string): Buffer {
+  const shared = diffieHellman({ privateKey: own(dataDir).privateKey, publicKey: publicKeyOf(peer) });
+  return Buffer.from(hkdfSync("sha256", shared, "", context, 32));
+}
+
 function cipherKey(shared: Buffer, ephemeral: string, recipient: string, context: string): Buffer {
   return Buffer.from(hkdfSync("sha256", shared, Buffer.from(`${ephemeral}.${recipient}`), Buffer.from(`${INFO}\n${context}`), 32));
 }

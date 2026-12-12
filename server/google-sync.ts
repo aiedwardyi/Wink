@@ -87,6 +87,8 @@ type Options = {
   pull?: (threadId: string) => void | Promise<void>;
   /** A pass just downloaded pictures/<name>. */
   picture?: (name: string) => void;
+  /** A peer's presence record just landed in the local mirror. */
+  device?: (path: string) => void;
   /** A pass just downloaded a peer's memory snapshot for that bot. */
   memory?: (botSyncId: string) => void;
   /** A pass uploaded files, so peers can pull now. */
@@ -400,6 +402,7 @@ export function createGoogleSync(options: Options) {
         },
         downloaded: (path) => {
           if (path.startsWith("pictures/")) options.picture?.(path.slice("pictures/".length));
+          if (path.startsWith("devices/")) options.device?.(join(bound.mirrorPath, path));
           if (bound.phase !== "ready") return;
           for (const botSyncId of peerMemory(path, ids)) options.memory?.(botSyncId);
           for (const threadId of peerHead(path, ids)) {

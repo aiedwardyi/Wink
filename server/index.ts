@@ -155,6 +155,7 @@ import { nextUsageOrder, parseUsageOrderBody, usageOrderStatus } from "./usage-o
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, museCheckModel, usageRefreshResponse, usageReportWithAge } from "./usage-refresh.ts";
 import { createUsageSwapRefresh } from "./usage-swap-refresh.ts";
 import { usageStatusText } from "./usage-status.ts";
+import { createPcLoadPeerAuth, createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_MS, PC_LOAD_PROOF_HEADER, PC_LOAD_STALE_MS, pcLoadText, type ReceivedPcLoad } from "./pc-load.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
@@ -391,12 +392,14 @@ import {
   deviceNameSchema,
   heldRemovals,
   listDevices,
+  recordDeviceLoad,
   loadDeviceName,
   machineKey,
   namedDevicePeers,
   pickerDevices,
   saveDeviceName,
   writeDeviceRecord,
+  type DeviceListItem,
 } from "./device-sync.ts";
 import { PhoneAccess } from "./phone-access.ts";
 import { createDevicePresence } from "./device-presence.ts";
@@ -2527,6 +2530,10 @@ let deviceName = loadDeviceName(DATA_DIR);
 let deviceLaptop = false;
 const removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
+const pcLoad = createPcLoadSampler();
+const pcLoadPeerAuth = createPcLoadPeerAuth(DATA_DIR);
+const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
+const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
 
 function publishDeviceRecord(removing?: string): boolean {
   const folder = profileSyncSettings.folder;
@@ -2553,6 +2560,7 @@ function publishDeviceRecord(removing?: string): boolean {
         chatSync: 2,
         machine: deviceMachine,
         removed,
+        loadKey: REMOTE_HOST && pcLoadPeerAuth.publicKey(),
       },
       now,
     );
@@ -2581,11 +2589,38 @@ function startDevicePresence(): void {
   });
 }
 
-const devicePresence = createDevicePresence();
-const syncedDevices = () => {
+const devicePresence = createDevicePresence(fetch, undefined, (device) => device.loadKey && profileSyncSettings.folder
+  ? pcLoadPeerAuth.headers(profileSyncSettings.deviceId, device.host, device.loadKey) : undefined);
+function currentPcLoad(now = Date.now()) {
+  const latest = pcLoad.latest();
+  return latest && latest.at <= now && now - latest.at < PC_LOAD_MS && pcLoad.sampleAgeMs() < PC_LOAD_MS
+    ? latest : pcLoad.sample();
+}
+
+function resolveDeviceLoads(devices: readonly DeviceListItem[], now: number, localHost: string | undefined) {
+  const loads = new Map<string, ReceivedPcLoad & { ttlMs: number }>();
+  for (const device of devices) {
+    if (device.offline || device.checking) continue;
+    if (device.current) {
+      const load = currentPcLoad(now);
+      if (load) loads.set(device.deviceId, { ...load, receivedAt: load.at, ttlMs: PC_LOAD_STALE_MS - pcLoad.sampleAgeMs() });
+    } else {
+      const live = devicePresence.liveLoad(device.host, localHost);
+      if (live) {
+        loads.set(device.deviceId, { ...live.sample, receivedAt: now - live.ageMs, ttlMs: PC_LOAD_STALE_MS - live.ageMs });
+      } else if (!device.loadKey && device.load && devicePresence.allowsLoad(device.host, localHost, device.load)) {
+        const ttlMs = Math.min(PC_LOAD_STALE_MS - (now - device.load.receivedAt), devicePresence.barrier(device.host, localHost)?.ttlMs ?? 0);
+        if (ttlMs > 0) loads.set(device.deviceId, { ...device.load, ttlMs });
+      }
+    }
+  }
+  return loads;
+}
+
+const syncedDevices = (withLoad = false, now = Date.now()) => {
   // A joining PC lists the other PCs as their records land, before the join finishes.
-  const folder = profileSyncSettings.folder ?? googleSync.joinMirror();
-  return folder ? listDevices(folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [];
+  const folder = syncedDeviceFolder();
+  return folder ? listDevices(folder, profileSyncSettings.deviceId, now, undefined, googleSync.deviceKnown, withLoad ? pcLoadReceipt : undefined) : [];
 };
 const remoteRetry = remoteHostRetry(process.env, PORT, (host) => {
   if (host === REMOTE_HOST) return;
@@ -2744,6 +2779,7 @@ const googleSync = createGoogleSync({
   kindsReady: () => googleKindsReady,
   pull: pullSyncedThread,
   picture: (name) => broadcast({ kind: "picture", name }),
+  device: (path) => recordDeviceLoad(path, pcLoadReceipt, Date.now()),
   memory: (botSyncId) => peerMemoryLanded(botSyncId, profileSyncSettings.botMap, (botId) => botHasActiveTurn(botId), syncMemory),
   uploaded: () => phoneAccess.poke(),
   openThread: () => threadRoutes.openThread(),
@@ -2849,12 +2885,16 @@ function messageWindow(threadId: string, messageId: string, limit: number) {
 /** One connected client, and what it asked to be sent. */
 interface SseClient {
   res: ServerResponse;
+  /** A resumed client already has these frames from its cursor or the replay. */
+  replayedThrough: number;
   /** Live screen frames carry a base64 desktop capture every few seconds
    * while a bot works. A client that isn't showing the computer panel —
    * a phone on cellular, most of all — should not pay for them. */
   screens: boolean;
 }
 const sseClients = new Set<SseClient>();
+type SseFirstText = { turnId: string; seq: number; sent: WeakSet<SseClient> };
+const sseFirstText = new Map<string, SseFirstText>();
 
 /** Every frame is numbered, and the last thousand are kept, so a client
  * whose connection dropped can ask for what it missed instead of
@@ -2977,10 +3017,27 @@ function writeBroadcastFrame(payload: Record<string, unknown>, alreadyMasked = f
   // detection stays honest, but never retain their base64 payloads.
   replayBuffer.push(replaySlot(seq, kind, safe, frame));
   if (replayBuffer.length > REPLAY_MAX) replayFloor = replayBuffer.shift()!.seq;
+
+  // A masked prefix can be empty. Wait for the first frame the client can show.
+  const event = kind === "runtime" ? safe.event as RuntimeEvent | undefined : undefined;
+  let firstText: SseFirstText | undefined;
+  if (event?.turnId) {
+    const seen = sseFirstText.get(event.threadId);
+    if (event.type === "turn.completed" && seen?.turnId === event.turnId) {
+      sseFirstText.delete(event.threadId);
+    } else if (event.type === "content.delta" && (event.streamKind ?? "assistant_text") === "assistant_text" && event.delta) {
+      firstText = seen?.turnId === event.turnId ? seen : { turnId: event.turnId, seq, sent: new WeakSet() };
+      if (firstText !== seen) sseFirstText.set(event.threadId, firstText);
+    }
+  }
   for (const client of [...sseClients]) {
     if (!wants(client, kind)) continue;
     try {
       client.res.write(frame);
+      if (firstText && firstText.seq > client.replayedThrough && !firstText.sent.has(client)) {
+        firstText.sent.add(client);
+        sendNow(client.res);
+      }
     } catch {
       sseClients.delete(client);
     }
@@ -9128,6 +9185,25 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!store.bot(url.searchParams.get("self") ?? "")) return json(res, 403, { error: "unknown sender" });
         return json(res, 200, { text: usageStatusText(await usageBoard.read(), routineTimeZone()) });
       }
+      if (method === "GET" && path === "/api/internal/pc-load") {
+        const source = commsCallers.resolve(req.headers.authorization);
+        const bot = source && store.bot(source.botId);
+        if (!source || !bot || source.botId !== url.searchParams.get("self")) return json(res, 403, { error: "unknown sender" });
+        const { botId, threadId } = source;
+        if (guestRoomTurn(botId, threadId) || peerTurnSource.has(threadId) || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
+          return json(res, 403, { error: "PC load is only available in the owner's own chats." });
+        }
+        const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
+        const others = (await devicePresence.refreshLoads(syncedDevices(true), REMOTE_HOST, remoteRetry.status().state === "checking")).filter((device) => !device.current);
+        const now = Date.now();
+        const here = { deviceId: profileSyncSettings.deviceId, name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, lastSeen: now };
+        const devices = [here, ...others];
+        const loads = resolveDeviceLoads(devices, now, REMOTE_HOST);
+        return json(res, 200, { text: pcLoadText(devices.map((device) => ({ ...device, load: loads.get(device.deviceId) })), now, {
+          panes: "counts" in panes.body ? Object.values(panes.body.counts).reduce((sum, count) => sum + count, 0) : undefined,
+          hosts: loadRemoteHosts(),
+        }) });
+      }
       if (method === "GET" && path === "/api/internal/routines") {
         return await internalRoutes.listRoutines(res, url);
       }
@@ -9386,7 +9462,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // ── events stream ──
     if (method === "GET" && path === "/api/events") {
       traceOpenSse(url, sseClients.size);
-      const client: SseClient = { res, screens: url.searchParams.get("screens") !== "off" };
+      const client: SseClient = { res, replayedThrough: 0, screens: url.searchParams.get("screens") !== "off" };
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -9426,6 +9502,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         for (const buffered of replayBuffer) {
           if (buffered.seq > since && buffered.frame && wants(client, buffered.kind)) res.write(buffered.frame);
         }
+        client.replayedThrough = lastSeq;
       }
 
       sseClients.add(client);
@@ -9560,9 +9637,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "POST" && path === BOARD_ROUTES.reply) return await boardRoutes.reply(req, res);
     if (method === "POST" && path === BOARD_ROUTES.remove) return await boardRoutes.remove(req, res);
     if (method === "GET" && path === "/api/devices") {
-      const listed = syncedDevices();
-      const devices = pickerDevices(relay ? listed : devicePresence(listed, REMOTE_HOST, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), Date.now(), !relay && isLoopbackHost(req.headers.host));
-      return json(res, 200, { devices });
+      const withLoad = url.searchParams.get("load") === "1";
+      const now = Date.now();
+      const listed = syncedDevices(withLoad, now);
+      const localHost = relay ? undefined : REMOTE_HOST;
+      const picked = pickerDevices(relay ? listed : devicePresence(listed, localHost, remoteRetry.status().state === "checking"), relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
+      // The picker uses the live connection revision to drop an old reading even if no poll saw the PC offline.
+      const devices = picked.map(({ load: _load, loadKey: _loadKey, machine: _machine, removed: _removed, chatSync: _chatSync, ...device }) => ({
+        ...device,
+        presence: devicePresence.barrier(device.host, localHost)?.revision,
+      }));
+      if (!withLoad) return json(res, 200, { devices });
+      res.setHeader("Cache-Control", "no-store");
+      const readings = resolveDeviceLoads(picked, now, localHost);
+      const loads = Object.fromEntries([...readings].map(([id, { cpu, memUsed, memTotal }]) => [id, { cpu, memUsed, memTotal }]));
+      const loadTtlMs = Object.fromEntries([...readings].map(([id, { ttlMs }]) => [id, Math.floor(ttlMs)]));
+      return json(res, 200, { devices, ...(readings.size > 0 && { loads, loadTtlMs }) });
     }
     if (method === "DELETE" && path.startsWith("/api/devices/")) {
       if (!credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Manage devices on this PC" });
@@ -10169,7 +10259,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // child proves it is OURS by echoing its pid (a stray dev server has
     // the same API shape but a different pid)
     if (method === "GET" && path === "/api/health") {
-      return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR) });
+      const load = relay ? undefined : currentPcLoad();
+      const proof = req.headers[PC_LOAD_PROOF_HEADER];
+      const shareLoad = load && REMOTE_HOST && hostMatchesRemote(req.headers.host, REMOTE_HOST) && typeof proof === "string"
+        && profileSyncSettings.folder && pcLoadPeerAuth.verifies(proof, REMOTE_HOST, (id) =>
+          syncedDevices().find((device) => device.deviceId === id && !device.current && !device.checking)?.loadKey);
+      if (shareLoad) res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, { app: "openmausbot", pid: process.pid, static: Boolean(STATIC_DIR), ...(!relay && pcLoad.health()), ...(shareLoad && { load }) });
     }
 
     // ── inspector: a thread's runtime events + native protocol tee ──
