@@ -147,6 +147,38 @@ jobs:
           server/turn-dispatch-window.test.ts
           server/vps-container-mcp.test.ts
           server/vps-routing.test.ts
+      - name: Run focused POSIX checks and require assertions in every suite
+        run: |
+          suites=(
+            electron/companion-origin-gateway.test.mjs
+            electron/cua-connection.test.mjs
+            server/attachments.test.ts
+            server/drivers/antigravity.test.ts
+            server/drivers/native.test.ts
+            server/mailbox.test.ts
+            server/message-db.test.ts
+            server/pane-web-read.test.ts
+            server/phone-relay/acme.test.ts
+            server/phone-relay/store.test.ts
+            server/rooms/joined.test.ts
+            server/rooms/turn-images.test.ts
+          )
+          node node_modules/vitest/vitest.mjs run "${suites[@]}" -t 'POSIX:' --expect.requireAssertions \
+            --reporter=default --reporter=json --outputFile.json=posix.json
+
+          # requireAssertions alone allows skipped tests and files with no matching tests.
+          node --input-type=module - "${suites[@]}" <<'EOF'
+          import { readFileSync } from "node:fs";
+          import { resolve } from "node:path";
+          const { testResults } = JSON.parse(readFileSync("posix.json", "utf8"));
+          for (const file of process.argv.slice(2)) {
+            const suite = testResults.find(result => resolve(result.name) === resolve(file));
+            const checks = suite?.assertionResults.filter(test => test.title.startsWith("POSIX:"));
+            if (!checks?.length || checks.some(test => test.status !== "passed")) {
+              throw new Error(`Missing or incomplete POSIX checks in ${file}`);
+            }
+          }
+          EOF
 
   node-tests:
     name: node tests (Windows)

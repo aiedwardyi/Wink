@@ -114,6 +114,15 @@ async function fixture(empty = false, of = "claude") {
 }
 
 describe("engine default account routing", () => {
+  it.each(["ultra", "persistent"] as const)("routes a saved Codex %s bot through Main at Max", async (effort) => {
+    const f = await fixture(false, "codex");
+    const main = f.added[0].id;
+    f.registry.get(main)!.adapter.capabilities.effortLevels = ["max"];
+    f.store.patchBot(f.bot.id, { modelSelection: { ...f.bot.modelSelection, effort } });
+    expect((await f.useDefault(main)).status).toBe(200);
+    expect(f.controller.bots!.resolve(f.store.bot(f.bot.id)!)).toMatchObject({ instanceId: main, effort: "max" });
+  });
+
   it("hands Claude paste-back capture only to the managed account's starter, never in pushed rows", async () => {
     const f = await fixture();
     const added = f.added[0].id;

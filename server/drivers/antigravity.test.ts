@@ -2420,8 +2420,7 @@ describe("Antigravity computer MCP config", () => {
     }
   });
 
-  it("restricts the token-bearing config directory and file to the current user", () => {
-    if (process.platform === "win32") return;
+  it.skipIf(process.platform === "win32")("POSIX: restricts the token-bearing config directory and file to the current user", () => {
     const home = mkdtempSync(join(tmpdir(), "omb-agy-mcpperms-"));
     try {
       const directory = dirname(configPath(home));

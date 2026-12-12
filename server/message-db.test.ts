@@ -145,11 +145,9 @@ describe("message-db", () => {
     expect(existsSync(`${legacy(bot.threadId)}.imported`)).toBe(true);
   });
 
-  it("stores transcripts with owner-only permissions", () => {
+  it.skipIf(process.platform === "win32")("POSIX: stores transcripts with owner-only permissions", () => {
     insertMessage("private", msg("m1", "secret"));
-    if (process.platform !== "win32") {
-      expect(statSync(join(DATA_DIR, "messages.db")).mode & 0o777).toBe(0o600);
-    }
+    expect(statSync(join(DATA_DIR, "messages.db")).mode & 0o777).toBe(0o600);
   });
 
   it("round-trips a summarized bot message, including a room sender", () => {

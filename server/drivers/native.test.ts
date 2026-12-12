@@ -179,11 +179,10 @@ describe("appendNative", () => {
     expect(log).toContain("box-7");
   });
 
-  it("writes the log private to the user", () => {
+  it.skipIf(process.platform === "win32")("POSIX: writes the log private to the user", () => {
     appendNative("t-mode", { dir: "in", source: "acp", msg: { hello: "world" } });
     const mode = statSync(join(NATIVE_DIR, "t-mode.ndjson")).mode & 0o777;
-    // Windows does not implement POSIX modes; everywhere else, owner-only
-    if (process.platform !== "win32") expect(mode).toBe(0o600);
+    expect(mode).toBe(0o600);
   });
 
   it("never throws, whatever it is handed", () => {

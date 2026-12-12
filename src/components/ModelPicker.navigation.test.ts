@@ -241,7 +241,7 @@ describe("ModelPicker cross navigation", () => {
   it.each([
     ["claudeAgent", "claude-fable-5-2", "high"],
     ["claudeAgent", "claude-fable-5-1", "high"],
-    ["codex", "gpt-6.2-astra", "low"],
+    ["codex", "gpt-6.3-astra", "low"],
     ["codex", "gpt-6.2-sol", "low"],
     ["codex", "gpt-6.1-terra", "medium"],
     ["codex", "gpt-6-luna", "medium"],
@@ -355,10 +355,10 @@ describe("ModelPicker cross navigation", () => {
 
   it("moves vertically through every model before crossing engine boundaries", async () => {
     mock.instances = [
-      engine("codex", "codex", ["gpt-6.2-astra", "gpt-6.2-sol"]),
+      engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol"]),
       engine("grok", "grokAgent", ["grok-4.7"]),
     ];
-    await mount({ instanceId: "codex", model: "gpt-6.2-astra", mode: "pinned" });
+    await mount({ instanceId: "codex", model: "gpt-6.3-astra", mode: "pinned" });
     await key("ArrowDown");
     await key("Enter");
     expect(mock.dispatch.mock.calls[0]?.[0].selection).toEqual({ instanceId: "codex", model: "gpt-6.2-sol", mode: "pinned" });
@@ -629,7 +629,7 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("round-trips a bare Codex id without encoding or replacing it", async () => {
-    mock.instances = [engine("codex", "codex", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])];
+    mock.instances = [engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])];
     const selection: ModelSelection = { instanceId: "codex", model: "gpt-6.1-terra", mode: "pinned" };
     await mount(selection);
     await key("Enter");
@@ -638,7 +638,7 @@ describe("ModelPicker cross navigation", () => {
 
   it("crosses from the final model into the next engine and clears unsupported effort", async () => {
     mock.instances = [
-      engine("codex", "codex", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]),
+      engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]),
       engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"], ["low", "medium", "high"]),
     ];
     await mount({ instanceId: "codex", model: "gpt-6.1-terra", mode: "pinned", effort: "xhigh" });

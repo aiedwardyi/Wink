@@ -8,7 +8,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parse } from "smol-toml";
-import { currentModel, replacedModelLabel } from "../../shared/replaced-models.ts";
+import { z } from "zod";
+import { CODEX_ASTRA, currentModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
 import { parseCodexAccount, type CodexAccount } from "./codex-account.ts";
 import { codexDirect } from "./codex-direct.ts";
@@ -21,10 +22,7 @@ import { mergeLocalInject } from "./local-inject.ts";
 export const STATIC_CODEX_MODELS: ModelCatalog = {
   default: "gpt-6.2-sol",
   options: [
-    // Official ChatGPT / Codex slug from the 2026-09-03 Codex 0.153 catalog
-    // and OpenAI model docs (`codex -m gpt-6-astra`). Kept first so the
-    // compact picker suggested list includes it. Default stays Sol.
-    { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
+    CODEX_ASTRA,
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
     { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
     { id: "gpt-6-luna", label: "GPT-6 Luna" },
@@ -43,7 +41,7 @@ export function encodeCodexSelection(provider: string, model: string): string {
   return `${provider}${SEP}${model}`;
 }
 
-export function decodeCodexSelection(id: string | null | undefined): {
+export function decodeCodexSelection(id: string | null | undefined, resolveModel = currentModel): {
   model: string | null;
   modelProvider: string | null;
 } {
@@ -52,12 +50,16 @@ export function decodeCodexSelection(id: string | null | undefined): {
   if (sep > 0) {
     const modelProvider = id.slice(0, sep);
     const model = id.slice(sep + SEP.length);
-    return { model: modelProvider === OFFICIAL_CODEX_PROVIDER ? currentModel("codex", model) : model, modelProvider };
+    return { model: modelProvider === OFFICIAL_CODEX_PROVIDER ? resolveModel("codex", model) : model, modelProvider };
   }
   // Every official app-server picker row has a bare id. Custom providers are
   // always provider-qualified above, so a newly released cloud model must not
   // silently fall through to the user's configured local provider.
-  return { model: currentModel("codex", id), modelProvider: MODEL_ID.test(id) ? OFFICIAL_CODEX_PROVIDER : null };
+  return { model: resolveModel("codex", id), modelProvider: MODEL_ID.test(id) ? OFFICIAL_CODEX_PROVIDER : null };
+}
+
+export function decodeSavedCodexSelection(id: string | null | undefined) {
+  return decodeCodexSelection(id, savedModel);
 }
 
 // A new app-server started while a force-killed one still holds CODEX_HOME
@@ -95,6 +97,12 @@ interface CodexAppServerModel {
   isDefault?: unknown;
 }
 
+interface CodexCatalogPolicy {
+  account?: AccountContext;
+  onAccount?: (value: CodexAccount) => void;
+  onCatalog?: (catalog: ModelCatalog | null, userAgent: string | undefined) => void;
+}
+
 /** Ask the installed Codex CLI for the ChatGPT model catalog it can actually
  * use. This is the authoritative subscription catalog and changes more often
  * than OpenMausBot releases, so consume every page instead of hard-coding the
@@ -103,7 +111,7 @@ export function readCodexAppServerModelCatalog(
   cli: string,
   env: Record<string, string | undefined>,
   timeoutMs = 8_000,
-  policy?: { account?: AccountContext; onAccount?: (value: CodexAccount) => void },
+  policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog | null> {
   return awaitDyingAppServers(2_000, policy?.account?.home ?? codexHome(env)).then(() => new Promise<ModelCatalog | null>((resolve) => {
     const child = spawnCli(cli, ["app-server"], {
@@ -121,11 +129,13 @@ export function readCodexAppServerModelCatalog(
     const pending = new Map<number, "initialize" | "models" | "account">();
     let accountReady = !policy?.onAccount;
     let catalogReady: ModelCatalog | null = null;
+    let userAgent: string | undefined;
 
     const finish = (catalog: ModelCatalog | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      policy?.onCatalog?.(catalog, userAgent);
       retireAppServer(child, policy?.account?.home ?? codexHome(env));
       void awaitDyingAppServers(2_000, policy?.account?.home ?? codexHome(env)).then(() => resolve(catalog));
     };
@@ -172,6 +182,7 @@ export function readCodexAppServerModelCatalog(
           return;
         }
         if (kind === "initialize") {
+          userAgent = z.string().safeParse(message.result?.userAgent).data;
           try {
             child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} })}\n`);
           } catch {
@@ -378,20 +389,18 @@ async function probeProviderModels(
   }
 }
 
-const CODEX_ASTRA = { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" } as const;
-
-/** Keep Astra on the official suggested list even when a live CLI catalog
- * hides it (Codex 0.153.1 advertised the slug without showing it in its
- * own picker). A live row with the same id wins. */
+/** Keep Astra in the compact picker's suggested rows during rollout. */
 export function withSuggestedCodexAstra(catalog: ModelCatalog): ModelCatalog {
-  if (catalog.options.some((option) => option.id === CODEX_ASTRA.id)) return catalog;
-  return { ...catalog, options: [{ ...CODEX_ASTRA }, ...catalog.options] };
+  const live = catalog.options.find((option) => option.id === CODEX_ASTRA.id);
+  const row = live && live.label !== "GPT-6.3-Astra" ? live : CODEX_ASTRA;
+  return { ...catalog, options: [row, ...catalog.options.filter((option) => option.id !== CODEX_ASTRA.id)] };
 }
 
 /** A live catalog can still list an id Wink replaced; show the replacement, once, under a live row's own label when it has one. */
 export function withCurrentCodexModels(catalog: ModelCatalog): ModelCatalog {
   const listed = new Set<string>();
   const options = catalog.options.flatMap((option) => {
+    if (option.custom) return [option];
     const id = currentModel("codex", option.id);
     if (listed.has(id) || (id !== option.id && catalog.options.some((other) => other.id === id))) return [];
     listed.add(id);
@@ -405,7 +414,7 @@ export async function readCodexModelCatalog(
   env: Record<string, string | undefined> = process.env,
   fetchImpl: typeof fetch = fetch,
   cli?: string,
-  policy?: { account?: AccountContext; onAccount?: (value: CodexAccount) => void },
+  policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
   const official = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;

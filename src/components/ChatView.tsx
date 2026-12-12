@@ -34,7 +34,8 @@ import {
   type InstanceInfo,
   type Message,
 } from "@/state/store";
-import { EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
+import { CodexAstraUpdateNotice, EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
+import { CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
@@ -312,7 +313,7 @@ export const ActivityChip = memo(function ActivityChip({ message, notices, bot, 
         title={failed ? t("chat.stepDidNotComplete") : approvalHover(notices, t)}
         className="flex min-w-0 max-w-full items-center gap-2 border border-transparent px-3 py-1.5 text-[13px] text-ink-secondary"
       >
-        {isCommsNotice(tool.name) ? null : tool.ok === undefined ? (
+        {isCommsNotice(tool.name) || isCodexAstraNotice(tool.name) ? null : tool.ok === undefined ? (
           <Loader2 data-idle-hide size={13} className="shrink-0 animate-spin" />
         ) : failed ? (
           <X size={13} strokeWidth={1.5} className="shrink-0" />
@@ -864,6 +865,9 @@ const MessagesList = memo(function MessagesList({
               // a failed turn is an error, not a tool run — render it as one.
               // bot⇄bot comm chips stay because they link to another conversation.
               // plain tool runs stay out unless Settings → Tool calls is on.
+              if (m.tool?.name === CODEX_ASTRA_UPDATE) {
+                return <CodexAstraUpdateNotice instanceId={m.tool.updateInstanceId} />;
+              }
               if (m.tool?.name.startsWith("error:")) {
                 const accountId = m.tool.accountId;
                 return (

@@ -10,6 +10,7 @@ const rowSchema = z.object({
   id: z.string(), botId: z.string(), threadId: z.string(), ownerDeviceId: z.string(),
   selection: z.object({ instanceId: z.string(), model: z.string(), effort: z.enum(EFFORT_LEVELS).optional(), mode: z.enum(["automatic", "pinned"]).optional() }),
   controlKey: z.string(), turnId: z.string(), messageId: z.string(),
+  loginKey: z.string().optional(),
   createdAt: z.number(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
   probe: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), weekly: z.boolean(),
   requiredWindows: z.array(z.string()), state: z.enum(["waiting", "dispatching", "manual"]),

@@ -1,5 +1,6 @@
 import { useStore } from "@/state/store";
 import { EngineConnect } from "@/components/EngineConnect";
+import { claudeNeedsNewerMac } from "@/lib/engine-rail";
 import { OrbitMark } from "@/components/OrbitMark";
 import { useI18n } from "@/lib/i18n";
 import { useEffect, useRef } from "react";
@@ -32,7 +33,7 @@ export function NoEngines({ allowProviders = false }: { allowProviders?: boolean
         <OrbitMark size={48} />
         <h1 className="mt-5 text-center text-[22px] font-semibold tracking-[-0.02em] text-ink">{t("noEngines.title")}</h1>
         <p className="mt-1.5 break-keep text-center text-[13.5px] leading-relaxed text-ink-secondary">
-          {phone ? t("noEngines.phoneBody") : t("noEngines.body")}
+          {phone ? t("noEngines.phoneBody") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
         </p>
         {!phone && <div className="mt-7 w-full max-w-[376px]"><EngineConnect instances={state.instances} onRefresh={() => refreshInstances("passive")} /></div>}
         {choices.some((choice) => choice.kind === "configured") && <button type="button" onClick={() => dispatch({ type: "newBot", providerKind: "configured" })} className="mt-4 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-control hover:text-ink">

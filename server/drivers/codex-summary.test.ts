@@ -4,17 +4,24 @@ import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AccountService } from "../accounts.ts";
+import { BotAccounts } from "../bot-accounts.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts";
 import { isFallbackSummary, prepareModelContext } from "../context-compaction.ts";
+import { ProviderRegistry } from "../harness/registry.ts";
 import * as procs from "../procs.ts";
-import type { Message } from "../store.ts";
+import { type Message, Store } from "../store.ts";
 import { createSummaryBuild, inlineSummarizer } from "../summary-build.ts";
 import { createSummaryRepair } from "../summary-repair.ts";
 import { summaryInstance } from "../summary-instance.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
+import { recordEvents } from "../testing/events.ts";
 import { CodexDriver } from "./codex.ts";
+import { awaitDyingAppServers } from "./codex-catalog.ts";
 
 vi.mock("node:fs", async (importOriginal) => ({ ...await importOriginal<typeof import("node:fs")>() }));
 
@@ -24,6 +31,73 @@ const history = (): Message[] => Array.from({ length: 70 }, (_, i) => [
   { id: `u${i}`, at: i, role: "user" as const, kind: "text" as const, text: `request ${i}` },
   { id: `b${i}`, at: i, role: "bot" as const, kind: "text" as const, text: `outcome ${i}` },
 ]).flat();
+
+describe.each(["0.177.0", "0.177.3"])("Astra text generation with Codex %s", (version) => {
+  const previous = "gpt-6.2-astra";
+  const current = "gpt-6.3-astra";
+  const bot = { modelSelection: { instanceId: "codex", model: previous, mode: "pinned", effort: "high" } } as const;
+  let scratch: string;
+  let instance: ProviderInstance;
+
+  async function create(slug: string) {
+    scratch = mkdtempSync(join(tmpdir(), "codex-astra-text-"));
+    const rejection = join(scratch, "rejection");
+    writeFileSync(rejection, "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.");
+    writeFileSync(join(scratch, "config.toml"), 'model = "gpt-6.2-astra"\n');
+    writeFileSync(join(scratch, "models_cache.json"), JSON.stringify({ models: [{ slug }] }));
+    instance = await CodexDriver.create({
+      instanceId: "codex", displayName: "Codex", enabled: true,
+      environment: { CODEX_HOME: scratch, FAKE_CODEX_VERSION: version, FAKE_CODEX_ASTRA_REJECTION: rejection, FAKE_CODEX_TURN_LOG: join(scratch, "turns") },
+      config: { cli: fileURLToPath(new URL("../testing/fake-codex-app-server.ts", import.meta.url)), fullAuto: true },
+    });
+  }
+
+  afterEach(async () => {
+    await instance?.dispose();
+    await awaitDyingAppServers(undefined, scratch);
+    await removeTempDir(scratch);
+  });
+
+  const requests = () => readFileSync(join(scratch, "turns"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+
+  it.each([previous, "gpt-6-astra"])("sends each note once after a chat rejection with %s metadata", async (slug) => {
+    await create(slug);
+    const accounts = new AccountService(scratch, () => ({}));
+    const registry = new ProviderRegistry([]);
+    registry.get = (id) => id === instance.instanceId ? instance : null;
+    registry.accountAvailable = (id) => id === instance.instanceId;
+    const bots = new BotAccounts(accounts, registry, new Store(() => bot.modelSelection), { captured: () => null });
+    const recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ ...bots.resolve(bot), threadId: "chat", text: "hello" });
+    expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true, model: previous });
+    recorder.stop();
+    const note = bots.notes(bot)!;
+    for (const prompt of ["note one", "note two"]) {
+      await expect(note(prompt, new AbortController().signal)).resolves.toBe("done from fake codex");
+    }
+    expect(requests()).toEqual([
+      { model: current, text: "hello" }, { model: previous, text: "hello" },
+      { model: previous, text: "note one" }, { model: previous, text: "note two" },
+    ]);
+  });
+
+  it.each([current, previous, "gpt-6-astra"])("shares a summary rejection with later helpers and chat with %s metadata", async (slug) => {
+    await create(slug);
+    const selected = summaryInstance(instance, current);
+    await expect(selected.generateText!("first")).resolves.toBe("done from fake codex");
+    await expect(selected.generateText!("second")).resolves.toBe("done from fake codex");
+    expect(requests()).toEqual([
+      { model: current, text: "first" }, { model: previous, text: "first" }, { model: previous, text: "second" },
+    ]);
+    expect(instance.modelForTurn?.(current)).toBe(previous);
+  });
+
+  it("starts explicit 6.2 directly with legacy Astra metadata", async () => {
+    await create("gpt-6-astra");
+    await expect(summaryInstance(instance, previous).generateText!("explicit-6.2")).resolves.toBe("done from fake codex");
+    expect(requests()).toEqual([{ model: previous, text: "explicit-6.2" }]);
+  });
+});
 
 describe("Codex summaries", () => {
   let instance: ProviderInstance;
@@ -63,6 +137,10 @@ describe("Codex summaries", () => {
             if (msg.method === "turn/start") {
               send({ id: msg.id, result: { turn: { id: "summary-turn" } } });
               if (mode === "hang") return;
+              if (mode === "flat-rejection") {
+                mode = "success";
+                return send({ method: "error", params: { message: "Unsupported model: gpt-6.3-astra", willRetry: false } });
+              }
               if (mode === "rpc-error") return send({ method: "error", params: { error: { message: "summary failed" }, willRetry: false } });
               if (mode === "recorded") {
                 for (const event of recorded.reply.events) send(event);
@@ -90,6 +168,13 @@ describe("Codex summaries", () => {
   it("R8 exposes one-shot text generation and its deadline", () => {
     expect(instance.generateText).toBeTypeOf("function");
     expect(instance.textTimeoutMs).toBeGreaterThan(0);
+  });
+
+  it("falls back once on a flat Astra rejection", async () => {
+    mode = "flat-rejection";
+    await expect(instance.generateText!("summarize", { model: "gpt-6.3-astra" })).resolves.toBe(SUMMARY);
+    expect(calls.filter((call) => call.method === "thread/start").map((call) => call.params.model))
+      .toEqual(["gpt-6.3-astra", "gpt-6.2-astra"]);
   });
 
   it("parses a recorded app-server text reply", async () => {
@@ -156,6 +241,7 @@ describe("Codex summaries", () => {
   });
 
   it.each([
+    ["gpt-6.2-astra", "gpt-6-astra"],
     ["gpt-6.2-sol", "gpt-6-sol"],
     ["gpt-6.2-sol", "gpt-6.1-sol"],
     ["gpt-6.1-terra", "gpt-5.6-terra"],

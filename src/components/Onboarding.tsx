@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import type { InstanceInfo } from "@/state/store";
 import { isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
-import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
 import { engineReady } from "./EngineSetup";
 import { OnboardingFinish } from "./OnboardingFinish";
@@ -24,6 +24,9 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const focusedStep = useRef<number | undefined>(undefined);
   const verifiedVersion = useRef(0);
   const welcomed = useRef(false);
+  const hasReadyEngine = instances?.some((row) =>
+    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
+    engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot })) ?? false;
 
   useEffect(() => {
     let active = true;
@@ -85,7 +88,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     )];
     const focused = document.activeElement;
     if (focusedStep.current !== step || !dialog.contains(focused) || focused?.matches(":disabled")) {
-      const primary = step === 1 ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
+      const primary = step === 1 && hasReadyEngine ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
       // The last step takes focus itself, so a held Enter cannot skip it.
       (step === 2 ? dialog : primary ?? controls()[0])?.focus();
       focusedStep.current = step;
@@ -106,7 +109,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     };
     dialog.addEventListener("keydown", onKey);
     return () => dialog.removeEventListener("keydown", onKey);
-  }, [step, instances, instancesError, signedOut]);
+  }, [step, instances, instancesError, signedOut, hasReadyEngine]);
 
   const hidden = browser && instances === null && !signedOut && !instancesError;
   // A browser on a PC that already has bots closes setup before showing it.
@@ -141,9 +144,6 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     setStep(2);
   };
 
-  const live = (instances ?? []).filter((instance) => !isRetiredEngineKind(instance.driverKind));
-  const hasReadyEngine = live.some((row) => (!row.accountOf || row.accountOf === row.instanceId) &&
-    engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot }));
   const checkError = instancesError && (
     <div role="alert" className="w-full rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12.5px] text-danger">
       {t("onboarding.enginesError")} {t("onboarding.enginesErrorHint")}
@@ -211,7 +211,9 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             <div className="flex flex-col items-center text-center">
               <OrbitMark size={48} shadow="tight" />
               <h1 id="onboarding-title" className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
-              <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
+              <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">
+                {!emptyConnect ? t("onboarding.enginesFound") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
+              </p>
             </div>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
               {checkError}

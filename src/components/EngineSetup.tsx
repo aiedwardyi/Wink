@@ -3,16 +3,17 @@
 // unusable model lists stay out of the way until the engine is ready.
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
-import { api, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } from "@/state/store";
+import { api, useEngineLoginRefresh, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
+import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { hasEngineAccess } from "../../shared/model-selection.ts";
+import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 
 type Platform = "darwin" | "win32" | "linux";
@@ -142,6 +143,49 @@ async function openEngineInstall(instanceId: string, command: string, installOnl
   }
   return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
     navigator.clipboard.writeText(text),
+  );
+}
+
+const astraCliReady = (row: InstanceInfo) => row.snapshot.state === "available" &&
+  Boolean(row.snapshot.version) && !codexNeedsAstraUpdate(row.snapshot.version);
+
+export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) {
+  const { state, refreshInstances } = useStore();
+  const { t } = useI18n();
+  const instance = state.instances.find((row) => row.instanceId === instanceId);
+  const command = installCommandFor(instance?.install, instance?.installHost);
+  const pasteId = useId();
+  const pasteOwner = useInstallPasteOwner();
+  const [lastStatus, setStatus] = useState<InstallStatus | null>(null);
+  const busy = useRef(false);
+  const ready = instance !== undefined && astraCliReady(instance);
+  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), lastStatus !== null, astraCliReady);
+
+  async function update() {
+    if (!instance || !command || busy.current) return;
+    busy.current = true;
+    try {
+      begin(instance.instanceId);
+      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true, pasteId));
+    } catch {
+      fail(instance.instanceId);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  const failed = instance && attempts[instance.instanceId]?.failed;
+  const mac = window.ogb?.platform === "darwin";
+  const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
+  const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
+    ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
+  return (
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-[13px] text-ink-secondary">
+      <span>{t("chat.codexAstraUpdate")}</span>
+      {!ready && command && <button type="button" className="text-accent underline disabled:opacity-60" title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
+        {status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+      </button>}
+    </div>
   );
 }
 

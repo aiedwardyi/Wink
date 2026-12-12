@@ -107,6 +107,7 @@ export interface Message {
     signIn?: boolean;
     accountRefused?: boolean;
     accountId?: string;
+    updateInstanceId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;

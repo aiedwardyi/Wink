@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 
@@ -853,13 +853,16 @@ const elideImageData = (content: ClaudeUserContent) =>
     ? content.map((b) => (b.type === "image" ? { ...b, source: { ...b.source, data: `<${b.source.data.length} base64 chars>` } } : b))
     : content;
 
+// macOS 13 is Darwin 22. The install endpoint resolves only the host's command.
+const needsNewerMac = os.platform() === "darwin" && Number.parseInt(os.release(), 10) < 22;
+
 export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Claude", supportsMultipleInstances: true },
   // Anthropic's native installers; none needs Node.
   install: {
     command: {
-      darwin: "curl -fsSL https://claude.ai/install.sh | bash",
+      darwin: needsNewerMac ? undefined : "curl -fsSL https://claude.ai/install.sh | bash",
       linux: "curl -fsSL https://claude.ai/install.sh | bash",
       win32: "irm https://claude.ai/install.ps1 | iex",
     },

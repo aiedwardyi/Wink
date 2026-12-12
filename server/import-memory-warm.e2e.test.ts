@@ -91,6 +91,8 @@ describe.each(ENGINE_NAMES)("import_memory closing keeps the warm engine on %s",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+    let stdout = "";
+    child.stdout!.on("data", (chunk) => (stdout += chunk));
     child.stderr!.on("data", (chunk) => (stderr += chunk));
     const deadline = Date.now() + 20_000;
     for (;;) {
@@ -102,6 +104,15 @@ describe.each(ENGINE_NAMES)("import_memory closing keeps the warm engine on %s",
       if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
       if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
       await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    if (engine === "codex") {
+      // Desktop paint starts a model-list app-server. Finish that probe before counting chat launches.
+      const paint = { desktop: true, label: "open", chatPaint: 1, displayMode: "standalone", visibility: "visible", userAgent: "test" };
+      const response = await fetch(`${BASE}/api/diag/cold-open`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(paint),
+      });
+      expect(response.status).toBe(200);
+      await waitFor(async () => stdout.includes("startup {"), "Codex startup probes");
     }
   }, 30_000);
 
