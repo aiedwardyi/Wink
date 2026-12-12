@@ -95,7 +95,7 @@ describe("ACME certificate manager", () => {
     return { dir, ca, acmes, clock, target, certs, events, settled };
   }
 
-  it("issues through tls-alpn-01 with an RFC 8737 challenge certificate and cleans up", async () => {
+  async function issueCertificate() {
     const { dir, acmes, target, certs, settled } = await setup();
     const seen: Array<{ keyAuthorization: string; ok: boolean }> = [];
     acmes[0].validator = directValidator(target, seen);
@@ -103,7 +103,11 @@ describe("ACME certificate manager", () => {
     const done = settled();
     certs.setConnected(true);
     await done;
+    return { dir, acmes, target, certs, seen };
+  }
 
+  it("issues through tls-alpn-01 with an RFC 8737 challenge certificate and cleans up", async () => {
+    const { dir, acmes, target, certs, seen } = await issueCertificate();
     expect(seen).toHaveLength(1);
     expect(seen[0].ok).toBe(true);
     const [challenge] = target.challenges;
@@ -126,10 +130,13 @@ describe("ACME certificate manager", () => {
     expect(target.cert?.certPem).toBe(stored.value.certPem);
     expect(readKeyHistory(dir)).toContain(spkiFingerprint(createPrivateKey(stored.value.keyPem)));
     expect(certs.snapshot()).toMatchObject({ valid: true, issuing: false, error: null, notAfter: stored.value.notAfter });
-    if (process.platform !== "win32") {
-      expect(statSync(relayDir(dir)).mode & 0o777).toBe(0o700);
-      for (const name of readdirSync(relayDir(dir))) expect(statSync(join(relayDir(dir), name)).mode & 0o777).toBe(0o600);
-    }
+  });
+
+  it.skipIf(process.platform === "win32")("POSIX: keeps issued certificates and relay keys private", async () => {
+    const { dir } = await issueCertificate();
+    expect(readCert(dir, HOST).kind).toBe("ok");
+    expect(statSync(relayDir(dir)).mode & 0o777).toBe(0o700);
+    for (const name of readdirSync(relayDir(dir))) expect(statSync(join(relayDir(dir), name)).mode & 0o777).toBe(0o600);
   });
 
   it("makes a short-lived self-signed challenge certificate that BoringSSL loads", async () => {

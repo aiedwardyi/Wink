@@ -10,6 +10,7 @@ import { askUserCardPatchSchema, closedAskNotes, settledAsk } from "./ask-user.t
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import * as composio from "./composio.ts";
 import type { AppConfig } from "./config.ts";
+import type { ContinuationBus } from "./continuation-turn.ts";
 import type { PrepareFocus, ProviderInstance, RequestOutcome } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -46,6 +47,8 @@ type BotChatRouteDeps = {
   cfg: AppConfig;
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
   registry: ProviderRegistry;
+  continuations?: Pick<ContinuationBus, "hasDiverted" | "stopDiverted">;
+  liveDivertedThread?: (botId: string) => string | undefined;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   prepareLaunch?: (bot: BotRecord, instance: ProviderInstance) => Pick<PrepareFocus, "fresh" | "resume"> | null;
   afterStartup?: () => Promise<void>;
@@ -92,6 +95,24 @@ type BotChatRouteDeps = {
 };
 
 type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: string) => boolean; usage?: QuickDeps["usage"] };
+
+// Each save creates a new selection object. Applying a pending pick moves
+// that same object onto the bot. A plain Stop revokes that pick even if
+// the switch interrupt is still in transit or waiting on the driver.
+interface StopGeneration {
+  selection: BotRecord["modelSelection"];
+  threadId: string;
+  settled: boolean;
+}
+const latestStop = new WeakMap<BotRecord, StopGeneration>();
+
+function beginStop(bot: BotRecord, switching: boolean): StopGeneration | undefined {
+  const selection = bot.pendingModelSelection ?? bot.modelSelection;
+  if (switching && latestStop.get(bot)?.selection === selection) return;
+  const stop = { selection, threadId: bot.threadId, settled: false };
+  latestStop.set(bot, stop);
+  return stop;
+}
 
 export function createBotChatRoutes(deps: BotChatRouteDeps) {
   const instanceForBot = deps.instanceForBot ?? ((bot: BotRecord) => deps.registry.get(bot.modelSelection.instanceId));
@@ -148,12 +169,19 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     quick,
     queuePressure,
   } = deps;
-  const threadReleased = async (bot: BotRecord) => {
+  const workingTask = (bot: BotRecord) => workingThreadId({
+    busy: Boolean(bot.busy),
+    viewedThreadId: bot.threadId,
+    liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
+  }) ?? deps.liveDivertedThread?.(bot.id) ?? null;
+  const threadReleased = async (bot: BotRecord, stop: StopGeneration) => {
     const deadline = Date.now() + STOP_RELEASE_MS;
     while (botHasActiveTurn(bot.id, bot.threadId)) {
       if (Date.now() >= deadline) return false;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    if (latestStop.get(bot) !== stop || stop.threadId !== bot.threadId || stop.selection !== bot.modelSelection) return false;
+    stop.settled = true;
     return true;
   };
   // A task frame carries the whole chat: one Map is loading lands first rather than be read here, and goes out only while the bot is still on it.
@@ -320,6 +348,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
   };
   return {
     taskFrame,
+    workingTask,
     cancelUsageWait: (res: ServerResponse, m: RegExpMatchArray) => {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       cancelUsageWait?.(m[1]!, m[2]);
@@ -542,8 +571,17 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (botHasActiveTurn(bot.id, bot.threadId)) {
         return json(res, 409, { error: "the bot is working - stop it before editing" });
       }
-      if (body.expectedSelection && !sameModelSelection(bot.modelSelection, body.expectedSelection)) {
-        return json(res, 409, { error: "the model changed before the reply could be rerun" });
+      if (body.expectedSelection) {
+        if (!sameModelSelection(bot.modelSelection, body.expectedSelection)) {
+          return json(res, 409, { error: "the model changed before the reply could be rerun" });
+        }
+        // The edit already carries the original row id. A successful
+        // branch gets a fresh id, even when the prompt text is identical.
+        const stop = latestStop.get(bot);
+        if (!stop?.settled || stop.threadId !== bot.threadId || stop.selection !== bot.modelSelection ||
+            store.findLastOnPath(bot.threadId, (row) => row.role === "user" && row.kind === "text" && !row.queued)?.id !== messageId) {
+          return json(res, 409, { error: "the switch was cancelled" });
+        }
       }
       const source = store.messagesFor(bot.threadId).find((msg) => msg.id === messageId);
       if (!source || source.role !== "user" || source.kind !== "text") {
@@ -554,6 +592,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           error: `provider instance "${bot.modelSelection.instanceId}" is unavailable - pick another model in settings`,
         });
       }
+      latestStop.delete(bot);
       const message = store.branchMessage(bot.threadId, messageId, text);
       if (!message) return json(res, 404, { error: "no such message" });
       store.patchBot(bot.id, { rewound: true });
@@ -627,17 +666,16 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           return json(res, 409, { error: "this bot is running a routine in another conversation" });
         }
         const inFlight = Boolean(bot.busy || botHasActiveTurn(bot.id));
+        const stop = beginStop(bot, requireSettled);
+        if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
         taskResumes.forgetBot(bot.id);
         cancelPeerUserReplies(bot.id);
         const returned = cancelQueuedSends(bot.id);
         cancelQuickAsks(store, bot.id, [bot.threadId, runThread(routineRun) ?? bot.threadId]);
         if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
         store.patchBot(bot.id, { paneWakePaused: true });
-        // a turn still preparing has no session to interrupt yet
-        bumpTurnEpoch(bot.id);
         await routines!.cancelRun(routineRun.id);
-        if (inFlight) releaseInterruptedBot(bot.id, runThread(routineRun) ?? bot.threadId);
-        if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
+        if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
         return json(res, 200, { ok: true, returned });
       }
       const instance = instanceForBot(bot);
@@ -656,15 +694,23 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const inFlight = Boolean(busyGroup || bot.busy || botHasActiveTurn(bot.id));
       cancelUsageWait?.(bot.id);
       if (requireSettled && !inFlight) return json(res, 200, { ok: true, stopped: false, returned: [] });
-      if (requireSettled && (!instance || busyGroup)) return json(res, 409, { error: "the waiting turn cannot be interrupted" });
+      if (requireSettled && (busyGroup || (!instance && !deps.continuations?.hasDiverted(bot.threadId)))) {
+        return json(res, 409, { error: "the waiting turn cannot be interrupted" });
+      }
+      const stop = beginStop(bot, requireSettled);
+      if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
       taskResumes.forgetBot(bot.id);
       cancelPeerUserReplies(bot.id);
       const returned = cancelQueuedSends(bot.id);
       cancelQuickAsks(store, bot.id, [bot.threadId, bot.activeThreadId ?? bot.threadId]);
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });
-      const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? bot.threadId;
-      if (inFlight) {
+      const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? deps.liveDivertedThread?.(bot.id) ?? bot.threadId;
+      const diverted = deps.continuations?.stopDiverted(stoppedThreadId) ?? [];
+      // A wake alone has no foreground dispatch or task packet to interrupt.
+      // When both are active, Stop reaches both owners on this thread.
+      const foreground = !diverted.length || bot.busy || turnStartClaims.has(bot.id);
+      if (inFlight && foreground) {
         const epoch = bumpTurnEpoch(bot.id) - 1;
         markThreadInterrupted(stoppedThreadId, bot.id, epoch);
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
@@ -673,13 +719,21 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
         closeOpenApprovals(busyGroup.threadId);
       }
-      await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
+      if (diverted.length) {
+        const stops = diverted.map(id => deps.registry.get(id)?.adapter.interruptTurn(stoppedThreadId).catch(() => {}));
+        if (foreground && instance && !diverted.includes(instance.instanceId)) {
+          stops.push(instance.adapter.interruptTurn(stoppedThreadId).catch(() => {}));
+        }
+        await Promise.all(stops);
+      } else {
+        await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
+      }
       closeOpenApprovals(bot.threadId);
-      if (stoppedThreadId !== bot.threadId && stoppedThreadId !== busyGroup?.threadId) {
+      if (!diverted.length && stoppedThreadId !== bot.threadId && stoppedThreadId !== busyGroup?.threadId) {
         await instance?.adapter.interruptTurn(stoppedThreadId).catch(() => {});
       }
-      if (inFlight) releaseInterruptedBot(bot.id, stoppedThreadId);
-      if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
+      if (inFlight && foreground) releaseInterruptedBot(bot.id, stoppedThreadId);
+      if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
       return json(res, 200, { ok: true, returned });
     },
     resumeTask: async (res: ServerResponse, m: RegExpMatchArray) => {
@@ -751,12 +805,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!bot) return json(res, 404, { error: "no such bot" });
       // Switching away from the thread that owns the live process loses
       // interrupt targeting. Aligning the open chat onto that thread is safe.
-      const working = workingThreadId({
-        busy: Boolean(bot.busy),
-        viewedThreadId: bot.threadId,
-        liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
-      });
-      if (!canSwitchWhileWorking(m[2], working)) {
+      if (!canSwitchWhileWorking(m[2], workingTask(bot))) {
         return json(res, 409, { error: "this bot is working - stop it before switching tasks" });
       }
       if (threadSyncGate.enabled) {
@@ -764,11 +813,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         const current = store.bot(bot.id);
         if (!current) return json(res, 404, { error: "no such bot" });
         const claimed = turnStartClaims.get(bot.id);
-        const active = claimed ?? workingThreadId({
-          busy: Boolean(current.busy),
-          viewedThreadId: current.threadId,
-          liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
-        });
+        const active = claimed ?? workingTask(current);
         if (!canSwitchWhileWorking(m[2], active)) return json(res, 409, { error: "this bot is working - stop it before switching tasks" });
       } else pullSyncedThread(m[2]);
       if (bot.threadId !== m[2] && store.taskByThread(bot.id, m[2]!)) cancelUsageWait?.(bot.id);

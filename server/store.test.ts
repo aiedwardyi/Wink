@@ -1338,14 +1338,26 @@ describe("Store", () => {
     expect(new Store(selection).botsFile).toBe("loaded");
   });
 
-  it("leaves an unparseable bots.json as it is and reports it unreadable", () => {
+  it.each(['[{"id":', "null", "{}", "5", '[{"id":"helper","threadId":"old-chat"},null]', "[5]", '["bot"]', "[false]", "[[]]", "[{}]"])(
+    "preserves unreadable bots.json containing %s",
+    (contents) => {
+      mkdirSync(DATA_DIR, { recursive: true });
+      const path = join(DATA_DIR, "bots.json");
+      writeFileSync(path, contents);
+      const store = new Store(selection);
+      expect(store.botsFile).toBe("unreadable");
+      expect(store.bots).toEqual([]);
+      expect(readFileSync(path, "utf8")).toBe(contents);
+    },
+  );
+
+  it("keeps the thread of an older bot without tasks and clears its busy state", () => {
     mkdirSync(DATA_DIR, { recursive: true });
-    const path = join(DATA_DIR, "bots.json");
-    writeFileSync(path, '[{"id": "bot-1"');
+    const bot = { id: "helper", threadId: "old-chat", name: "하늘", createdAt: 1650000000000, busy: true, activity: "working" };
+    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify([bot]));
     const store = new Store(selection);
-    expect(store.botsFile).toBe("unreadable");
-    expect(store.bots).toEqual([]);
-    expect(readFileSync(path, "utf8")).toBe('[{"id": "bot-1"');
+    expect(store.botsFile).toBe("loaded");
+    expect(store.bots).toMatchObject([{ name: "하늘", busy: false, activity: "idle", tasks: [{ threadId: "old-chat" }] }]);
   });
 
   it("sets an unreadable bots.json aside before the first save", () => {

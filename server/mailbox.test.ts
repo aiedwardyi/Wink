@@ -235,6 +235,12 @@ describe("mailbox post schema", () => {
 });
 
 describe("mailbox secret", () => {
+  it.skipIf(process.platform === "win32")("POSIX: keeps the mailbox secret private", () => {
+    const dir = join(home, "private-mailbox");
+    loadMailboxSecret(dir);
+    expect(statSync(join(dir, MAILBOX_SECRET_FILE)).mode & 0o777).toBe(0o600);
+  });
+
   it("never falls back to a shared key when the pane key cannot persist", () => {
     const warnings: string[] = [];
     const blocked = join(home, "blocked-user-data");
@@ -255,7 +261,6 @@ describe("mailbox secret", () => {
     const reloaded = loadMailboxSecret(dir);
     expect(mailboxScope(scopeHeaders(SCOPE, grant), reloaded)).toEqual({ ok: true, ...SCOPE });
     expect(readFileSync(join(dir, MAILBOX_SECRET_FILE), "utf8")).toBe(reloaded);
-    if (process.platform !== "win32") expect(statSync(join(dir, MAILBOX_SECRET_FILE)).mode & 0o777).toBe(0o600);
     writeFileSync(join(dir, MAILBOX_SECRET_FILE), "corrupt");
     expect(mailboxScope(scopeHeaders(SCOPE, grant), loadMailboxSecret(dir))).toEqual({ ok: false, error: MAILBOX_STALE_GRANT });
   });

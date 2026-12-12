@@ -88,6 +88,27 @@ describe("model index data", () => {
     }
   });
 
+  it("shows all five GPT-6.3 Astra efforts at their own costs and only published charts", () => {
+    expect(MODEL_INDEX_ENTRIES.some((entry) => entry.model === "gpt-6.2-astra")).toBe(false);
+    const astra = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === "gpt-6.3-astra");
+    for (const [index, scores, costs] of [
+      ["intelligence", [43.2, 57.2, 61.1, 62.2, 64], [0.39, 1.01, 1.95, 2.74, 6.13]],
+      ["coding", [23.3, 44.8, 45, 44.6, 48.4], [0.41, 1.19, 2.56, 3.75, 7.78]],
+      ["agentic", [48.5, 60.6, 64.1, 66.7, 66.2], [0.55, 1.26, 2.39, 3.10, 5.30]],
+    ] as const) {
+      const rows = astra.filter((entry) => entry.index === index);
+      expect(rows.map((entry) => entry.effort)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      expect(rows.map((entry) => Number(entry.score.toFixed(1)))).toEqual(scores);
+      expect(rows.map((entry) => Number(entry.cost?.toFixed(2)))).toEqual(costs);
+    }
+    expect(astra.find((entry) => entry.index === "legal")).toMatchObject({ effort: "all", score: 58.173, cost: 21.635382, version: "2" });
+    expect(astra.find((entry) => entry.index === "cost")?.price).toEqual({
+      input: 8, cachedInput: 0.4, output: 40, upToTokens: 272000,
+      above: { input: 16, cachedInput: 0.8, output: 60 },
+    });
+    expect(new Set(astra.map(({ index }) => index))).toEqual(new Set(["cost", "coding", "agentic", "intelligence", "legal"]));
+  });
+
   it("prices every picker model its vendor still lists, once, per 1M tokens, blended 7:2:1", () => {
     const cost = indexView("cost", []).points;
     expect(cost.map((e) => e.model).sort()).toEqual([...CHARTED].sort());
@@ -109,7 +130,7 @@ describe("model index data", () => {
   });
 
   it("charts FrontierCode on coding, Rams Index on design and CyberBench on security", () => {
-    const want = { coding: ["aa-frontiercode", "2.0", /FrontierCode 2.0/], design: ["rams-index", "0.6.1", /Rams Index.*CC BY 4\.0/], security: ["vals-cyberbench", "1.1", /CyberBench 1\.1/] } as const;
+    const want = { coding: ["aa-frontiercode", "2.0", /FrontierCode 2.0/], design: ["rams-index", "0.6.3", /Rams Index.*CC BY 4\.0/], security: ["vals-cyberbench", "1.1", /CyberBench 1\.1/] } as const;
     for (const [index, [benchmark, version, label]] of Object.entries(want)) {
       const rows = MODEL_INDEX_ENTRIES.filter((e) => e.index === index);
       expect(rows.length, index).toBeGreaterThan(0);
@@ -187,14 +208,14 @@ describe("sourced data", () => {
     expect(MODEL_INDEX_AS_OF).toBe(new Date(newest).toISOString().slice(0, 10));
   });
 
-  it("charts Legal Research Bench for 15 models at each run's own cost", () => {
+  it("charts Legal Research Bench v2 for 13 picker models at each run's own cost", () => {
     const legal = MODEL_INDEX_ENTRIES.filter((e) => e.index === "legal");
-    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => !id.endsWith("-contributor") && id !== "gemini-4-neon").sort());
+    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => !id.endsWith("-contributor") && id !== "claude-fable-5-1" && id !== "muse-ember-1.1").sort());
     for (const e of legal) {
       expect([e.benchmark, e.costBenchmark, e.costSource], e.model).toEqual(["vals-legal-research", "vals-legal-research", "https://www.vals.ai/benchmarks/legal_research"]);
       expect(e.cost, e.model).toBeGreaterThan(0);
     }
-    expect(legal.filter((e) => e.model === "muse-spark-1.3").map((e) => [e.effort, e.score, e.cost])).toEqual([["xhigh", 40.865, 0.650063], ["max", 55.288, 0.588812]]);
+    expect(legal.filter((e) => e.model === "muse-spark-1.3").map((e) => [e.effort, e.score, e.cost])).toEqual([["max", 59.615, 0.582148]]);
   });
 
   it("keeps LegalBench fills in history without building them into the current chart", () => {
@@ -206,16 +227,16 @@ describe("sourced data", () => {
 
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
-    expect(new Set(points.map((e) => e.model)).size).toBe(7);
-    expect(missing.map((e) => e.model).sort()).toEqual(["claude-fable-5-2", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol", "muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
+    expect(new Set(points.map((e) => e.model)).size).toBe(12);
+    expect(missing.map((e) => e.model).sort()).toEqual(["gpt-6.3-astra", "muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
-      expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.1.json");
+      expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.3.json");
       expect(e.cost).toBeGreaterThan(0);
       expect(e.interval?.low).toBeLessThanOrEqual(e.score);
       expect(e.interval?.high).toBeGreaterThanOrEqual(e.score);
     }
-    expect(points.find((e) => e.model === "grok-4.7")).toMatchObject({ score: 87.4, cost: 0.132, interval: { low: 84.5, high: 91.5 } });
+    expect(points.find((e) => e.model === "grok-4.7")).toMatchObject({ score: 86.9, cost: 0.132, interval: { low: 82.1, high: 89.5 } });
   });
 
   it("retains the filled WebDev snapshot as inactive history", () => {
@@ -255,27 +276,25 @@ describe("sourced data", () => {
     expect(haiku.above?.output).toBe(haiku.output * 5);
   });
 
-  it("prices Argon at today's promo rate with its November end date", () => {
+  it("uses the published Argon rate after the November promotion", () => {
     const argon = MODEL_INDEX_ENTRIES.find((e) => e.index === "cost" && e.model === "gemini-4-argon")?.price;
-    expect([argon?.input, argon?.output]).toEqual([2, 10]);
-    expect([argon?.until, argon?.next?.from]).toEqual(["2026-11-30", "2026-12-01"]);
-    expect([argon?.next?.input, argon?.next?.output]).toEqual([4, 20]);
+    expect(argon).toEqual({ input: 4, cachedInput: 0.2, output: 20 });
   });
 
   it("charts Argon on the four AA indexes, Rams Index and the two Vals benchmarks", () => {
     const scored = MODEL_INDEX_ENTRIES.filter((e) => e.model === "gemini-4-argon" && e.index !== "cost");
     expect(scored.map((e) => [e.index, e.benchmark, e.effort, e.score, e.cost])).toEqual([
-      ["coding", "aa-frontiercode", "medium", 25.0184848484849, undefined],
-      ["coding", "aa-frontiercode", "high", 25.7076262626263, undefined],
-      ["general", "aa-gdpval", "medium", 1578.39, undefined],
-      ["general", "aa-gdpval", "high", 1633.51, 3.64],
-      ["intelligence", "aa-intelligence-index", "medium", 47.6040598289046, 8.629243138175465],
-      ["intelligence", "aa-intelligence-index", "high", 50.4121935905389, 9.946608711550533],
-      ["agentic", "aa-terminal-bench", "medium", 55.050505050505, 12.849845539973026],
-      ["agentic", "aa-terminal-bench", "high", 57.0707070707071, 13.560280362375645],
-      ["design", "rams-index", "default", 20.7, 0.149],
+      ["coding", "aa-frontiercode", "medium", 25.0184848484849, 15.393462928408267],
+      ["coding", "aa-frontiercode", "high", 25.7076262626263, 12.757017218946805],
+      ["general", "aa-gdpval", "medium", 1581.18, 2.283791870228734],
+      ["general", "aa-gdpval", "high", 1636.15, 2.939576259041345],
+      ["intelligence", "aa-intelligence-index", "medium", 47.7050699299147, 8.629243138175465],
+      ["intelligence", "aa-intelligence-index", "high", 50.513203691549, 7.061649020760525],
+      ["agentic", "aa-terminal-bench", "medium", 56.0606060606061, 12.849845539973026],
+      ["agentic", "aa-terminal-bench", "high", 58.0808080808081, 9.633698334718082],
+      ["design", "rams-index", "default", 16.8, 0.149],
       ["security", "vals-cyberbench", "all", 77.857, 5.113798],
-      ["legal", "vals-legal-research", "all", 54.808, 6.44908],
+      ["legal", "vals-legal-research", "all", 62.981, 3.109089],
     ]);
     for (const e of scored) expect(e.kind).toBe("independent");
   });
@@ -408,7 +427,7 @@ describe("picker price", () => {
   });
 
   it.each(["low", "medium", "high"])("resolves Gemini %s ids without changing other model ids", (effort) => {
-    expect(pickerPrice(`gemini-4-argon-${effort}`, "2026-11-30")).toBe("$2 / $10");
+    expect(pickerPrice(`gemini-4-carbon-${effort}`, "2026-12-12")).toBe("$4 / $20");
     expect(pickerPrice(`gemini-3.8-flash-${effort}`, "2026-12-31")).toBe("$0.75 / $3.75");
     expect(pickerPrice(`gpt-6.1-sol-${effort}`)).toBeUndefined();
   });

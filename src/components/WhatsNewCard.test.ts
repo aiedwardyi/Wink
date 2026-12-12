@@ -239,10 +239,13 @@ describe("whats new card", () => {
     expect(tile.textContent).toBe(text);
   });
 
-  it("opens the model picker from the Gemini tile's Show me", () => {
+  it.each([
+    ["1.0.263", "Gemini 4 Carbon + Hydrogen are here"],
+    ["1.0.331", "GPT-6.3 Astra"],
+  ])("opens the model picker from Show me in %s", (release, title) => {
     const opened = vi.fn();
     window.addEventListener("orbit:open-model-picker", opened);
-    const { tile, text } = showMe("1.0.263", "Gemini 4 Carbon + Hydrogen are here");
+    const { tile, text } = showMe(release, title);
     window.removeEventListener("orbit:open-model-picker", opened);
     expect(opened).toHaveBeenCalledTimes(1);
     expect(tile.textContent).toBe(text);
@@ -395,6 +398,36 @@ describe("whats new card", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it.each(["en", "ko"] as const)("shows Glass Waves and GPT-6.3 Astra in 1.0.331 in %s", (locale) => {
+    applyLocale(locale);
+    const { tiles } = WHATS_NEW["1.0.331"];
+    render("1.0.331");
+    const cards = [...host.querySelectorAll(".whats-new-tile")];
+    expect(cards).toHaveLength(2);
+    for (const [index, card] of cards.entries()) {
+      const tile = tiles[index];
+      expect(card.querySelector(".whats-new-tile-title")?.textContent).toBe(tile.title[locale]);
+      expect(card.querySelector(".whats-new-line")?.textContent).toBe(tile.line[locale]);
+    }
+  });
+
+  it("matches the 1.0.324 preview width and timing in both modes for 1.0.331", () => {
+    const reference = WHATS_NEW["1.0.324"].tiles[0];
+    for (const mode of ["clip", "lightClip"] as const) {
+      const expected = clipFacts(join(".", reference[mode]!));
+      for (const tile of WHATS_NEW["1.0.331"].tiles) {
+        expect(tile[mode]).toMatch(/\.mp4$/);
+        expect(clipFacts(join(".", tile[mode]!))).toEqual(expected);
+      }
+    }
+  });
+
+  it("opens Settings > Themes at Glass Waves from its Show me", () => {
+    const { tile, text } = showMe("1.0.331", "Glass Waves");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["glass-waves"] });
+    expect(tile.textContent).toBe(text);
+  });
+
   it("opens Settings > Themes at the four new themes from its Show me", () => {
     const { tile, text } = showMe("1.0.273", "Four new themes that move");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp", "circuit"] });
@@ -529,6 +562,7 @@ describe("whats new card", () => {
     ["en", "night-rain", "Night Rain moves while your bot works. It costs 0 tokens."],
     ["en", "warp", "Warp moves while your bot works. It costs 0 tokens."],
     ["en", "circuit", "Circuit moves while your bot works. It costs 0 tokens."],
+    ["en", "glass-waves", "Glass Waves moves while your bot works. It costs 0 tokens."],
     ["ko", "lagoon", "라군 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "snow", "스노우 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "neon-grid", "네온 그리드 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
@@ -536,6 +570,7 @@ describe("whats new card", () => {
     ["ko", "night-rain", "나이트 레인 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "warp", "워프 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "circuit", "서킷 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
+    ["ko", "glass-waves", "글라스 웨이브 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
   ] as const)("shows an animated theme as one row in %s (%s), closed by its X", (locale, theme, line) => {
     applyLocale(locale);
     act(() => root.render(createElement(WhatsNewCard, { theme, closing: false, onClose })));
@@ -720,10 +755,10 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps the previews under 9 MiB, room for the 1.0.324 side strip clips in dark and light", () => {
+  it("keeps the previews under 11 MiB including both 1.0.331 tiles in dark and light", () => {
     const dir = "src/assets/whats-new";
     const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
-    expect(bytes).toBeLessThan(9 * 1024 * 1024);
+    expect(bytes).toBeLessThan(11 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

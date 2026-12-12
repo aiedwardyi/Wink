@@ -51,6 +51,13 @@ describe("harness playbook", () => {
     expect(squash(`${harnessPlaybookPrompt(true).slice(0, -close.length)}<!-- on demand -->${body}${close}`)).toBe(squash(loadHarnessPlaybook()));
   });
 
+  it("has fan-outs read pc_load and place heavy work on the PC with the most room", () => {
+    const body = harnessPlaybookBody().replace(/\s+/g, " ");
+    const guidance = "Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool.";
+    expect(body).toContain(guidance);
+    expect(body.indexOf(guidance)).toBeGreaterThan(body.indexOf("## Panes"));
+  });
+
   it("sends a playbook with no on-demand line whole", async () => {
     const whole = "\n<harness_playbook>\nrules\n</harness_playbook>";
     expect(harnessPlaybookPrompt(true, whole)).toBe(whole);
@@ -508,7 +515,7 @@ describe("harness playbook", () => {
 
   it("stays within its size budget", () => {
     const prompt = loadHarnessPlaybook(undefined, join("D:", "wt"), "win32").replace(/\r\n/g, "\n");
-    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(17895);
+    expect(Buffer.byteLength(prompt, "utf8")).toBeLessThanOrEqual(17957);
   });
 
   it("fills the worktree path from the configured root", () => {

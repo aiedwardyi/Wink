@@ -10,6 +10,7 @@ import { gzip } from "node:zlib";
 import { z } from "zod";
 
 import type { StatsEvent } from "../shared/usage-stats.ts";
+import { currentModelEffort } from "../shared/model-effort.ts";
 import { loadAnalyticsChoice, loadAnalyticsConsent, saveAnalyticsConsent } from "./analytics-consent.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { classifyError } from "./drivers/retry.ts";
@@ -96,6 +97,7 @@ function clean(row: Row, schema: Schema): StatsEvent | null {
   if (event.e !== "update" && event.e !== "setting") {
     known(schema.ENGINES, "engine", "other");
     known(schema.MODELS, "model", "custom");
+    if (typeof event.effort === "string") event.effort = currentModelEffort(event.engine === "codex" ? "codex" : undefined, event.effort);
     known(schema.EFFORTS, "effort", "auto");
   }
   for (const key of ["from", "to"]) {

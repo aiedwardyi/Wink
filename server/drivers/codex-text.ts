@@ -1,11 +1,13 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
-import { earlierModels } from "../../shared/replaced-models.ts";
+import { CODEX_ASTRA, earlierModels, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
+import { codexRejectedAstra } from "../../shared/codex-astra.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { spawnCli } from "../procs.ts";
-import { awaitDyingAppServers, codexHome, decodeCodexSelection, retireAppServer } from "./codex-catalog.ts";
+import { awaitDyingAppServers, codexHome, decodeSavedCodexSelection, retireAppServer } from "./codex-catalog.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { textUsageError } from "./rate-limits.ts";
@@ -19,7 +21,7 @@ const DISABLED_FEATURES = [
   "multi_agent", "apps", "plugins", "search_tool", "memories", "sleep_tool", "request_permissions_tool", "goals", "code_mode_only",
 ];
 
-const textFailure = (label: string, message: unknown) => new Error(isSignOut(message) ? `${label}: ${String(message)}` : label);
+const textFailure = (label: string, message: unknown) => new Error(isSignOut(message) ? `${label}: ${String(message)}` : label, { cause: message });
 
 function textCatalog(env: Record<string, string | undefined>, model: string, cwd: string, account?: AccountContext): string {
   const path = join(account?.home ?? codexHome(env), "models_cache.json");
@@ -28,7 +30,9 @@ function textCatalog(env: Record<string, string | undefined>, model: string, cwd
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Codex text model catalog unavailable");
   }
   const cached = JSON.parse(readFileSync(path, "utf8"));
-  const info = [model, ...earlierModels("codex", model)].map((slug) => cached.models?.find((entry: { slug: string }) => entry.slug === slug)).find(Boolean);
+  const slugs = [model, ...earlierModels("codex", model)];
+  if (model === PREVIOUS_CODEX_ASTRA.id) slugs.push(CODEX_ASTRA.id);
+  const info = slugs.map((slug) => cached.models?.find((entry: { slug: string }) => entry.slug === slug)).find(Boolean);
   if (!info) throw new Error("Codex text model catalog unavailable");
   const dir = mkdtempSync(join(cwd, "catalog-"));
   // Model metadata can force Code Mode and native tools despite disabled feature flags.
@@ -39,7 +43,16 @@ function textCatalog(env: Record<string, string | undefined>, model: string, cwd
   return dir;
 }
 
-export function createCodexText(cli: string, childEnv: () => Record<string, string | undefined>, defaultModel: () => string, account?: AccountContext) {
+interface AstraAttempt {
+  model: string;
+  rejected(userAgent?: string): void;
+  succeeded(actualModel: string): void;
+}
+
+export function createCodexText(
+  cli: string, childEnv: () => Record<string, string | undefined>, defaultModel: () => string,
+  account?: AccountContext, beginAstra?: () => AstraAttempt,
+) {
   const controllers = new Set<AbortController>();
   let disposed = false;
 
@@ -54,6 +67,11 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
     const deadline = Date.now() + timeoutMs;
     const timer = setTimeout(() => controller.abort(new Error("Codex text timed out")), timeoutMs);
     let catalogDir: string | undefined;
+    const model = opts?.model ?? defaultModel();
+    const selection = decodeSavedCodexSelection(model);
+    let astra: AstraAttempt | undefined;
+    let userAgent: string | undefined;
+    let actualModel: string | undefined;
     try {
       const source = childEnv();
       const env = account ? accountLaunch(account, "codex", [], source).env : source;
@@ -61,14 +79,16 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
       await awaitDyingAppServers(Math.max(0, Math.min(2_000, timeoutMs)), home);
       if (controller.signal.aborted || Date.now() >= deadline) throw controller.signal.reason ?? new Error("Codex text timed out");
       applyCredentialAllowlist(env, ["UNSLOTH_STUDIO_AUTH_TOKEN"]);
-      const model = opts?.model ?? defaultModel();
-      const selection = decodeCodexSelection(model);
       if (account && selection.modelProvider !== "openai") throw new Error("Unsupported subscription model");
       const cwd = join(DATA_DIR, "helpers", "codex-text");
       mkdirSync(cwd, { recursive: true });
       if (!selection.model) throw new Error("Codex text model missing");
+      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai") {
+        astra = beginAstra?.();
+        if (astra) selection.model = astra.model;
+      }
       catalogDir = textCatalog(env, selection.model, cwd, account);
-      return await new Promise<string>((resolve, reject) => {
+      const result = await new Promise<string>((resolve, reject) => {
         const child = spawnCli(cli, [
           "app-server", ...codexLocalProviderArgs(env, model),
           "-c", `model_catalog_json=${JSON.stringify(join(catalogDir!, "models.json"))}`,
@@ -135,8 +155,10 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
               continue;
             }
             const params = msg.params ?? {};
+            if (msg.method === "model/rerouted") actualModel = z.string().safeParse(params.toModel).data ?? actualModel;
             if (msg.method === "error" && !params.willRetry) {
-              return finish(textUsageError(params.error?.message, { data: params.error }) ?? textFailure("Codex text generation failed", params.error?.message));
+              const message = params.message ?? params.error?.message;
+              return finish(textUsageError(message, { data: params.error }) ?? textFailure("Codex text generation failed", message));
             }
             if (msg.method === "item/completed" && params.item?.type === "agentMessage") {
               const item = params.item;
@@ -151,7 +173,8 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
         });
         if (controller.signal.aborted) return abort();
         void (async () => {
-          await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
+          const initialized = await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
+          userAgent = z.string().safeParse(initialized?.userAgent).data;
           if (settled) return;
           send({ jsonrpc: "2.0", method: "initialized" });
           const config = await request("config/read", {});
@@ -163,12 +186,26 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
             baseInstructions: INSTRUCTIONS, developerInstructions: "", config: overrides,
           });
           if (!started?.thread?.id) throw new Error("Codex text thread missing");
+          actualModel = z.string().safeParse(started.model).data;
           await request("turn/start", {
             threadId: started.thread.id, input: [{ type: "text", text: prompt }],
             effort: "low", approvalPolicy: "never", sandboxPolicy: { type: "readOnly" },
           });
         })().catch((error: unknown) => finish(error instanceof Error ? error : new Error("Codex text failed")));
       });
+      astra?.succeeded(actualModel ?? selection.model);
+      return result;
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error) {
+        const rejected = codexRejectedAstra(error.cause);
+        if (rejected) astra?.rejected(userAgent);
+        if ((rejected || error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT")) &&
+            remaining > 0 && !controller.signal.aborted) {
+          return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
+        }
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       controllers.delete(controller);

@@ -85,6 +85,7 @@ describe("deleteBotFully", () => {
   const noop = () => {};
   const deleteWith = (overrides: Record<string, unknown>) => {
     const deps = {
+      bus: { divertedThreads: () => [] },
       botAccounts: { instance: () => undefined },
       registry: { get: () => undefined }, store: { groups: [], deleteBot: noop },
       stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop }, webhooks: { disableForBot: noop },

@@ -15,10 +15,10 @@ const next = { instanceId: "next", model: "next-model", mode: "pinned" as const 
 let store: Store;
 let bot: ReturnType<Store["createBot"]>;
 let routine = false;
-const cancelRun = vi.fn(async () => {});
 const interruptTurn = vi.fn(async (_threadId: string) => {});
 const startTurn = vi.fn(async (_botId: string, _text: string, _opts?: unknown) => ({}));
 const release = vi.fn(() => store.setActivity(bot.id, "idle"));
+const cancelRun = vi.fn(async () => { release(); });
 const closeOpenApprovals = vi.fn();
 let heldUntil = Infinity;
 const onDriver = { botHasActiveTurn: (_botId: string, threadId = bot.threadId) => Boolean(bot.busy) || hasSession(threadId) };
@@ -133,6 +133,22 @@ describe("no reply switch acknowledgement", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("stops the diverted owner and only interrupts a live foreground turn (live = %s)", async live => {
+    if (!live) store.setActivity(bot.id, "idle");
+    const wake = vi.fn(async () => {});
+    const result = await request("interrupt", { threadId: bot.threadId }, "", {
+      botHasActiveTurn: () => true,
+      turnStartClaims: new Map(),
+      instanceForBot: () => ({ instanceId: "foreground", adapter: { interruptTurn } }),
+      continuations: { stopDiverted: () => ["previous"] },
+      registry: { get: (id: string) => id === "previous" ? { adapter: { interruptTurn: wake } } : null },
+    });
+    expect(result.status).toBe(200);
+    expect(wake).toHaveBeenCalledExactlyOnceWith(bot.threadId);
+    expect(interruptTurn).toHaveBeenCalledTimes(live ? 1 : 0);
+    expect(release).toHaveBeenCalledTimes(live ? 1 : 0);
+  });
+
   fragile("K3 an empty-queue Switch reruns the original prompt once on the new model", async () => {
     const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Run the report" });
     heldUntil = 0;
@@ -149,6 +165,7 @@ describe("no reply switch acknowledgement", () => {
     const result = await request("interrupt", { threadId: bot.threadId, requireSettled: true });
     expect(result.data.stopped).toBe(true);
     expect(cancelRun).toHaveBeenCalledExactlyOnceWith("r1");
+    expect(release).toHaveBeenCalledTimes(1);
     expect(bot.modelSelection).toEqual(next);
   });
 
@@ -215,6 +232,35 @@ describe("no reply switch acknowledgement", () => {
     expect(release).not.toHaveBeenCalled();
     settle();
     expect((await result).data.stopped).toBe(true);
+  });
+
+  it.each([true, false])("plain Stop wins during driver cleanup, switch interrupt first = %s", async (switchFirst) => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hello" });
+    const entered = deferred<void>();
+    const released = deferred<void>();
+    interruptTurn.mockImplementationOnce(() => {
+      entered.resolve();
+      return released.promise;
+    });
+    const switching = { threadId: bot.threadId, requireSettled: true };
+    const first = request("interrupt", switchFirst ? switching : {});
+    await entered.promise;
+    const second = await request("interrupt", switchFirst ? {} : switching);
+    released.resolve();
+    const response = await first;
+    expect((switchFirst ? response : second).data.stopped).toBe(false);
+    expect((await request("edit", { text: source.text, expectedSelection: next }, source.id)).status).toBe(409);
+    expect(store.activeLeaf(bot.threadId)).toBe(source.id);
+    expect(startTurn).not.toHaveBeenCalled();
+    expect((await request("edit", { text: "ordinary edit" }, source.id)).status).toBe(202);
+  });
+
+  it("cannot reuse a settled switch after another save of the same pick", async () => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hello" });
+    expect((await request("interrupt", { requireSettled: true })).data.stopped).toBe(true);
+    store.patchBot(bot.id, { modelSelection: { ...next } });
+    expect((await request("edit", { text: source.text, expectedSelection: next }, source.id)).status).toBe(409);
+    expect(startTurn).not.toHaveBeenCalled();
   });
 
   it("K16b Switch after the answer finished keeps the answer", async () => {

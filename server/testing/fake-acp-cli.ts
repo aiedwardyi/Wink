@@ -66,6 +66,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { spawn } from "node:child_process";
+import { taggedReply } from "./tagged-reply.ts";
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -318,14 +319,14 @@ function driveMcp(entry: McpEntry, calls: Array<{ name: string; args: (prev: str
   });
 }
 
-function playTurn() {
+function playTurn(text = "hello from fake acp") {
   if (process.env.FAKE_ACP_TOOL_FIXTURE) {
     for (const update of JSON.parse(readFileSync(process.env.FAKE_ACP_TOOL_FIXTURE, "utf8"))) {
       out({ jsonrpc: "2.0", method: "session/update", params: { update } });
     }
     return;
   }
-  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "hello from fake acp" } } } });
+  out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } });
   out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "run" } } });
   out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed" } } });
 }
@@ -781,7 +782,7 @@ function handle(msg: any) {
         }
       } else if (mode === "interleave") playInterleaveTurn();
       else if (mode === "tool-progress") playToolProgressTurn();
-      else if (mode !== "empty-reply") playTurn();
+      else if (mode !== "empty-reply") playTurn(taggedReply(msg.params?.prompt));
       if (mode === "permission" || mode === "permission-twice" || mode === "permission-edits") {
         // ask the client to approve a tool, then complete once answered
         const calls =

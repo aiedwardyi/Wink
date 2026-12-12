@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { get, keepFilledRows, readModels, readSnapshot, saveRaw, sortRows, sourceIds, Unverifiable, writeSnapshot } from "./lib.mjs";
+import { get, keepFilledRows, percent, readModels, readSnapshot, saveRaw, sortRows, sourceIds, Unverifiable, writeSnapshot } from "./lib.mjs";
 
 export const API_URL = "https://artificialanalysis.ai/api/v2/language/models/free";
 export const INDEX_PAGE = "https://artificialanalysis.ai/models";
@@ -15,6 +15,69 @@ export const MANUAL = [
   { name: "aa-frontiercode", why: "AA's LLM API has no FrontierCode field" },
   { name: "aa-terminal-bench", why: "AA's free LLM API has no Terminal-Bench field" },
 ];
+
+// Public leaderboard selectors include every effort, even those hidden on first load.
+export const CHARTS = {
+  "aa-intelligence-index": { slug: "artificial-analysis-intelligence-index", title: "Artificial Analysis Intelligence Index v" },
+  "aa-terminal-bench": { slug: "terminalbench-4-1", title: "Terminal-Bench ", tasks: 66, fraction: true },
+  "aa-frontiercode": { slug: "frontiercode-2-0", title: "FrontierCode-AA ", tasks: 132, fraction: true },
+  "aa-gdpval": { slug: "gdpval-aa", title: "GDPval-AA v", tasks: 220 },
+};
+
+const chartUrl = (slug) => `https://artificialanalysis.ai/evaluations/${slug}`;
+
+export function buildChartSnapshot({ html, data, models, previous, retrievedAt }) {
+  const { benchmark, version } = previous;
+  const { slug, title, tasks, fraction } = CHARTS[benchmark];
+  const expected = `${title}${version}${tasks ? " Benchmark" : ""} | Artificial Analysis`;
+  if (!html.includes(`<title>${expected}</title>`) || (tasks && !new RegExp(`\\b${tasks} tasks\\b`).test(html))) {
+    throw new Unverifiable(`${benchmark}: benchmark version or task count changed`);
+  }
+  if (!Array.isArray(data) || !data.length) throw new Unverifiable(`${benchmark}: missing chart data`);
+  const ids = sourceIds(models, "aa");
+  const url = chartUrl(slug);
+  const rows = [];
+  const unmapped = [];
+  const seen = new Set();
+  for (const entry of data) {
+    if (!entry?.release?.slug || !entry.slug) throw new Unverifiable(`${benchmark}: invalid model record`);
+    const model = ids[entry.release.slug];
+    const effort = entry.effort?.slug;
+    if (!model || !["low", "medium", "high", "xhigh", "max"].includes(effort)) {
+      unmapped.push(entry.slug);
+      continue;
+    }
+    if (entry.score === null) continue;
+    const key = `${model} ${effort}`;
+    if (seen.has(key)) throw new Unverifiable(`${benchmark}: repeated ${key}`);
+    seen.add(key);
+    if (!Number.isFinite(entry.score) || entry.score < 0 || (fraction && entry.score > 1)) {
+      throw new Unverifiable(`${benchmark}: invalid score for ${key}`);
+    }
+    // AA gives the weighted per-task cost for Intelligence and the whole evaluation cost for individual benchmarks.
+    const cost = tasks ? entry.evalCost : entry.costPerTask?.cost;
+    if (cost != null && (!Number.isFinite(cost.total) || cost.total <= 0)) throw new Unverifiable(`${benchmark}: invalid cost for ${key}`);
+    rows.push({
+      model, effort, value: fraction ? percent(entry.score) : entry.score,
+      ...(cost && { cost_per_task: cost.total / (tasks ?? 1), cost_benchmark: benchmark, cost_source: url }),
+      source_url: url, retrieved_at: retrievedAt, kind: "independent",
+    });
+  }
+  if (!rows.length) throw new Unverifiable(`${benchmark}: no score maps to a Wink model`);
+  if (!rows.some((row) => row.cost_per_task)) throw new Unverifiable(`${benchmark}: missing run costs`);
+  const snapshot = { ...previous, updated: null, rows: sortRows(rows, models) };
+  return { snapshot: keepFilledRows(previous, snapshot, models), unmapped: unmapped.sort() };
+}
+
+export async function fetchChart(previous, models) {
+  const { benchmark } = previous;
+  const { slug } = CHARTS[benchmark];
+  const { text: html } = await get(chartUrl(slug));
+  saveRaw(benchmark, html, "html");
+  const { text, retrievedAt } = await get(`https://artificialanalysis.ai/api/evaluations/${slug}/models`);
+  saveRaw(benchmark, text, "json");
+  return buildChartSnapshot({ html, data: JSON.parse(text), models, previous, retrievedAt });
+}
 
 export function rawFileArg(args) {
   if (args.length === 0) return undefined;

@@ -168,6 +168,18 @@ describe("vals cyberbench page", () => {
 });
 
 describe("vals legal research page", () => {
+  it("maps the v2 board ID, excluding v1 and original Ember results", () => {
+    const benchmark = "vals-legal-research";
+    const { id } = vals.BENCHMARKS[benchmark];
+    const page = vals.parsePage(fixture("vals-legal-research-v2.html"), id);
+    expect([page.version, page.updated]).toEqual(["2", "2026-12-10"]);
+    expect(() => vals.parsePage(fixture("vals-legal-research.html"), id)).toThrow(Unverifiable);
+    const { snapshot, unmapped } = vals.buildSnapshot({ page, models: lib.readModels(), retrievedAt: "2026-12-12T00:00:00Z", previous: lib.readSnapshot(benchmark), benchmark });
+    expect(snapshot.rows.find((row) => row.model === "gpt-6.3-astra")).toMatchObject({ effort: "all", value: 58.173, cost_per_task: 21.635382 });
+    expect(snapshot.rows.some((row) => row.model === "muse-ember-1.1")).toBe(false);
+    expect(unmapped).toContain("meta/muse-ember");
+  });
+
   it("refreshes research scores and costs without mixing in LegalBench", () => {
     const page = vals.parsePage(fixture("vals-legal-research.html"), "legal_research");
     expect([page.version, page.updated]).toEqual(["1", "2026-10-29"]);
@@ -340,9 +352,29 @@ describe("list price parsers", () => {
     expect(() => listPrices.parseOpenAI(html.replace("[0,50]", "[0,50],[0,60]"), ["gpt-6-astra"])).toThrow(Unverifiable);
   });
 
-  it("reads xAI short-context rates", () => {
+  it("reads GPT-6 rates and multipliers from model pages only when the base rates agree", () => {
+    const base = { input: 8, cachedInput: 0.4, output: 40 };
+    const prefix = "Input $8.00 Cached input $0.40 Cache writes $10.00 Output $40.00 ";
+    const result = { ...base, upToTokens: 272000, above: { input: 16, cachedInput: 0.8, output: 60 } };
+    const details = [
+      "Above 272,000 input tokens, long-context rates apply to the entire request. Standard input costs $16, cached input costs $0.80, and output costs $60 per million tokens.",
+      "For requests with more than 272K input tokens, input and cache rates double and output costs 1.5 times the short-context rate for the full request.",
+      "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request.",
+    ];
+    for (const detail of details) expect(listPrices.openAIContextRates(prefix + detail, base)).toEqual(result);
+    expect(() => listPrices.openAIContextRates(prefix, base)).toThrow(Unverifiable);
+    expect(() => listPrices.openAIContextRates(prefix + details[0], { ...base, input: 9 })).toThrow(Unverifiable);
+  });
+
+  it("reads both xAI tiers when the threshold and prices are on the same line", () => {
+    const html = fixture("xai-pricing.html").replaceAll("<div>Long context", "<span>Long context").replaceAll("tokens</div>", "tokens</span>");
+    const price = listPrices.parseXai(html, ["grok-4.7"])["grok-4.7"];
+    expect(price).toEqual({ input: 2, cachedInput: 0.5, output: 6, upToTokens: 199999, above: { input: 4, cachedInput: 1, output: 12 } });
+  });
+
+  it("reads xAI rates with a line break after the threshold", () => {
     const prices = listPrices.parseXai(fixture("xai-pricing.html"), ["grok-4.6", "grok-5"]);
-    expect(prices["grok-4.6"]).toEqual({ input: 2, cachedInput: 0.5, output: 6 });
+    expect(prices["grok-4.6"]).toEqual({ input: 2, cachedInput: 0.5, output: 6, upToTokens: 199999, above: { input: 4, cachedInput: 1, output: 12 } });
     expect(prices["grok-5"]).toBeUndefined();
   });
 

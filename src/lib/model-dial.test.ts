@@ -17,8 +17,8 @@ describe("dialRunCost", () => {
   });
 
   it("takes a Gemini tier from the model id, not the effort", () => {
-    expect(dialRunCost("gemini-3.8-flash-high", "low")).toBeCloseTo(7.77, 2);
-    expect(dialRunCost("gemini-3.8-flash-medium", undefined)).toBeCloseTo(6.26, 2);
+    expect(dialRunCost("gemini-3.8-flash-high", "low")).toBeCloseTo(3.02, 2);
+    expect(dialRunCost("gemini-3.8-flash-medium", undefined)).toBeCloseTo(2.61, 2);
   });
 });
 

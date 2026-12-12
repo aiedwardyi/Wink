@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 
@@ -863,13 +863,16 @@ const elideImageData = (content: ClaudeUserContent) =>
     ? content.map((b) => (b.type === "image" ? { ...b, source: { ...b.source, data: `<${b.source.data.length} base64 chars>` } } : b))
     : content;
 
+// macOS 13 is Darwin 22. The install endpoint resolves only the host's command.
+const needsNewerMac = os.platform() === "darwin" && Number.parseInt(os.release(), 10) < 22;
+
 export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Claude", supportsMultipleInstances: true },
   // Anthropic's native installers; none needs Node.
   install: {
     command: {
-      darwin: "curl -fsSL https://claude.ai/install.sh | bash",
+      darwin: needsNewerMac ? undefined : "curl -fsSL https://claude.ai/install.sh | bash",
       linux: "curl -fsSL https://claude.ai/install.sh | bash",
       win32: "irm https://claude.ai/install.ps1 | iex",
     },
@@ -1098,7 +1101,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         try {
           const endDispatch = s.turn?.trace?.span("dispatch", "user-stream-write");
           s.turn?.trace?.delivered("user-stream", () => ({ current_input: text }));
-          s.child.stdin.write(JSON.stringify(promptMsg) + "\n", (error) => {
+          const line = JSON.stringify(promptMsg) + "\n";
+          if (s.sessionId) s.turn?.trace?.identify({ nativeSessionId: s.sessionId });
+          s.turn?.trace?.mark("claude_stdin_write");
+          s.child.stdin.write(line, (error) => {
             endDispatch?.(error ? "error" : "written");
             if (error) return resolve(false);
             const logged = { ...promptMsg, message: { ...promptMsg.message, content: elideImageData(content) } };
@@ -1337,25 +1343,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         mcpServers.ogb = { command: process.execPath, args: ogbArgs, env: { ...NODE_ENV_FLAG }, ...orbitOwned };
         allowed.push("mcp__ogb");
       }
-      // The MCP config carries credentials — a Composio consumer key in a
-      // header, the box token in the computer proxy's env, the comms token in
-      // the agents proxy's env. On argv every one of those is world-readable
-      // through `ps` for the life of the turn, to any local process. The CLI
-      // accepts a FILE for this flag, so the secrets go in a 0600 file that
-      // is removed when the turn settles.
       if (turn.readOnly) {
         for (const name of Object.keys(mcpServers)) if (name !== "agents" && name !== "ogb") delete mcpServers[name];
         allowed.splice(0, allowed.length, ...allowed.filter((tool) => tool === "mcp__agents" || tool === "mcp__ogb"));
       }
-      let mcpConfigPath: string | null = null;
-      if (Object.keys(mcpServers).length || turn.system) {
-        mcpConfigPath = join(mkdtempSync(join(tmpdir(), "omb-mcp-")), "mcp.json");
-        writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }), { mode: 0o600 });
-        if (Object.keys(mcpServers).length) {
-          args.push("--mcp-config", mcpConfigPath);
-          args.push("--allowedTools", allowed.join(","));
-        }
-      }
+      const mcpConfigArg = Object.keys(mcpServers).length ? args.length + 1 : null;
+      if (mcpConfigArg !== null) args.push("--mcp-config", "", "--allowedTools", allowed.join(","));
 
       const env = claudeEnvironment(turnModel, turnEnvironment, input.account);
       // the CLI attaches any typed @path with no ask, so a guest's text could name any file on the PC
@@ -1365,7 +1358,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       else delete env.CLAUDE_CODE_TERMINAL_MCP_TOOLS;
       const cwd = turn.cwd ?? homedir();
       // everything that shapes the process, minus session/turn specifics
-      // (the --mcp-config file is a fresh temp path each time; its CONTENT
+      // (the --mcp-config path is assigned at spawn; its CONTENT
       // is what matters and mcpServers carries that). The system text is
       // left out too: a resumed session keeps the one it started with, and
       // the harness sends later changes in the turn text.
@@ -1404,14 +1397,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           broker: live.broker,
         });
         switched = await switchIdle(live, argsKey, (request) => writeControl(live, threadId, request), EFFORT_REPLY_MS);
-        if (stopped) {
-          if (mcpConfigPath) {
-            try {
-              rmSync(dirname(mcpConfigPath), { recursive: true, force: true });
-            } catch {}
-          }
-          return { turnId };
-        }
+        if (stopped) return { turnId };
         active.delete(threadId);
       }
       let lease: Lease | undefined;
@@ -1420,14 +1406,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const reserved = usable(live) || active.has(threadId)
           ? "busy"
           : warmPool.reserve(key, argsKey, { generation: warmPool.generation(key), incarnation, identity: "" }, "speculative");
-        if (typeof reserved === "string") {
-          if (mcpConfigPath) {
-            try {
-              rmSync(dirname(mcpConfigPath), { recursive: true, force: true });
-            } catch {}
-          }
-          return { turnId };
-        }
+        if (typeof reserved === "string") return { turnId };
         lease = reserved;
       } else if (idle && (live.argsKey === argsKey || switched)) {
         if (live.idleTimer) clearTimeout(live.idleTimer);
@@ -1482,12 +1461,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           closeSession(threadId, "stdin write failed");
           throw new Error("claude session stdin is not writable");
         }
-        // the MCP config was for the first spawn; nothing to clean here
-        if (mcpConfigPath) {
-          try {
-            rmSync(dirname(mcpConfigPath), { recursive: true, force: true });
-          } catch {}
-        }
         return { turnId };
       }
       if (live) {
@@ -1506,12 +1479,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (socketPath) {
         const generation = (brokerGeneration.get(threadId) ?? 0) + 1;
         brokerGeneration.set(threadId, generation);
-        const nextPath = permissionSocketPath(threadId, generation);
-        if (nextPath !== socketPath) {
-          socketPath = nextPath;
-          ogbArgs[1] = nextPath;
-          if (mcpConfigPath) writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }), { mode: 0o600 });
-        }
+        socketPath = permissionSocketPath(threadId, generation);
+        ogbArgs[1] = socketPath;
         // remembers which tool each pending ask came from, so the resolved
         // event can scope approvals to real desktop-control tools only
         const askTools = new Map<string, string | undefined>();
@@ -1573,9 +1542,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (sessionId) args.push("--resume", sessionId);
       else args.push("--session-id", newSessionId!);
 
-      turnTimer.mark("spawnOrReuse");
       let child: ReturnType<typeof spawnCli>;
+      let mcpConfigPath: string | null = null;
       try {
+        if (mcpConfigArg !== null || turn.system) {
+          mcpConfigPath = join(mkdtempSync(join(tmpdir(), "omb-mcp-")), "mcp.json");
+          // MCP credentials belong in a private file because other processes can read argv.
+          writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }), { mode: 0o600 });
+          if (mcpConfigArg !== null) args[mcpConfigArg] = mcpConfigPath;
+        }
+        turnTimer.mark("spawnOrReuse");
         if (turn.system && mcpConfigPath) {
           const systemPromptPath = join(dirname(mcpConfigPath), "system.txt");
           writeFileSync(systemPromptPath, turn.system, { mode: 0o600 });
@@ -1594,6 +1570,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         trace?.unknown(sessionId ? "resume" : "start", "CLI-owned/unobservable");
         trace?.delivered(sessionId ? "resume-launch" : "start", () => ({ system: turn.system ?? "" }));
       } catch (error) {
+        lease?.release("spawn failed");
         broker?.close();
         if (mcpConfigPath) {
           try {
@@ -1937,6 +1914,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (o.parent_tool_use_id) break;
             session.turn?.trace?.mark("first_event");
             const ev = o.event ?? {};
+            if (ev.type === "message_start") session.turn?.trace?.mark("claude_message_start");
             if (ev.type === "content_block_start" && String(ev.content_block?.type ?? "").endsWith("tool_use") && session.turn) {
               session.turn.toolStarted = true;
             }
@@ -1947,6 +1925,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (ev.type !== "content_block_delta") break;
             const d = ev.delta ?? {};
             if (d.type === "text_delta" && typeof d.text === "string" && d.text) {
+              session.turn?.trace?.mark("claude_stdout_text");
               if (session.turn) {
                 session.turn.sawStreamDelta = true;
                 session.turn.shown = true;

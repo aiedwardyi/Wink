@@ -172,7 +172,7 @@ export interface RoutineManagerOptions {
   ) => Promise<void>;
   /** Fires a local run in its chat as a control-plane turn, below its card. */
   startChatTurn: (run: RoutineRun, line: string, onDispatchError: (message: string) => void) => Promise<void>;
-  interruptTurn?: (botId: string, threadId: string, runOn: RoutineRunOn) => Promise<void>;
+  interruptTurn?: (botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) => Promise<void>;
   /** Projects every durable transition into the source conversation and says where the card landed. */
   onRunChanged?: (run: RoutineRun) => { threadId: string; messageId: string } | null | void;
   onRunFailed?: (run: RoutineRun) => void;
@@ -261,6 +261,12 @@ function firesInChat(run: RoutineRun): boolean {
   return (run.runOn ?? "maus") === "maus" && run.triggerSource !== "webhook";
 }
 
+function expired(run: RoutineRun, now: number): boolean {
+  return (run.status === "running" || run.status === "waiting") &&
+    run.startedAt != null && run.durationMinutes != null &&
+    now >= run.startedAt + run.durationMinutes * 60_000;
+}
+
 function isBusyRejection(error: Error): boolean {
   return "code" in error && error.code === "BOT_BUSY";
 }
@@ -302,6 +308,8 @@ export class RoutineManager {
   private readonly options: RoutineManagerOptions;
   private routines: Routine[] = [];
   private runs: RoutineRun[] = [];
+  // Provider identities are local to this process. A later wake can reuse the same chat.
+  private readonly turnIds = new WeakMap<RoutineRun, string>();
   private routineRequestReceipts: RoutineRequestReceipt[] = [];
   private wakeCardsFlagged = false;
   /** The file was there but did not load; the first save moves it aside instead of writing over it. */
@@ -392,8 +400,12 @@ export class RoutineManager {
       .map((r) => ({ ...r }));
   }
 
-  isCancelled(id: string): boolean {
-    return this.runs.find((run) => run.id === id)?.status === "cancelled";
+  /** Preparation can span the deadline between sweeps. Check just before dispatch too. */
+  checkCancelled(id: string): boolean {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (!run) return true;
+    if (expired(run, this.now())) void this.cancelRun(id);
+    return run.status === "cancelled";
   }
 
   activeRunForBot(botId: string): RoutineRun | null {
@@ -643,13 +655,13 @@ export class RoutineManager {
   async cancelRun(id: string): Promise<RoutineRun | null> {
     const run = this.runs.find((r) => r.id === id);
     if (!run || !["queued", "running", "waiting"].includes(run.status)) return null;
-    const threadId = run.status === "queued" ? run.threadId : runThread(run);
+    const threadId = run.status === "queued" ? undefined : runThread(run);
     run.status = "cancelled";
     run.attention = undefined;
     run.finishedAt = this.now();
     this.save();
     this.emitRun(run);
-    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus").catch(() => {});
+    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", this.turnIds.get(run)).catch(() => {});
     queueMicrotask(() => void this.tick());
     return { ...run };
   }
@@ -682,10 +694,14 @@ export class RoutineManager {
   }
 
   async tick(): Promise<void> {
-    if (this.ticking) return;
+    // A sweep awaiting a start still owns the queue, but must not block expiry.
+    const dispatch = !this.ticking;
     this.ticking = true;
     try {
       const now = this.now();
+      const overdue = this.runs.filter((run) => expired(run, now));
+      if (overdue.length) await Promise.all(overdue.map((run) => this.cancelRun(run.id)));
+      if (!dispatch) return;
       let changed = false;
       const missedRuns: RoutineRun[] = [];
       const missedNotified = new Set<string>();
@@ -786,7 +802,7 @@ export class RoutineManager {
         }
       }
     } finally {
-      this.ticking = false;
+      if (dispatch) this.ticking = false;
     }
   }
 
@@ -831,7 +847,8 @@ export class RoutineManager {
     return this.runs.find(
       (r) =>
         ["running", "waiting"].includes(r.status) &&
-        (r.threadId ? r.threadId === event.threadId : r.sourceThreadId === event.threadId && r.botId === ownerBotId),
+        (r.threadId ? r.threadId === event.threadId : r.sourceThreadId === event.threadId && r.botId === ownerBotId) &&
+        (!event.turnId || !this.turnIds.has(r) || this.turnIds.get(r) === event.turnId),
     );
   }
 
@@ -851,6 +868,11 @@ export class RoutineManager {
   handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string): RoutineRun | null {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
+    if (event.type === "turn.started" && event.turnId) this.turnIds.set(run, event.turnId);
+    if ((event.type === "turn.started" || event.type === "turn.retrying" || event.type === "request.resolved") && expired(run, this.now())) {
+      void this.cancelRun(run.id);
+      return null;
+    }
     if (event.type === "request.resolved") {
       run.status = "running";
       run.attention = undefined;

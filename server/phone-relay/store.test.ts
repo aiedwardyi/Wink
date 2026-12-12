@@ -35,10 +35,13 @@ describe("relay store", () => {
     const second = loadOrCreateIdentity(dataDir);
     expect(second.pk).toBe(first.pk);
     expect(second.label).toBe(labelForPublicKey(Buffer.from(first.pk, "base64url")));
-    if (process.platform !== "win32") {
-      expect(statSync(join(relayDir(dataDir), "identity.pem")).mode & 0o777).toBe(0o600);
-    }
     expect(readdirSync(relayDir(dataDir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("POSIX: keeps the relay identity private", () => {
+    const dataDir = dir();
+    loadOrCreateIdentity(dataDir);
+    expect(statSync(join(relayDir(dataDir), "identity.pem")).mode & 0o777).toBe(0o600);
   });
 
   it("never replaces an identity it cannot read", () => {

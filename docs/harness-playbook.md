@@ -143,8 +143,8 @@ The exact shape of its final message, plus one line: what it reused.
 - Claude workers compact at about 300k and get their card and progress file back. A fresh worker just for context is slower and uncached.
 - Match the model to the job per worker or subagent. Pick only from engines the user is signed in to. Spread jobs across engines so no single plan runs out. Tell the user each pick with a one-sentence reason.
   - Hardest work (architecture, hard bugs, high stakes): Opus 5.5, GPT-6.2 Sol.
-  - Builds: Opus 5.5, then Gemini 4 Neon; routine: Sonnet 5.5, GPT-6.1 Terra, Muse 1.3.
-  - Code and security audits: GPT-6.2 Astra, GPT-6.2 Sol, then Gemini 4 Neon; Gemini 4 Carbon; Fable 5.2 at xhigh, code audits only.
+  - Build: Opus 5.5, Gemini 4 Neon; routine: Sonnet 5.5, GPT-6.1 Terra, Muse Ember 1.1.
+  - Code and security audits: GPT-6.3 Astra, GPT-6.2 Sol, then Gemini 4 Neon; Gemini 4 Carbon; Fable 5.2 at xhigh, code audits only.
   - Design/UI: Opus 5.5 at max; Gemini 4 Neon: own version side by side when looks matter.
   - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.
   - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini 4 Hydrogen.
@@ -276,5 +276,5 @@ its progress file and "continue from the uncommitted changes already here".
 
 - Squash-landed, unpushed worktrees: use the manual rules above.
 - Keep at most a few live panes; terminal_spawn lists the hard caps.
-- Short on home memory or panes: terminal_spawn `host` runs a one-line claude launch on a PC from ~/.orbit/remote-hosts.json; cwd is a folder there.
+- Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool. For remote Claude, set terminal_spawn `host` from ~/.orbit/remote-hosts.json and `cwd` there.
 - On a host, put the card text in the prompt (home paths don't exist there). Host panes don't resume.

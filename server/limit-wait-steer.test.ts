@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { isVoiceLine } from "../shared/live-call.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { adoptHumanRoot } from "./comms-root.ts";
 import { LimitWaits } from "./limit-wait.ts";
@@ -36,8 +37,8 @@ function harness(key: "production" | "selection-only") {
     usage: vi.fn(), dispatch: vi.fn(async () => {}),
   });
   const prelude = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
-  const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", prelude);
-  store.onChange((change) => onChange(change, store, waits, console, adoptHumanRoot));
+  const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", prelude);
+  store.onChange((change) => onChange(change, store, waits, console, adoptHumanRoot, isVoiceLine));
   const steer = vi.fn(async () => true);
   const interruptTurn = vi.fn(async () => {});
   const noop = () => {};
@@ -60,6 +61,17 @@ function harness(key: "production" | "selection-only") {
   }
   return { bot, store, waits, selection, send, now, steer };
 }
+
+it("a new instruction cancels a pending usage wait immediately, even with the same selection", () => {
+  const h = harness("selection-only");
+  h.waits.track(h.bot.id, h.bot.threadId, h.selection);
+  h.waits.bind(h.bot.threadId, "turn");
+  h.waits.failed(h.bot.threadId, "turn", { resetsAt: h.now + 60_000 }, "limit-message", ["five_hour", "seven_day"]);
+  h.waits.settled(h.bot.threadId, "turn", false);
+  expect(h.waits.held(h.bot.id)).toBe(true);
+  h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "start another task" });
+  expect(h.waits.held(h.bot.id)).toBe(false);
+});
 
 it.each([
   ["no steer (control)", "production", false],

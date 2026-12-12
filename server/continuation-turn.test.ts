@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs } from "./config.ts";
-import { foldContinuationStart, joinRunningTurn, type ContinuationDeps } from "./continuation-turn.ts";
+import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationDeps } from "./continuation-turn.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
+import { EventBus } from "./harness/bus.ts";
 import { drainSteeredMessages, queueSteeredMessage, _queuedCount, _resetSteerQueue, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
@@ -48,6 +49,157 @@ function rig(bot: BotRecord, claimed = false) {
   };
   return { watchdog, disowned, deps };
 }
+
+describe("previous engine continuations", () => {
+  const base = { provider: "claudeAgent", providerInstanceId: "old", threadId: "thread", turnId: "wake", createdAt: "2026-01-01", eventId: "event" } as const;
+
+  it("announces only the first diverted start until all previous engines settle", () => {
+    const source = new EventBus(vi.fn());
+    const started = vi.fn();
+    const bus = routeContinuations(source, { previousEngine: () => true, started, note: vi.fn(), deny: vi.fn(), settled: vi.fn() });
+    const other = { ...base, providerInstanceId: "another", turnId: "second" };
+    for (const turn of [base, base, other]) source.publish({ ...turn, type: "turn.started" });
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(bus.hasDiverted("thread")).toBe(true);
+    expect(started).toHaveBeenCalledExactlyOnceWith("thread");
+    source.publish({ ...other, type: "turn.completed", ok: true });
+    expect(bus.hasDiverted("thread")).toBe(false);
+    source.publish({ ...base, turnId: "next", type: "turn.started" });
+    expect(started).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the foreground turn live and delivers one note even if the account changes again", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const deny = vi.fn();
+    const live = vi.fn();
+    let current = "new";
+    routeContinuations(source, { previousEngine: (_, id) => id !== current, started: vi.fn(), note, deny, settled: vi.fn() }).subscribe(live);
+    source.publish({ ...base, type: "turn.started" });
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "first" });
+    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "first" });
+    const foreground = { ...base, providerInstanceId: current, type: "turn.started" } as const;
+    source.publish(foreground);
+    current = "old";
+    source.publish({ ...base, type: "request.opened", requestId: "r", requestType: "permission", tool: "read", summary: "file" });
+    expect(deny).toHaveBeenCalledExactlyOnceWith("thread", "old", "r");
+    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "second" });
+    expect(note).not.toHaveBeenCalled();
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(note).toHaveBeenCalledExactlyOnceWith("thread", "first\n\nsecond");
+    expect(live).toHaveBeenCalledExactlyOnceWith(foreground);
+  });
+
+  it("keeps streamed output without a final item and drops failed partials", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const live = vi.fn();
+    routeContinuations(source, { previousEngine: () => true, started: vi.fn(), note, deny: vi.fn(), settled: vi.fn() }).subscribe(live);
+    for (const turnId of ["failed", "done"]) {
+      source.publish({ ...base, turnId, type: "turn.started" });
+      source.publish({ ...base, turnId, type: "content.delta", streamKind: "assistant_text", delta: turnId });
+      source.publish({ ...base, turnId, type: "turn.completed", ok: turnId === "done" });
+    }
+    expect(note).toHaveBeenCalledExactlyOnceWith("thread", "done");
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("fences stopped output until settlement and leaves other threads and the foreground watchdog alone", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const settled = vi.fn();
+    const bus = routeContinuations(source, { previousEngine: (_, id) => id === "old", started: vi.fn(), note, deny: vi.fn(), settled });
+    const { watchdog } = rig(fakeBot());
+    bus.subscribe(event => {
+      if (event.type === "turn.started") watchdog.watch(event.threadId, "bot");
+      if (event.type === "turn.completed") watchdog.settle(event.threadId);
+    });
+    const foreground = { ...base, providerInstanceId: "new", turnId: "live" };
+    const other = { ...base, threadId: "other", turnId: "other-wake" };
+    for (const turn of [foreground, base, other]) source.publish({ ...turn, type: "turn.started" });
+    expect(bus.stopDiverted("thread")).toEqual(["old"]);
+    expect(bus.hasDiverted("thread")).toBe(true);
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "late" });
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(bus.hasDiverted("thread")).toBe(false);
+    expect(bus.hasDiverted("other")).toBe(true);
+    expect(settled).toHaveBeenCalledExactlyOnceWith("thread", { costUsd: null });
+    expect(note).not.toHaveBeenCalled();
+    expect(watchdog.watching("thread")).toBe(true);
+    source.publish({ ...other, type: "content.delta", streamKind: "assistant_text", delta: "kept" });
+    source.publish({ ...other, type: "turn.completed", ok: true });
+    expect(note).toHaveBeenCalledExactlyOnceWith("other", "kept");
+    source.publish({ ...foreground, type: "turn.completed", ok: true });
+    expect(watchdog.watching("thread")).toBe(false);
+    expect(settled).toHaveBeenCalledTimes(2);
+  });
+
+  it("banks stopped spend once and keeps each engine's latest token report separate", () => {
+    const source = new EventBus(vi.fn());
+    const settled = vi.fn();
+    const note = vi.fn();
+    const live = vi.fn();
+    const bus = routeContinuations(source, { previousEngine: () => true, started: vi.fn(), note, deny: vi.fn(), settled });
+    bus.subscribe(live);
+    const other = { ...base, providerInstanceId: "another", turnId: "second" };
+    for (const turn of [base, other]) source.publish({ ...turn, type: "turn.started" });
+    for (const input of [2, 7]) source.publish({ ...base, type: "thread.token-usage.updated", input, cachedInput: 1, output: 4 });
+    source.publish({ ...other, type: "thread.token-usage.updated", input: 12, output: 1 });
+    bus.stopDiverted("thread");
+    source.publish({ ...base, type: "turn.completed", ok: false, cost: 0.25 });
+    source.publish({ ...other, type: "turn.completed", ok: true, cost: 0.5, usage: { input: 15, cachedInput: 3, output: 5 } });
+    expect(settled.mock.calls).toEqual([
+      ["thread", { input: 7, cachedInput: 1, output: 4, costUsd: 0.25 }],
+      ["thread", { input: 15, cachedInput: 3, output: 5, costUsd: 0.5 }],
+    ]);
+    expect(note).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("stalls only the silent engine while a foreground turn and another tool stay live", () => {
+    let now = 0;
+    const onStall = vi.fn();
+    const onQuiet = vi.fn();
+    const dog = new TurnWatchdog({ stallMs: 100, checkMs: 10, now: () => now, onStall, onQuiet });
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const interrupt = vi.fn();
+    const bus = routeContinuations(source, {
+      previousEngine: () => true, started: vi.fn(), settled: vi.fn(), deny: vi.fn(), note,
+      watch: (thread, instance, id, markStopped) => dog.watchDiverted(thread, "bot", () => {
+        markStopped();
+        interrupt(instance, id);
+      }),
+    });
+    const tool = { ...base, providerInstanceId: "tool", turnId: "other", itemId: "call", itemType: "tool" } as const;
+    dog.watch(base.threadId, "bot");
+    source.publish({ ...base, type: "turn.started" });
+    source.publish({ ...tool, type: "turn.started" });
+    source.publish({ ...tool, type: "item.started" });
+    now = 80;
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "partial" });
+    dog.touch(base.threadId);
+    now = 100;
+    dog.sweep();
+    expect(interrupt).not.toHaveBeenCalled();
+    dog.touch(base.threadId);
+    now = 180;
+    dog.sweep();
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("old", "wake");
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(note).not.toHaveBeenCalled();
+    expect(bus.hasDiverted(base.threadId)).toBe(true);
+    expect(dog.watching(base.threadId)).toBe(true);
+    expect(onStall).not.toHaveBeenCalled();
+    expect(onQuiet).not.toHaveBeenCalled();
+    source.publish({ ...tool, type: "item.completed", ok: true });
+    source.publish({ ...tool, type: "turn.completed", ok: true });
+    dog.settle(base.threadId);
+    now = 300;
+    dog.sweep();
+    expect(interrupt).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("foldContinuationStart", () => {
   afterEach(() => _resetSteerQueue());

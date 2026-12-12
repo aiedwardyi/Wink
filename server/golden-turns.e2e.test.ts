@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -14,6 +15,7 @@ const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const HOOK = join(SERVER_DIR, "testing", "golden-hook.ts");
+const RECORDED_PICKS = join(SERVER_DIR, "testing", "golden", "model-picks.md");
 const GOLDEN = join(SERVER_DIR, "testing", "golden", "turns-no-rooms.json");
 const ECHO_GOLDEN = join(SERVER_DIR, "testing", "golden", "turn-one-echo.json");
 const FIRST_PORT = 18800 + Math.floor(Math.random() * 10_000);
@@ -71,6 +73,12 @@ it("preserves distinct authored dates in 1:1 inputs", () => {
   const [, first, second] = normalize([{ kind: "fixture", name: "1:1 cold" }, monday, tuesday], tmpdir(), FIRST_PORT);
 
   expect(first).not.toEqual(second);
+});
+
+it("changes only the Astra audit recommendation in the recorded model picks", () => {
+  const recorded = modelPicksPrompt(loadHarnessPlaybook(RECORDED_PICKS));
+  expect(recorded).toContain("Code and security audits: GPT-6.2 Astra");
+  expect(modelPicksPrompt()).toBe(recorded.replace("GPT-6.2 Astra", "GPT-6.3 Astra"));
 });
 
 const WORLDS = ["no team room", "a plain room", "an active team room"] as const;
@@ -163,6 +171,7 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
         LOCALAPPDATA: join(home, "AppData", "Local"),
         OMB_PORT: String(PORT),
         GOLDEN_LOG: log,
+        ...(world === "no team room" ? { GOLDEN_PLAYBOOK: RECORDED_PICKS } : {}),
       },
     });
     child.stderr!.on("data", (c) => (stderr += c));
@@ -229,6 +238,11 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
     const lines = all.slice(0, end);
     const actual = `${JSON.stringify(normalize(lines, home, PORT), null, 2)}\n`;
     const echo = `${JSON.stringify(normalize(all.slice(end), home, PORT), null, 2)}\n`;
+    if (world !== "no team room") {
+      const prompts = all.filter((line) => line.kind === "sendTurn" && line.input.system);
+      expect(prompts).toHaveLength(5);
+      for (const line of prompts) expect(line.input.system).toContain(modelPicksPrompt());
+    }
     captured.set(world, actual);
     if (world === "a plain room") return;
     if (hosted) return expect(actual).toBe(captured.get("a plain room"));

@@ -845,6 +845,53 @@ html:lang(ko) {
   border-color: transparent;
 }
 
+/* Glass Waves: iridescent glass sheets looping round the chat on a black ground; the scene draws the glass. */
+
+[data-skin="glass-waves"] {
+  color-scheme: dark;
+  --color-app: #070914;
+  --color-panel: #020307;
+  --color-raised: #151829;
+  --color-raised-hover: #1d2137;
+  --color-card: #10132a;
+  --color-inset: #03040a;
+  --color-control: #232842;
+  --color-hairline: #2b3050;
+  --color-ink: #f1f2ff;
+  --color-ink-secondary: #b4b8d8;
+  --color-accent: #ff4d9d;
+  --color-accent-border: #ff7ab5;
+  --color-accent-text: #ff8cc2;
+  --color-focus: #ffd447;
+  --color-accent-ink: #1a0310;
+  --color-bubble-user: #2b2754;
+  --color-success: #5ef0b8;
+  --color-danger: #ff8a9a;
+  --color-danger-ink: #070914;
+  --color-warning: #ffcf6b;
+  --color-scrollbar: #2b3050;
+  --color-maus-line: #b4b8d8;
+  --font-sans: var(--font-geist) system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Malgun Gothic", "Apple SD Gothic Neo", Roboto, sans-serif;
+  --radius-lg: 8px;
+  --radius-xl: 14px;
+}
+
+[data-skin="glass-waves"] aside[data-phone-drawer] {
+  background-image:
+    radial-gradient(120% 45% at 0% 0%, rgb(155 92 224 / 0.12), transparent 70%),
+    radial-gradient(120% 45% at 100% 100%, rgb(60 196 176 / 0.08), transparent 70%);
+}
+
+/* Bubbles and the composer are panes of the same glass: a lit top edge and a hairline rim. */
+[data-skin="glass-waves"] :is([data-orbit-message="user"], [data-orbit-message="bot"]) [data-orbit-message-content] {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px rgb(255 255 255 / 0.05);
+}
+
+[data-skin="glass-waves"] [data-orbit-composer-frame] {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 0 0 1px rgb(180 160 255 / 0.18), 0 12px 32px -14px rgb(155 92 224 / 0.5);
+}
+
 /* ── Ledger ────────────────────────────────────────────────────────────────
    Neutral daylight — light without a tint. The four corners of the grid are
    already spoken for: Midnight dark/cool, Atelier light/warm, Foundry dark/

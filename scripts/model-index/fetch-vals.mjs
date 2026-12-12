@@ -4,7 +4,7 @@ import { get, keepFilledRows, readModels, readSnapshot, saveRaw, sortRows, sourc
 
 export const BENCHMARKS = {
   "vals-legalbench": { id: "legal_bench", name: "LegalBench", url: "https://www.vals.ai/benchmarks/legal_bench" },
-  "vals-legal-research": { id: "legal_research", name: "Legal Research Bench", url: "https://www.vals.ai/benchmarks/legal_research" },
+  "vals-legal-research": { id: "legal_research_v2", name: "Legal Research Bench", url: "https://www.vals.ai/benchmarks/legal_research" },
   "vals-cyberbench": { id: "cyberbench", name: "CyberBench", url: "https://www.vals.ai/benchmarks/cyber" },
 };
 

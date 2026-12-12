@@ -47,7 +47,7 @@ type Translate = ReturnType<typeof useI18n>["t"];
 
 const INDEXES = scoredIndexes();
 const MARKS = markUniverse();
-// Terminal-Bench (the agentic data) sits under Coding and leads it: it covers more of the picker than FrontierCode.
+// Coding opens on Terminal-Bench and also offers FrontierCode.
 const TABS = [...new Set(INDEXES.map((index): Tab => (index === "agentic" ? "coding" : index)))];
 const CODING = (["agentic", "coding"] as const).filter((index) => INDEXES.includes(index));
 const STALE_DAYS = 14;
@@ -83,16 +83,20 @@ const COST_KEY = new Map<ModelIndexKey, MessageKey>([
   ["design", "modelIndex.axis.costDesign"],
   ["security", "modelIndex.axis.costSecurity"],
   ["general", "modelIndex.axis.costGeneral"],
-  ["legal", "modelIndex.tooltip.runCost"],
+  ["legal", "modelIndex.axis.costLegal"],
 ]);
 
 // The run-cost unit each benchmark prices in; the rest are per task.
-const COST_UNIT_KEY: Partial<Record<ModelIndexKey, MessageKey>> = { design: "modelIndex.unit.page", security: "modelIndex.unit.test" };
+const COST_UNIT_KEY: Partial<Record<ModelIndexKey, MessageKey>> = { design: "modelIndex.unit.page", security: "modelIndex.unit.test", legal: "modelIndex.unit.test" };
 
 const BENCH_KEY = {
   agentic: "modelIndex.bench.terminalBench",
   coding: "modelIndex.bench.frontierCode",
 } satisfies Record<Coding, MessageKey>;
+
+const benchmarkVersion = (index: ModelIndexKey) => ({
+  version: Object.values(MODEL_INDEX_SOURCES).find((source) => source.index === index)?.version ?? "",
+});
 
 const PERCENT = new Set<ModelIndexKey>(["coding", "agentic", "security", "legal"]);
 const RATING = new Set<ModelIndexKey>(["general"]);
@@ -366,7 +370,7 @@ function Scatter({
   const right = width - MARGIN.right;
   const top = MARGIN.top;
   const measure = measurer();
-  const caption = wrapLines(`${t(COST_KEY.get(index) ?? "modelIndex.axis.cost")}\u00a0→`, right - left, (text) => (measure(text) * 11) / 10.5);
+  const caption = wrapLines(`${t(COST_KEY.get(index) ?? "modelIndex.axis.cost", benchmarkVersion(index))}\u00a0→`, right - left, (text) => (measure(text) * 11) / 10.5);
   const height =
     fitHeight ??
     Math.round(Math.min(420, Math.max(300, width * 0.62))) + (caption.length - 1) * CAPTION_LINE;
@@ -395,7 +399,7 @@ function Scatter({
   const y = (score: number) => bottom - ((score - y0) / (y1 - y0)) * (bottom - top);
 
   const unit = unitOf(index);
-  const title = t(AXIS_KEY[index]);
+  const title = t(AXIS_KEY[index], benchmarkVersion(index));
   const dots = useRef(new Map<string, Element>());
   const gradient = `mi-best${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const yItems = yTicks.map((tick) => ({ key: `${unit}:${tick}`, label: formatTick(unit, tick), at: y(tick) }));
@@ -812,7 +816,7 @@ export function ModelIndexSection() {
       ? t("modelIndex.price.tier", {
           now: formatPrice(price).replace(/ /g, "\u00a0"),
           above: formatPrice(price.above).replace(/ /g, "\u00a0"),
-          limit: `${price.upToTokens / 1000}k`,
+          limit: price.upToTokens % 1000 ? price.upToTokens.toLocaleString(localeTag(locale)) : `${price.upToTokens / 1000}k`,
         })
       : null;
   const priceText = (price: ModelPrice) => tierText(price) ?? basePriceText(price);
@@ -924,7 +928,7 @@ export function ModelIndexSection() {
             <Segmented<Coding>
               label={t("modelIndex.codingLabel")}
               value={coding}
-              options={CODING.map((id) => ({ id, label: t(BENCH_KEY[id]) }))}
+              options={CODING.map((id) => ({ id, label: t(BENCH_KEY[id], benchmarkVersion(id)) }))}
               onChange={(id) => {
                 setHover(null);
                 setCoding(id);
@@ -968,7 +972,7 @@ export function ModelIndexSection() {
 
         <div className="px-4 pb-4 max-md:px-0 max-md:pb-2">
           {shown === "bars" && !phone && points.length > 0 && (
-            <div className="mb-2 text-[11.5px] font-medium text-ink-secondary">{t(AXIS_KEY[index])}</div>
+            <div className="mb-2 text-[11.5px] font-medium text-ink-secondary">{t(AXIS_KEY[index], benchmarkVersion(index))}</div>
           )}
           <div ref={wrapRef} data-mi-full={full ? "" : undefined} className={full ? "fixed inset-0 z-[60] flex flex-col gap-2 overflow-hidden bg-panel px-3 pb-3 pt-2" : "relative min-w-0"}>
             {full && (
@@ -988,7 +992,7 @@ export function ModelIndexSection() {
                     <Segmented<Coding>
                       label={t("modelIndex.codingLabel")}
                       value={coding}
-                      options={CODING.map((id) => ({ id, label: t(BENCH_KEY[id]) }))}
+                      options={CODING.map((id) => ({ id, label: t(BENCH_KEY[id], benchmarkVersion(id)) }))}
                       onChange={(id) => {
                         setHover(null);
                         setCoding(id);
@@ -1017,7 +1021,7 @@ export function ModelIndexSection() {
                   <PhoneChart
                     rows={phoneRows}
                     width={width}
-                    title={t(AXIS_KEY[index])}
+                    title={t(AXIS_KEY[index], benchmarkVersion(index))}
                     percent={PERCENT.has(index)}
                     tick={(value) => formatTick(unitOf(index), value)}
                     chips={chips}
@@ -1059,7 +1063,7 @@ export function ModelIndexSection() {
                   <PhoneRanked
                     rows={phoneRows}
                     value={index === "cost" ? undefined : bestValue(ranked)}
-                    title={t(index === "cost" ? "modelIndex.tooltip.cost" : AXIS_KEY[index])}
+                    title={t(index === "cost" ? "modelIndex.tooltip.cost" : AXIS_KEY[index], benchmarkVersion(index))}
                     hint={t(index === "cost" ? "modelIndex.cheapestFirst" : "modelIndex.higherBetter")}
                     chips={chips}
                     valueText={phoneValueText}
@@ -1089,7 +1093,7 @@ export function ModelIndexSection() {
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="break-keep text-[17px] font-semibold leading-tight text-ink">{formatValue(index, hovered, priceText)}</span>
                   <span className="break-keep text-ink-secondary">
-                    {t(index === "cost" ? "modelIndex.tooltip.cost" : index === "agentic" || index === "coding" ? BENCH_KEY[index] : INDEX_KEY[index])}
+                    {t(index === "cost" ? "modelIndex.tooltip.cost" : index === "agentic" || index === "coding" ? BENCH_KEY[index] : INDEX_KEY[index], benchmarkVersion(index))}
                     {hovered.scoreDate && (
                       <>, <span className="whitespace-nowrap">{hovered.scoreDate.kind === "checked"
                         ? t("modelIndex.tooltip.asOf", { date: new Date(hovered.scoreDate.date).toLocaleDateString(localeTag(locale), { year: "numeric", month: "short", timeZone: "UTC" }) })
@@ -1103,7 +1107,7 @@ export function ModelIndexSection() {
                   </div>
                 )}
                 <div className="mt-1 flex justify-between gap-3 tabular-nums">
-                  <span className="text-ink-secondary">{t(index === "cost" ? "modelIndex.tooltip.blended" : "modelIndex.tooltip.runCost")}</span>
+                  <span className="text-ink-secondary">{t(index === "cost" ? "modelIndex.tooltip.blended" : "modelIndex.tooltip.runCost", { unit: costUnit })}</span>
                   <span className="text-ink">{index === "cost" ? formatUsd(hovered.score) : hovered.cost ? formatCost(hovered.cost) : "-"}</span>
                 </div>
                 {index !== "cost" && (

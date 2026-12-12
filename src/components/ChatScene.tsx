@@ -8,10 +8,10 @@ import { startScene, type SceneHost, type SceneModule } from "@/scenes/scene-hos
 import { offerThemeRow, scenePlayed } from "./WhatsNew";
 import "@/scenes/scenes.css";
 
-export type SceneId = "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit";
+export type SceneId = "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit" | "glass-waves";
 
 const SCENE_SKINS: Partial<Record<SkinId, SceneId>> = { lagoon: "lagoon", "lagoon-night": "lagoon", snow: "snow", "snow-night": "snow", "neon-grid": "neon-grid",
-  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit" };
+  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit", "glass-waves": "glass-waves" };
 const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
   lagoon: () => import("@/scenes/lagoon"),
   snow: () => import("@/scenes/snow"),
@@ -20,8 +20,9 @@ const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
   "night-rain": () => import("@/scenes/night-rain"),
   warp: () => import("@/scenes/warp"),
   circuit: () => import("@/scenes/circuit"),
+  "glass-waves": () => import("@/scenes/glass-waves"),
 };
-export const SCENE_NAME: Record<SceneId, MessageKey> = { lagoon: "settings.skin.lagoon", snow: "settings.skin.snow", "neon-grid": "settings.skin.neonGrid", "samurai-ink": "settings.skin.samuraiInk", "night-rain": "settings.skin.nightRain", warp: "settings.skin.warp", circuit: "settings.skin.circuit" };
+export const SCENE_NAME: Record<SceneId, MessageKey> = { lagoon: "settings.skin.lagoon", snow: "settings.skin.snow", "neon-grid": "settings.skin.neonGrid", "samurai-ink": "settings.skin.samuraiInk", "night-rain": "settings.skin.nightRain", warp: "settings.skin.warp", circuit: "settings.skin.circuit", "glass-waves": "settings.skin.glassWaves" };
 const BUBBLES = '[data-orbit-message="bot"] [data-orbit-message-content]';
 
 export const sceneOf = (skin: SkinId): SceneId | undefined => SCENE_SKINS[skin];

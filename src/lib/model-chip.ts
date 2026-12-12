@@ -1,5 +1,6 @@
 import type { MessageKey } from "./i18n-catalog.ts";
-import { currentModel, replacedModelLabel } from "../../shared/replaced-models.ts";
+import { currentModelEffort } from "../../shared/model-effort.ts";
+import { replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 type ModelLabelSource = { driverKind?: string; models: { options: readonly { id: string; label: string }[] } };
@@ -10,7 +11,7 @@ export function catalogModelLabel(
 ): string {
   const label = instance?.models.options.find((option) => option.id === model)?.label;
   if (label !== undefined || instance?.driverKind !== "codex") return label ?? model;
-  const current = currentModel("codex", model);
+  const current = savedModel("codex", model);
   return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel("codex", current) ?? model;
 }
 
@@ -42,7 +43,7 @@ export function modelChipText(
 }
 
 type CatalogRef =
-  | { models: { options: readonly { id: string; custom?: boolean }[] } }
+  | { driverKind?: string; models: { options: readonly { id: string; custom?: boolean }[] } }
   | undefined;
 
 function tierSuffix(modelId: string): { stem: string; tier: string } | undefined {
@@ -62,7 +63,7 @@ export function displayedChipEffort(
   model: string,
   effort?: string,
 ): string | undefined {
-  if (effort) return effort;
+  if (effort) return currentModelEffort(instance?.driverKind, effort);
   const parsed = tierSuffix(model);
   if (!parsed || !parsed.stem) return undefined;
   const sibling = instance?.models.options.some((option) => {
@@ -132,7 +133,7 @@ function capitalizeWords(label: string): string {
 export function modelChipTitle(
   input: {
     mode?: "automatic" | "pinned";
-    instance?: { displayName: string; models: { options: readonly { id: string; label: string }[] } };
+    instance?: ModelLabelSource & { displayName: string };
     model: string;
     effort?: string;
   },

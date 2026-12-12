@@ -11,6 +11,8 @@ import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { api, useStoreDispatch } from "@/state/store";
+import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../../shared/pc-load";
+import { PcLoadLine, type PcLoad } from "./PcLoadBars";
 
 export interface DeviceItem {
   deviceId: string;
@@ -21,6 +23,7 @@ export interface DeviceItem {
   offline: boolean;
   checking?: boolean;
   laptop?: boolean;
+  presence?: number;
 }
 
 const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: number; className?: string }) =>
@@ -28,11 +31,20 @@ const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: num
 
 const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
+type VisibleLoad = { value: PcLoad; expiresAt: number };
+const EMPTY_LOADS: ReadonlyMap<string, VisibleLoad> = new Map();
+
+function rosterOnly(devices: (DeviceItem & { load?: unknown })[]): DeviceItem[] {
+  return devices.some((device) => "load" in device) ? devices.map(({ load, ...device }) => device) : devices;
+}
 
 function savedDevices(): DeviceItem[] | null {
   try {
     const body = JSON.parse(localStorage.getItem(SAVED) ?? "null");
-    return Array.isArray(body) ? body : null;
+    if (!Array.isArray(body)) return null;
+    const devices = rosterOnly(body);
+    if (devices !== body) keepDevices(devices);
+    return devices;
   } catch {
     return null;
   }
@@ -47,52 +59,143 @@ function keepDevices(devices: DeviceItem[]) {
   }
 }
 
-/** `saved` starts from the last answer (null until one exists), so a list paints before the PC replies. Every caller's answer is saved, whatever `saved` says: the sidebar's boot fetch keeps it fresh. */
-export function useDevices(enabled: boolean, watching = false, saved = false) {
-  const [devices, setDevices] = useState<DeviceItem[] | null>(() => (saved ? savedDevices() : null));
-  const live = useRef(true);
-  const requested = useRef(0);
-  const applied = useRef(0);
-  const load = useCallback(
-    () => {
-      const request = ++requested.current;
-      return api("/api/devices")
-        .then((body: { devices: DeviceItem[] }) => {
-          if (!live.current || request <= applied.current) return;
-          applied.current = request;
-          keepDevices(body.devices ?? []);
-          setDevices(body.devices ?? []);
-        })
-        .catch(() => {});
-    },
-    [],
-  );
+function keepOnlineLoads(current: ReadonlyMap<string, VisibleLoad>, eligible: ReadonlySet<string>, snapshot?: ReadonlyMap<string, VisibleLoad>) {
+  const next = new Map<string, VisibleLoad>();
+  let changed = false;
+  for (const [id, load] of snapshot ?? current) {
+    if (!eligible.has(id)) continue;
+    const before = current.get(id);
+    const value = load.value;
+    let entry = load;
+    if (before && before.value.cpu === value.cpu && before.value.memUsed === value.memUsed && before.value.memTotal === value.memTotal) {
+      entry = before.expiresAt === load.expiresAt ? before : { ...load, value: before.value };
+    }
+    next.set(id, entry);
+    changed ||= entry !== before;
+  }
+  return changed || next.size !== current.size ? next : current;
+}
+
+/** Saved roster rows paint before the PC replies. Load is held only for the visible list. */
+export function useDevices(enabled: boolean, watching = false, saved = false, includeCurrent = true) {
+  const [roster, setRoster] = useState(() => ({ devices: saved ? savedDevices() : null, loads: EMPTY_LOADS }));
+  const wasWatching = useRef(false);
+  const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
+  const reload = useCallback(async () => { await refresh.current?.(); }, []);
 
   useEffect(() => {
-    live.current = true;
+    const closed = wasWatching.current && !watching;
+    wasWatching.current = watching;
+    const clearLoads = () => setRoster((current) => current.loads.size ? { ...current, loads: EMPTY_LOADS } : current);
+    clearLoads();
     if (!enabled) return;
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
+    let watchingPage = true;
+    let requested = 0;
+    let applied = 0;
+    let lastPollRoster = 0;
+    let lastRosterAt = -Infinity;
+    let online = new Map<string, string>();
+    let loadDueAt = 0;
+    let pending: AbortController | undefined;
+    const cancelLoad = () => {
+      pending?.abort();
+      pending = undefined;
     };
-    void load();
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener(DEVICES_CHANGE, load);
+    const reset = () => {
+      applied = requested;
+      online = new Map();
+      loadDueAt = 0;
+      cancelLoad();
+      clearLoads();
+    };
+    const load = async (polling = false) => {
+      if (document.visibilityState !== "visible") return;
+      const now = performance.now();
+      // Require a new reply since the previous poll so a stalled roster cannot trigger load.
+      const withLoad = polling && online.size > 0 && applied > lastPollRoster
+        && now - lastRosterAt < PC_LOAD_MS && now >= loadDueAt;
+      if (polling) lastPollRoster = applied;
+      const controller = withLoad ? new AbortController() : undefined;
+      if (controller) {
+        cancelLoad();
+        pending = controller;
+        loadDueAt = now + PC_LOAD_MS;
+      }
+      const request = ++requested;
+      const active = () => watchingPage && document.visibilityState === "visible" && !controller?.signal.aborted;
+      try {
+        const body: { devices: DeviceItem[]; loads?: Record<string, PcLoad>; loadTtlMs?: Record<string, number> } = controller
+          ? await api("/api/devices?load=1", { signal: controller.signal }) : await api("/api/devices");
+        if (!active() || (!withLoad && request <= applied)) return;
+        const late = request <= applied;
+        const devices = rosterOnly(body.devices ?? []);
+        const eligible = new Set<string>();
+        if (watching) {
+          const next = new Map(devices.filter((device) => (includeCurrent || !device.current) && !device.offline && !device.checking)
+            .map((device) => [device.deviceId, `${device.host}/${device.presence ?? ""}`]));
+          let connected = false;
+          for (const [id, presence] of next) {
+            // A late snapshot can fill in a row only if the newer roster still has the same live connection.
+            if ((withLoad && !late) || online.get(id) === presence) eligible.add(id);
+            if (online.get(id) !== presence) connected = true;
+          }
+          if (connected && !withLoad) {
+            loadDueAt = 0;
+            cancelLoad();
+          }
+          if (!late) online = next;
+        }
+        if (!late) {
+          applied = request;
+          lastRosterAt = performance.now();
+          keepDevices(devices);
+        }
+        const snapshot = withLoad ? new Map<string, VisibleLoad>() : undefined;
+        if (snapshot) {
+          const receivedAt = performance.now();
+          for (const [id, value] of Object.entries(body.loads ?? {})) {
+            const expiresAt = now + Math.min(body.loadTtlMs?.[id] ?? PC_LOAD_STALE_MS, PC_LOAD_STALE_MS);
+            if (expiresAt > receivedAt) snapshot.set(id, { value, expiresAt });
+          }
+        }
+        setRoster((current) => ({ devices: late ? current.devices : devices, loads: keepOnlineLoads(current.loads, eligible, snapshot) }));
+      } catch {
+        if (active() && (withLoad || request > applied)) reset();
+      } finally {
+        if (pending === controller) pending = undefined;
+      }
+    };
+    const visibility = () => {
+      reset();
+      void load();
+    };
+    const refreshRoster = () => load();
+    refresh.current = refreshRoster;
+    if (!closed) void load();
+    const timer = watching ? window.setInterval(() => { void load(true); }, 1_000) : undefined;
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener(DEVICES_CHANGE, refreshRoster);
     return () => {
-      live.current = false;
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener(DEVICES_CHANGE, load);
+      watchingPage = false;
+      cancelLoad();
+      refresh.current = undefined;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener(DEVICES_CHANGE, refreshRoster);
     };
-  }, [enabled, load]);
+  }, [enabled, watching, includeCurrent]);
 
   useEffect(() => {
-    if (!enabled || !watching) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 1_000);
-    return () => window.clearInterval(timer);
-  }, [enabled, watching, load]);
+    if (!watching || !roster.loads.size) return;
+    const deadline = Math.min(...Array.from(roster.loads.values(), (load) => load.expiresAt));
+    const timer = window.setTimeout(() => {
+      const now = performance.now();
+      setRoster((current) => ({ ...current, loads: new Map([...current.loads].filter(([, load]) => load.expiresAt > now)) }));
+    }, Math.max(0, Math.ceil(deadline - performance.now())));
+    return () => window.clearTimeout(timer);
+  }, [watching, roster.loads]);
 
-  return [devices ?? [], load, devices !== null] as const;
+  return [roster.devices ?? [], reload, roster.devices !== null, watching ? roster.loads : EMPTY_LOADS] as const;
 }
 
 type Navigate = (url: string) => void;
@@ -126,7 +229,7 @@ export function DeviceSwitcher({
   const remoteWindow = !window.ogb && /\bElectron\//.test(navigator.userAgent);
   const visible = labeled || Boolean(deviceWindow) || (!window.ogb && !isPhone());
   const [open, setOpen] = useState(false);
-  const [devices, reload] = useDevices(visible, open, true);
+  const [devices, , , loads] = useDevices(visible, open, true);
   // The drawer is transformed, so a phone menu pinned inside it would clip. Portal it instead.
   const [pinned, setPinned] = useState<CSSProperties>();
   const [renaming, setRenaming] = useState(false);
@@ -176,8 +279,9 @@ export function DeviceSwitcher({
         )}
         style={pinned}
       >
-            {devices.map((device) =>
-              device.current && renaming ? (
+            {devices.map((device) => {
+              const load = loads.get(device.deviceId)?.value;
+              return device.current && renaming ? (
                 <li key={device.deviceId} className="flex items-center gap-1 px-2.5 py-1">
                   <input
                     ref={renameInput}
@@ -229,17 +333,21 @@ export function DeviceSwitcher({
                     <span className="text-ink-secondary">
                       <DeviceIcon device={device} size={16} />
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{device.name}</span>
-                    {device.current ? (
-                      !remoteWindow && <span className="flex items-center gap-1 text-[12px] text-accent">
-                        <Check size={14} />
-                        {t("chrome.deviceCurrent")}
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate">{device.name}</span>
+                        {device.current && !remoteWindow && <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] text-accent">
+                          <Check size={14} />
+                          {t("chrome.deviceCurrent")}
+                        </span>}
                       </span>
-                    ) : device.checking ? (
+                      {load && !device.offline && !device.checking && <PcLoadLine load={load} />}
+                    </span>
+                    {!device.current && (device.checking ? (
                       <span className="text-[12px] text-ink-secondary">{t("chrome.deviceChecking")}</span>
                     ) : device.offline ? (
                       <span className="text-[12px] text-ink-secondary">{t("chrome.deviceOffline")}</span>
-                    ) : null}
+                    ) : null)}
                   </button>
                   {device.current && (
                     <button
@@ -253,8 +361,8 @@ export function DeviceSwitcher({
                     </button>
                   )}
                 </li>
-              ),
-            )}
+              );
+            })}
             {offlineNote && <li data-device-note role="status" className="px-3.5 py-1.5 text-[13px] text-ink-secondary">{offlineNote}</li>}
             {onThisPc() && <li>
               <div className="mx-2 my-1 border-t border-hairline/40" />
@@ -297,7 +405,6 @@ export function DeviceSwitcher({
             setPinned({ right: row.right - Math.min(Math.max(row.right, min + menuWidth), max) });
           }
           setOpen(true);
-          reload();
         }}
         aria-expanded={open}
         aria-label={tip ?? t("chrome.devices")}

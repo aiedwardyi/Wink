@@ -72,6 +72,7 @@
 //                      { beforeRequest: string[] } after the steer window
 //   FAKE_CLAUDE_TASK_GATE  path; once it exists, a background task-1 finishes
 //                      and its notification wakes the CLI after `result`
+//   FAKE_CLAUDE_WAKE_RESULT  path; after init wait for "ok", "fail" or "empty"
 //   FAKE_CLAUDE_WAKE_DELAY_MS  ms between that notification and the wake's init;
 //                      "never" sends the notification and no wake
 //   FAKE_CLAUDE_NOTIFY_REPEAT_MS  ms between replays of that same notification,
@@ -124,6 +125,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
+import { taggedReply } from "./tagged-reply.ts";
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
@@ -599,8 +601,19 @@ const playTaskWake = () => {
 };
 const playWakeReply = () => {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
-  out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  const path = process.env.FAKE_CLAUDE_WAKE_RESULT;
+  if (!path) return finishWake("ok");
+  const poll = setInterval(() => {
+    if (!existsSync(path)) return;
+    const result = readFileSync(path, "utf8");
+    if (!result) return;
+    clearInterval(poll);
+    finishWake(result);
+  }, 10);
+};
+const finishWake = (result: string) => {
+  if (result === "ok") out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
+  out({ type: "result", is_error: result === "fail", stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -1034,7 +1047,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     type: "assistant",
     message: {
       content: [
-        { type: "text", text: "hello from fake claude" },
+        { type: "text", text: taggedReply(promptText(prompt)) ?? "hello from fake claude" },
         ...(quiet ? [] : [{ type: "tool_use", id: "tu-1", name: "Bash" }]),
       ],
       usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },

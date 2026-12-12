@@ -302,6 +302,8 @@ describe("parseWorkerLabel", () => {
     ["DUO-FIX | opus-5.5 | high API", "high"],
     ["A | Opus 5.5 | x-high API", "xhigh"],
     ["A | Opus 5.5 | Extra High API", "xhigh"],
+    ["A | GPT-6.3 Astra | Ultra", "max"],
+    ["A | GPT-6.3 Astra | Persistent", "max"],
   ])("reads the effort of %s as %s", (label, effort) => {
     expect(parseWorkerLabel(label).effort).toBe(effort);
   });
