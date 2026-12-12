@@ -44,16 +44,17 @@ function fixture(useDefault = true) {
   } as unknown as AccountService;
   const registry = { get: (id: string) => instances.find((instance) => instance.instanceId === id),
     accountAvailable: (id: string) => instances.some((instance) => instance.instanceId === id) && availability.get(id) !== false,
-    instances: () => instances, accountBlocked: () => false,
+    instances: () => instances, accountBlocked: () => false, engineAccess: () => "subscription",
+    logins: { state: () => undefined },
   } as unknown as ProviderRegistry;
   const botAccounts = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
   const cfg: { gemini?: { chatAuth?: "login" | "key" } } = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
-    providerSnapshots: { get: (id: string) => signedOut.has(id) ? { state: "available", authenticated: false } : undefined },
+    providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
     describeInstances: async () => instances.map((instance) => ({ ...instance, accountOf: instance.account?.of,
-      snapshot: { state: availability.get(instance.instanceId) === false ? "unavailable" : "available", ...(signedOut.has(instance.instanceId) ? { authenticated: false } : {}) },
+      snapshot: { state: availability.get(instance.instanceId) === false ? "unavailable" : "available", authenticated: !signedOut.has(instance.instanceId) },
       capabilities: instance.adapter.capabilities })),
   };
   const context = runInNewContext(ts.transpile(`${extracted}\n({ resolvedBotSelection, defaultSelection, instanceOffersModel, instanceOffersSyncedModel });`, { target: ts.ScriptTarget.ES2022 }), globals) as {
@@ -86,7 +87,7 @@ describe("server account selection paths", () => {
     f.signedOut.add("claude");
     expect((await f.defaultSelection()).instanceId).toBe("codex");
     f.signedOut.add("codex");
-    expect((await f.defaultSelection()).instanceId).toBe("claude");
+    expect((await f.defaultSelection()).instanceId).toBe("");
   });
 
   it.each(["auth", "capability"])("lets Auto choose another engine when the default fails %s", async (reason) => {

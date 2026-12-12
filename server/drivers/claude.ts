@@ -143,8 +143,10 @@ export function claudeAuthStatus(
 
 /** `work` runs alone in the login's line, right after a check that ends after this call, with that check's answer
  * (the one running or waiting, else a new one); a check asked meanwhile starts after `work`. A sign-out logs out in `work`. */
-function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>): Promise<T> {
+function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>, fresh?: boolean): Promise<T> {
   const key = `${cli}\n${account?.home ?? claudeConfigDir(env)}`;
+  const line = authLines.get(key);
+  if (fresh && line) line.check = undefined;
   const check = claudeAuthCheck(cli, env, run, account, key);
   authLines.get(key)!.check = undefined;
   return inAuthLine(key, () => check.then((stdout) => work(claudeAuthAnswer(stdout, account))));
@@ -2342,12 +2344,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       (status) => status.signedIn === true,
     );
     // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
-    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>) =>
+    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean }) =>
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
         authStatus.keep(status);
         if (input.account) admitted = status.signedIn === true;
         return work({ authenticated: status.signedIn, account: status.account, ...(input.account ? { accountIdentity: status.identity, accountAuthenticated: status.engineSignedIn } : {}) });
-      });
+      }, opts?.fresh);
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
       const version = await new Promise<string | null>((resolve) => cliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, resolve));

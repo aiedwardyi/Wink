@@ -34,7 +34,7 @@ type BotRouteDeps = {
   registry: ProviderRegistry;
   accountBots?: BotAccounts;
   MAX_WORKSPACE_BOTS: number;
-  defaultSelection: () => Promise<ModelSelection>;
+  defaultSelection: (current?: ModelSelection) => Promise<ModelSelection>;
   botJobSchema: z.ZodString;
   checkedModelSelection: (raw: unknown, existing?: boolean, requireAvailableModel?: boolean) => { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string };
   restoreWait?: (of?: string) => Promise<unknown> | undefined;
@@ -137,7 +137,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       } else {
         const checked = checkedModelSelection(body.modelSelection, false, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
-        selection = checked.selection;
+        selection = checked.selection.mode === "automatic" ? await defaultSelection(checked.selection) : checked.selection;
       }
       // Keep the capacity check immediately beside the synchronous write.
       // Awaiting provider discovery before this point cannot race the cap.

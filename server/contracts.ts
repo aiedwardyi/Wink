@@ -529,7 +529,7 @@ export interface ProviderInstance {
   signingIn?(): Promise<(succeeded: boolean) => void>;
   /** Runs `work` alone on this login right after a sign-in check that ends after the call, with that check's answer; a check asked meanwhile starts after `work`.
    * Where checks and the logout share one line (Claude), a sign-out compares and logs out in `work`. */
-  afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>): Promise<T>;
+  afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean }): Promise<T>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
   /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */

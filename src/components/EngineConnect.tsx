@@ -18,9 +18,10 @@ const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAge
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
 const InstallTiles = lazyView(() => import("./InstallTiles"));
 
-export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
+export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
+  onVerified?: (instance: InstanceInfo) => void;
   recheckOnFocus?: boolean;
   tiles?: boolean;
   // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
@@ -32,7 +33,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const commandList = useRef<HTMLDivElement>(null);
   const [commands, setCommands] = useState(!canInstall);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
-  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [handoff, setHandoff] = useState<Record<string, "opened" | "copied" | undefined>>({});
   // The install window goes on to sign in, so a row it installed waits on that browser sign-in.
   const [signing, setSigning] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
@@ -59,15 +60,14 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     trackOnboard("installing", instance.driverKind);
     trackFeature("engine.connect", { kind: instance.driverKind });
     begin(id);
-    setOpened((current) => ({ ...current, [id]: false }));
+    setHandoff((current) => ({ ...current, [id]: undefined }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
       const result = await openEngineInstallOrCopy(id, command);
-      if (result === "copied") fail(id);
       if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
       setSigning((current) => ({ ...current, [id]: result === "running" && installSignsIn(instance.install) }));
-      if (result === "opened") {
-        setOpened((current) => ({ ...current, [id]: true }));
+      if (result !== "running") {
+        setHandoff((current) => ({ ...current, [id]: result }));
         setCommands(true);
       }
     } catch { fail(id); }
@@ -89,7 +89,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const attempt = attempts[instance.instanceId];
     const working = installing(instance);
     const failed = !installed && attempt?.failed;
-    const paste = working && opened[instance.instanceId];
+    const instruction = handoff[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
       : installed ? signing[instance.instanceId] ? t("engines.finishInBrowser") : t("engineConnect.signIn", { name: instance.displayName })
         : working ? t("engineConnect.openAgain")
@@ -112,14 +112,20 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
-      onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
+      onUpdated={(next) => {
+        if (!engineReady(next)) return;
+        onVerified?.(next);
+      }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.
       : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}
       onClick={() => void install(instance)} className={buttonClassName}>{content}</button>;
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
       {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
-      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : "engineConnect.finish")}</p>}
+      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">
+        {instruction === "copied" ? `${t("engine.commandCopied")} ${t("engine.pasteAndEnter")}`
+          : t(instruction === "opened" ? "engine.pasteAndEnter" : "engineConnect.finish")}
+      </p>}
       {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;

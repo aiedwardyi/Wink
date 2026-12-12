@@ -401,16 +401,16 @@ describe("first-run gate", () => {
     return { host, onDone, button };
   };
 
-  it.each(["en", "ko"] as const)("grays Open Wink with no AI installed and offers Skip for now in %s", async (locale) => {
+  it.each(["en", "ko"] as const)("grays Continue with no AI installed and offers Skip for now in %s", async (locale) => {
     const { button } = await setup(null, locale);
-    expect(button(locale === "en" ? "Open Wink" : "Wink 열기")!.disabled).toBe(true);
+    expect(button(locale === "en" ? "Continue" : "계속")!.disabled).toBe(true);
     expect(button(locale === "en" ? "Skip for now" : "지금은 건너뛰기")!.disabled).toBe(false);
   });
 
-  it("puts Skip for now in the footer row, left of Open Wink", async () => {
+  it("puts Skip for now in the footer row, left of Continue", async () => {
     const { host, button } = await setup(null);
     const row = button("Back")!.parentElement!;
-    const open = button("Open Wink")!;
+    const open = button("Continue")!;
     const skip = button("Skip for now")!;
     expect(skip.parentElement).toBe(open.parentElement);
     expect(row.contains(skip)).toBe(true);
@@ -424,14 +424,14 @@ describe("first-run gate", () => {
     expect(button("Skip for now")).toBeDefined();
   });
 
-  it.each([[false, "Continue"], [null, "Open Wink"]] as const)("makes the gray button live with no Skip for now once one AI is signed in (was %s)", async (authenticated, label) => {
+  it.each([false, null] as const)("makes Continue live once one AI is signed in (was %s)", async (authenticated) => {
     const { host, onDone, button } = await setup(authenticated);
-    expect(button(label)!.disabled).toBe(true);
+    expect(button("Continue")!.disabled).toBe(true);
     vi.mocked(fetch).mockImplementation(async () => Response.json({ instances: [claude(true)] }));
     await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(button(label)!.disabled).toBe(false);
+    expect(button("Continue")!.disabled).toBe(false);
     expect(button("Skip for now")).toBeUndefined();
-    await act(async () => button(label)!.click());
+    await act(async () => button("Continue")!.click());
     expect(host.textContent).toContain("You're all set");
     expect(onDone).not.toHaveBeenCalled();
   });
