@@ -1,13 +1,15 @@
-// Only drivers that route a host-qualified model to its local endpoint can
-// use it independently of the subscription on the same CLI.
-export function isLocalModel(driverKind: string | undefined, id: string, providerLoopback?: Record<string, boolean>): boolean {
-  if (driverKind !== "claudeAgent" && driverKind !== "codex" && driverKind !== "grokAgent") return false;
+export type ProviderKind = "local" | "configured";
+
+// Codex routes named providers independently of ChatGPT. The active config
+// establishes the route, while loopback determines how Connect labels it.
+export function independentProvider(driverKind: string | undefined, id: string, providerLoopback?: Record<string, boolean>): { kind: ProviderKind; host: string } | null {
+  if (driverKind !== "claudeAgent" && driverKind !== "codex" && driverKind !== "grokAgent") return null;
   const route = decodeProviderModel(id);
-  if (!route || route.host === "openai") return false;
+  if (!route || route.host === "openai") return null;
   if (driverKind === "codex" && providerLoopback && Object.hasOwn(providerLoopback, route.host)) {
-    return providerLoopback[route.host] === true;
+    return { kind: providerLoopback[route.host] ? "local" : "configured", host: route.host };
   }
-  return HOST_BY_ID.has(route.host);
+  return HOST_BY_ID.has(route.host) ? { kind: "local", host: route.host } : null;
 }
 
 export interface LocalHost {

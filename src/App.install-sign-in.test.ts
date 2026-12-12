@@ -64,10 +64,10 @@ async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   return { host, fetchMock, cleanup };
 }
 
-async function chooseLocalModel(host: HTMLElement) {
-  const local = [...host.querySelectorAll("button")].find((button) => button.textContent === "Use a local model (1 available)");
-  expect(local).toBeDefined();
-  await act(async () => local!.click());
+async function chooseProviderModel(host: HTMLElement, label = "Use a local model (1 available)") {
+  const action = [...host.querySelectorAll("button")].find((button) => button.textContent === label);
+  expect(action).toBeDefined();
+  await act(async () => action!.click());
   const select = await vi.waitFor(() => {
     const field = host.querySelector<HTMLSelectElement>("#create-bot-local-model");
     expect(field).not.toBeNull();
@@ -216,25 +216,33 @@ describe("a sign-in the install window already opened", () => {
       };
       await act(async () => store.dispatch!({ type: "instances", instances: [remote] }));
       expect(host.textContent).not.toContain("Use a local model");
+      expect(host.textContent).not.toContain("Use a configured Codex provider");
       expect(host.querySelector('[data-engine-connect="codex"] [data-sign-in]')).not.toBeNull();
     } finally {
       await cleanup();
     }
   });
 
-  it.each(["first", "second"])("uses a configured local Codex model for the %s Windows bot", async (position) => {
+  it.each([
+    ["first", "local"], ["second", "local"], ["first", "LAN"], ["second", "LAN"],
+  ])("uses the %s Windows bot's configured %s Codex model", async (position, destination) => {
     const first = position === "first";
-    const provider = first ? "llamacpp" : "ollama";
+    const lan = destination === "LAN";
+    const provider = first || lan ? "llamacpp" : "ollama";
     const model = `${provider}::qwen`;
     const saved: Bot = { ...bot, modelSelection: { mode: "pinned", instanceId: "codex", model } };
     const { host, fetchMock, cleanup } = await installThenSignInPending(first ? [] : [saved], "win32");
     try {
       const codex = {
         ...claude({ state: "available", authenticated: false }), instanceId: "codex", driverKind: "codex", displayName: "Codex",
-        models: { default: model, options: [{ id: model, label: "Local", custom: true }], providerLoopback: { [provider]: true } },
+        models: { default: model, options: [{ id: model, label: "qwen (Local Llama)", custom: true }], providerLoopback: { [provider]: !lan } },
       };
       await act(async () => store.dispatch!({ type: "instances", instances: [codex] }));
-      if (first) await chooseLocalModel(host);
+      if (first && lan) {
+        expect(host.textContent).not.toContain("Use a local model");
+        await chooseProviderModel(host, "Use a configured Codex provider");
+        expect(host.querySelector("select")?.textContent).toContain("llamacpp");
+      } else if (first) await chooseProviderModel(host);
       else await act(async () => store.dispatch!({ type: "newBot" }));
       const submit = await vi.waitFor(() => {
         const button = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[type="submit"]');
@@ -255,7 +263,7 @@ describe("a sign-in the install window already opened", () => {
       const available = claude({ state: "available", authenticated: false });
       available.models.options = [{ id: "ollama::qwen", label: "Local Model", custom: true }];
       await act(async () => store.dispatch!({ type: "instances", instances: [available] }));
-      const submit = await chooseLocalModel(host);
+      const submit = await chooseProviderModel(host);
       if (change !== "unchanged") {
         const codex = {
           ...claude({ state: "available", authenticated: true }), instanceId: "codex", driverKind: "codex", displayName: "Codex",

@@ -1,6 +1,6 @@
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
-import { decodeProviderModel, isLocalModel } from "../shared/local-models.ts";
+import { decodeProviderModel, independentProvider } from "../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../shared/model-selection.ts";
 
 export type AutomaticCapability =
@@ -54,7 +54,7 @@ export function resolveAutomaticSelection(input: {
   const savedModel = (id: string) =>
     (input.continuity?.instanceId === id && input.continuity.model) ||
     (input.current?.instanceId === id && input.current.model) || "";
-  // Check the exact model that would run. A local default must never
+  // Check the exact model that would run. A provider default must never
   // authorize a saved cloud model (or vice versa).
   const model = (entry: AutomaticCandidate) => savedModel(entry.instanceId) ||
     (entry.driverKind === AUTO_FIRST.driverKind ? AUTO_FIRST.model : entry.defaultModel);
@@ -65,7 +65,7 @@ export function resolveAutomaticSelection(input: {
     (candidate) =>
       (!providerInstance || candidate.instanceId === providerInstance) &&
       supportsAutomaticBot(candidate, required) &&
-      (!input.requireAccess || connected(candidate) || isLocalModel(candidate.driverKind, model(candidate), candidate.providerLoopback)),
+      (!input.requireAccess || connected(candidate) || independentProvider(candidate.driverKind, model(candidate), candidate.providerLoopback)),
   );
   const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];
   const signedIn = eligible.filter((candidate) => input.requireAccess ? connected(candidate) : candidate.authenticated !== false);

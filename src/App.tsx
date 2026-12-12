@@ -719,11 +719,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const board = usePresence(forum && !noEngines && !botsUnreadable);
   const boardShown = phoneMenuVisible ? forum && !noEngines && !botsUnreadable : board.mounted;
   const boardClosing = !phoneMenuVisible && board.closing;
-  // The local form belongs to the user's choice, even if a cloud login finishes while it is open.
-  const localOnly = state.createBotOpen === "local";
-  const createBotRequired = !localOnly && !noEngines && state.bots.length === 0 && !botsUnreadable;
+  // Keep the chosen provider list even if a cloud login finishes while naming the bot.
+  const providerKind = typeof state.createBotOpen === "string" ? state.createBotOpen : undefined;
+  const createBotRequired = !providerKind && !noEngines && state.bots.length === 0 && !botsUnreadable;
   const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated &&
-    (localOnly || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
+    (!!providerKind || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
   const secondaryViewOpen =
     onboardingOpen ||
     terminalOpen ||
@@ -953,7 +953,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       {boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}
       {noEngines ? (
         <LazyView fallback={<BootFallback />}>
-          <NoEngines allowLocal={firstWindowsSignIn} />
+          <NoEngines allowProviders={firstWindowsSignIn} />
         </LazyView>
       ) : botsUnreadable ? (
         <main role="alert" className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app px-6 text-center text-ink-secondary">
@@ -1051,7 +1051,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Presence open={createBotSheetOpen}>
         {(closing) => (
           <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
-            <CreateBotSheet required={createBotRequired} localOnly={localOnly} closing={closing} />
+            <CreateBotSheet required={createBotRequired} providerKind={providerKind} closing={closing} />
           </LazyView>
         )}
       </Presence>
