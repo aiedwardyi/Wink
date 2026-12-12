@@ -18,7 +18,7 @@ import {
 import type { AskEnd } from "../shared/ask-end.ts";
 import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
-import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { currentModelEffort, defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../shared/codex-astra.ts";
@@ -1002,7 +1002,7 @@ async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise
     return instance ? [liveAutomaticCandidate(instance)] : [];
   });
   const input = {
-    current: bot.modelSelection,
+    current: botAccounts.normalizeEffort(bot.modelSelection),
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
   };
@@ -1505,6 +1505,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   return {
     ...rest,
     ...botClears(bot),
+    modelSelection: botAccounts.normalizeEffort(rest.modelSelection),
     // A stopped bot is not ready until its driver lets the thread go: a
     // client that reads `busy: false` sends immediately, and a send inside
     // that gap is held rather than dispatched. Clients queue on busy, so the
@@ -1518,7 +1519,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
     workingThreadId: activeThreadId ?? null,
     keepGoing: keepGoing.view(bot.id),
     // null, not omitted: an applied pick must clear the client's copy
-    pendingModelSelection: rest.pendingModelSelection ?? null,
+    pendingModelSelection: rest.pendingModelSelection ? botAccounts.normalizeEffort(rest.pendingModelSelection) : null,
     avatarUrl: rest.avatarUrl ?? null,
     // null, not omitted: a cleared folder must overwrite a stale client cwd
     cwd: rest.cwd ?? null,
@@ -1664,7 +1665,7 @@ function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unk
     chiefOfStaff: Boolean(bot.chiefOfStaff),
     instanceId: selection.instanceId,
     model: portableSyncModel(kind, selection.model),
-    effort: selection.effort ?? null,
+    effort: currentModelEffort(kind, selection.effort) ?? null,
     modelMode: selection.mode ?? null,
     approvePeerComms: Boolean(bot.approvePeerComms),
     memoryNotes: bot.memoryNotes ?? null,

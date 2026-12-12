@@ -23,7 +23,7 @@ export type ProviderErrorCode =
   | "model_catalog_outage";
 
 /** Reasoning-effort levels, ascending. A union of everything any engine
- * accepts; each driver declares the subset its CLI will take. */
+ * accepts or stored selections may contain; each driver declares what it offers. */
 export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 

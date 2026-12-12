@@ -1,7 +1,11 @@
 import type { EffortLevel } from "../server/contracts.ts";
 import { CODEX_ASTRA } from "./replaced-models.ts";
 
-export const CODEX_ASTRA_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const satisfies readonly EffortLevel[];
+export const CODEX_ASTRA_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const satisfies readonly EffortLevel[];
+
+export function currentModelEffort<T extends string | undefined>(driverKind: string | undefined, effort: T): T | "max" {
+  return driverKind === "codex" && (effort === "ultra" || effort === "persistent") ? "max" : effort;
+}
 
 const DEFAULTS = new Map<string, EffortLevel>([
   ["claudeAgent:claude-fable-5-2", "high"],
@@ -42,15 +46,12 @@ export function isEffortOffered(
   levels: readonly EffortLevel[] = [],
 ): boolean {
   if (!levels.includes(effort)) return false;
-  if (driverKind === "codex" && (effort === "ultra" || effort === "persistent")) {
-    return model === CODEX_ASTRA.id || model === `openai::${CODEX_ASTRA.id}`;
-  }
+  if (currentModelEffort(driverKind, effort) !== effort) return false;
   if (effort === "xhigh" && driverKind === "grokAgent" && !grokModelTakesXhigh(model)) return false;
   return true;
 }
 
-/** Declared levels filtered to what this model actually takes. Non-Grok
- * drivers pass through untouched. */
+/** Declared levels filtered to what this model offers. */
 export function offeredEffortLevels(
   driverKind: string,
   model: string,

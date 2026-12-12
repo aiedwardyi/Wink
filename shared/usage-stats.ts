@@ -35,6 +35,7 @@ export const SKINS = [
   "samurai-ink", "night-rain", "warp", "circuit",
   "other",
 ] as const;
+// The queue and upload schema still accept effort values from older builds.
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "auto"] as const;
 export const ENGINES = ["claudeAgent", "codex", "grokAgent", "museAgent", "antigravityAgent", "boxAgent", "other"] as const;
 export const MODELS = [

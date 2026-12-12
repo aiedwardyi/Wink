@@ -63,6 +63,10 @@ beforeAll(async () => {
       ...bot("short", "Short", "Teaches Python"),
       modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", effort: "high", mode: "pinned" },
     },
+    ...["ultra", "persistent"].map((effort) => ({
+      ...bot(effort, `Saved ${effort}`, "Teaches Python"),
+      modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", effort, mode: "pinned" },
+    })),
   ]));
   const workspaceId = loadOrCreateSyncWorkspace(sync, randomUUID());
   // long was published as Tutor while its Instructions were short
@@ -123,6 +127,12 @@ describe("a bot whose Instructions sync refuses", () => {
   it("publishes a new pinned Astra bot with the model ID older peers can import", async () => {
     expect((await waitForPublishedBot("Short")).changes).toMatchObject({
       instanceId: "codex", model: "gpt-6.2-astra", effort: "high", modelMode: "pinned",
+    });
+  }, 120_000);
+
+  it.each(["ultra", "persistent"])("publishes saved Astra %s at Max so older peers can send", async (effort) => {
+    expect((await waitForPublishedBot(`Saved ${effort}`)).changes).toMatchObject({
+      instanceId: "codex", model: "gpt-6.2-astra", effort: "max", modelMode: "pinned",
     });
   }, 120_000);
 });

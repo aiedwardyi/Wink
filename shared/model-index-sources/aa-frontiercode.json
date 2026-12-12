@@ -410,18 +410,6 @@
       }
     },
     {
-      "model": "gpt-6.3-astra",
-      "effort": "persistent",
-      "value": 48.1,
-      "source_url": "https://artificialanalysis.ai/pt/models/comparisons",
-      "retrieved_at": "2026-12-12T00:05:03.462Z",
-      "kind": "independent",
-      "score_date": {
-        "date": "2026-12-12",
-        "kind": "checked"
-      }
-    },
-    {
       "model": "gpt-6.2-sol",
       "effort": "low",
       "value": 31.3682323232323,

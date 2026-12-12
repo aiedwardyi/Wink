@@ -1,4 +1,5 @@
 import type { MessageKey } from "./i18n-catalog.ts";
+import { currentModelEffort } from "../../shared/model-effort.ts";
 import { replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -42,7 +43,7 @@ export function modelChipText(
 }
 
 type CatalogRef =
-  | { models: { options: readonly { id: string; custom?: boolean }[] } }
+  | { driverKind?: string; models: { options: readonly { id: string; custom?: boolean }[] } }
   | undefined;
 
 function tierSuffix(modelId: string): { stem: string; tier: string } | undefined {
@@ -62,7 +63,7 @@ export function displayedChipEffort(
   model: string,
   effort?: string,
 ): string | undefined {
-  if (effort) return effort;
+  if (effort) return currentModelEffort(instance?.driverKind, effort);
   const parsed = tierSuffix(model);
   if (!parsed || !parsed.stem) return undefined;
   const sibling = instance?.models.options.some((option) => {
@@ -84,7 +85,6 @@ const EFFORT_MESSAGE_KEYS = new Map<string, MessageKey>([
   ["xhigh", "model.extraHigh"],
   ["max", "model.effortMax"],
   ["ultra", "model.effortUltra"],
-  ["persistent", "model.effortPersistent"],
 ]);
 
 export function modelEffortLabel(effort: string, t: Translate): string {
@@ -133,7 +133,7 @@ function capitalizeWords(label: string): string {
 export function modelChipTitle(
   input: {
     mode?: "automatic" | "pinned";
-    instance?: { displayName: string; models: { options: readonly { id: string; label: string }[] } };
+    instance?: ModelLabelSource & { displayName: string };
     model: string;
     effort?: string;
   },

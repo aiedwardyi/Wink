@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { parse } from "smol-toml";
+import { currentModelEffort } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { OFFICIAL_CODEX_PROVIDER, readCodexModelProvider } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
@@ -14,7 +15,7 @@ import type { InstanceConfigMap, ModelCatalog } from "./contracts.ts";
 import type { createSpawnUsage } from "./spawn-usage.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
-import { workerSession } from "./worker-session.ts";
+import { CODEX_EFFORT_CONFIG, workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
 import { isWindowsQuote } from "../electron/worker-session.mjs";
@@ -121,14 +122,28 @@ function withCurrentModel(driver: string, args: string[], context?: { codexHome?
     return context?.confirmedModel?.(current) ? current : savedModel(driver, id);
   };
   const out = [...args];
+  const effortOverrides = new Map<number, string>();
   for (let index = 0; index < end; index++) {
+    const config = driver === "codex" && codexConfigArg(args[index], args[index + 1]);
+    if (config && index + config.count <= end) {
+      index += config.count - 1;
+      const value = config.value ?? "";
+      const match = CODEX_EFFORT_CONFIG.exec(value);
+      if (match) {
+        const [, prefix, saved, suffix] = match;
+        const effort = currentModelEffort(driver, saved);
+        if (effort !== saved) effortOverrides.set(index, args[index].slice(0, -value.length) + prefix + effort + suffix);
+      }
+      continue;
+    }
     const inline = /^(--model=)(.+)$/.exec(args[index]);
     if (inline) out[index] = `${inline[1]}${model(inline[2])}`;
     else if (/^(?:--model|-m)$/.test(args[index])) { if (++index < end) out[index] = model(args[index]); }
     else if (OPTION_VALUES.get(driver)?.has(args[index])) index++;
   }
-  if (driver === "codex" && out.some((arg, index) => arg !== args[index]) && !usesOpenAI(args, end, context?.codexHome)) return args;
-  return out;
+  const selected = driver === "codex" && out.some((arg, index) => arg !== args[index]) && !usesOpenAI(args, end, context?.codexHome) ? [...args] : out;
+  for (const [index, value] of effortOverrides) selected[index] = value;
+  return selected;
 }
 
 type GeminiModels = (instanceId: string) => ModelCatalog | undefined;
@@ -171,7 +186,8 @@ export function workerCommand(command: string, unmanaged = false, plain?: { envi
     const raw = rest.slice(start, end);
     const from = original[index].replace(/^--model=/, "");
     const to = arg.replace(/^--model=/, "");
-    const replacement = raw.includes(from) ? raw.replace(from, to) : arg;
+    const replacement = raw.includes(from) ? raw.replace(from, to)
+      : /model_reasoning_effort/.test(from) ? raw.replace(/\b(?:ultra|persistent)(?=["'\s]*$)/, "max") : arg;
     return text.slice(0, offset + start) + replacement + text.slice(offset + end);
   }, command);
   return { kind: "managed" as const, executable, args, rewritten: rewritten !== command ? rewritten : undefined, environment, home, ...engine };
