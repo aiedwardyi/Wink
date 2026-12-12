@@ -314,7 +314,7 @@ const TOOLS = [
           minLength: 1,
           maxLength: 300,
           pattern: "\\S",
-          description: "One verified new milestone, up to 300 characters. Omit if none.",
+          description: "One verified new milestone, at most 300 characters. Omit if none.",
         },
           next_action: { type: "string", maxLength: 300, pattern: "^$|\\S", description: "The exact next useful action, at most 300 characters. Empty string clears it." },
           pause_automatic_wakes: { type: "boolean", description: "Set true only when the user asks you to stop or pause. Holds worker-report wake-ups until their next message; does not stop workers or end your current turn." },

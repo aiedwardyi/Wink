@@ -317,6 +317,7 @@ import {
   TurnSeeds,
   turnSeedCompactionId,
   turnSeedsSession,
+  turnStartedByUser,
   withSystemChanges,
   withTaskRecord,
 } from "./turn-context.ts";
@@ -5686,12 +5687,6 @@ type StartTurnOptions = {
   /** web_read's borrowed reader: page text steers it, so read-only with no Wink tools. */
   webReader?: boolean;
 };
-
-/** True only for a turn a person actually typed - not a pane note wake, a
- * delegation/peer ask, or an automation/routine trigger. */
-function turnStartedByUser(opts?: StartTurnOptions): boolean {
-  return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
-}
 
 function unnamedRootStart(): never {
   throw new Error("startTurn: a turn nobody typed needs rootStart (scheduled for a routine, wake_me or pane-note fire; inherit-thread otherwise)");

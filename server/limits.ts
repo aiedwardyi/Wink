@@ -143,7 +143,7 @@ export const PROMPT_WORDING: Limits = {
     "durable outcome, at most 500 characters": TOKENS,
     "concise plan, at most 20 steps": TOKENS,
     "At most 200 characters.": TOKENS,
-    "actually complete, at most 300 characters": TOKENS,
+    "verified new milestone, at most 300 characters": TOKENS,
     "next useful action, at most 300 characters": TOKENS,
     "Current blockers, at most 10": TOKENS,
     "At most 300 characters.": TOKENS,

@@ -335,7 +335,7 @@ const logSteers = () => {
 };
 
 const scriptResult = () => {
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -543,7 +543,7 @@ const playTools = async (tools: Array<[id: string, name: string, input: { [key: 
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: behavior !== "allow" }] } });
   };
   for (const [id, name, input, run] of tools) await useTool(id, name, input, run);
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 }, permission_denials: denials });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 }, permission_denials: denials });
   turnRunning = false;
   finishIfDone();
 };
@@ -563,7 +563,7 @@ const playLateWake = async (socketPath: string) => {
   out({ type: "system", subtype: "status", status: "requesting" });
   const tail = steered.length ? ` + steered: ${steered.join(" | ")}` : "";
   out({ type: "assistant", message: { content: [{ type: "text", text: `background ${behavior}${tail}` }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -576,7 +576,7 @@ const playSubagentWake = () => {
   out({ type: "assistant", parent_tool_use_id: "task-1", message: { content: [{ type: "text", text: "SUBAGENT FINAL" }] } });
   out({ type: "system", subtype: "init", session_id: sessionId, model });
   out({ type: "assistant", message: { content: [{ type: "text", text: "research done" }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -613,7 +613,7 @@ const playWakeReply = () => {
 };
 const finishWake = (result: string) => {
   if (result === "ok") out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
-  out({ type: "result", is_error: result === "fail", stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  out({ type: "result", is_error: result === "fail", stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -961,7 +961,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
       type: "result",
       is_error: false,
       stop_reason: "end_turn",
-      total_cost_usd: 0.01,
+      ...meteredCost(0.01),
       usage: usage(5, 85_000, 6_200, 130),
       modelUsage: { [model]: { contextWindow: sizes?.window ?? 1_000_000 }, [helper]: { contextWindow: 200_000 } },
     });
