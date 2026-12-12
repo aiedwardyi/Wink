@@ -185,7 +185,8 @@ describe("first engine connection", () => {
     const main = { ...base, instanceId: id, accountMain: true, accountState: "ready" as const,
       snapshot: { state: "available" as const, authenticated: false, version: "1.0" }, pickerSnapshot: undefined };
     instances = [base, main, ...instances.slice(1)];
-    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const onVerified = vi.fn();
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances, onVerified }));
     const row = () => host.querySelector('[data-engine-connect="claude"]')!;
     const label = locale === "en" ? "ClaudeSign In" : "Claude로그인";
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
@@ -194,7 +195,8 @@ describe("first engine connection", () => {
 
     instances = [{ ...base, pickerSnapshot: { state: "available", authenticated: true } }, { ...main, snapshot: { ...main.snapshot, authenticated: true } }, ...instances.slice(2)];
     await advance(2000);
-    expect(refreshInstances).toHaveBeenCalled();
+    expect(onVerified).toHaveBeenCalledWith(instances[1]);
+    expect(refreshInstances).not.toHaveBeenCalled();
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     expect(row().hasAttribute("data-onboarding-ready")).toBe(true);
     expect(row().textContent).toContain(locale === "en" ? "Claude is ready" : "Claude 준비 완료");
@@ -389,7 +391,7 @@ describe("first engine connection", () => {
             child.emit("exit", 0, null);
           });
           return child;
-        }),
+        }, { tempDir: temp, pathEnv: temp, pathExt: ".EXE", existsSync: (path: string) => path === join(temp, "git.EXE") }),
       });
       const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows[index]!.file], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
       Object.assign(window.ogb!, { openEngineInstall: (id: string) => handlers.get("engine:install")!({}, id) });
@@ -585,7 +587,7 @@ describe("first engine connection", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/instances", "/api/instances?refresh=1"]);
   });
 
-  it.each(["claude", "codex"])("offers Sign In and keeps Continue off while %s's first auth check cannot tell", async (id) => {
+  it.each(["claude", "codex", "grok", "muse"])("offers Sign In and keeps Continue off while %s's first auth check cannot tell", async (id) => {
     instances = instances.map((row) => row.instanceId === id ? { ...row, snapshot: { state: "available", authChecked: true } } : row);
     await render();
     await click("Continue");
@@ -593,6 +595,84 @@ describe("first engine connection", () => {
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     expect(row.querySelector("[data-sign-in]")).not.toBeNull();
     expect(host.querySelector<HTMLButtonElement>("[data-engine-connect-primary]")!.disabled).toBe(true);
+  });
+
+  it("continues after verified sign-in without asking the fleet to probe again", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    instances[0] = { ...instances[0]!, snapshot: { state: "available", authenticated: false } };
+    await advance(5000);
+    await press(host.querySelector('[data-engine-connect="claude"]')!);
+    instances[0] = { ...instances[0]!, loginState: "pending" };
+    await advance(2000);
+    const primary = host.querySelector<HTMLButtonElement>("[data-engine-connect-primary]")!;
+    expect(primary.disabled).toBe(true);
+    instances[0] = { ...instances[0]!, loginState: "complete", snapshot: { state: "available", authenticated: true } };
+    fetchMock.mockImplementation(async (url: string) => url.includes("?refresh=1") ? new Response("", { status: 503 })
+      : Response.json(url === "/api/instances" ? { instances } : {}));
+    await advance(2000);
+    expect(primary.disabled).toBe(false);
+    expect(primary.textContent).toBe("Continue");
+    await click("Continue");
+    expect(host.textContent).toContain("You're all set");
+    expect(host.textContent).toContain("Open Wink");
+  });
+
+  it("keeps Connect usable when a status refresh fails", async () => {
+    await connect();
+    fetchMock.mockResolvedValue(new Response("", { status: 503 }));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Wink is still getting ready");
+    expect(host.textContent).toContain("ClaudeInstall");
+    expect(host.textContent).toContain("Try again");
+  });
+
+  it("lets a Windows user switch languages on Welcome and Connect", async () => {
+    const setLocalePreference = vi.fn(async () => {});
+    Object.assign(window.ogb!, { setLocalePreference });
+    await render();
+    await click("한국어");
+    expect(document.documentElement.lang).toBe("ko");
+    expect(setLocalePreference).toHaveBeenCalledWith("ko");
+    await click(translate("ko", "noEngines.title"));
+    await click("English");
+    expect(document.documentElement.lang).toBe("en");
+    expect(host.textContent).toContain("Connect an AI");
+  });
+
+  it("explains how to use the installer command when only clipboard copy worked", async () => {
+    Object.assign(window.ogb!, { openEngineInstall: vi.fn(async () => "copied") });
+    await connect();
+    await click("ClaudeInstall");
+    const row = host.querySelector('[data-engine-connect="claude"]')!;
+    expect(row.textContent).toContain(translate("en", "engine.commandCopied"));
+    expect(row.textContent).toContain(translate("en", "engine.pasteAndEnter"));
+    expect(host.querySelector("[data-engine-connect-commands] code")?.textContent).toBe("install-claude");
+  });
+
+  it("keeps focus in the sign-in code field when a different installer triggers a refresh", async () => {
+    instances[0] = { ...instances[0]!, snapshot: { state: "available", authenticated: false } };
+    await render();
+    await click("Continue");
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" || url.endsWith("/sign-in")) return Response.json({ inputGeneration: 1 });
+      return Response.json({ instances: instances.map((row) => ({ ...row })) });
+    });
+    await press(host.querySelector('[data-engine-connect="claude"]')!);
+    instances[0] = { ...instances[0]!, loginState: "pending" };
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    const input = host.querySelector("input[type=password]")!;
+    (input as HTMLInputElement).focus();
+    await advance(5000);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("shows the Codex device limit with a way to choose another engine", async () => {
+    instances[1] = { ...instances[1]!, snapshot: { state: "available", authenticated: false }, loginState: "failed", loginError: "device_cap" };
+    await render();
+    await click("Continue");
+    expect(host.querySelector('[data-engine-connect="codex"]')?.textContent).toContain("Codex reached its device limit");
+    expect(host.textContent).toContain("Other AIs");
   });
 
   it("keeps the rows, progress and tiles of a second install while a refresh is out", async () => {

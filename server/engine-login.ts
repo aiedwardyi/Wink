@@ -72,7 +72,7 @@ const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|Then paste the authori
 type LoginState = "pending" | "complete" | "failed" | "cancelled";
 export type SignInMode = "browser" | "code";
 /** `openLink`: the CLI prints its sign-in link and opens nothing (Muse), so Wink opens it on this PC, once, when it is printed on an auth host. */
-type StartOptions = { scope?: string; account?: AccountContext; logExit?: boolean; paste?: boolean; openLink?: boolean }
+type StartOptions = { scope?: string; account?: AccountContext; logExit?: boolean; paste?: boolean; openLink?: boolean; verify?: boolean }
   & ({ mode: SignInMode; owner: string } | { mode: "sign-out"; owner?: never });
 interface LoginJob {
   scope: string;
@@ -83,7 +83,8 @@ interface LoginJob {
   done: Promise<void>;
   finish: (state: LoginState) => void;
   changed: Set<() => void>;
-  acknowledged: boolean;
+  verifying?: boolean;
+  verifyAfterExit?: boolean;
   pasteBack: boolean;
   openLink: boolean;
   mode: SignInMode | "sign-out";
@@ -111,6 +112,15 @@ export class EngineLogin {
     return this.jobs.get(engine)?.generation;
   }
 
+  verifying(engine: string): boolean {
+    return this.jobs.get(engine)?.verifying === true;
+  }
+
+  commandSucceeded(engine: string): boolean {
+    return this.verifying(engine) || this.state(engine) === "complete";
+  }
+
+  /** Waits for the sign-in command to exit so the caller can check the account it left. */
   async wait(engine: string): Promise<void> {
     await this.jobs.get(engine)?.done;
   }
@@ -179,6 +189,7 @@ export class EngineLogin {
       job = this.create(engine, scope, options.mode);
       job.pasteBack = options.paste === true;
       job.openLink = options.openLink === true;
+      job.verifyAfterExit = options.verify;
       job.owner = options.owner;
       try {
         // A cold Windows sign-in can beat the status check that selects the usable Claude binary.
@@ -227,10 +238,8 @@ export class EngineLogin {
 
   acknowledge(engine: string, authenticated: boolean): void {
     const job = this.jobs.get(engine);
-    if (job?.state === "complete") {
-      job.acknowledged = true;
-      if (!authenticated) job.state = "failed";
-    }
+    if (job?.verifying) job.finish(authenticated ? "complete" : "failed");
+    else if (job?.state === "complete" && !authenticated) job.state = "failed";
   }
 
   clear(engine: string): void {
@@ -256,10 +265,19 @@ export class EngineLogin {
     const job: LoginJob = {
       scope, mode,
       generation: ++this.nextGeneration,
-      capture: {}, state: "pending", changed: new Set(), acknowledged: false, pasteBack: false, openLink: false,
+      capture: {}, state: "pending", changed: new Set(), pasteBack: false, openLink: false,
       done: new Promise<void>((resolve) => { closed = resolve; }),
       finish: (state) => {
         if (job.state !== "pending") return;
+        if (state === "complete" && job.verifyAfterExit && !job.verifying) {
+          job.verifying = true;
+          job.capture = {};
+          clearTimeout(timer);
+          closed();
+          for (const notify of job.changed) notify();
+          return;
+        }
+        job.verifying = false;
         job.state = state;
         job.capture = job.capture.error ? { error: job.capture.error } : {};
         clearTimeout(timer);
@@ -355,7 +373,7 @@ export class EngineLogin {
       };
       const check = () => {
         // A browser sign-in has nothing more to show once its link is out; a code sign-in waits for its code or paste prompt.
-        if (job.state !== "pending" || (job.capture.url && (job.capture.code || job.capture.inputGeneration || (job.mode === "browser" && !job.pasteBack)))) finish();
+        if (job.state !== "pending" || job.verifying || (job.capture.url && (job.capture.code || job.capture.inputGeneration || (job.mode === "browser" && !job.pasteBack)))) finish();
       };
       const timer = setTimeout(finish, this.captureMs);
       job.changed.add(check);

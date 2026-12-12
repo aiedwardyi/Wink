@@ -38,7 +38,8 @@ import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
-import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { isEmptyEngineLaunch, isFriendsEngine } from "@/lib/engine-rail";
+import { defaultModelSelection } from "@/lib/default-engine";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
@@ -341,7 +342,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // first /api/instances response has not arrived yet. A first bot also waits
   // for the install window's sign-in, so naming it never covers that sign-in.
   const installSigningIn = useInstallSignIns(state.instances).length > 0;
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || installSigningIn && state.hydrated && state.bots.length === 0);
+  const firstBot = state.hydrated && state.bots.length === 0 && !state.botsUnreadable;
+  const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
+    state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
+    !defaultModelSelection(state.instances);
+  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
 
   const nativeViewOverlayOpen =
     drawerOpen ||
@@ -945,7 +950,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       {boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}
       {noEngines ? (
         <LazyView fallback={<BootFallback />}>
-          <NoEngines />
+          <NoEngines allowLocal={firstWindowsSignIn} />
         </LazyView>
       ) : botsUnreadable ? (
         <main role="alert" className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app px-6 text-center text-ink-secondary">
@@ -1043,7 +1048,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Presence open={createBotSheetOpen}>
         {(closing) => (
           <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
-            <CreateBotSheet required={createBotRequired} closing={closing} />
+            <CreateBotSheet required={createBotRequired} localOnly={firstWindowsSignIn} closing={closing} />
           </LazyView>
         )}
       </Presence>

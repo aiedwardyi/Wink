@@ -1,6 +1,6 @@
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
-import { isRetiredEngineKind } from "../shared/model-selection.ts";
+import { hasEngineAccess, isRetiredEngineKind } from "../shared/model-selection.ts";
 
 export type AutomaticCapability =
   | "agentsMcp"
@@ -17,6 +17,8 @@ export interface AutomaticCandidate {
   defaultModel: string;
   available: boolean;
   authenticated?: boolean;
+  access?: string;
+  pendingSignIn?: boolean;
   capabilities: Partial<Record<AutomaticCapability, boolean>>;
   effortLevels?: readonly EffortLevel[];
   rateLimits?: readonly RateLimitWindow[];
@@ -31,6 +33,7 @@ export function resolveAutomaticSelection(input: {
   current?: ModelSelection;
   continuity?: { instanceId?: string; model?: string };
   required?: readonly AutomaticCapability[];
+  requireAccess?: boolean;
 }): ModelSelection | null {
   const required = input.required ?? [];
   const eligible = input.candidates.filter(
@@ -39,6 +42,7 @@ export function resolveAutomaticSelection(input: {
       !candidate.accountOf &&
       candidate.defaultModel &&
       !isRetiredEngineKind(candidate.driverKind) &&
+      (!input.requireAccess || (!candidate.pendingSignIn && hasEngineAccess(candidate))) &&
       required.every((capability) => candidate.capabilities[capability] === true),
   );
   const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];

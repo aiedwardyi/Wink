@@ -354,7 +354,7 @@ export class ProviderRegistry {
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
   private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
     const probe = this.probed.get(id);
-    if (this.get(id) !== live || this.accounts.has(id) || !probe) return;
+    if (this.get(id) !== live || this.accounts.has(id) || this.logins.verifying(id) || !probe) return;
     if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
     this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
     this.probeVersion += 1;
@@ -451,7 +451,7 @@ export class ProviderRegistry {
     return device || Boolean(login?.deviceArgs && login.deviceArgs.join("\0") === login.args.join("\0")) ? "code" : "browser";
   }
 
-  async startSignIn(instanceId: InstanceId, device: boolean, owner: string) {
+  async startSignIn(instanceId: InstanceId, device: boolean, owner: string, verify = false) {
     const config = this.loginConfig(instanceId);
     if (!config || this.signingOut.has(instanceId)) return null;
     this.holdIdentity(instanceId, "sign-in");
@@ -465,12 +465,16 @@ export class ProviderRegistry {
     try {
       const mode = this.signInMode(instanceId, device);
       // A code-only CLI started on this PC opens nothing, so Wink opens its link there as the other engines' CLIs do.
-      capture = await this.logins.start(instanceId, config.cli, args, env, login?.authHosts, { scope: config.engine, account: config.account, logExit: true, paste, owner, mode, openLink: !device && mode === "code" });
+      capture = await this.logins.start(instanceId, config.cli, args, env, login?.authHosts, { scope: config.engine, account: config.account, logExit: true, paste, owner, mode, ...(verify ? { verify } : {}), openLink: !device && mode === "code" });
     } catch (error) {
       signInEnded?.(false);
       throw error;
     }
-    if (signInEnded) void this.logins.wait(instanceId).then(() => signInEnded(this.logins.state(instanceId) === "complete"));
+    if (signInEnded) {
+      const generation = this.logins.generation(instanceId);
+      void this.logins.wait(instanceId).then(() => signInEnded(this.logins.generation(instanceId) === generation
+        && this.logins.commandSucceeded(instanceId)));
+    }
     return this.shownCapture(instanceId, capture);
   }
 
@@ -579,9 +583,15 @@ export class ProviderRegistry {
   async settleSignIn(instanceId: InstanceId, generation: number | undefined) {
     const live = this.get(instanceId);
     if (!live || live.account || this.signingOut.has(instanceId) || this.logins.generation(instanceId) !== generation) return undefined;
+    const verifying = this.logins.verifying(instanceId);
     let since = this.holdIdentity(instanceId, "refresh");
-    const snapshot = await live.snapshot({ refresh: true });
-    if (this.get(instanceId) !== live || this.signingOut.has(instanceId) || this.logins.generation(instanceId) !== generation) return snapshot;
+    const snapshot = await this.readSignInSnapshot(instanceId, verifying);
+    if (this.signingOut.has(instanceId) || this.logins.generation(instanceId) !== generation) return undefined;
+    if (this.get(instanceId) !== live || (verifying && !this.logins.verifying(instanceId))) {
+      this.logins.acknowledge(instanceId, false);
+      this.settleIdentity(instanceId, since);
+      return undefined;
+    }
     const previous = this.probed.get(instanceId);
     this.probing.delete(instanceId);
     this.probed.set(instanceId, { ...previous, snapshot,
@@ -600,12 +610,31 @@ export class ProviderRegistry {
     return snapshot;
   }
 
+  async readSignInSnapshot(instanceId: InstanceId, fresh: boolean): Promise<ProviderSnapshot> {
+    const live = this.get(instanceId);
+    const previous = this.probed.get(instanceId)?.snapshot;
+    try {
+      if (fresh && live?.afterSignInCheck) {
+        return await live.afterSignInCheck(async (auth) => ({
+          ...(previous?.state === "available" ? previous : undefined), state: "available", authChecked: true, ...auth,
+        }), { fresh: true });
+      }
+      const snapshot = await live?.snapshot({ refresh: true });
+      if (snapshot) return snapshot.state === "available" ? { ...snapshot, authChecked: true } : snapshot;
+    } catch {}
+    return { state: "unavailable", authChecked: true };
+  }
+
   entries(): RegistryEntry[] {
     return [...this.byId.values()];
   }
 
   instances(): ProviderInstance[] {
     return [...this.byId.values()].flatMap((e) => (e.live ? [e.live] : []));
+  }
+
+  engineAccess(kind: string) {
+    return this.driversByKind.get(kind)?.metadata.access;
   }
 
   /** `Captured.incarnation` for this instance's warm leases; a replacement or removal invalidates the old one's. */
@@ -762,13 +791,15 @@ export class ProviderRegistry {
   ): Promise<Probe> {
     const id = entry.instanceId;
     const since = this.holdSeq;
+    if (this.logins.verifying(id)) return Promise.resolve(this.probed.get(id) ?? CHECKING);
     const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
     if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
-        this.probed.set(id, probe);
         // Identity observation must not count its own completed probe as live work.
         this.probing.delete(id);
+        if (this.logins.verifying(id)) return this.probed.get(id) ?? CHECKING;
+        this.probed.set(id, probe);
         this.probeVersion += 1;
         if (recheck && probe.snapshot.authenticated === true && this.signedOutBase(id)) this.blockAccount(id, false);
         if (entry.live?.account) {

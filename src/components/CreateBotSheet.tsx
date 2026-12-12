@@ -5,6 +5,7 @@ import { nextWinkAvatar } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 import { api, useStore, type Bot } from "@/state/store";
 import { defaultModelSelection } from "@/lib/default-engine";
+import { localModelChoices } from "@/lib/custom-models";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { BotAvatar } from "./Avatar";
 import { useI18n } from "@/lib/i18n";
@@ -15,12 +16,14 @@ import { RecentlyDeletedPanel, type TrashedBot } from "./SidebarConversations";
 export function CreateBotSheet({
   required,
   closing = false,
+  localOnly = false,
   initialSection,
   onCreated,
   onClose,
 }: {
   required: boolean;
   closing?: boolean;
+  localOnly?: boolean;
   initialSection?: string;
   onCreated?: (bot: Bot) => void;
   onClose?: () => void;
@@ -28,6 +31,7 @@ export function CreateBotSheet({
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [name, setName] = useState("");
+  const [localModel, setLocalModel] = useState("");
   const [folder, setFolder] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +41,9 @@ export function CreateBotSheet({
   const inputRef = useRef<HTMLInputElement>(null);
   const canPick = Boolean(window.ogb?.pickFolder);
   const noEngines = isEmptyEngineLaunch(state.instances);
+  const localChoices = localOnly ? localModelChoices(state.instances) : [];
+  const localKey = (choice: (typeof localChoices)[number]) => JSON.stringify([choice.selection.instanceId, choice.selection.model]);
+  const localSelection = localChoices.find((choice) => localKey(choice) === localModel)?.selection;
 
   const refreshTrash = () => {
     void api("/api/bot-trash")
@@ -67,7 +74,7 @@ export function CreateBotSheet({
       }
       if (event.key !== "Tab") return;
       const controls = [...dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
       )];
       if (!controls.length) return event.preventDefault();
       const first = controls[0]!;
@@ -96,7 +103,7 @@ export function CreateBotSheet({
 
   const submit = async () => {
     const normalized = name.trim() || t("createBot.namePlaceholder");
-    if (saving) return;
+    if (saving || (localOnly && !localSelection)) return;
     setSaving(true);
     setError(null);
     try {
@@ -105,7 +112,7 @@ export function CreateBotSheet({
       // default explicitly so the server skips full provider discovery
       // (checkedModelSelection does no catalog/health I/O). With no usable
       // engine the field stays out and the server path is unchanged.
-      const selection = defaultModelSelection(state.instances);
+      const selection = localOnly ? localSelection : defaultModelSelection(state.instances);
       const payload = {
         name: normalized,
         cwd: trimmedFolder || undefined,
@@ -190,6 +197,16 @@ export function CreateBotSheet({
               placeholder={t("createBot.namePlaceholder")}
               className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[15px] text-ink placeholder:text-ink-secondary focus:border-accent/70 focus:outline-none"
             />
+            {localOnly && <div className="mt-4">
+              <label htmlFor="create-bot-local-model" className="mb-1.5 block text-[13px] text-ink-secondary">
+                {t("model.useLocalCount", { count: localChoices.length })}
+              </label>
+              <select id="create-bot-local-model" value={localModel} onChange={(event) => setLocalModel(event.target.value)}
+                className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[13px] text-ink">
+                <option value="">{t("model.choose")}</option>
+                {localChoices.map((choice) => <option key={localKey(choice)} value={localKey(choice)}>{choice.label}</option>)}
+              </select>
+            </div>}
             <div className="mt-4">
               <label htmlFor="create-bot-folder" className="mb-1.5 block text-[13px] text-ink-secondary">
                 {t("bot.workingFolder")}
@@ -238,7 +255,7 @@ export function CreateBotSheet({
               )}
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || (localOnly && !localSelection)}
                 className="flex min-w-[140px] items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-[14px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-w-0 max-sm:flex-1"
               >
                 {saving && <Loader2 size={15} className="animate-spin" />}

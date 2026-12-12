@@ -923,6 +923,8 @@ const automaticCandidate = (entry: Awaited<ReturnType<typeof registry.describe>>
   defaultModel: entry.models.default,
   available: entry.snapshot.state === "available",
   authenticated: entry.snapshot.authenticated,
+  access: entry.access,
+  pendingSignIn: "loginState" in entry && entry.loginState === "pending",
   capabilities: entry.capabilities,
   effortLevels: entry.capabilities.effortLevels,
   rateLimits: rateLimitsByInstance.get(entry.instanceId)?.windows,
@@ -959,6 +961,8 @@ function liveAutomaticCandidate(instance: ProviderInstance): AutomaticCandidate 
     defaultModel: instance.models.default,
     available: automaticAvailability.get(instance.instanceId) !== false,
     authenticated: providerSnapshots.get(instance.instanceId)?.authenticated,
+    access: registry.engineAccess(instance.driverKind),
+    pendingSignIn: registry.logins.state(instance.instanceId) === "pending",
     capabilities: {
       agentsMcp: instance.adapter.capabilities.agentsMcp === true,
       approvalReview: instance.reviewPermission !== undefined,
@@ -1058,6 +1062,7 @@ function automaticBotSelection(bot: BotRecord, task?: TaskRecord, fallbackId?: s
     current: botAccounts.normalizeEffort(bot.modelSelection),
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
+    requireAccess: !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId),
   };
   return { input, selection: resolveAutomaticSelection({ candidates: preferred, ...input }) };
 }
@@ -1081,7 +1086,12 @@ function describeInstances(probe: "cached" | "refresh" | "rescan" = "cached") {
   return describeInFlight;
 }
 
-async function defaultSelection() {
+async function defaultSelection(current?: ModelSelection) {
+  const preferred = current && registry.get(current.instanceId);
+  if (preferred) {
+    const selection = resolveAutomaticSelection({ candidates: [liveAutomaticCandidate(preferred)], current, requireAccess: true });
+    if (selection) return selection;
+  }
   const described = await describeInstances();
   rememberAutomaticAvailability(described);
   // Deliberately NO fallback to described[0]. Handing a bot an engine whose
@@ -1089,7 +1099,7 @@ async function defaultSelection() {
   // spawn ENOENT — the single worst first-run experience, and the one every
   // user with no CLIs used to get. An empty selection is honest: the UI shows
   // the setup path instead of a bot that cannot answer.
-  return resolveAutomaticSelection({ candidates: described.map(automaticCandidate) }) ?? {
+  return resolveAutomaticSelection({ candidates: described.map(automaticCandidate), current, requireAccess: true }) ?? {
     mode: "automatic",
     instanceId: "",
     model: "",
