@@ -4,6 +4,7 @@
 // one). messages-<threadId>.json holds the folded transcript.
 import { existsSync, readdirSync, readFileSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import type { BotHooks } from "./bot-hooks.ts";
@@ -725,6 +726,7 @@ interface InstalledPackageMetadata {
 }
 
 const BOTS_FILE = join(DATA_DIR, "bots.json");
+const botListSchema = z.array(z.object({ id: z.string(), threadId: z.string() }));
 const GROUPS_FILE = join(DATA_DIR, "groups.json");
 const fileMissing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 const messagesFile = (threadId: string) => join(DATA_DIR, `messages-${threadId}.json`);
@@ -822,7 +824,10 @@ export class Store {
     this.coalesce = opts.coalesceSaves === true;
     mkdirSync(DATA_DIR, { recursive: true });
     try {
-      this.bots = JSON.parse(readFileSync(BOTS_FILE, "utf8"));
+      const bots = JSON.parse(readFileSync(BOTS_FILE, "utf8"));
+      // Check the IDs needed for migration, keeping every field from the original records.
+      botListSchema.parse(bots);
+      this.bots = bots;
     } catch (error) {
       this.bots = [];
       this.botsFile = fileMissing(error) ? "missing" : "unreadable";

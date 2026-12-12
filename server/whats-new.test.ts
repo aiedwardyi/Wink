@@ -1,8 +1,11 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as atomic from "./atomic.ts";
 import { openWhatsNew, releaseOf } from "./whats-new.ts";
 
 let root: string;
@@ -24,6 +27,47 @@ describe("whats new", () => {
     writeFileSync(join(root, "bots.json"), "[]");
     expect(openWhatsNew(root, "1.0.246").pending()).toBeNull();
     expect(openWhatsNew(root, "1.0.247").pending()).toEqual({ release: "1.0.247", seen: "1.0.246" });
+  });
+
+  it.runIf(process.platform === "win32").each([{ themes: undefined }, { themes: ["lagoon"] }])(
+    "leaves a locked release marker alone until the next save (themes $themes)",
+    async ({ themes }) => {
+      const original = JSON.stringify({ seen: "1.0.329", themes });
+      const path = join(root, "whats-new.json");
+      writeFileSync(path, original);
+      const lock = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference='Stop'; $file=[IO.File]::Open($env:LOCK_TARGET,'Open','Read','None'); [Console]::WriteLine('held'); [void][Console]::ReadLine(); $file.Dispose()",
+      ], { env: { ...process.env, LOCK_TARGET: path }, windowsHide: true, timeout: 10_000 });
+      const exited = once(lock, "exit");
+      let open;
+      try {
+        const [status] = await Promise.race([once(lock.stdout, "data"), exited]);
+        expect(String(status).trim()).toBe("held");
+        open = openWhatsNew(root, "1.0.330");
+        expect(open.pending()).toBeNull();
+      } finally {
+        lock.stdin.end("\r\n");
+        await exited;
+      }
+      expect(readFileSync(path, "utf8")).toBe(original);
+      open.markTheme("snow");
+      expect(seenFile()).toEqual({ seen: "1.0.330", themes: [...(themes ?? []), "snow"] });
+    },
+  );
+
+  it("keeps the first release in memory if the initial save fails", () => {
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementationOnce(() => {
+      throw Object.assign(new Error("rename"), { code: "EPERM" });
+    });
+    try {
+      const open = openWhatsNew(root, "1.0.330");
+      expect(open.pending()).toBeNull();
+      expect(write).toHaveBeenCalledTimes(1);
+      open.markTheme("snow");
+      expect(seenFile()).toEqual({ seen: "1.0.330", themes: ["snow"] });
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it("shows once on an install that ran a build from before the record", () => {
