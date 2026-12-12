@@ -1,4 +1,4 @@
-// Refreshes shared/model-index-sources/list-prices.json from the five vendor pricing pages. Usage: node scripts/model-index/fetch-list-prices.mjs
+// Refreshes list prices from vendor tables and model-specific context tiers.
 import { pathToFileURL } from "node:url";
 import { get, pageText, readModels, readSnapshot, saveRaw, sortRows, sourceIds, Unverifiable, writeSnapshot } from "./lib.mjs";
 
@@ -175,15 +175,36 @@ export function parseOpenAI(html, names) {
   return prices;
 }
 
+/** GPT-6 model pages give the long-context rates as prices or as multiples of Standard. */
+export function openAIContextRates(html, price) {
+  const text = pageText(html).replace(/\s+/g, " ");
+  const base = text.match(/Input \$([\d.]+) Cached input \$([\d.]+) Cache writes \$[\d.]+ Output \$([\d.]+)/);
+  if (!base || Number(base[1]) !== price.input || Number(base[2]) !== price.cachedInput || Number(base[3]) !== price.output) {
+    throw new Unverifiable("OpenAI model and Standard rates disagree");
+  }
+  const direct = text.match(/Above ([\d,]+) input tokens, long-context rates apply to the entire request\. Standard input costs \$([\d.]+), cached input costs \$([\d.]+), and output costs \$([\d.]+) per million tokens/);
+  if (direct) {
+    return { ...price, upToTokens: Number(direct[1].replaceAll(",", "")), above: { input: Number(direct[2]), cachedInput: Number(direct[3]), output: Number(direct[4]) } };
+  }
+  const scaled = text.match(/more than (\d+)K input tokens(?: are priced at 2x input and cache rates and 1\.5x output|, input and cache rates double and output costs 1\.5 times the short-context rate) for the full request/);
+  if (!scaled) throw new Unverifiable("OpenAI long-context rates not found");
+  return {
+    ...price, upToTokens: Number(scaled[1]) * 1000,
+    above: { input: price.input * 2, cachedInput: price.cachedInput * 2, output: price.output * 1.5 },
+  };
+}
+
 export function parseXai(html, names) {
   const text = pageText(html);
   if (!/Model Context Short context Long context\s+Input Cached Output Input Cached Output/.test(text)) throw new Unverifiable("xAI pricing table header not found");
   const prices = {};
   for (const id of names) {
-    // Captures the short-context columns, the first Input / Cached / Output group.
-    const m = text.match(new RegExp(`\\n\\s*${escape(id)} Long context[^\\n]*\\n\\s*[\\w.]+ \\$([\\d.]+) \\$([\\d.]+) \\$([\\d.]+) \\$[\\d.]+ \\$[\\d.]+ \\$[\\d.]+`));
-    if (m) prices[id] = { input: Number(m[1]), cachedInput: Number(m[2]), output: Number(m[3]) };
-    else if (new RegExp(`\\n\\s*${escape(id)} `).test(text)) throw new Unverifiable(`xAI ${id}: row shape changed`);
+    const m = text.match(new RegExp(`\\n\\s*${escape(id)} Long context ≥ (\\d+)k tokens\\s+[\\w.]+ ((?:\\$[\\d.]+ ){5}\\$[\\d.]+) *\\n`));
+    if (m) {
+      const [input, cachedInput, output, longInput, longCached, longOutput] = m[2].split(" ").map((cell) => Number(cell.slice(1)));
+      // xAI starts the second tier at the threshold. upToTokens is inclusive.
+      prices[id] = { input, cachedInput, output, upToTokens: Number(m[1]) * 1000 - 1, above: { input: longInput, cachedInput: longCached, output: longOutput } };
+    } else if (new RegExp(`\\n\\s*${escape(id)} `).test(text)) throw new Unverifiable(`xAI ${id}: row shape changed`);
   }
   return prices;
 }
@@ -213,7 +234,17 @@ export async function fetchSnapshot() {
     saveRaw(`list-prices-${vendor}`, text, "html");
     pages[vendor] = { html: text, retrievedAt };
   }
-  return buildSnapshot({ pages, models: readModels(), previous: readSnapshot("list-prices") });
+  const result = buildSnapshot({ pages, models: readModels(), previous: readSnapshot("list-prices") });
+  for (const row of result.snapshot.rows) {
+    if (!/^gpt-6[.-]/.test(row.model)) continue;
+    const url = `https://developers.openai.com/api/docs/models/${row.model}`;
+    const { text, retrievedAt } = await get(url);
+    saveRaw(`list-prices-${row.model}`, text, "html");
+    row.price = openAIContextRates(text, row.price);
+    row.source_url = url;
+    row.retrieved_at = retrievedAt;
+  }
+  return result;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

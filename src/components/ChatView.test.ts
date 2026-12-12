@@ -25,6 +25,7 @@ import { JoinedRoomView } from "./JoinedRoomView";
 import { ShowPane } from "./ShowPane";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import type { TurnStreamState } from "@/lib/turn-stage";
+import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 
 const live = vi.hoisted(() => ({ current: { streaming: {}, reasoning: {}, signal: {}, gen: {}, turn: {} } as TurnStreamState }));
 vi.mock("@/state/store", async (importOriginal) => ({
@@ -1535,6 +1536,37 @@ describe("message bubbles", () => {
       host.remove();
     }
   });
+});
+
+it("keeps Astra Update available between completed tools", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const bot: Bot = {
+    ...botA, busy: false, activity: "idle", activeLeafId: "after",
+    messages: [
+      userMsg("ua", "hi"),
+      { id: "before", parentId: "ua", at: 2, role: "bot", kind: "activity", tool: { name: "Read", ok: true } },
+      { id: "update", parentId: "before", at: 3, role: "bot", kind: "activity", tool: { name: CODEX_ASTRA_UPDATE, ok: true, updateInstanceId: "codex" } },
+      { id: "after", parentId: "update", at: 4, role: "bot", kind: "activity", tool: { name: "Edit", ok: true } },
+    ],
+  };
+  function Harness() {
+    const { dispatch } = useStore();
+    useEffect(() => { dispatch({ type: "instances", instances: [{
+      instanceId: "codex", driverKind: "codex", displayName: "Codex", models: { options: [], default: "gpt-6.3-astra" },
+      snapshot: { state: "available", version: "0.177.0" }, installHost: "darwin", install: { command: { darwin: "brew upgrade codex" } },
+    }] }); }, [dispatch]);
+    return createElement(ChatView, { bot });
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(StoreProvider, null, createElement(Harness))));
+    expect([...host.querySelectorAll("button")].find((button) => button.textContent === "Update")?.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 describe("agy sign-in error bubble", () => {

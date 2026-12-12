@@ -1,5 +1,5 @@
-import { isEffortOffered } from "../shared/model-effort.ts";
-import { currentModel, offeredModel } from "../shared/replaced-models.ts";
+import { currentModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import type { AutomaticCandidate, AutomaticCapability } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
@@ -30,7 +30,8 @@ export class BotAccounts {
   }
 
   resolve(bot: Pick<BotRecord, "modelSelection">, required: readonly AutomaticCapability[] = []): ModelSelection {
-    const selection = this.offered(this.catalogInstanceId(bot.modelSelection), this.current(bot.modelSelection));
+    const saved = this.normalizeEffort(bot.modelSelection);
+    const selection = this.offered(this.catalogInstanceId(saved), this.current(saved));
     const accountId = this.routedAccount(selection.instanceId);
     if (!accountId) {
       if (this.accounts.drains[selection.instanceId]) throw new AccountError("This account is draining. Use Set as Main on the Usage page");
@@ -53,6 +54,12 @@ export class BotAccounts {
 
   catalogInstanceId(selection: ModelSelection) {
     return this.routedAccount(selection.instanceId) ?? selection.instanceId;
+  }
+
+  normalizeEffort(selection: ModelSelection): ModelSelection {
+    const kind = this.registry.get(this.catalogInstanceId(selection))?.driverKind;
+    const effort = currentModelEffort(kind, selection.effort);
+    return effort === selection.effort ? selection : { ...selection, effort };
   }
 
   pickerInstances<T extends { instanceId: string; snapshot: ProviderSnapshot; models?: ModelCatalog }>(instances: T[]): Array<T & { pickerSnapshot?: ProviderSnapshot; pickerModels?: ModelCatalog }> {
@@ -84,24 +91,26 @@ export class BotAccounts {
 
   /** A saved id Wink replaced runs as its replacement, whichever path carried it in. */
   private current(selection: ModelSelection): ModelSelection {
-    const kind = this.registry.get(this.routedAccount(selection.instanceId) ?? selection.instanceId)?.driverKind;
+    const kind = this.registry.get(this.catalogInstanceId(selection))?.driverKind;
     const model = kind ? currentModel(kind, selection.model) : selection.model;
     return model === selection.model ? selection : { ...selection, model };
   }
 
   private offered(id: string, selection: ModelSelection): ModelSelection {
     const instance = this.registry.get(id);
-    if (instance?.driverKind !== "antigravityAgent") return selection;
+    if (instance?.driverKind !== "antigravityAgent" && instance?.driverKind !== "codex") return selection;
     const model = offeredModel(instance.driverKind, instance.models, selection.model);
     return model === selection.model ? selection : { ...selection, model };
   }
 
   checkSelection(selection: ModelSelection): ModelSelection {
-    selection = this.current(selection);
     if (/^acct_[0-9a-f-]{36}$/.test(selection.instanceId)) throw new AccountError("Use Set as Main on the Usage page to choose this engine's account", 400);
+    selection = this.normalizeEffort(selection);
     const accountId = this.routedAccount(selection.instanceId);
-    if (accountId) this.validate(accountId, selection);
-    return selection;
+    if (accountId) this.validate(accountId, this.current(selection));
+    const kind = this.registry.get(accountId ?? selection.instanceId)?.driverKind;
+    const model = kind ? savedModel(kind, selection.model) : selection.model;
+    return model === selection.model ? selection : { ...selection, model };
   }
 
   automaticCandidate(candidate: AutomaticCandidate, lookup: (id: string) => AutomaticCandidate | undefined): AutomaticCandidate {
@@ -227,7 +236,8 @@ export class BotAccounts {
     if (selection.model !== instance.models.default && !instance.models.options.some((option) => option.id === selection.model)) {
       throw new AccountError("This account does not offer the selected model; choose a model first", 400, bot && "main-model", bot?.name);
     }
-    if (selection.effort && !isEffortOffered(instance.driverKind, selection.model, selection.effort, instance.adapter.capabilities.effortLevels ?? [])) {
+    const effort = currentModelEffort(instance.driverKind, selection.effort);
+    if (effort && !isEffortOffered(instance.driverKind, selection.model, effort, instance.adapter.capabilities.effortLevels ?? [])) {
       throw new AccountError("This account does not offer the selected effort; choose an effort first", 400, bot && "main-effort", bot?.name);
     }
     return instance;

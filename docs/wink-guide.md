@@ -22,6 +22,7 @@
 ## Workers and teammates
 
 - Worker panes: a bot with terminal tools starts engine CLIs in panes. The harness playbook covers how.
+- Codex worker models include GPT-6.3 Astra (`gpt-6.3-astra`), GPT-6.2 Sol (`gpt-6.2-sol`), GPT-6.1 Terra (`gpt-6.1-terra`) and GPT-6 Luna (`gpt-6-luna`).
 - Teammate bots: `list_bots` finds them. `ask_bot` waits up to 4 minutes, then returns a task ID for `wait_delegation` if still running. `delegate_bot` queues work until your turn ends; use `ask_bot` for replies needed this turn.
 - Sections group bots (Move to section in a bot's menu). Each has at most one Chief of Staff (Make Chief of Staff in that menu), who coordinates and can create specialists.
 

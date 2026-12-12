@@ -18,9 +18,10 @@ import {
 import type { AskEnd } from "../shared/ask-end.ts";
 import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
-import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { currentModelEffort, defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../shared/codex-astra.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
@@ -308,6 +309,7 @@ import {
   nativeSessionTokenBudget,
   reportedWindow,
   replayMessageText,
+  type ResumeSeed,
   resumeSessionUnseeded,
   sessionPromptFor,
   shouldRecycleProviderSession,
@@ -452,6 +454,7 @@ import {
   mergeCreatedSections,
   mergeSyncedModelSelection,
   planProfileImport,
+  portableSyncModel,
   profileImportDue,
   syncedDeleteChoice,
   syncedInFolder,
@@ -989,11 +992,11 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
   const live = store.bot(bot.id);
   if (!live || !sameModelSelection(live.modelSelection, saved)) return selection;
   const line = !kind || selection.model === saved.model ? null
-    : keyMove ? GEMINI_KEY_MODEL_MOVED : currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
+    : keyMove ? GEMINI_KEY_MODEL_MOVED : savedModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
   if (line) {
     store.patchBot(bot.id, { modelSelection: { ...chosen, model: selection.model } });
     store.appendMessage(task?.threadId ?? live.activeThreadId ?? live.threadId, { role: "bot", kind: "activity", tool: { name: line, ok: true } });
-  } else if (automatic && !sameModelSelection(chosen, saved)) {
+  } else if (automatic && !sameModelSelection(chosen, saved) && (!kind || currentModel(kind, saved.model) === savedModel(kind, saved.model))) {
     store.patchBot(bot.id, { modelSelection: chosen });
   }
   return selection;
@@ -1007,7 +1010,7 @@ async function automaticBotSelection(bot: BotRecord, task?: TaskRecord): Promise
     return instance ? [liveAutomaticCandidate(instance)] : [];
   });
   const input = {
-    current: bot.modelSelection,
+    current: botAccounts.normalizeEffort(bot.modelSelection),
     continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
     required: automaticRequirements(bot),
   };
@@ -1101,9 +1104,8 @@ function checkedModelSelection(
     if (!target) {
       return { ok: false, status: 400, error: `model instance "${selection.instanceId}" is unavailable` };
     }
-    const offered =
-      selection.model === target.models.default ||
-      target.models.options.some((option) => option.id === selection.model);
+    const resolvedModel = currentModel(target.driverKind, selection.model);
+    const offered = resolvedModel === target.models.default || target.models.options.some((option) => option.id === resolvedModel);
     if (!offered) {
       return {
         ok: false,
@@ -1546,6 +1548,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   return {
     ...rest,
     ...botClears(bot),
+    modelSelection: botAccounts.normalizeEffort(rest.modelSelection),
     // A stopped bot is not ready until its driver lets the thread go: a
     // client that reads `busy: false` sends immediately, and a send inside
     // that gap is held rather than dispatched. Clients queue on busy, so the
@@ -1559,7 +1562,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
     workingThreadId: activeThreadId ?? null,
     keepGoing: keepGoing.view(bot.id),
     // null, not omitted: an applied pick must clear the client's copy
-    pendingModelSelection: rest.pendingModelSelection ?? null,
+    pendingModelSelection: rest.pendingModelSelection ? botAccounts.normalizeEffort(rest.pendingModelSelection) : null,
     avatarUrl: rest.avatarUrl ?? null,
     // null, not omitted: a cleared folder must overwrite a stale client cwd
     cwd: rest.cwd ?? null,
@@ -1689,6 +1692,8 @@ function importSyncAvatar(folder: string, avatarAsset: unknown): string | null {
 
 function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unknown> {
   const avatarAsset = syncAvatarAssetForBot(bot, folder);
+  const selection = bot.modelSelection;
+  const kind = registry.get(selection.instanceId)?.driverKind ?? cfg.instances?.[selection.instanceId]?.driver;
   return {
     name: bot.name,
     title: bot.title,
@@ -1701,10 +1706,10 @@ function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unk
     sectionId: syncSectionId(bot.section),
     pinned: Boolean(bot.pinned),
     chiefOfStaff: Boolean(bot.chiefOfStaff),
-    instanceId: bot.modelSelection.instanceId,
-    model: bot.modelSelection.model,
-    effort: bot.modelSelection.effort ?? null,
-    modelMode: bot.modelSelection.mode ?? null,
+    instanceId: selection.instanceId,
+    model: portableSyncModel(kind, selection.model),
+    effort: currentModelEffort(kind, selection.effort) ?? null,
+    modelMode: selection.mode ?? null,
     approvePeerComms: Boolean(bot.approvePeerComms),
     memoryNotes: bot.memoryNotes ?? null,
     projectNotes: bot.projectNotes ?? null,
@@ -3363,7 +3368,7 @@ const liveTurnIdByThread = new Map<string, string>();
 const settledTurnIdByThread = new Map<string, string>();
 // Thread → what its running 1:1 turn certifies on completion: the summary id
 // (null: none) it was dispatched with, for the session it resumed or started.
-const turnSeeds = new TurnSeeds();
+const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean }>();
 const paneDeliveries = new PaneDeliveries(store);
 // Thread → the system text its running 1:1 turn leaves its session holding.
 const systemSeeds = new TurnSeeds<{ instanceId: string; cursor: unknown; system: string }>();
@@ -3807,6 +3812,7 @@ const workerLaunch = createWorkerLaunch({
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
   accounts: () => accounts.snapshot, credit: codexCreditFor,
   geminiModels: (id) => registry.get(id)?.models,
+  confirmedModel: (id, model) => registry.get(id)?.confirmedModel?.(model) === true,
   available: (id, generation) => !registry.accountBlocked(id) && Boolean(registry.get(id))
     && (generation === 0 ? !registry.get(id)?.account : accounts.get(id)?.state === "ready" && registry.get(id)?.account?.generation === generation),
 });
@@ -4404,6 +4410,8 @@ bus.subscribe((event: RuntimeEvent) => {
         if (seed?.instanceId === event.providerInstanceId) {
           if (seed.cursor !== event.sessionId && seed.fallbackCompactionId !== undefined) seed.compactionId = seed.fallbackCompactionId;
           seed.cursor = event.sessionId;
+          // Astra announces the attempt that showed work, even if it later stops.
+          if (seed.astra && event.model) store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, event.model);
         }
         const systemSeed = systemSeeds.get(event.threadId);
         if (systemSeed?.instanceId === event.providerInstanceId) {
@@ -4413,6 +4421,15 @@ bus.subscribe((event: RuntimeEvent) => {
         }
       }
       break;
+    case "turn.notice": {
+      const update = event.notice === "codex-astra-update";
+      pushMessage({ role: "bot", kind: "activity", tool: {
+        name: update ? CODEX_ASTRA_UPDATE : CODEX_ASTRA_FALLBACK,
+        ok: true,
+        ...(update ? { updateInstanceId: event.providerInstanceId } : {}),
+      } });
+      break;
+    }
     case "item.completed":
       if (event.itemType === "assistant_text") {
         if (persistPeerUserReply(store, event, lastReply)) break;
@@ -4898,6 +4915,15 @@ bus.subscribe((event: RuntimeEvent) => {
       turnUsage.set(event.threadId, { input: event.input, output: event.output, cachedInput: event.cachedInput });
       break;
     case "turn.completed": {
+      if (event.model && event.provider === "codex" && event.providerInstanceId && turnOwnerId &&
+          !staleTurnEvent(event.threadId, event.turnId)) {
+        if (bot) store.markTaskDispatched(bot.id, event.threadId, event.providerInstanceId, event.model);
+        const saved = store.bot(turnOwnerId)?.modelSelection;
+        if (event.model === CODEX_ASTRA.id && saved && savedModel("codex", saved.model) !== event.model &&
+            currentModel("codex", saved.model) === event.model && botAccounts.catalogInstanceId(saved) === event.providerInstanceId) {
+          store.patchBot(turnOwnerId, { modelSelection: { ...saved, model: event.model } });
+        }
+      }
       const verifyOwner = event.turnId ? turnRegistry.get(event.turnId) : undefined;
       const verifyStartedAt = turnStartedAtMs.get(event.threadId) ?? Date.now();
       const verifyDisposition = turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt: turnInterruptedAt.get(event.threadId) ?? 0, dispatchedAt: turnDispatchedAt.get(event.threadId) ?? 0, stopReason: event.stopReason });
@@ -4970,6 +4996,15 @@ bus.subscribe((event: RuntimeEvent) => {
         if (!superseded && !disowned && (event.promptAccepted || event.ok && !interrupted)) heldQuestions.delete(event.threadId);
         if (!superseded && !disowned) {
           const seed = turnSeeds.take(event.threadId, event.turnId);
+          const systemSeed = systemSeeds.take(event.threadId, event.turnId);
+          // Stop can land after Codex accepted the prompt but before its first output.
+          if (seed?.astra && seed.instanceId === event.providerInstanceId && event.promptAccepted && event.acceptedSession) {
+            const { sessionId, model } = event.acceptedSession;
+            seed.cursor = sessionId;
+            if (systemSeed?.instanceId === seed.instanceId) systemSeed.cursor = sessionId;
+            store.setResumeCursor(bot.id, seed.instanceId, sessionId, event.threadId);
+            store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, model);
+          }
           if (seed && turnSeedsSession({
             ok: event.ok,
             interrupted,
@@ -4986,7 +5021,6 @@ bus.subscribe((event: RuntimeEvent) => {
               handoff: seed.handoff,
             });
           }
-          const systemSeed = systemSeeds.take(event.threadId, event.turnId);
           if (systemSeed && turnSeedsSession({
             ok: event.ok,
             interrupted,
@@ -5884,7 +5918,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   }
   const instanceId = instance.instanceId;
   startingHolds.set(bot.id, accountRuntime.holdStarting(instanceId, instance.account?.generation ?? 0));
-  const model = opts?.runOn === "cloud" ? instance.models.default : selection.model;
+  const requestedModel = opts?.runOn === "cloud" ? instance.models.default : selection.model;
+  const model = instance.modelForTurn?.(requestedModel) ?? requestedModel;
+  const codexModel = instance.driverKind === "codex" ? decodeCodexSelection(requestedModel) : undefined;
+  const astra = codexModel?.modelProvider === OFFICIAL_CODEX_PROVIDER && codexModel.model === CODEX_ASTRA.id;
   // a cloud routine borrows the instance default model, so it borrows no
   // per-bot effort either
   const effort = opts?.runOn === "cloud" ? undefined : selection.effort;
@@ -5892,7 +5929,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // A selection can be persisted while its engine is offline. Re-check when
   // the engine returns so an old or unsupported value never reaches a CLI.
   // Model-aware like the save path: a 4.6 xhigh carried onto 4.5 stops here.
-  if (effort && !isEffortOffered(instance.driverKind, model, effort, instance.adapter.capabilities.effortLevels ?? [])) {
+  if (effort && !isEffortOffered(instance.driverKind, requestedModel, effort, instance.adapter.capabilities.effortLevels ?? [])) {
     throw Object.assign(
       new Error(`effort "${effort}" is not offered by this bot's engine — choose another level in settings`),
       { status: 409 },
@@ -6015,8 +6052,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const requestText = composeUserTurnPrompt(text, {
     replyTo: opts?.replyTo, messages: messagesBeforeSummary, userName: cfg.profile?.name?.trim() || "User", ...reactions,
   });
-  const codexReplayEligible = instance.driverKind === "codex" && !rewound && !recovering &&
-    decodeCodexSelection(model).modelProvider === OFFICIAL_CODEX_PROVIDER;
+  const codexReplayEligible = !rewound && !recovering && codexModel?.modelProvider === OFFICIAL_CODEX_PROVIDER;
   const replayRoom = codexReplayEligible ? codexResumeReplayRoom(task, instanceId, model) : 0;
   const requestTokens = codexReplayEligible
     ? estimateContextTokens([{ text: requestText }, { text: durableTaskRecordText }]) + (notesBeforeSummary?.tokens ?? 0)
@@ -6479,6 +6515,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       supersededIds,
     }),
     instanceId,
+    astra,
     cursor: resume ? task.resumeCursors[instanceId] : undefined,
     ...(codexHistory ? { nativeReplay: true } : {}),
   });
@@ -7022,10 +7059,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           ...(trace ? { trace } : {}),
           threadId,
           text: delivery.text,
-          model,
+          model: requestedModel,
           effort,
           leanStartup,
           resumeCursor,
+          resumeModel: astra ? task.lastModel : undefined,
           resumeFallback: delivery.fallback !== undefined ? { text: delivery.fallback } : undefined,
           ...(nativeReplayPrefix ? { nativeReplayPrefix } : {}),
           transcript: providerTranscript,
@@ -7075,8 +7113,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (started.turnId && settledTurnIdByThread.get(threadId) !== started.turnId) liveTurnIdByThread.set(threadId, started.turnId);
       // dispatched: the rewind is spent
       if (rewound) store.patchBot(bot.id, { rewound: false });
-      // and this engine now owns the thread's most recent turn
-      store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      // Astra may fall back before showing work. Its session.started records the owner.
+      if (!astra) {
+        store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      }
       // a turn can settle before dispatch returns, and a poller started
       // after its own turn.completed would never be torn down — it would
       // keep polling the box forever, carrying dead per-turn state. busy

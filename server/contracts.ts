@@ -23,8 +23,8 @@ export type ProviderErrorCode =
   | "model_catalog_outage";
 
 /** Reasoning-effort levels, ascending. A union of everything any engine
- * accepts; each driver declares the subset its CLI will take. */
-export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+ * accepts or stored selections may contain; each driver declares what it offers. */
+export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 /** Narrow untrusted API/config input before it becomes a model selection. */
@@ -82,6 +82,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "session.started"; sessionId: string | null; model?: string | null }
     | { type: "session.exited"; reason?: string }
     | { type: "turn.started" }
+    | { type: "turn.notice"; notice: "codex-astra-update" | "codex-astra-fallback" }
     | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" }
     | {
         type: "turn.retrying";
@@ -96,6 +97,8 @@ export type RuntimeEvent = RuntimeEventBase &
     | {
         type: "turn.completed";
         ok: boolean;
+        /** Actual model when an attempt can fall back to another one. */
+        model?: string;
         stopReason?: string | null;
         cost?: number | null;
         denials?: string[];
@@ -112,6 +115,8 @@ export type RuntimeEvent = RuntimeEventBase &
         /** The provider took this turn's prompt into its session before the
          * turn ended, so the session holds it even when the turn did not. */
         promptAccepted?: boolean;
+        /** Session that accepted the prompt before the driver could announce it. */
+        acceptedSession?: { sessionId: string; model: string };
       }
     | {
         type: "item.started";
@@ -212,6 +217,8 @@ export interface SendTurnInput {
   /** Claude only: launch with --setting-sources project. */
   leanStartup?: boolean;
   resumeCursor?: unknown;
+  /** Model that opened the cursor, for a provider that can fall back before dispatch. */
+  resumeModel?: string;
   /** Portable prompt used only when a remembered provider session cannot load. */
   resumeFallback?: { text: string };
   /** Prefix also carried in text for Codex app-servers without native injection. */
@@ -513,6 +520,10 @@ export interface SideHandle {
 export interface ProviderInstance {
   readonly account?: import("./account-policy.ts").AccountContext;
   accountBusy?(): boolean;
+  /** Whether this loaded account has completed a turn with a staged replacement. */
+  confirmedModel?(model: string): boolean;
+  /** The expected dispatch model for context planning when a replacement is temporarily unavailable. */
+  modelForTurn?(requested: string): string;
   setAccountBlocked?(blocked: boolean): void;
   invalidateAccount?(): void;
   readonly instanceId: InstanceId;

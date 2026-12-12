@@ -742,7 +742,7 @@ describe("workers", () => {
     const on = stats();
     on.start();
     on.workerStarted("pane-1", { executable: "C:\\Users\\dana\\AppData\\Roaming\\npm\\claude.cmd", args: ["--model", POISON[3]] });
-    on.workerStarted("pane-2", { session: { engine: "codex", model: "gpt-6-astra", effort: "high" } });
+    on.workerStarted("pane-2", { session: { engine: "codex", model: "gpt-6-astra", effort: "persistent" } });
     on.workerStarted(undefined, { executable: "claude" });
     on.workerStarted("pane-3", {});
     on.workerStarted("pane-4", { executable: "/home/dana/bin/my-agent" });
@@ -755,9 +755,9 @@ describe("workers", () => {
     const rows = queued().map(({ h: _h, ...event }) => event);
     expect(rows).toEqual([
       { e: "worker", phase: "start", engine: "claudeAgent", model: "custom", effort: "auto", parallel: 1 },
-      { e: "worker", phase: "start", engine: "codex", model: "gpt-6-astra", effort: "high", parallel: 2 },
+      { e: "worker", phase: "start", engine: "codex", model: "gpt-6-astra", effort: "max", parallel: 2 },
       { e: "worker", phase: "start", engine: "other", model: "custom", effort: "auto", parallel: 3 },
-      { e: "worker", phase: "end", engine: "codex", model: "gpt-6-astra", effort: "high", parallel: 3, outcome: "done", min: 0 },
+      { e: "worker", phase: "end", engine: "codex", model: "gpt-6-astra", effort: "max", parallel: 3, outcome: "done", min: 0 },
       { e: "worker", phase: "end", engine: "claudeAgent", model: "custom", effort: "auto", parallel: 2, outcome: "stuck", min: 0 },
       { e: "worker", phase: "end", engine: "other", model: "custom", effort: "auto", parallel: 1, outcome: "failed", min: 0 },
     ]);

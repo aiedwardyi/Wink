@@ -240,21 +240,21 @@
       ]
     }
   },
-  "gpt-6.2-astra": {
+  "gpt-6.3-astra": {
     "provider": "openai",
-    "label": "GPT-6.2 Astra",
+    "label": "GPT-6.3 Astra",
     "sources": {
       "vals": [
-        "openai/gpt-6.2-astra"
+        "openai/gpt-6.3-astra"
       ],
       "lmarena": [
-        "GPT-6.2 Astra"
+        "GPT-6.3 Astra"
       ],
       "list-prices": [
-        "gpt-6.2-astra"
+        "gpt-6.3-astra"
       ],
       "aa": [
-        "gpt-6-2-astra"
+        "gpt-6-3-astra"
       ]
     }
   },
