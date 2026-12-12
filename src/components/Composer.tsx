@@ -72,7 +72,7 @@ import {
 import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
-import { groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
+import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
 import { mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
@@ -289,10 +289,11 @@ export function Composer({
   const steerBot = group ? members?.find((member) => member.id === group.busyBotId) : bot;
   const canSteer =
     Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
-  const teammateNames = group?.hosted ? roomPeople(group).map((person) => person.name) : undefined;
+  const routingPeople = group?.hosted ? groupRoutingPeople(group) : undefined;
   const teammateBots = group?.hosted ? roomTeamBots(group) : undefined;
+  const openAsker = group && groupQuestionAsker({ messages: group.messages }, members ?? []);
   // only a line that member alone would answer joins its turn
-  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, teammateNames, teammateBots));
+  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, routingPeople, teammateBots, openAsker?.id));
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
   const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
@@ -619,8 +620,11 @@ export function Composer({
   // instance is still hydrating, so keep the image and validate before send.
   const imageTargetsSupport = (message: string, after: boolean, reply: Message | null, picked?: readonly string[]) => {
     if (room) return "supported";
+    const rule = openAsker ? { kind: "member" as const, botId: openAsker.id } : group?.defaultResponder;
     const responders = group
-      ? busy && !after && steerBot && roomSteers(message, reply, picked) ? [steerBot] : roomRespondersForComposer(message, members ?? [], group, reply, picked, teammateNames, teammateBots)
+      ? busy && !after && steerBot && roomSteers(message, reply, picked)
+        ? [steerBot]
+        : roomRespondersForComposer(message, members ?? [], { defaultResponder: rule ?? group.defaultResponder }, reply, picked, routingPeople, teammateBots)
       : bot
         ? [{ modelSelection: modelForNextSend(bot, { busy, canSteer: canSteer && !after }) }]
         : [];

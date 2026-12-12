@@ -42,15 +42,14 @@ const lineOf = (entry: JoinedEntry) => `${entry.author.name}: ${entry.text}`;
 const senderId = (entry: JoinedEntry) => entry.seat ?? entry.author.id;
 
 const shown = (message: Message) =>
-  message.role === "bot" && message.kind === "text" && !message.summarized && !message.queued && !message.quick && !message.comm && Boolean(message.text?.trim());
+  message.role === "bot" && message.kind === "text" && !message.stopped && !message.summarized && !message.queued && !message.quick && !message.comm && Boolean(message.text?.trim());
 
 /** Lines since the bot's last turn, newest kept, under the room window's caps. */
 function since(roomId: string, after: number, before: number): JoinedEntry[] {
   const out: JoinedEntry[] = [];
   let chars = 0;
-  for (const entry of joinedEntries(roomId, WINDOW_ENTRIES + 1).reverse()) {
-    if (entry.seq <= after || out.length >= WINDOW_ENTRIES) break;
-    if (entry.seq >= before) continue;
+  for (const entry of joinedEntries(roomId, WINDOW_ENTRIES, before).reverse()) {
+    if (entry.seq <= after) break;
     chars += entry.text.length;
     if (chars > WINDOW_CHARS) break;
     out.unshift(entry);
@@ -322,8 +321,9 @@ export class MyRoomBotTurns {
     this.running.delete(threadId);
     const stopped = this.stopped.delete(threadId);
     try {
+      if (stopped || !ok) return this.set(run.roomId, run.id, stopped ? undefined : { error: "failed" });
       const text = this.deps.messagesFor(threadId).slice(run.since).filter(shown).map((message) => message.text!.trim()).join("\n\n");
-      if (!text) return this.set(run.roomId, run.id, ok || stopped ? undefined : { error: "failed" });
+      if (!text) return this.set(run.roomId, run.id, undefined);
       const posted = await this.deps.client.botSend(run.roomId, run.id, text, run.entry.id);
       setMyRoomBotTurn(run.roomId, run.id, threadId, posted.ok ? posted.value.seq : run.entry.seq);
       this.set(run.roomId, run.id, posted.ok ? undefined : { error: "failed" });

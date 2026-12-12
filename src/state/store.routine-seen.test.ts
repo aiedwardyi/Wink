@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RoutineManager } from "../../server/routines";
 import { ringingRuns } from "@/lib/routine-ring";
 
-import { StoreProvider, useStore, type Action } from "./store";
+import { StoreProvider, useStore, type Action, type Group, type Message } from "./store";
 
 class FakeEventSource {
   static current: FakeEventSource | null = null;
@@ -36,7 +36,7 @@ const run = {
   createdAt: 1,
 };
 
-const box: { plugins: boolean; appSettings: boolean; runs: number; ringing: number; dispatch: ((action: Action) => void) | null } = {
+const box: { plugins: boolean; appSettings: boolean; runs: number; ringing: number; unread?: boolean; dispatch: ((action: Action) => void) | null } = {
   plugins: false,
   appSettings: false,
   runs: 0,
@@ -50,6 +50,7 @@ function Probe() {
   box.appSettings = store.state.appSettingsOpen;
   box.runs = store.state.routineRuns.length;
   box.ringing = ringingRuns(store.state.routineRuns, "ringer-thread").length;
+  box.unread = [...store.state.bots, ...store.state.groups].find((chat) => chat.id === store.state.selectedId)?.unread;
   box.dispatch = store.dispatch;
   return null;
 }
@@ -76,7 +77,7 @@ afterEach(() => {
   box.dispatch = null;
 });
 
-async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown, runs: object[] = [run], bot: object = { id: "ringer", threadId: "ringer-thread", name: "ringer", messages: [] }) {
+async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown, runs: object[] = [run], bot: object = { id: "ringer", threadId: "ringer-thread", name: "ringer", messages: [] }, groups: Group[] = []) {
   const posts: string[] = [];
   const seen: string[] = [];
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -89,7 +90,7 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
     if (url.includes("/open") || init?.method === "PATCH") posts.push(`${init?.method} ${url}`);
     if (url.includes("/seen") && markSeen) return Response.json({ run: await markSeen(url.split("/")[3]!) });
     if (url.startsWith("/api/bots")) {
-      return Response.json({ bots: [bot], groups: [] });
+      return Response.json({ bots: [bot], groups });
     }
     if (url.startsWith("/api/routines")) return Response.json({ routines: [], runs });
     if (url.startsWith("/api/instances")) return Response.json({ instances: [] });
@@ -121,6 +122,44 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
     },
   };
 }
+
+it.each([
+  ["appSettings", "bot"], ["appSettings", "group"], ["plugins", "bot"], ["plugins", "group"],
+] as const)("keeps a selected %s-covered %s reply unread until reveal", async (cover, target) => {
+  const room: Group = {
+    id: "room", threadId: "room-chat", name: "Room", memberIds: ["ringer"], unread: false, messages: [],
+    defaultResponder: { kind: "mentions" }, bulletin: "", createdAt: 1,
+  };
+  const bot = { id: "ringer", threadId: "ringer-thread", name: "Bot", unread: false, messages: [] };
+  const owner = target === "bot" ? bot : room;
+  const view = await mount(cover, undefined, [run], bot, [room]);
+  const frame = async (value: object) => act(async () => FakeEventSource.current!.onmessage!({
+    data: JSON.stringify(value), lastEventId: "",
+  }));
+  const clears = () => view.posts.filter((post) => post === `PATCH /api/${target}s/${owner.id}`);
+  try {
+    await act(async () => box.dispatch!({ type: "select", id: owner.id }));
+    expect(view.covered()).toBe(true);
+    const message: Message = { id: "reply", role: "bot", kind: "text", text: "Reply", at: 100 };
+    await frame({ kind: "message", threadId: owner.threadId, message });
+    await frame({ kind: target, [target]: { ...owner, unread: true } });
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(clears()).toEqual([]);
+    expect(box.unread).toBe(true);
+    if (cover === "plugins") vi.mocked(document.hasFocus).mockReturnValue(false);
+    await view.close();
+    if (cover === "plugins") {
+      expect(clears()).toEqual([]);
+      expect(box.unread).toBe(true);
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      await act(async () => window.dispatchEvent(new Event("focus")));
+    }
+    expect(box.unread).toBe(false);
+    expect(clears()).toHaveLength(1);
+  } finally {
+    await view.unmount();
+  }
+});
 
 describe("routine seen while a cover is open", () => {
   it.each(["plugins", "appSettings"] as const)("does not mark a run seen while %s covers the chat", async (kind) => {
@@ -274,6 +313,33 @@ describe("self-wake chats", () => {
     sourceThreadId: "ringer-thread", startedAt: 2, finishedAt: 3,
   };
   const bot = { id: "ringer", threadId: "ringer-thread", name: "ringer", unread: true, messages: [], tasks: [{ threadId: "ringer-thread" }, { threadId: "source" }] };
+
+  it.each([false, true])("clears unread once when two visible wakes settle together (seen frames: %s)", async (withFrames) => {
+    const runs = [1, 2].map((n) => ({ ...wake, id: `wake-${n}`, scheduledFor: n, replyMessageId: `reply-${n}` }));
+    const replies: Array<() => void> = [];
+    const view = await mount("plugins", (id) => new Promise((resolve) => {
+      const seen = { ...runs.find((run) => run.id === id)!, seenAt: 9 };
+      replies.push(() => {
+        if (withFrames) FakeEventSource.current!.onmessage?.({
+          data: JSON.stringify({ kind: "routine.run", run: seen }), lastEventId: "",
+        });
+        resolve(seen);
+      });
+    }), runs, { ...bot, messages: runs.map((run) => ({ id: run.replyMessageId, role: "bot", kind: "text", text: "Reply", at: 2 })) });
+    try {
+      await view.close();
+      expect(box.unread).toBe(true);
+      await act(async () => {
+        for (const run of runs) box.dispatch!({ type: "markRoutineRunSeen", runId: run.id });
+      });
+      expect(replies).toHaveLength(2);
+      await act(async () => { for (const reply of replies) reply(); });
+      expect(view.posts.filter((post) => post === "PATCH /api/bots/ringer")).toHaveLength(1);
+      expect(box.unread).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  });
 
   it("settles a wake that completed without a visible reply once its chat is on screen", async () => {
     const view = await mount("plugins", (runId) => ({ ...wake, id: runId, seenAt: 9 }), [wake], bot);

@@ -83,7 +83,7 @@ import { joinedRoute } from "./rooms/joined-routes.ts";
 import { MyRoomBotTurns } from "./rooms/my-room-bots.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { hostFileRoute } from "./rooms/file-routes.ts";
-import { sweepRoomFiles } from "./rooms/files.ts";
+import { roomFile, sweepRoomFiles } from "./rooms/files.ts";
 import { joinedFileRoute } from "./rooms/joined-files.ts";
 import { peopleRoute } from "./rooms/people-routes.ts";
 import { shareRoute } from "./rooms/share.ts";
@@ -8118,7 +8118,9 @@ function queueOwedRoomTurns(groupId: string, threadId: string, resumedId: string
   if (!group) return;
   const members = group.memberIds.map((id) => store.bot(id)).filter((bot): bot is BotRecord => Boolean(bot));
   const respondersFor = (line: Message) => {
-    const asker = members.find((member) => !member.hidden && member.id === line.askedBy);
+    const askerId = line.askedBy ?? (line.answersCard ? store.row(threadId, line.answersCard)?.from?.botId : undefined);
+    const asker = members.find((member) => !member.hidden && member.id === askerId);
+    if (line.answersCard) return asker ? [asker] : [];
     const replyTo = line.replyToId ? store.messagesFor(threadId).find((message) => message.id === line.replyToId) : undefined;
     return groupResponders(group, line.text ?? "", members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, line.mentionIds);
   };
@@ -8133,7 +8135,7 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
   const group = store.group(groupId);
   if (!group) throw Object.assign(new Error("no such group"), { status: 404 });
   // A shared group commits the host's line to the room, then answers it like any group.
-  const shared = group.hosted ? hostSend(group as HostedGroup, text, replyTo, sendId, roomFileIds, { answersCard, actedAt, waited, mentionIds }).message : null;
+  const shared = group.hosted ? hostSend(group as HostedGroup, text, replyTo, sendId, roomFileIds, { answersCard, actedAt, waited, mentionIds, ...(answersCard ? { askedBy: askerId, sendSeq, sentAfterId } : {}) }).message : null;
   if (shared && peopleOnlyRoom((group as HostedGroup).hosted.roomId)) return shared;
   if (!shared && roomSetupPending(group, store.messagesFor(group.threadId).length)) {
     throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
@@ -8166,7 +8168,7 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
   const archived = members.filter((member) => member.hidden);
   // a reply to an archived member addresses it unless the line tags someone else
   const repliedArchived = archived.find((member) => member.id === replyTo?.from?.botId);
-  const addressedArchived = mentionedBots(text, archived.map(({ name }) => ({ name })))[0]
+  const addressedArchived = answersCard ? undefined : mentionedBots(text, archived.map(({ name }) => ({ name })))[0]
     ?? (repliedArchived && !roomResponders(text, members, { kind: "mentions" }).length ? repliedArchived : undefined);
   if (addressedArchived) {
     store.appendMessage(threadId, {
@@ -8179,9 +8181,11 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
     });
   }
   const asker = availableMembers.find((member) => member.id === askerId);
-  let responders = groupResponders(group, text, members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, mentionIds);
+  let responders = answersCard
+    ? (asker ? [asker] : [])
+    : groupResponders(group, text, members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, mentionIds);
   // bot⇄bot channels: chipping in without a tag addresses the last speaker
-  if (!responders.length && group.dm) {
+  if (!responders.length && group.dm && !answersCard && !addressedArchived) {
     const lastSpeakerId = [...store.messagesFor(threadId)]
       .reverse()
       .find((msg) => msg.kind === "text" && msg.from)?.from?.botId;
@@ -8270,10 +8274,13 @@ function resolveReplyTarget(threadId: string, value: unknown): Message | undefin
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value !== "string") throw Object.assign(new Error("replyToId must be a message id"), { status: 400 });
   const target = store.row(threadId, value);
-  if (!target || target.kind !== "text" || !target.text?.trim()) {
-    throw Object.assign(new Error("the message being replied to is no longer available"), { status: 404 });
+  if (target?.kind === "text") {
+    if (target.text?.trim()) return target;
+    const roomId = store.groupByThread(threadId)?.hosted?.roomId;
+    const files = roomId && target.roomFiles?.filter((file) => !file.deleted && roomFile(roomId, file.id));
+    if (files && files.length) return { ...target, text: files.map((file) => file.name).join(", ") };
   }
-  return target;
+  throw Object.assign(new Error("the message being replied to is no longer available"), { status: 404 });
 }
 
 startupTiming.mark("boot.resumes");

@@ -99,14 +99,21 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     }
     if (!answersQuestion(message)) continue;
     const text = message.text ?? "";
+    if (message.answersCard) {
+      const card = open.find((candidate) => candidate.id === message.answersCard);
+      if (card) {
+        const prefix = answerPrefix(card);
+        answer(card, text.startsWith(prefix) ? text.slice(prefix.length) : text, message);
+      }
+      continue;
+    }
     const quoted = text.startsWith("Re: “") ? asked.findLast((card) => text.startsWith(answerPrefix(card))) : undefined;
     if (quoted) {
       if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
     // an answer to a card above these rows answers nothing here
-    if (message.answersCard ? !asked.some((card) => card.id === message.answersCard) : cut && QUOTED.test(text)) continue;
-    // a tapped choice can arrive before its answered patch
+    if (cut && QUOTED.test(text)) continue;
     const latest = asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {
       if (open.includes(latest)) answer(latest, text, message);

@@ -166,19 +166,22 @@ it.each([
   expect(store.state.error).toBe(error);
 });
 
-it("keeps a room tap's action time while its card save waits", async () => {
+it("leaves a group card open when the single choice send is refused", async () => {
   const ask = { id: "ask", at: 1, role: "bot", kind: "options", from: { botId: bot.id, name: "Bot", color: "green" }, card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap"], askUser: true } } as Message;
   let release!: (response: Response) => void;
-  const saving = new Promise<Response>((resolve) => { release = resolve; });
-  const post = vi.fn(async (_init?: RequestInit) => Response.json({ ok: true, threadId: group.threadId }));
+  const pending = new Promise<Response>((resolve) => { release = resolve; });
+  const cardPatch = vi.fn(async () => Response.json({}));
+  const post = vi.fn(async (_init?: RequestInit) => pending);
   const peer: Message = { id: "peer", at: 1_300, role: "bot", kind: "text", text: "already here" };
-  await mount(() => Response.json({ messages: [], hasMore: false }), post, [bot], [{ ...group, messages: [ask, peer] }], {}, () => saving);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [bot], [{ ...group, messages: [ask, peer] }], {}, cardPatch);
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
   await act(async () => store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "Yes, swap" }));
-  clock.mockReturnValue(3_000);
-  await act(async () => { release(Response.json({})); await saving; });
   await vi.waitFor(() => expect(post).toHaveBeenCalled());
-  expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ actedAt: 1_301, cardId: ask.id, sentAfterId: peer.id });
+  await act(async () => release(Response.json({ error: "the channel switched tasks before it could receive the message" }, { status: 409 })));
+  await vi.waitFor(() => expect(store.state.acceptedSends[group.threadId]).toBeUndefined());
+  expect(cardPatch).not.toHaveBeenCalled();
+  expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ actedAt: 1_301, cardId: ask.id, answered: "Yes, swap", sentAfterId: peer.id });
+  expect(store.state.groups[0]?.messages[0]?.card?.answered).toBeUndefined();
 });
 
 describe("send reject after the server accepted", () => {

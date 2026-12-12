@@ -93,7 +93,8 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   people: readonly RoomPersonTag[] = [],
 ): T[] {
   const own = members.filter((member) => !member.hidden && !member.owner);
-  const found = tags(typedText(text), members, people, picked ?? []);
+  const archived = members.filter((member) => member.hidden);
+  const found = tags(typedText(text), members, [...people, ...archived], picked ?? []);
   if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
   if (found.bots.length) return found.bots;
   // a picked person was chosen on purpose, over the bot the line quotes

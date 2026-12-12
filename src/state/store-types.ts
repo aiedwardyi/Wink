@@ -696,6 +696,7 @@ export type Action =
       mentionIds?: string[];
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
+      answered?: string;
       keep?: KeptSend;
       onError?: () => void;
     }
