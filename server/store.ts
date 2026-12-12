@@ -570,7 +570,7 @@ export type StoreChange =
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
   | { type: "task.packet"; threadId: string }
-  | { type: "bot"; botId: string; switched?: true }
+  | { type: "bot"; botId: string; switched?: true; idlePause?: true }
   | { type: "bot.deleted"; botId: string }
   | { type: "bots.order"; botIds: string[] }
   | { type: "groups.order"; groupIds: string[] }
@@ -1871,7 +1871,7 @@ export class Store {
     }
     if (opts.soon) this.saveBotsSoon();
     else this.saveBots();
-    this.emit({ type: "bot", botId: id });
+    this.emit({ type: "bot", botId: id, ...(patch.paneWakePaused && !bot.busy ? { idlePause: true as const } : {}) });
     return bot;
   }
 

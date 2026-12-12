@@ -372,7 +372,9 @@ const scratchRoot = process.env.ORBIT_TEMP_ROOT || os.tmpdir();
 const ptyModule = () => require.resolve(app.isPackaged ? path.join(process.resourcesPath, "terminal", "node-pty") : "node-pty");
 // The runtime lives outside the install folder, so an update can replace the app while the host keeps running.
 const workerHost = createWorkerHostClient({ root: path.join(app.getPath("userData"), "worker-host"), runtimeRoot: path.join(process.env.LOCALAPPDATA || app.getPath("userData"), app.isPackaged ? "Wink" : "Wink-dev", "worker-host"), ptyModule, adopt: true, log: slog });
+const jobFolders = new Map();
 const terminalHost = createTerminalHost({
+  jobFolders,
   authorize(event) {
     const origin = app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : new URL(DEV_URL).origin;
     if (!trustedTerminalSender(event, mainWindow?.webContents, origin)) throw new Error("Untrusted terminal caller");
@@ -412,8 +414,26 @@ const writeCredential = createCredentialWriter({
   updateCredentials: updateSecureCredentialDocument,
   serverAccess: () => ({ port: app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT), token: serverToken }),
 });
-const terminalBridge = createTerminalBridge({ host: terminalHost, updater: app.isPackaged ? updaterBridge : undefined, errorReports, saveCredential: writeCredential, verify: (token) => import("./verify-bridge.mjs").then(({ createVerifyBridge }) => createVerifyBridge({ token, log: slog })) });
+const terminalBridge = createTerminalBridge({ host: terminalHost, workerHost, jobFolders, updater: app.isPackaged ? updaterBridge : undefined, errorReports, saveCredential: writeCredential, verify: (token) => import("./verify-bridge.mjs").then(({ createVerifyBridge }) => createVerifyBridge({ token, log: slog })) });
 let terminalBridgeAccess = null;
+workerHost.onJob(job => {
+  if (job.exit !== null) jobFolders.delete(job.id);
+  else jobFolders.set(job.id, { id: job.id, cwd: job.cwd });
+  void publishBackgroundJob(job).catch(slog);
+});
+async function publishBackgroundJob(job) {
+  if (!terminalBridgeAccess) return;
+  const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
+  const response = await fetch(`http://127.0.0.1:${port}/api/internal/job-event`, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
+    headers: { "content-type": "application/json", authorization: `Bearer ${terminalBridgeAccess.token}` },
+    body: JSON.stringify(job),
+  });
+  if (!response.ok) throw new Error("Job delivery was not acknowledged");
+  if (job.gone) return;
+  if (job.exit !== null) await workerHost.job("jobAck", job);
+  else if ((await response.json()).removed) await workerHost.job("jobStop", job);
+}
 ipcMain.handle("terminal:open", (event, input) => terminalHost.open(event, input));
 ipcMain.handle("terminal:prestart", (event, input) => terminalHost.prestart(event, input));
 ipcMain.handle("terminal:cancel-open", (event, botId) => terminalHost.cancelOpen(event, botId));
@@ -2357,6 +2377,9 @@ app.whenReady().then(async () => {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
     // Panes the worker host kept come back first, so a delivered report never closes the record of a pane that still runs.
+    if (workerHost.left() === "none") {
+      for (const job of workerHost.endedJobs()) void publishBackgroundJob({ ...job, gone: true }).catch(slog);
+    }
     void adoptWorkers({ client: workerHost, runs: paneRuns, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
       // Queued reports reach their bots before any KEPT or RESTARTED note.
       const result = serverReady ? await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns).catch(slog) : undefined;

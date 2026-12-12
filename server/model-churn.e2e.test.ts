@@ -8,6 +8,7 @@ import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { callTool } from "./drivers/terminal-proxy.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { readTaskResumePacket } from "./task-state.ts";
 import { waitForExit } from "./testing/cleanup.ts";
@@ -32,6 +33,9 @@ const others: ModelSelection[] = [
   { instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" },
 ];
 let base: string;
+const bridgeModule = "../electron/terminal-bridge.mjs";
+const { createTerminalBridge } = await import(bridgeModule);
+const bridge = createTerminalBridge({ host: { readBot: () => ({ panes: [] }), sendBot() {}, openForBot: () => ({ sessionId: "pane", generation: 1 }) } });
 let child: ChildProcess;
 let stream: SseRecorder;
 let stderr = "";
@@ -68,6 +72,7 @@ async function api(method: string, path: string, body?: RequestBody, token?: str
 }
 
 beforeAll(async () => {
+  const access = await bridge.start();
   const port = await freePortBlock([0, 1, 2]);
   tracker.listen(port + 2, "127.0.0.1");
   await once(tracker, "listening");
@@ -96,6 +101,8 @@ beforeAll(async () => {
     cwd: join(import.meta.dirname, ".."), windowsHide: true,
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec"].map(key => [key, process.env[key]])),
+      OMB_TERMINAL_URL: access.url, OMB_TERMINAL_TOKEN: access.token,
+      ProgramFiles: process.env.ProgramFiles,
       HOME: home, USERPROFILE: home, OMB_PORT: String(port), CODEX_HOME: file(".codex"),
       APPDATA: file("AppData/Roaming"), LOCALAPPDATA: file("AppData/Local"),
     },
@@ -114,6 +121,7 @@ afterAll(async () => {
   stream?.close();
   if (child?.connected) child.send("done");
   await waitForExit(child, { graceMs: 10_000 });
+  await bridge.close();
   tracker.close();
   try {
     expect(child?.exitCode, stderr).toBe(0);
@@ -342,25 +350,130 @@ async function background(overlap: boolean) {
     else await idle(bot, ack(next, codex));
     expect([...engines.values()]).toContain(pid + " job");
     gate("wake");
-    const frame = await stream.until(f => f.event?.threadId === bot.threadId && f.event.providerInstanceId === "job" &&
-      f.event.type === "turn.completed" && stream.frames.indexOf(f) >= from);
-    expect(frame.event.ok).toBe(true);
+    await vi.waitFor(async () => expect((await read(bot)).messages.filter(m => m.kind === "note" && m.text.includes("fake task"))).toHaveLength(1), { timeout: 5000 });
     if (overlap) expect((await read(bot)).busy).toBe(true);
   } finally {
     rmSync(file("tool"), { force: true });
   }
+  await vi.waitFor(() => expect(receipts().slice(before)).toHaveLength(3), { timeout: 10_000 });
   const done = await idle(bot);
   expect(done.modelSelection).toMatchObject(codex);
-  const messages = replies(done);
-  const foreground = [ack(first, job), ack(next, codex)];
-  expect(messages.filter(text => text !== "background task done")).toEqual(foreground);
-  expect(receipts().slice(before).map(r => r.reply)).toEqual(foreground);
-  const completions = messages.filter(text => text === "background task done").length;
-  expect(completions).toBeLessThanOrEqual(1);
-  return completions;
+  const wake = receipts().at(-1)!;
+  expect(wake.prompt).toContain("fake task");
+  expect(wake.reply).toMatch(/by codex$/);
+  expect(replies(done)).toEqual([ack(first, job), ack(next, codex), wake.reply]);
+  expect([...engines.values()]).not.toContain(pid + " job");
+  expect(stream.frames.slice(from).filter(f => f.event?.threadId === bot.threadId && f.event.providerInstanceId === "job" && f.event.type === "turn.started")).toEqual([]);
+  return done.messages.filter(m => m.kind === "note" && m.text.includes("fake task")).length;
 }
 
 it("delivers the background completion once after the new engine goes idle", async () => {
   expect(await background(false)).toBe(1);
 });
-knownBreak("the previous engine's background reply disappears during the new engine's tool call", () => background(true), 1);
+it("R4 forwards a parked completion once while the new engine is busy", async () => {
+  expect(await background(true)).toBe(1);
+});
+
+async function tools(bot: Bot, tag = ticket(), send = true) {
+  gate(tag + ".tool");
+  if (send) await post(bot, "messages", { text: tag });
+  const env = await vi.waitFor(() => JSON.parse(readFileSync(file(tag + ".env"), "utf8")), { timeout: 8000 }).catch(async error => {
+    rmSync(file(tag + ".tool"), { force: true });
+    throw new Error(String(error) + stderr + JSON.stringify((await read(bot)).messages.slice(-3)));
+  });
+  const tool = async (name: string, args: Record<string, unknown>) => {
+    const result = await callTool(name, fetch, { harness: base, host: bridge.credentials().url, token: env.OMB_TERMINAL_TOKEN, botId: bot.id, commsToken: env.OMB_COMMS_TOKEN, jobGrant: env.OMB_JOB_GRANT }, args);
+    const text = result.content[0].text;
+    expect(result.isError, text + " " + stderr).toBeFalsy();
+    return text;
+  };
+  return { tool, tag, release: () => rmSync(file(tag + ".tool"), { force: true }) };
+}
+
+it("interrupt preserves an accepted launch, rerunning finds it and idle Stop ends just that chat", async () => {
+  const bot = await create();
+  const first = await tools(bot);
+  const request = { label: "watch", command: "node stop-job.cjs", cwd: home, background: true };
+  writeFileSync(file("stop-job.cjs"), `
+    const fs = require("fs");
+    fs.appendFileSync("started", "x");
+    console.log("still running");
+    setTimeout(() => process.exit(), 45000);
+  `);
+  let id: string;
+  const source = (await read(bot)).messages.find(m => m.text === first.tag)!;
+  try {
+    id = (await first.tool("terminal_spawn", request)).match(/job-[\da-f-]{36}/)![0];
+    await vi.waitFor(() => expect(lines("started")).toEqual(["x"]), { timeout: 5000 });
+    await pick(bot, codex, true);
+    expect(await post(bot, "interrupt", { threadId: bot.threadId, requireSettled: true })).toMatchObject({ stopped: true });
+  } finally { first.release(); }
+  rmSync(file(first.tag + ".env"));
+  gate(first.tag + ".tool");
+  await post(bot, "messages/" + source.id + "/edit", { text: first.tag });
+  const replay = await tools(bot, first.tag, false);
+  try {
+    expect(await replay.tool("terminal_spawn", request)).toContain(id);
+    expect(await replay.tool("terminal_read", { sessionId: id })).toContain("still running");
+  } finally { replay.release(); }
+  await idle(bot, ack(first.tag, codex));
+  await post(bot, "interrupt", {});
+  await vi.waitFor(async () => {
+    const notes = (await read(bot)).messages.filter(m => m.kind === "note" && m.text.includes(id));
+    expect(notes).toHaveLength(1);
+    expect(notes[0].text).toContain("stopped");
+  }, { timeout: 5000 });
+  expect(lines("started")).toEqual(["x"]);
+});
+
+for (const [i, model] of [claude, codex, ...others].entries()) {
+  it("keeps a gated job and watcher from " + model.instanceId + " across switches", async () => {
+    const bot = await create(model);
+    const beat = "beats-" + i;
+    const command = (kind: string) => ({
+      label: kind, background: true, cwd: home, command: "node heartbeat.cjs " + beat + kind,
+    });
+    writeFileSync(file("heartbeat.cjs"), `
+      const fs = require('fs'), id = process.argv[2];
+      fs.appendFileSync(id + '.runs', 'x');
+      console.log('watching', id);
+      const timer = setInterval(() => {
+        fs.appendFileSync(id, '.');
+        if (fs.existsSync(id + '.done')) process.exit(7);
+      }, 40);
+      setTimeout(() => process.exit(90), 60000);
+    `);
+    const start = await tools(bot);
+    let id: string, watcher: string;
+    try {
+      id = (await start.tool("terminal_spawn", command("build"))).match(/job-[\da-f-]{36}/)![0];
+      watcher = (await start.tool("terminal_spawn", command("watch"))).match(/job-[\da-f-]{36}/)![0];
+      expect(await start.tool("terminal_spawn", command("watch"))).toContain(watcher);
+      await vi.waitFor(() => expect(lines(beat + "build")[0]?.length).toBeGreaterThan(0), { timeout: 5000 });
+    } finally { start.release(); }
+    await idle(bot, ack(start.tag, model));
+    const n = lines(beat + "build")[0].length;
+    const target = i === 0 ? codex : claude;
+    if (model.instanceId === "codex") await pick(bot, { ...codex, model: "gpt-6.2" });
+    await pick(bot, target);
+    await pick(bot, model);
+    await pick(bot, target);
+    const next = await tools(bot);
+    try {
+      expect(await next.tool("terminal_read", { sessionId: id })).toContain("watching " + beat + "build");
+      expect(await next.tool("terminal_close", { sessionId: watcher })).toContain(watcher);
+      expect(lines(beat + "build")[0].length).toBeGreaterThan(n);
+      expect(lines(beat + "watch.runs")).toEqual(["x"]);
+    } finally { next.release(); }
+    await idle(bot, ack(next.tag, target));
+    const before = receipts().length;
+    gate(beat + "build.done");
+    await vi.waitFor(() => expect(receipts().slice(before)).toHaveLength(1), { timeout: 10_000 });
+    const wake = receipts().at(-1)!;
+    expect(wake.prompt).toContain(id);
+    expect(wake.prompt).toContain("exit code 7");
+    expect(wake.reply).toContain("by " + target.instanceId);
+    const done = await idle(bot, wake.reply);
+    expect(done.messages.filter(m => m.kind === "note" && m.text.includes(id))).toHaveLength(1);
+  }, 35_000);
+}

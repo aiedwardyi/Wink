@@ -7,7 +7,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { spawnGate, startProcess } from "./spawn-gate.mjs";
 import { writeWorkerHostRecord } from "./worker-host-identity.mjs";
 
-const SOURCES = ["worker-host-entry.mjs", "worker-host-protocol.mjs", "worker-host-identity.mjs", "terminal-pty.mjs", "spawn-gate.mjs"];
+const SOURCES = ["worker-host-entry.mjs", "background-runner.mjs", "worker-host-protocol.mjs", "worker-host-identity.mjs", "terminal-pty.mjs", "spawn-gate.mjs"];
 const STALE_STAGING_MS = 60 * 60_000;
 const digest = (parts) => createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 12);
 const complete = (layer) => fs.existsSync(path.join(layer, "complete.json"));

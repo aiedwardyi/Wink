@@ -15,6 +15,7 @@
 //   - Composio Sessions (connected apps → tools) over streamable HTTP
 //   - the bot's cloud computer (box.ascii.dev) via server/computer-proxy.ts
 //     — screenshot/exec/open_url, the CUA-on-the-box bridge
+import { finishNativeJob, nativeJob, NATIVE_TTL, parkNative, stoppedCommand, type NativeJob } from "../native-jobs.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -945,7 +946,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       autoAttended: boolean;
       /** backgrounded task_id -> start time, and whether the turn that
        * started it was Auto and attended; such tasks die with this process */
-      background: Map<string, { at: number; auto: boolean; autoAttended: boolean }>;
+      background: Map<string, NativeJob & { auto: boolean; autoAttended: boolean }>;
+      pendingWake?: { job: NativeJob; result: string };
+      switched?: "model" | "engine";
+      parked?: (lost: boolean) => void;
       closing: boolean;
       /** a task_notification landed between turns; the CLI's wake is due by then */
       wakeDeadline: number | null;
@@ -987,7 +991,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const MERGE_GUARD_MS = Number(process.env.OMB_CLAUDE_MERGE_GUARD_MS) || 15_000;
     const EFFORT_REPLY_MS = Number(process.env.OMB_CLAUDE_EFFORT_REPLY_MS) || 3_000;
     // a lost task_notification must not pin a session forever
-    const BACKGROUND_TASK_TTL_MS = 2 * 60 * 60_000;
+    const BACKGROUND_TASK_TTL_MS = NATIVE_TTL;
     const liveBackground = (s: Session) =>
       s.closing || s.child.exitCode !== null ? [] : [...s.background.values()].filter(({ at }) => Date.now() - at < BACKGROUND_TASK_TTL_MS);
     const hasLiveBackgroundWork = (s: Session) => liveBackground(s).length > 0;
@@ -1024,7 +1028,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // the CLI drops queued messages when it exits
       ackSteers(s, false);
       if (s.idleTimer) clearTimeout(s.idleTimer);
-      appendNative(threadId, { dir: "out", source: "claude.session", msg: { close: why } });
+      if (why !== "session replaced") appendNative(threadId, { dir: "out", source: "claude.session", msg: { close: why } });
       // stdin EOF is the CLI's exit signal; give it a moment, then insist
       try {
         s.child.stdin.end();
@@ -1048,6 +1052,43 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // child's later close event must never unlink a new broker.
       detachBroker(s);
     };
+    const retired = new Set<Session>();
+    const releaseJobs = (s: Session, lost: boolean) => {
+      if (lost) for (const job of s.background.values()) finishNativeJob(job);
+      s.background.clear();
+    };
+    const retire = (threadId: string, s: Session, replacement?: SendTurnInput) => {
+      if (s.closing || sessions.get(threadId) !== s) return;
+      if (s.pendingWake && wakeDue(s)) finishNativeJob(s.pendingWake.job, s.pendingWake.result);
+      s.pendingWake = undefined;
+      if (s.background.size && s.child.exitCode === null) {
+        const end = parkNative(threadId, Math.min(...[...s.background.values()].map(job => job.at)), lost => {
+          retired.delete(s);
+          releaseJobs(s, lost);
+          s.closing = true;
+          if (s.child.exitCode === null && s.child.signalCode === null) killCliTree(s.child);
+        });
+        if (end) {
+          s.parked = end;
+          retired.add(s);
+          sessions.delete(threadId);
+          if (s.idleTimer) clearTimeout(s.idleTimer);
+          detachBroker(s);
+          ackSteers(s, false);
+          return;
+        }
+      }
+      // A refused in-place switch is discovered after the server built the
+      // prompt. Put any lost jobs into this replacement, without replaying them.
+      if (replacement && s.background.size) {
+        const lines = [...s.background.values()].map(job => stoppedCommand(job.command, job.cwd));
+        const prefix = lines.join("\n") + "\n\n";
+        replacement.text = prefix + replacement.text;
+        if (replacement.resumeFallback) replacement.resumeFallback = { text: prefix + replacement.resumeFallback.text };
+      }
+      releaseJobs(s, !replacement);
+      closeSession(threadId, "session replaced");
+    };
     const armIdle = (threadId: string, ms = SESSION_IDLE_MS) => {
       const s = sessions.get(threadId);
       if (!s) return;
@@ -1056,7 +1097,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // closing stdin ends the CLI and every background task it still runs
         if (hasLiveBackgroundWork(s)) armIdle(threadId);
         else if (wakeDue(s)) armIdle(threadId, s.wakeDeadline! - Date.now());
-        else closeSession(threadId, "idle");
+        else {
+          releaseJobs(s, true);
+          closeSession(threadId, "idle");
+        }
       }, ms);
       s.idleTimer.unref?.();
     };
@@ -1097,6 +1141,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           resolve(false);
         }
       });
+    };
+
+    // A foreground Stop must release its turn immediately. If a native task
+    // already owns this CLI, interrupt only the prompt and fence the CLI.
+    const interrupt = (threadId: string, s: Session) => {
+      if (hasLiveBackgroundWork(s)) {
+        void writeControl(s, threadId, { type: "control_request", request_id: newId(), request: { subtype: "interrupt" } });
+        retire(threadId, s);
+      } else {
+        killCliTree(s.child);
+        beginClose(threadId, "interrupted");
+      }
     };
 
     // true once the CLI acknowledges the system text; false if it refuses or exits first
@@ -1354,8 +1410,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           stop: () => {
             stopped = true;
             active.delete(threadId);
-            killCliTree(live.child);
-            beginClose(threadId, "interrupted");
+            interrupt(threadId, live);
             for (const done of live.replies.values()) done(false);
             if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
             turnTimer.mark("turnDone");
@@ -1416,14 +1471,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         turnTimer.mark("cliReady");
         live.turn = { turnId, settled: false, sawStreamDelta: false, timer: turnTimer, trace, launch: { request: turn, retry, abort: retryAbort } };
+        live.switched = undefined;
+        live.pendingWake = undefined;
         live.auto = auto;
         live.autoAttended = autoAttended;
         active.set(threadId, {
           stop: () => {
             retry.cancelled = true;
             retryAbort.abort();
-            killCliTree(live.child);
-            beginClose(threadId, "interrupted");
+            interrupt(threadId, live);
             live.settleTurn?.(false, "exit_before_result");
           },
           turnId,
@@ -1453,14 +1509,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         return { turnId };
       }
       if (live) {
-        closeSession(
-          threadId,
-          sessionId === null
-            ? "fresh session required"
-            : sessionId === live.sessionId
-              ? "spawn contract changed"
-              : "session cursor mismatch",
-        );
+        if (!prepare && !guest && !turn.readOnly && live.background.size) {
+          turn = { ...turn };
+          retire(threadId, live, turn);
+        } else retire(threadId, live);
       }
 
       // Only create a broker for a new process. A compatible retained process
@@ -1656,7 +1708,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(t.promptAccepted ? { promptAccepted: true } : {}),
         });
         session.wakeDeadline = null;
-        if (session.child.exitCode === null && !session.closing) armIdle(threadId);
+        if (session.switched === "engine" && session.background.size) retire(threadId, session);
+        else if (session.child.exitCode === null && !session.closing && !session.parked) armIdle(threadId);
       };
       session.settleTurn = settle;
       // the attempt failed but the TURN continues: keep the thread busy, emit
@@ -1755,7 +1808,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Bash task's notification restarts the agent loop. That is real work,
       // so it gets a turn of its own instead of every ask being denied.
       const openContinuation = () => {
-        if (session.turn || session.closing || session.child.exitCode !== null) return;
+        if (session.turn || session.closing || session.switched || session.child.exitCode !== null) return;
+        session.pendingWake = undefined;
         if (sessions.get(threadId) !== session || active.has(threadId)) return;
         if (session.idleTimer) clearTimeout(session.idleTimer);
         session.idleTimer = null;
@@ -1765,8 +1819,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         session.turn = { turnId: continuationId, settled: false, sawStreamDelta: false, continuation: true, timer };
         active.set(threadId, {
           stop: () => {
-            killCliTree(session.child);
-            beginClose(threadId, "interrupted");
+            interrupt(threadId, session);
             settle(false, "exit_before_result");
           },
           turnId: continuationId,
@@ -1778,11 +1831,27 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const toolCalls = new Map<string, { at: number; name: string; input: unknown; summary?: string }>();
       let droppedLate = false;
 
+      const taskResult = (event: { status?: string; summary?: string; output_file?: string }) =>
+        [event.status ?? "finished", event.summary, event.output_file].filter(Boolean).join(" ");
       const handleLine = (line: string) => {
         let o: any;
         try {
           o = JSON.parse(line);
         } catch {
+          return;
+        }
+        if (session.parked || (session.switched && !session.turn && !active.has(threadId))) {
+          if (o.type === "system" && o.subtype === "task_notification") {
+            const job = session.background.get(o.task_id);
+            if (job) {
+              session.background.delete(o.task_id);
+              finishNativeJob(job, taskResult(o));
+              if (!session.background.size) {
+                if (session.parked) session.parked(false);
+                else retire(threadId, session);
+              }
+            }
+          }
           return;
         }
         appendNative(threadId, { dir: "in", source: "claude.sdk.message", msg: o });
@@ -1876,13 +1945,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               ackSteers(session, true);
             } else if (o.subtype === "task_started" && o.is_backgrounded === true && typeof o.task_id === "string") {
               // between turns only background work starts tasks; inherit from it
+              const input = toolCalls.get(o.tool_use_id)?.input;
+              const command = input && typeof input === "object" && "command" in input ? input.command : o.description;
               session.background.set(o.task_id, {
-                at: Date.now(),
+                ...nativeJob(threadId, String(command || o.task_id), cwd),
                 auto: session.turn ? session.auto : backgroundAuto(session),
                 autoAttended: session.turn ? session.autoAttended : backgroundAutoAttended(session),
               });
             } else if (o.subtype === "task_notification" && typeof o.task_id === "string") {
+              const job = session.background.get(o.task_id);
               const tracked = session.background.delete(o.task_id);
+              if (job && !session.turn) session.pendingWake = { job, result: taskResult(o) };
               // a duplicate never renews the deadline; a later task's completion may
               if (!session.turn && !session.closing && !wakeDue(session) && (tracked || session.wakeDeadline === null)) {
                 session.wakeDeadline = Date.now() + SESSION_IDLE_MS;
@@ -2172,6 +2245,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
 
       child.on("close", (code) => {
+        session.parked?.(true);
+        releaseJobs(session, !session.closing);
         ackSteers(session, false);
         // a turn still running when the process died is a failed turn; a
         // process that exited between turns (idle close, contract change)
@@ -2259,12 +2334,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const stop = () => {
         retry.cancelled = true;
         retryAbort.abort();
-        killCliTree(child);
         // Release the thread now. On Windows killCliTree is async taskkill, so
         // waiting for `close` before active.delete rejects Resume-after-Stop
         // with "a turn is already running on this thread". Keep the broker
         // listening until the child exits (or a replacement sendTurn binds).
-        beginClose(threadId, "interrupted");
+        interrupt(threadId, session);
         settle(false, "exit_before_result");
         if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
       };
@@ -2542,12 +2616,26 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
         hasSession: (threadId) => active.has(threadId),
+        switchSession(threadId, leaving) {
+          const s = sessions.get(threadId);
+          if (!s || s.closing || s.prepared || (!s.turn && !s.background.size && !wakeDue(s))) return;
+          s.switched = leaving ? "engine" : "model";
+          if (!s.turn && (leaving || wakeDue(s))) retire(threadId, s);
+        },
+        stopBackground(threadId) {
+          const s = sessions.get(threadId);
+          if (!s || s.turn || !s.background.size) return;
+          releaseJobs(s, false);
+          closeSession(threadId, "stopped");
+          killCliTree(s.child);
+        },
         hasBackgroundWork: (threadId) => {
           const s = sessions.get(threadId);
           return Boolean(s && (hasLiveBackgroundWork(s) || wakeDue(s)));
         },
         stopAll: async () => {
           for (const { stop } of active.values()) stop();
+          for (const s of retired) s.parked?.(true);
           for (const threadId of [...sessions.keys()]) closeSession(threadId, "stopAll");
         },
         onEvent: (listener) => {
@@ -2590,7 +2678,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       reviewPermission: (prompt, signal) => traceHelperCall("claude", undefined, (onUsage) => generateReview(prompt, signal, undefined, undefined, true, true, onUsage)),
       dispose: async () => {
         for (const { stop } of active.values()) stop();
-        for (const threadId of [...sessions.keys()]) closeSession(threadId, "dispose");
+        for (const s of retired) s.parked?.(true);
+        for (const [threadId, s] of sessions) {
+          releaseJobs(s, true);
+          closeSession(threadId, "dispose");
+        }
         listeners.clear();
       },
     };

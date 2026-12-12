@@ -133,7 +133,9 @@ export class WarmPool {
   }
 
   /** Boot and sign-in warms have no user intent: never on a small PC, and only with a free slot and RAM over the floor. */
-  idleWarmAllowed(engine: string): boolean { return !this.smaller() && this.freemem() >= this.floor() && this.admits(engine); }
+  idleWarmAllowed(engine: string): boolean { return !this.smaller() && this.hasFreeMemory() && this.admits(engine); }
+
+  hasFreeMemory(): boolean { return this.freemem() >= this.floor(); }
 
   /** A small PC holds its one slot for a click-warmed host only briefly. */
   handshakeIdleMs(): number { return this.smaller() ? 60_000 : IDLE_TTL_MS; }

@@ -3095,6 +3095,9 @@ require(${JSON.stringify(fake)});
 
     afterEach(async () => {
       for (const instance of instances) await instance.dispose();
+      // Disposed standbys still hold pool slots and their Windows working
+      // directories until the children exit. Give each case an empty pool.
+      await warmPool.closeAll("standby fixture cleanup");
       rmSync(dir, { recursive: true, force: true });
     });
 

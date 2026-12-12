@@ -159,7 +159,7 @@ async function handleUpdate(req, res, updater, token, action) {
 }
 
 /** Private loopback bridge between the Electron terminal host and a scoped MCP proxy. */
-export function createTerminalBridge({ host, updater, errorReports, saveCredential, verify: verifyFactory, profile, token = randomBytes(24).toString("hex"), port = 0 } = {}) {
+export function createTerminalBridge({ host, workerHost, jobFolders, updater, errorReports, saveCredential, verify: verifyFactory, profile, token = randomBytes(24).toString("hex"), port = 0 } = {}) {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The host is supplied by the Electron main process.
   if (!host || typeof host.readBot !== "function" || typeof host.sendBot !== "function") throw new Error("Terminal host is required");
   let server;
@@ -182,6 +182,26 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         catch { return json(res, 500, { error: "Verify unavailable" }); }
       }
       if (parsed.pathname === "/v1/error-reports" && errorReports) return handleServerErrorReport(req, res, token, errorReports);
+      if (parsed.pathname === "/v1/terminal/job") {
+        if (!grantMatches(req.headers.authorization, token)) return json(res, 401, { error: "Unauthorized" });
+        if (req.method !== "POST") return json(res, 405, { error: "Method not allowed" });
+        try {
+          const { op, input } = await readJson(req, 64 * 1024);
+          if (op === "jobRelease") {
+            jobFolders?.delete(input.id);
+            return json(res, 200, { job: null });
+          }
+          if (op === "jobStart") jobFolders?.set(input.id, { id: input.id, cwd: input.cwd });
+          const job = workerHost ? await workerHost.job(op, input) : null;
+          if (job?.refused) {
+            jobFolders?.delete(input.id);
+            return json(res, 409, { refused: true, error: job.refused });
+          }
+          return json(res, 200, { job });
+        } catch (error) {
+          return json(res, 409, { error: error.message });
+        }
+      }
       if (parsed.pathname === "/v1/terminal/session") {
         if (req.method !== "POST") return json(res, 405, { error: "Method not allowed" });
         try {

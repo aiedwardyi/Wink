@@ -478,7 +478,9 @@ export function createBotRoutes(deps: BotRouteDeps) {
         Object.assign(patch, modelPickPatch(existingBot, normalizedSelection));
       }
       const instanceOf = (record: BotRecord) => deps.accountBots ? deps.accountBots.instance(record) : registry.get(record.modelSelection.instanceId);
-      const engineBefore = normalizedSelection && existingBot && instanceOf(existingBot)?.instanceId;
+      const previous = normalizedSelection && existingBot ? instanceOf(existingBot) : undefined;
+      const engineBefore = previous?.instanceId;
+      const modelBefore = existingBot?.modelSelection.model;
       // a pick held for the running turn moves the bot all the same once it ends; instance() would name the running turn's engine
       const engineAfter = (record: BotRecord) => {
         const selection = record.pendingModelSelection ?? record.modelSelection;
@@ -487,7 +489,15 @@ export function createBotRoutes(deps: BotRouteDeps) {
       const bot = store.patchBot(m[1], patch);
       if (!bot) return json(res, 404, { error: "no such bot" });
       // a warm child serves only the engine it started for; the new engine's Stop and Delete never reach it
-      if (engineBefore && engineBefore !== engineAfter(bot)) warmPool.retire({ instanceId: engineBefore, threadId: bot.threadId }, "engine switched");
+      if (engineBefore) {
+        const leaving = engineBefore !== engineAfter(bot);
+        if (leaving) warmPool.retire({ instanceId: engineBefore, threadId: bot.threadId }, "engine switched");
+        if (leaving || normalizedSelection?.model !== modelBefore || existingBot?.busy) {
+          if (previous.adapter?.switchSession) {
+            for (const task of bot.tasks ?? [{ threadId: bot.threadId }]) previous.adapter.switchSession(task.threadId, leaving);
+          }
+        }
+      }
       // A changed working folder must reach existing tasks: their pinned
       // cwd predates the change and their resume cursors point at
       // old-rooted CLI sessions. Reset both so the next turn re-pins the

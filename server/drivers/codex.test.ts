@@ -822,6 +822,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.argv).toContain('web_search="live"');
   });
 
+  for (const cross of [false, true]) {
+    it((cross ? "R6 engine" : "R5 model") + " switch reports an unfinished native command once", async () => {
+      const { onNativeJob } = await import("../native-jobs.ts");
+      const { warmPool } = await import("./warm-pool.ts");
+      const threadId = "unkept-" + cross;
+      const observer = vi.fn();
+      const off = onNativeJob(observer);
+      try {
+        await create({ mode: "native-watcher" });
+        await instance.adapter.sendTurn({ threadId, text: "watch", model: "gpt-6.2-sol", cwd: scratch });
+        await recorder.until(e => e.type === "turn.completed");
+        if (cross) warmPool.retire({ instanceId: "codex-test", threadId }, "engine switched");
+        else await instance.adapter.sendTurn({ threadId, text: "next", model: "gpt-6-luna", cwd: scratch });
+        await vi.waitFor(() => expect(observer).toHaveBeenCalledWith(expect.objectContaining({ command: "npm run watch", cwd: scratch, threadId })));
+        expect(observer).toHaveBeenCalledTimes(1);
+      } finally { off(); }
+    });
+  }
+
   it("keeps the app-server warm for the thread's next turn and respawns when the spawn shape changes", async () => {
     await create({ mode: "resume" });
     const spawn = vi.spyOn(procs, "spawnCli");

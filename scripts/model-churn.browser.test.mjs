@@ -57,7 +57,7 @@ it.skipIf(!process.env.PLAYWRIGHT)("Switch opens the picker and commits in under
     await vite.listen();
     browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
     const page = await browser.newPage({ reducedMotion: "reduce" });
-    page.setDefaultTimeout(12_000);
+    page.setDefaultTimeout(process.env.OMB_PICKER_ROUNDS ? 60_000 : 12_000);
     page.on("pageerror", error => console.error(error.message));
     const origin = "http://127.0.0.1:" + vite.httpServer.address().port;
     await page.route("**/*", route => {
@@ -67,6 +67,33 @@ it.skipIf(!process.env.PLAYWRIGHT)("Switch opens the picker and commits in under
     });
     await page.goto(origin + "/probe");
     const models = ["gpt-6.2-sol", "grok-4.7", "muse-spark-1.3", "gemini-4-hydrogen-high"];
+    const rounds = Number(process.env.OMB_PICKER_ROUNDS ?? 1);
+    if (rounds > 1) {
+      await page.evaluate(async ({ models, rounds }) => {
+        const click = async selector => {
+          for (let n = 0; n < 100; n++) {
+            const target = document.querySelector(selector);
+            if (target) { target.click(); await Promise.resolve(); return; }
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          }
+          throw new Error("Missing " + selector);
+        };
+        for (let n = 0; n < rounds; n++) {
+          for (const model of models) {
+            await click("#switch button");
+            await click('[data-model-cell="' + model + '"]');
+            await click(".model-cross-footer button");
+          }
+        }
+      }, { models, rounds });
+      const samples = await page.evaluate(() => window.samples);
+      for (const open of [true, false]) {
+        const sorted = samples.filter(([name]) => (name === "open") === open).map(([, ms]) => ms).sort((a,b) => a-b);
+        expect(sorted.length).toBe(models.length * rounds);
+        console.log(open ? "open" : "save", sorted.length, "p95", sorted[Math.floor(sorted.length * .95)]);
+      }
+      return;
+    }
     for (const model of models) {
       await page.locator("#switch button").click();
       await page.locator('[data-model-cell="' + model + '"]').click();
@@ -81,4 +108,4 @@ it.skipIf(!process.env.PLAYWRIGHT)("Switch opens the picker and commits in under
     await browser?.close();
     await vite.close();
   }
-}, 60_000);
+}, process.env.OMB_PICKER_ROUNDS ? 180_000 : 60_000);

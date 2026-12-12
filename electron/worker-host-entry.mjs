@@ -1,3 +1,4 @@
+import { createJobRunner } from "./background-runner.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -51,10 +52,23 @@ let greeted = false;
 let exitTimer = null;
 let stopTail = Promise.resolve();
 
+// Jobs share the host and its snapshot, but are never eligible for pane adoption or restart.
+const livePanes = () => [...panes.values()].filter(pane => !pane.gone).length;
+let dirty = false;
+function saveJobs() {
+  if (dirty) return;
+  dirty = true;
+  setImmediate(() => { dirty = false; persist(); });
+}
+const jobs = createJobRunner({ count: livePanes, changed(job) {
+  saveJobs();
+  if (job.exit !== null) notify("job", job);
+  settle();
+} });
 const describe = (pane) => ({ id: pane.id, pid: pane.pid, start: pane.start, ready: pane.ready, cols: pane.cols, rows: pane.rows, seq: pane.seq, bytes: pane.bytes, exit: pane.exit, mark: pane.mark, input: pane.input, output: pane.output, tag: pane.tag });
 const persist = () => {
   try {
-    writeWorkerHostRecord(file("panes.json"), { host: process.pid, nonce: config.nonce, panes: [...panes.values()].map(({ id, pid, start, ready, exit, tag }) => ({ id, pid, start, ready, exit, tag })) });
+    writeWorkerHostRecord(file("panes.json"), { host: process.pid, nonce: config.nonce, jobs: jobs.pending(), panes: [...panes.values()].map(({ id, pid, start, ready, exit, tag }) => ({ id, pid, start, ready, exit, tag })) });
   } catch (error) {
     log(error);
   }
@@ -65,7 +79,7 @@ const notify = (name, value) => {
 const settle = () => {
   clearTimeout(exitTimer);
   exitTimer = null;
-  if (controller) return;
+  if (controller || jobs.live()) return;
   const live = [...panes.values()].filter((pane) => !pane.gone);
   // An app in the middle of its hello must not find the host gone.
   if (!live.length) exitTimer = setTimeout(() => unauthenticated ? settle() : process.exit(0), greeted ? 500 : 30_000);
@@ -134,14 +148,25 @@ const admit = (connection, capabilities) => {
   }
   if (!connection.adopt) clear();
   settle();
-  return { epoch, host: process.pid, capabilities: ["adopt"], panes: [...panes.values()].filter((pane) => !pane.doomed).map(describe) };
+  // Replay one record per frame. A full host with long working paths can
+  // exceed the protocol limit if all records are folded into hello.
+  for (const job of jobs.pending()) notify("job", job);
+  return { epoch, host: process.pid, capabilities: ["adopt", "jobs"], panes: [...panes.values()].filter((pane) => !pane.doomed).map(describe) };
 };
 
 const commands = {
+  jobStart: input => jobs.start(input).catch(error => ({ refused: error.message })),
+  jobRead: input => jobs.read(input),
+  jobStop: input => jobs.stop(input),
+  jobAck(input) {
+    jobs.ack(input);
+    saveJobs();
+    return true;
+  },
   list: () => [...panes.values()].filter((pane) => !pane.doomed).map(describe),
   spawn({ id, shell, args, cwd, env, cols, rows, tag = null }) {
     if (!/^[\w-]{1,64}$/.test(String(id)) || panes.has(id)) throw new Error("Invalid pane id");
-    if ([...panes.values()].filter((pane) => !pane.gone).length >= MAX_PANES) throw new Error("Worker host is full");
+    if (livePanes() + jobs.live() >= MAX_PANES) throw new Error("Worker host is full");
     const pane = { id, tag: tag === null ? null : String(tag).slice(0, 256), pid: null, start: Date.now(), ready: null, cols, rows, seq: 0, ring: [], head: 0, bytes: 0, exit: null, error: null, gone: false, doomed: false, mark: null, carry: "", input: 0, output: 0, attached: true, attaching: 0 };
     pane.pty = spawnTerminalPty(config.ptyModule, shell, args, { name: "xterm-256color", cols, rows, cwd, env, useConptyDll: process.platform === "win32" });
     panes.set(id, pane);

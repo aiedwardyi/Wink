@@ -66,6 +66,47 @@ async function fixture(t, { client: clientOptions = {}, ...options } = {}) {
   return { root, host, client, owner, connected, lines, asked, seen, cleanup };
 }
 
+test("a job survives a controller disconnect, replays the exit until acknowledged and stays out of panes", { ...windows, timeout: 90_000 }, async t => {
+  const f = await fixture(t, { client: { adopt: true } });
+  const next = () => createWorkerHostClient({ root: path.join(f.root, "data"), runtimeRoot, ptyModule: () => require.resolve("node-pty"), adopt: true });
+  const input = { id: "job-test", label: "build", cwd: f.root, command: "node pulse.cjs", botId: "bot-1", threadId: "chat" };
+  fs.writeFileSync(path.join(f.root, "pulse.cjs"), `
+    console.log("ready");
+    setInterval(() => { if (require("fs").existsSync("end")) process.exit(7); }, 30);
+    setTimeout(() => process.exit(5), 15000);
+  `);
+  const second = next(), third = next();
+  try {
+    const read = async client => Buffer.from((await client.job("jobRead", input)).tail, "base64").toString();
+    assert.equal((await f.client.job("jobStart", input)).id, input.id);
+    await until(async () => (await read(f.client)).includes("ready"));
+    assert.deepEqual(await f.client.panes(), []);
+    assert.equal(f.client.state().panes, 0);
+    const pid = f.client.state().host.pid;
+    f.client.close();
+    const events = [];
+    second.onJob(job => events.push(job));
+    assert.ok(await second.prewarm());
+    assert.equal(second.state().host.pid, pid);
+    assert.match(await read(second), /ready/);
+    assert.deepEqual(events.map(j => j.exit), [null]);
+    fs.writeFileSync(path.join(f.root, "end"), "");
+    await until(() => events.length > 1);
+    assert.deepEqual(events.map(j => j.exit), [null, 7]);
+    const replay = [];
+    third.onJob(job => replay.push(job));
+    assert.ok(await third.prewarm());
+    assert.deepEqual(replay.map(j => j.exit), [7]);
+    await third.job("jobAck", input);
+    assert.equal((await third.job("jobRead", input)).exit, 7);
+    assert.deepEqual(await third.panes(), []);
+  } finally {
+    fs.writeFileSync(path.join(f.root, "end"), "");
+    second.close();
+    third.close();
+  }
+});
+
 test("a hosted bot pane streams to a live viewer and takes its input and resize", { ...windows, timeout: 120_000 }, async (t) => {
   const f = await fixture(t);
   assert.equal(f.connected, true);

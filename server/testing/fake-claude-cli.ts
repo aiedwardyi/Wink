@@ -1004,7 +1004,15 @@ const playTurn = (prompt: JsonValue, held = false) => {
 
   if ((mode === "background-task" || mode === "foreground-task") && !taskStarted) {
     taskStarted = true;
-    const backgrounded = mode === "background-task";
+    const beat = process.env.FAKE_CLAUDE_HEARTBEAT;
+    const backgrounded = mode === "background-task" && !(beat && existsSync(beat));
+    if (beat && !existsSync(beat)) {
+      writeFileSync(beat, "");
+      const pulse = spawn(process.execPath, ["-e", "setInterval(()=>require('fs').appendFileSync(process.argv[1],'.'),40);setTimeout(()=>process.exit(),30000)", beat],
+        { windowsHide: true, stdio: "ignore" });
+      pulse.unref();
+      process.on("exit", () => pulse.kill());
+    }
     out({ type: "system", subtype: "task_started", task_id: "task-1", tool_use_id: "tu-task", description: "fake task", is_backgrounded: backgrounded, task_type: "local_agent", session_id: sessionId });
     if (backgrounded) watchTaskGate();
   }

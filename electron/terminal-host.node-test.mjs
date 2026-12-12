@@ -40,6 +40,43 @@ function fixture(options = {}) {
   return { host, event, owner, children, events, input: { botId: "bot-1", cols: 80, rows: 24 } };
 }
 
+test("headless local jobs have no pane or prompt, isolate grants and report one exit", async t => {
+  const { jobShell, jobEnvironment, createJobRunner } = await import("./background-runner.mjs");
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  const notices = [];
+  const runner = createJobRunner({ changed: job => { if (job.exit !== null) notices.push(job); } });
+  assert.deepEqual(jobEnvironment({ PATH: "bin", OMB_JOB_GRANT: "private", OPENAI_API_KEY: "secret", CLAUDE_CONFIG_DIR: "x" }), { PATH: "bin" });
+  assert.match(jobShell("museAgent", "echo OK", {}, "win32")[0], /cmd.exe/);
+  const job = { id: "job-1", botId: "bot-1", threadId: "chat", engine: "museAgent", cwd: os.tmpdir(),
+    command: 'node -e "process.stdout.write(String(1).repeat(250000));process.stderr.write(String(99));setTimeout(()=>process.exit(7),200)"' };
+  await runner.start(job);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(f.host.readBot(job.botId, { panesOnly: true }).panes, []);
+  assert.equal(f.children.length, 0);
+  assert.throws(() => runner.read({ ...job, botId: "other" }), /Unknown job/);
+  await assert.rejects(runner.stop({ ...job, threadId: "other" }), /Unknown job/);
+  await t.waitFor(() => assert.equal(notices.length, 1), { timeout: 5000 });
+  const read = runner.read(job);
+  assert.equal(read.truncated, true);
+  assert.ok(Buffer.from(read.tail, "base64").length <= 65536);
+  assert.equal(read.exit, 7);
+  await runner.stop(job);
+  assert.equal(notices.length, 1);
+});
+
+test("no worker host, capacity and memory refusal never spawn a second shell", async () => {
+  const { createJobRunner } = await import("./background-runner.mjs");
+  const { createWorkerHostClient } = await import("./worker-host-client.mjs");
+  for (const platform of ["win32", "linux"]) {
+    const client = createWorkerHostClient({ root: os.tmpdir(), platform });
+    assert.equal(client.job("jobStart", {}), null);
+    client.close();
+  }
+  assert.equal(await createJobRunner({ count: () => 64 }).start({}), null);
+  await assert.rejects(createJobRunner({ free: () => 0 }).start({}), /free memory/);
+});
+
 describe("captured worker account projections", () => {
   test("normalizes supported engines and excludes other managed engines from account runs", async (t) => {
     let owner;

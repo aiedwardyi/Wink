@@ -28,6 +28,8 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
   const orphans = new Set();
   const told = new Set();
   let peer = null;
+  let supportsJobs = false;
+  let publishJob = () => {};
   let host = null;
   let fault = null;
   let connecting = null;
@@ -52,6 +54,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     orphans.clear();
   };
   const events = {
+    job: job => publishJob(job),
     ready: ({ id, pid }) => handles.get(id)?.started(pid),
     // An end that reaches an attach before its reply was sent before the host took it; the host tells it again after the ring.
     exit: ({ id, exitCode, error }) => { if (!handles.get(id)?.replaying) handles.get(id)?.ended(exitCode, error); },
@@ -207,8 +210,12 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       socket.once("connect", resolve);
       socket.once("error", reject);
     });
+    let replay = [];
     const connection = workerHostPeer(socket, {
-      event: (name, value) => { if (peer === connection && Object.hasOwn(events, name)) events[name](value ?? {}); },
+      event: (name, value) => {
+        if (peer === connection && Object.hasOwn(events, name)) events[name](value ?? {});
+        else if (name === "job") replay?.push(value);
+      },
       data: (id, seq, text) => handles.get(id)?.data(seq, text),
     });
     try {
@@ -217,7 +224,10 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       if (!sameProof(hello?.proof, workerHostProof(record.secret, "host", nonce, String(hello?.nonce)))) throw down("unknown version", "host proof mismatch");
       const welcome = await connection.request("auth", [{ proof: workerHostProof(record.secret, "client", nonce, hello.nonce), capabilities: adopt ? ["adopt"] : [] }], answerMs);
       socket.on("close", () => lost(connection, "host connection closed"));
-      return { connection, welcome };
+      return { connection, welcome, adoptJobs() {
+        for (const job of replay) publishJob(job);
+        replay = null;
+      } };
     } catch (error) {
       connection.close();
       throw error;
@@ -274,12 +284,14 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
   const connect = () => {
     if (peer) return Promise.resolve(true);
     if (platform !== "win32" || closed || Date.now() < retryAt) return Promise.resolve(false);
-    connecting ??= establish().then(({ connection, welcome, launched = null }) => {
+    connecting ??= establish().then(({ connection, welcome, adoptJobs, launched = null }) => {
       if (closed) {
         connection.close();
         return false;
       }
       peer = connection;
+      supportsJobs = welcome.capabilities?.includes("jobs") === true;
+      if (supportsJobs) adoptJobs();
       fault = null;
       host = { pid: welcome.host, epoch: welcome.epoch, launched };
       log(`worker host ready pid=${welcome.host} ${launched ? `launch=${launched.ms}ms staged=${Object.keys(launched.staged ?? {}).filter((name) => launched.staged[name]).join("+") || "none"}` : "already running"}`);
@@ -296,6 +308,24 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
   return {
     /** Starts or finds the host in the background; resolves true once connected. */
     prewarm: connect,
+    onJob(listener) { publishJob = listener; },
+    // Null is a definite pre-dispatch refusal. A failed pipe request is ambiguous:
+    // never start a second copy, even if the host hasn't acknowledged yet.
+    job(op, input) {
+      if (!peer && supportsJobs && !closed && (op === "jobRead" || op === "jobStop") && this.left() === "kept") {
+        return connect().then(ready => {
+          if (!ready || !peer || !supportsJobs) throw new Error("Job owner unavailable");
+          return peer.request(op, [input], 10_000);
+        });
+      }
+      if (op === "jobStart" && (!peer || !supportsJobs || stalled || closed)) return null;
+      if (!peer || !supportsJobs || !["jobStart", "jobRead", "jobStop", "jobAck"].includes(op)) throw new Error("Job owner unavailable");
+      return peer.request(op, [input], 10_000);
+    },
+    endedJobs() {
+      const saved = workerHostRecord(path.join(slot, "panes.json"));
+      return Array.isArray(saved?.jobs) ? saved.jobs : [];
+    },
     /** A PTY handle when the host can take the pane right now, else null. It never waits for the host. */
     spawn({ id, tag = null, shell, args, options }, local) {
       if (platform !== "win32" || closed) return null;

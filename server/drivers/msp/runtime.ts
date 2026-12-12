@@ -39,6 +39,7 @@ import { finishNative } from "../native.ts";
 import { experimentalAgents } from "../tool-catalog.ts";
 import { museUsageReport } from "../rate-limits.ts";
 import { systemLedger } from "../system-ledger.ts";
+import { commandEnded, loseCommands, retainCommands } from "../../native-jobs.ts";
 import { warmPool as sharedWarmPool, type Captured, type Lease, type WarmChild, type WarmPool } from "../warm-pool.ts";
 import { createMspChannel, uuidv7, type MspChannel } from "./protocol.ts";
 import { FREE_ACCESS, guestText, routedAccess } from "../turn-access.ts";
@@ -440,6 +441,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           clearTimeout(host.ttl);
           for (const off of host.unbind.splice(0)) off();
           host.channel.detach();
+          loseCommands(host.child);
           try {
             killCliTree(host.child);
           } catch {
@@ -823,6 +825,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         };
         const tokenReports = new Set<string>();
         const kinds: ItemKinds = new Map();
+        const commands = new Map<string, string>();
         const openTools = new Set<string>();
         const buffers = new Map<string, string>();
         let latestUsageObservedAt: string | null = null;
@@ -870,6 +873,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // event must see a free thread (adapter contract), and the kept
           // host must already be ready for the turn it sends.
           active.delete(threadId);
+          if (ok && commands.size) retainCommands(turnHost.child, threadId, cwd, commands);
           const kept = ok && stopReason === null && retain();
           flushText();
           for (const itemId of openTools) completeTool(itemId, false);
@@ -1279,6 +1283,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               if (item.kind === "toolCall" && !seen) {
                 flushText();
                 openTools.add(itemId);
+                const command = item.input?.command ?? item.arguments?.command;
+                if (typeof command === "string") commands.set(itemId, command);
                 emit({
                   ...base(threadId, turnId),
                   type: "item.started",
@@ -1302,6 +1308,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             case "item/completed": {
               const itemId = p.item?.itemId ?? p.item?.id;
               if (p.item?.kind === "toolCall" && typeof itemId === "string") {
+                commands.delete(itemId);
+                commandEnded(turnHost.child, itemId);
                 completeTool(itemId, p.item.status === "completed");
               }
               const item = p.item as { id?: string; kind?: string; text?: unknown } | undefined;

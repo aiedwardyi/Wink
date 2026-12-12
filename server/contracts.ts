@@ -404,6 +404,9 @@ export interface ProviderAdapter {
   /** True while the thread's live session still runs background work (a
    * backgrounded subagent or command) that would die with it. Absent = false. */
   hasBackgroundWork?(threadId: ThreadId): boolean;
+  /** Redirect native completions on a pick. An instance change also relinquishes the session. */
+  switchSession?(threadId: ThreadId, leaving: boolean): void;
+  stopBackground?(threadId: ThreadId): void;
   /** Ends the thread's native session and resolves once it has exited. Only team room asks call it. */
   endSession?(threadId: ThreadId): Promise<void>;
   stopAll(): Promise<void>;

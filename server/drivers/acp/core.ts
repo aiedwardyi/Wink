@@ -17,6 +17,7 @@ import os, { homedir } from "node:os";
 import { z } from "zod";
 import { acpConnection } from "./connection.ts";
 import { canServeTurn, warmFingerprint, warmToolsKey, type WarmEligibilityInput } from "./warm-eligibility.ts";
+import { commandEnded, loseCommands, retainCommands } from "../../native-jobs.ts";
 import { warmPool as sharedWarmPool, type Captured, type Lease, type WarmPool, type WarmSession } from "../warm-pool.ts";
 
 import { applyCredentialAllowlist } from "../../config.ts";
@@ -491,6 +492,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const child = entry.connection.child;
         if (child.exitCode !== null || child.signalCode != null) return Promise.resolve();
         entry.closing = new Promise<void>((resolve) => child.once("close", () => resolve()));
+        loseCommands(child);
         entry.connection.rejectPending("warm child closed");
         killCliTree(child);
         return entry.closing;
@@ -959,6 +961,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const state = { settled: false, promptSent: false, promptAccepted: false, text: "" };
         let promptReport: { prompt: { first: number; last: number }; contextWindow?: number } | undefined;
         const toolCalls = new Map<string, z.infer<typeof toolCallSchema>>();
+        const commands = new Map<string, string>();
         const interjections = new Set<string>();
         const interjectionWaiters = new Map<string, (delivered: boolean) => void>();
         // Steer prompts Grok has not answered. If the running prompt ends
@@ -1025,6 +1028,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const settle = (ok: boolean, stopReason: string | null, readBilling = false) => {
           if (state.settled) return;
           state.settled = true;
+          if (ok && commands.size) retainCommands(child, threadId, cwd, commands);
           if (quietEnd && ok) stopReason = null;
           if (sessionId && compacted) systemHeld.forget(sessionId);
           else if (sessionId && systemSent && state.promptAccepted) {
@@ -1219,6 +1223,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const completeTool = (itemId: string, ok: boolean, call: z.infer<typeof toolCallSchema> | undefined) => {
           const detail = call ? acpToolDetail(call) : undefined;
           toolCalls.delete(itemId);
+          commands.delete(itemId);
+          commandEnded(child, itemId);
           const event: Extract<RuntimeEvent, { type: "item.completed"; itemType: "tool" }> = {
             ...base(threadId, turnId),
             type: "item.completed",
@@ -1296,6 +1302,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 title: args.slice(0, 80),
                 inputDigest: inputDigest(u.rawInput ?? args),
               };
+              if (kind === "execute" && u.rawInput?.command) commands.set(u.toolCallId, args);
               if (verb) started.verb = verb;
               emit(started);
               if (u.status === "completed" || u.status === "failed") completeTool(u.toolCallId, u.status !== "failed", call.success ? call.data : undefined);

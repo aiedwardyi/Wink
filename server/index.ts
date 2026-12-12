@@ -34,6 +34,7 @@ import {
 } from "./automatic-selection.ts";
 import { appendDecision } from "./decision-log.ts";
 import "./bot-cwd.ts";
+import { createBackgroundJobs } from "./background-jobs.ts";
 import { resolveBotTerminalFolder } from "./terminal-cwd.ts";
 import {
   applyResolvedProjectFolder,
@@ -784,9 +785,13 @@ function phoneIntegration() {
   return { command: process.execPath, args: [phoneProxyPath], env };
 }
 
-function terminalIntegration(botId: string) {
+const jobGrants = new WeakMap<ProviderInstance, Map<string, string>>();
+function terminalIntegration(botId: string, threadId: string, instance: ProviderInstance) {
   if (!terminalBridgeAccess) return null;
   const grant = terminalReadGrant(terminalBridgeAccess.token, botId);
+  let grants = jobGrants.get(instance);
+  if (!grants) jobGrants.set(instance, grants = new Map());
+  if (!grants.has(threadId)) grants.set(threadId, randomUUID());
   return {
     command: process.execPath,
     args: [terminalProxyPath],
@@ -794,9 +799,10 @@ function terminalIntegration(botId: string) {
       ...AGENTS_NODE_FLAG,
       OMB_TERMINAL_URL: terminalBridgeAccess.url,
       OMB_TERMINAL_TOKEN: grant,
+      OMB_JOB_GRANT: grants.get(threadId)!,
       OMB_BOT_ID: botId,
       OMB_HARNESS_URL: `http://127.0.0.1:${PORT}`,
-      OMB_COMMS_TOKEN: COMMS_TOKEN,
+      OMB_COMMS_TOKEN: commsCallers.token(botId, threadId),
       OMB_ACCOUNT_NAMES: JSON.stringify(Object.fromEntries(accounts.list().map((row) => [row.id, accountNames.nameOf(row.id, row.driverKind)]))),
     },
   };
@@ -1168,6 +1174,30 @@ const store = startupTiming.measure("store", () => new Store(() => bootSelection
 const linkedMessages = linkedRows(store);
 const syncPainted = new Promise<void>((resolve) => startupTiming.afterPaint("syncPoll", async () => resolve()));
 const mailboxReceipts = createMailboxReceipts(bootReads().then((rows) => rows.receipts));
+const jobs = createBackgroundJobs({
+  store, receipts: mailboxReceipts, bridge: () => terminalBridgeAccess,
+  origin: () => profileSyncSettings.deviceId,
+  folder(botId) {
+    const folder = resolveBotTerminalFolder(store.bot(botId));
+    if (!("cwd" in folder)) throw new Error("Terminal folder unavailable");
+    return folder.cwd;
+  },
+  wake: ({ botId, threadId }) => paneWake.noteArrived(botId, threadId),
+  artifact(job) {
+    const packet = taskPacketForWrite(job.threadId);
+    if (packet && packet.botId === job.botId) {
+      const artifacts = [...packet.artifacts, { ref: job.id, label: "terminal_read · " + job.label }].slice(-20);
+      persistTaskPacket({ ...packet, artifacts, updatedAt: Date.now(), updatedBy: "harness" });
+    }
+  },
+});
+function stopChatJobs(threadId: string, remove = false) {
+  jobs.stopThread(threadId, remove);
+  for (const instance of registry.instances()) {
+    instance.adapter.stopBackground?.(threadId);
+    if (remove) jobGrants.get(instance)?.delete(threadId);
+  }
+}
 roomFixes = createRoomFixes({
   dataDir: DATA_DIR,
   store,
@@ -2058,6 +2088,7 @@ async function stopBotWork(bot: BotRecord): Promise<void> {
 async function deleteBotFully(bot: BotRecord): Promise<void> {
   await stopBotWork(bot);
   const threadIds = new Set([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)]);
+  for (const threadId of threadIds) stopChatJobs(threadId, true);
   store.deleteBot(bot.id);
   for (const dir of [EVENTS_DIR, NATIVE_DIR]) {
     for (const threadId of threadIds) {
@@ -2200,6 +2231,7 @@ store.onChange((change) => {
       broadcast({ kind: "thread", threadId: change.threadId, activeLeafId: change.activeLeafId });
       break;
     case "thread.deleted":
+      stopChatJobs(change.threadId, true);
       if (!threadSyncV2) {
         try {
           dropPendingThreadPictures(DATA_DIR, change.threadId);
@@ -2218,6 +2250,7 @@ store.onChange((change) => {
     }
     case "bot": {
       const bot = store.bot(change.botId);
+      if (bot && change.idlePause && !botHasActiveTurn(bot.id)) stopChatJobs(bot.threadId);
       // clients drop messages for a thread their bot is not on, so a switch carries the new transcript
       if (bot) broadcast({ kind: "bot", bot: change.switched ? publicBot(bot) : wireBot(bot) });
       break;
@@ -5183,6 +5216,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (event.type !== "turn.completed") return;
   providerReload.settled(event.threadId);
   workerTurns.settled(event.threadId);
+  jobs.end(event.threadId);
   heldSpawns.settled(event.threadId);
   drainQueuedSends();
   paneWake.settled();
@@ -5677,7 +5711,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
   if (bot.cloudBackend === "vps" || box.boxConfigured(cfg)) return null;
   const integrations: NonNullable<PrepareFocus["fresh"]>["integrations"] = {};
   if (bot.shareTerminalWithChat !== false) {
-    const terminal = terminalIntegration(bot.id);
+    const terminal = terminalIntegration(bot.id, bot.threadId, instance);
     if (terminal) integrations.terminal = terminal;
   }
   const dwebUrl = process.env.DWEB_URL?.trim();
@@ -6224,7 +6258,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const syncNotes = threadSyncV2?.notes(threadId) ?? [];
   const mailParts = mailForTurn(store, threadId, paneNoteIds, modelContextWindow, paneTokens);
   const accountNote = accountNotices.forTurn(bot.id);
+  const jobContext = !opts?.readOnly && !opts?.webReader && bot.shareTerminalWithChat !== false ? jobs.context(threadId, selectionChanged || rewound) : undefined;
   const accountNotes = accountNote.text ? [accountNote.text] : [];
+  if (jobContext) accountNotes.push(...jobContext.lines);
   const turnNotes = [...accountNotes, ...paneNotes, ...mailParts.map((part) => part.text), ...routineCards, ...quickAnswers, ...roomEchoes, ...callLines, ...stoppedNotes, ...closedAsk, ...askNotes, ...syncNotes, ...recallNotes];
   let turnPrompt = turnNotes.length ? [...turnNotes, "Current message:", currentPrompt].join("\n\n") : currentPrompt;
   let turnTranscript = withoutTurnNotes(transcript, paneNotes);
@@ -6364,7 +6400,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       else readOnlyTurnThreads.delete(threadId);
       const integrations: NonNullable<Parameters<typeof instance.adapter.sendTurn>[0]["integrations"]> = {};
       if (!readOnly && bot.shareTerminalWithChat !== false) {
-        const terminal = terminalIntegration(bot.id);
+        const terminal = terminalIntegration(bot.id, threadId, instance);
         if (terminal) integrations.terminal = terminal;
       }
       const selectedSkills = selectBundledSkills(
@@ -6705,6 +6741,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const withLate = (base: string) =>
           [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(pressureNotice ? [pressureNotice] : [])].join("\n\n");
         const approval = bot.autoApprove && !readOnly ? "auto" : "ask";
+        const access = live.adapter.access?.({ approval, ...(readOnly ? { readOnly } : {}), cwd, leanStartup, integrations });
         const system =
           persona +
           // The folder is already this turn's cwd, but nothing told the model
@@ -6743,7 +6780,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           (canMessage ? teamReports.prompt() : "") +
           (detailedRepliesEnabled(cfg) ? DETAILED_REPLY_INSTRUCTIONS : ALWAYS_REPLY_INSTRUCTIONS) +
           DEFAULT_RULES +
-          accessRules(live.adapter.access?.({ approval, ...(readOnly ? { readOnly } : {}), cwd, leanStartup, integrations }), integrations) +
+          accessRules(access, integrations) +
           (opts?.keepGoingWake ? "" : keepGoing.rules(bot.id)) +
           // a joined room's session answers everyone there, so it never carries the owner's About You
           tracePart("memory", roomTaskThreads().has(threadId) ? "" : aboutYouPrompt(bot.id)) +
@@ -6873,8 +6910,21 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
         wordlessReply.dispatched(threadId, turnStartedByUser(opts) || folded.length > 0 || late.length > 0);
+        const grant = integrations.terminal?.env.OMB_JOB_GRANT;
+        if (grant && !readOnly && (!computerKind || computerKind === "local") && !commsDepth && !opts?.guest &&
+            access && access.commands !== "off" && access.commands !== "own") {
+          jobs.begin({
+            botId: bot.id, threadId, engine: live.driverKind, cwd, grant, message: userMessage,
+            permits(command) {
+              if (registry.get(instanceId) !== live || currentTurnEpoch(bot.id) !== epoch || !bot.busy) return false;
+              if (!command) return true;
+              return !!bot.autoApprove && approval === "auto" && !!autoVerdict(bot, "Bash", command, { workspace: cwd, unattended: isUnattended(bot.id) }).approve;
+            },
+          });
+        }
         return live.adapter.sendTurn(input);
       });
+      jobContext?.delivered();
       bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);
       if (reservation) commit(reservation);
       askPrs.closing(threadId, started.turnId ?? "", closes.ids);
@@ -6911,6 +6961,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       turnRegistry.cancel(threadId);
       providerReload.settled(threadId);
       workerTurns.settled(threadId);
+      jobs.end(threadId);
       releaseLocalVmThread(threadId);
       if (activeVpsThreads.get(bot.id) === threadId) activeVpsThreads.delete(bot.id);
       watchdog.settle(threadId);
@@ -7784,7 +7835,7 @@ async function runClaimedGroupMemberTurn(
   }
   const integrations: NonNullable<Parameters<typeof instance.adapter.sendTurn>[0]["integrations"]> = {};
   if (!lane && works && bot.shareTerminalWithChat !== false) {
-    const terminal = terminalIntegration(bot.id);
+    const terminal = terminalIntegration(bot.id, threadId, instance);
     if (terminal) integrations.terminal = terminal;
   }
   const owned = group.dm || asked ? [] : ownerChats(bot, notOwnerChats());
@@ -9025,6 +9076,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // Terminal panes hold a per-pane grant, never the comms token. The note
     // itself never starts a turn: a busy teacher has it steered into its live
     // turn, else paneWake may start one once the teacher is idle.
+    if (!relay && method === "POST" && path === "/api/internal/job-event") {
+      if (!terminalBridgeAccess || req.headers.authorization !== "Bearer " + terminalBridgeAccess.token) return json(res, 403, { error: "Unauthorized" });
+      return json(res, 200, await jobs.receive(await readBody(req, 16_384)));
+    }
     if (method === "POST" && path === "/api/mailbox") {
       const result = await receiveMailboxPost(req, {
         secret: MAILBOX_SECRET, store, receipts: mailboxReceipts, origin: profileSyncSettings.deviceId,
@@ -9160,6 +9215,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // bot. Never sets waiting-on-you; the answer is the user's next message.
       if (method === "POST" && path === "/api/internal/ask-user") {
         return await internalRoutes.askUser(req, res);
+      }
+      if (method === "POST" && path === "/api/internal/background-job") {
+        const caller = commsCallers.resolve(req.headers.authorization);
+        if (relay || !caller) return json(res, 403, { error: "Missing job caller" });
+        try {
+          const text = await jobs.tool(caller, await readBody(req, 64 * 1024), req.headers["x-job-grant"]);
+          return json(res, 200, { text });
+        } catch (error) {
+          return json(res, 409, { error: error instanceof Error ? error.message : "Job request failed" });
+        }
       }
       // terminal_spawn: a display-only row in the bot's chat. Never a pane note, so no model sees it.
       if (method === "POST" && path === "/api/internal/launch-note") {
@@ -10719,7 +10784,7 @@ hostShutdown = () => {
   memorySleep.dispose();
   accountRuntime.dispose();
   // a close saved just before quitting still reaches the bot's done log
-  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
+  void flushDoneLogAfter(registry.disposeAll()).then(() => jobs.shutdown()).finally(() => {
     store.flushSaves();
     process.exit(0);
   });

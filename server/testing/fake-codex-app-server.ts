@@ -81,6 +81,9 @@ const finishTurn = (text = "done from fake codex") => {
   const usage = process.env.FAKE_CODEX_USAGE_TURNS ? JSON.stringify(JSON.parse(process.env.FAKE_CODEX_USAGE_TURNS)[turns++] ?? []) : process.env.FAKE_CODEX_USAGE;
   // bench-quiet never started tool items (see turn/start), so there is
   // nothing to complete — a text-only fixture turn.
+  if (mode === "native-watcher") {
+    notify("item/started", { item: { id: "watch", type: "commandExecution", command: "npm run watch" } });
+  }
   if (process.env.FAKE_CODEX_TOOL_FIXTURE) {
     for (const frame of JSON.parse(readFileSync(process.env.FAKE_CODEX_TOOL_FIXTURE, "utf8"))) notify(frame.method, frame.params);
   } else if (mode !== "bench-quiet") {

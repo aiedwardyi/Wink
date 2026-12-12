@@ -60,6 +60,7 @@ import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity
 import { unrestated } from "../turn-reply.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
+import { finishNativeJob, nativeJob } from "../native-jobs.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
 const DRIVER_KIND = "antigravityAgent";
@@ -1152,6 +1153,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         armPostSettleCleanup();
         return true;
       };
+      const commands = new Map<string, string>();
       const settle = (
         ok: boolean,
         stopReason: string | null,
@@ -1159,6 +1161,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         usage?: TurnUsage,
       ) => {
         if (!endAttempt()) return;
+        if (ok) for (const command of commands.values()) finishNativeJob(nativeJob(threadId, command, cwd));
         active.delete(threadId);
         emit({
           ...base(threadId, turnId),
@@ -1458,7 +1461,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               toolRan = true;
               cancelledTool ||= isCancelledTool(payload);
               const itemId = `${conversationId ?? o.conversation_id ?? "conv"}:${payload.step_index}`;
+              const command = payload.tool_info?.parameters?.command;
+              if (payload.state === "DONE" || payload.state === "ERROR") commands.delete(itemId);
               if (payload.state === "ACTIVE") {
+                if (typeof command === "string") commands.set(itemId, command);
                 emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId, title: payload.tool_name && originalCatalogCall(payload.tool_name, payload.tool_info?.parameters, "agents").name });
               } else if (payload.state === "DONE") {
                 emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: true });

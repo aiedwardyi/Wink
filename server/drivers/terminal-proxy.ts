@@ -1,5 +1,6 @@
 // Scoped terminal MCP proxy. The bot id is injected by Orbit and is never
 // accepted as a tool argument, so a model cannot switch its terminal target.
+import { postJob } from "../job-transport.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -159,13 +160,14 @@ export const TOOLS = [
   {
     name: "terminal_spawn",
     description:
-      "Open a labeled pane (a terminal-view tab) in cwd and type command plus Enter if given. Returns sessionId and generation. Max 128 live panes per bot; a new one needs up to 0.6 GB free. " +
-      "Panes with host run claude on that PC: up to 64 per host, memory permitting. The shell is PowerShell on Windows. " +
-      "To run a worker, call terminal_playbook first: it returns each engine's launch command, the model ids and the card rules. A worker launch is held until this session has read it.\n" +
+      "For noninteractive watchers, dev servers and long test or build runs, set background: true to survive switches and use the job sessionId with terminal_read or terminal_close. " +
+      "Otherwise open a labeled pane in cwd and submit command if given. Returns sessionId and generation. Max 128 live panes per bot (up to 0.6 GB free per new pane), 64 per host. Windows panes use PowerShell. " +
+      "To run a worker, call terminal_playbook first for commands, models and rules.\n" +
       CARD_RULES_TEXT,
     inputSchema: {
       type: "object",
       properties: {
+        background: { type: "boolean", description: "Run command as a hidden local job without input." },
         label: { type: "string", description: "Short pane label shown on its tab, e.g. \"NICKNAME | MODEL | EFFORT\". Max 40 characters." },
         cwd: { type: "string", description: "Absolute working folder. Omit for the bot's terminal folder." },
         command: { type: "string", description: "Optional first command; Enter is added." },
@@ -200,7 +202,7 @@ export const TOOLS = [
   },
 ] as const;
 
-type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined };
+type TerminalConfig = { jobGrant?: string; host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined };
 type SendInput = { sessionId: string; generation: number; text: string };
 type SpawnInput = { label: string; cwd?: string; command?: string; host?: string };
 type Pane = { sessionId: string; generation: number; label: string | null; main?: boolean; exited?: boolean; screenText?: string; context?: { tokens?: number; left: number }; account?: { id: string; generation: number } };
@@ -491,6 +493,20 @@ export async function callTool(
 ) {
   if (!TOOL_NAMES.has(name)) return { content: [{ type: "text", text: `Unknown tool: ${name}` }], isError: true };
   try {
+    const job = name === "terminal_spawn" ? args.background === true :
+      (name === "terminal_read" || name === "terminal_close") && String(args.sessionId).startsWith("job-");
+    if (job) {
+      const harness = config.harness ?? HARNESS;
+      const token = config.commsToken ?? COMMS_TOKEN;
+      if (!harness || !token) throw new Error("Background jobs unavailable");
+      const response = await postJob(`${harness}/api/internal/background-job`, token, { ...args, op: name },
+        SPAWN_TIMEOUT_MS, config.jobGrant ?? process.env.OMB_JOB_GRANT, fetchImpl);
+      const result = response.data;
+      if (!result || typeof result !== "object") throw new Error("Invalid job response");
+      if (!response.ok || !("text" in result) || typeof result.text !== "string")
+        throw new Error("error" in result ? String(result.error) : "Job request failed");
+      return { content: [{ type: "text", text: result.text }] };
+    }
     if (name === "terminal_spawn") {
       const usage = await spawnUsage(fetchImpl, config, args);
       if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };

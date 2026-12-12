@@ -66,7 +66,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { spawn } from "node:child_process";
-import { taggedReply } from "./tagged-reply.ts";
+import { captureTerminal, taggedReply } from "./tagged-reply.ts";
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -82,7 +82,7 @@ let quietLoop: ReturnType<typeof setTimeout> | undefined;
 const models = (process.env.FAKE_ACP_MODELS ?? "").split(",").filter(Boolean);
 let currentModel: string | null = models[0] ?? null;
 const configOptions = () =>
-  models.length
+  process.env.FAKE_ENGINE === "grok" ? [{ id: "reasoning_effort", currentValue: "high" }] : models.length
     ? [
         {
           id: "model",
@@ -377,6 +377,10 @@ function handle(msg: any) {
   }
   if (!msg.method) return;
   recordMethod(msg.method);
+  if (process.env.FAKE_RECEIPTS && Array.isArray(msg.params?.mcpServers)) {
+    const terminal = msg.params.mcpServers.find((s: { name: string }) => s.name === "terminal");
+    if (terminal) captureTerminal(Object.fromEntries(terminal.env.map(({ name, value }: { name: string; value: string }) => [name, value])));
+  }
 
   switch (msg.method) {
     case "initialize": {
@@ -468,6 +472,10 @@ function handle(msg: any) {
       // Recorded before validation: a test asserting what the driver put on
       // the wire must see a rejected switch too, not just an accepted one.
       recordConfigCall(msg.method, msg.params);
+      if (process.env.FAKE_ENGINE === "grok" && configId === "reasoning_effort") {
+        result(msg.id, { configOptions: [{ id: configId, currentValue: value }] });
+        break;
+      }
       if (configId !== "model" || !models.includes(value)) {
         out({
           jsonrpc: "2.0",

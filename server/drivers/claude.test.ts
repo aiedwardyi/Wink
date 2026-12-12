@@ -2893,6 +2893,59 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
   });
 
+  for (const [index, reason] of ["accepted", "refused", "folder"].entries()) {
+    it(`R${index + 1} keeps a heartbeat when the model switch is ${reason}`, async () => {
+      const threadId = "switch-" + reason;
+      const beat = join(scratch, "pulse");
+      const gate = join(scratch, "done");
+      const dump = join(scratch, "dump");
+      await create("background-task", { FAKE_CLAUDE_TASK_GATE: gate, FAKE_CLAUDE_HEARTBEAT: beat,
+        FAKE_CLAUDE_MODEL_REPLY: index === 1 ? "error" : "success", FAKE_CLAUDE_DUMP: dump });
+      const spy = vi.spyOn(procs, "spawnCli");
+      const first = await instance.adapter.sendTurn({ threadId, text: "one", model: "claude-one" });
+      const child = spy.mock.results[0].value;
+      await recorder.until(e => e.type === "turn.completed" && e.turnId === first.turnId);
+      const start = recorder.events.find(e => e.type === "session.started");
+      const resumeCursor = start?.type === "session.started" ? start.sessionId ?? undefined : undefined;
+      await vi.waitFor(() => expect(readFileSync(beat).length).toBeGreaterThan(0));
+      const second = await instance.adapter.sendTurn({ threadId, text: "two", model: "claude-two", resumeCursor, cwd: index === 2 ? scratch : undefined });
+      await recorder.until(e => e.type === "turn.completed" && e.turnId === second.turnId);
+      expect(spy).toHaveBeenCalledTimes(index === 0 ? 1 : 2);
+      spy.mockRestore();
+      expect(JSON.parse(readFileSync(dump, "utf8")).argv.join(" ")).not.toContain("PreToolUse");
+      const bytes = readFileSync(beat).length;
+      await vi.waitFor(() => expect(readFileSync(beat).length).toBeGreaterThan(bytes + 2));
+      expect(child.exitCode).toBeNull();
+      if (index === 0) return;
+      const { onNativeJob } = await import("../native-jobs.ts");
+      const notes = vi.fn();
+      const off = onNativeJob(notes);
+      try {
+        const closed = once(child, "close");
+        writeFileSync(gate, "");
+        await vi.waitFor(() => expect(notes).toHaveBeenCalledWith(expect.objectContaining({ threadId, result: "completed fake task" })));
+        await closed;
+        expect(notes).toHaveBeenCalledTimes(1);
+        expect(recorder.events.filter(e => e.type === "turn.started")).toHaveLength(2);
+      } finally { off(); }
+    });
+  }
+
+  it("puts the stopped command and folder into the replacement prompt when parking is refused", async () => {
+    const threadId = "switch-memory";
+    const dump = join(scratch, "dump");
+    await create("background-task", { FAKE_CLAUDE_TASK_GATE: join(scratch, "held"), FAKE_CLAUDE_DUMP: dump });
+    const first = await instance.adapter.sendTurn({ threadId, text: "one", cwd: scratch });
+    await recorder.until(e => e.type === "turn.completed" && e.turnId === first.turnId);
+    const memory = vi.spyOn(warmPool, "hasFreeMemory").mockReturnValue(false);
+    try {
+      const next = await instance.adapter.sendTurn({ threadId, text: "two", model: "claude-two" });
+      await recorder.until(e => e.type === "turn.completed" && e.turnId === next.turnId);
+      const { prompt } = JSON.parse(readFileSync(dump, "utf8"));
+      expect(prompt.message.content).toContain(`Stopped "fake task" in ${JSON.stringify(scratch)}`);
+    } finally { memory.mockRestore(); }
+  });
+
   it("keeps a session with live background work for the next resumed turn", async () => {
     await create("background-task");
     const dump = join(scratch, "bg-live.json");
@@ -3038,8 +3091,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   it("drops a pending wake's late reply when a model switch replaces its session", async () => {
     const { first, cursor, pid, dump, closed } = await pendingWake("t-wake-switch", "400", "600");
+    const notes = vi.fn();
+    const off = (await import("../native-jobs.ts")).onNativeJob(notes);
     const second = await instance.adapter.sendTurn({ threadId: "t-wake-switch", text: "two", resumeCursor: cursor, model: "claude-sonnet-5" });
     await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    off();
+    expect(notes).toHaveBeenCalledTimes(1);
     expect(JSON.parse(readFileSync(dump, "utf8")).pid).not.toBe(pid);
     expect(await exited(pid)).toBe(true);
     await closed;

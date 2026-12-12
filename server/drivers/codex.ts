@@ -49,6 +49,7 @@ import { codexDirect } from "./codex-direct.ts";
 import { forkCodex } from "./codex-fork.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
+import { commandEnded, loseCommands, retainCommands } from "../native-jobs.ts";
 import { appendNative, finishNative } from "./native.ts";
 import { chatUsageLimit, codexRateLimitWindows } from "./rate-limits.ts";
 import { cachedSignIn } from "./auth-status.ts";
@@ -203,6 +204,7 @@ const baseAppServerArgs = (env: Record<string, string | undefined>, model: strin
 type AppServer = {
   child: ReturnType<typeof spawnCli>;
   nextId: number;
+  commands: Map<string, string>;
   stderr: string;
   /** The turn reading it; frames that land while idle belong to nobody. */
   turn?: { line(msg: any): void; error(e: Error): void; close(code: number | null): void };
@@ -309,7 +311,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
 
     const spawnAppServer = (threadId: string, args: string[], cwd: string, env: Record<string, string | undefined>): AppServer => {
       const child = spawnCli(config.cli, args, { ...turnPolicy, cwd, env, stdio: ["pipe", "pipe", "pipe"], direct: codexDirect });
-      const server: AppServer = { child, nextId: 1, stderr: "", exited: new Promise((resolve) => child.once("close", () => resolve())) };
+      const server: AppServer = { child, commands: new Map(), nextId: 1, stderr: "", exited: new Promise((resolve) => child.once("close", () => resolve())) };
       let buf = "";
       // decode as UTF-8 across chunk boundaries — a raw `buf += chunk` splits
       // multibyte characters that straddle two reads and corrupts the text
@@ -328,6 +330,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             continue;
           }
           appendNative(threadId, { dir: "in", source: "codex.app-server", msg });
+          const item = msg?.params?.item;
+          if (item?.type === "commandExecution" && typeof item.id === "string") {
+            if (msg.method === "item/started" && typeof item.command === "string") server.commands.set(item.id, item.command);
+            if (msg.method === "item/completed") {
+              server.commands.delete(item.id);
+              commandEnded(child, item.id);
+            }
+          }
           server.turn?.line(msg);
         }
       });
@@ -356,6 +366,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         session,
         alive: () => appServerAlive(server),
         close: async () => {
+          loseCommands(server.child);
           retireAppServer(server.child, retirementHome);
           await server.exited;
         },
@@ -584,6 +595,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const p of rpcPending.values()) p.reject(new Error("turn settled"));
         rpcPending.clear();
         active.delete(threadId);
+        if (ok && server.commands.size) {
+          retainCommands(child, threadId, cwd, server.commands);
+          server.commands.clear();
+        }
         // kept before turn.completed: the queue drain on it sends the next turn at once
         const kept = ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
           && keepWarm(server, threadId, fingerprint, nativeThreadId);

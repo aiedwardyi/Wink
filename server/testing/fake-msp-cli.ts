@@ -84,7 +84,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { taggedReply } from "./tagged-reply.ts";
+import { captureTerminal, taggedReply } from "./tagged-reply.ts";
 
 const mode = process.env.FAKE_MSP_MODE ?? "happy";
 
@@ -309,6 +309,7 @@ process.stdin.on("data", (c) => {
 });
 
 function handle(msg: any) {
+  if (process.env.FAKE_RECEIPTS) captureTerminal(sessionMcp(msg)?.terminal?.env);
   recordMethod(msg.method);
   if (msg.id === undefined) {
     // notifications need no answer; turn/interrupt still counts as observed

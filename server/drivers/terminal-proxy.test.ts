@@ -100,7 +100,7 @@ describe("terminal proxy", () => {
     expect(TOOLS[1].description).toContain("esc interrupts a running Claude turn, so it is refused while the pane shows Claude: busy.");
     expect(TOOLS[0].description).toContain("\"Claude: busy\" while its spinner line says a turn is running");
     expect(TOOLS[2]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["label"], additionalProperties: false } });
-    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["label", "cwd", "command", "host"]);
+    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["background", "label", "cwd", "command", "host"]);
     expect(TOOLS[3]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId"], additionalProperties: false } });
   });
 
@@ -261,6 +261,18 @@ describe("terminal proxy", () => {
     release(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     expect((await result).isError).toBeUndefined();
     expect(settledBeforeNote).toBe(true);
+  });
+
+  it("dispatches a headless job in one request without waiting on a shell prompt", async () => {
+    const fetchImpl = scripted();
+    fetchImpl.mockImplementation(async () => Response.json({ text: "Started background job sessionId job-123" }));
+    const start = performance.now();
+    const result = await callTool("terminal_spawn", fetchImpl, { ...CONFIG, harness: CONFIG.host, commsToken: "scope" },
+      { label: "build", command: "npm run build", background: true });
+    expect(performance.now() - start).toBeLessThan(100);
+    expect(result.content[0].text).toContain("job-123");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({ background: true, command: "npm run build" });
   });
 
   it("rejects terminal_spawn without a label before fetching", async () => {
