@@ -354,6 +354,7 @@ export class LiveCall {
   private holdTimer?: ReturnType<typeof setTimeout>;
   private wordsTimer?: ReturnType<typeof setTimeout>;
   private lateFinish?: (engine: LiveEngine | null) => void;
+  private lateHeard = "";
   private app: "en" | "ko" = "en";
   // His last line was in another language: the next turn is held until its words show the app's.
   private offTongue = false;
@@ -364,6 +365,7 @@ export class LiveCall {
   private closed: string[] = [];
   private answer_ = "";
   private echoed = "";
+  private heardHis = false;
   private checkAsk = false;
   // The newest bot message in the chat, and the turn already answering a read-back ask from memory, which is thrown away.
   private newest?: string;
@@ -679,23 +681,23 @@ export class LiveCall {
         else this.deps.audio.play(pcm);
       },
       heard: (text) => {
-        if (draining()) {
-          this.mark("heardMs");
-          this.heardBuf += text;
+        const late = draining();
+        if (!late && !mine()) return;
+        this.mark("heardMs");
+        if (late) {
+          this.lateHeard += text;
           return this.awaitWords(WORDS_MS);
         }
-        if (!mine()) return;
-        this.mark("heardMs");
         this.stir();
         this.heardBuf += text;
-        // The voice's own words back through a phone speaker are not his, however many chunks they come in.
-        const echo = this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(this.echoed + this.heardBuf), `${this.lastSaid} ${this.saidBuf}`) : "no";
+        const echo = this.heardEcho(this.echoed + this.heardBuf);
         if (echo === "echo") {
           this.echoed += this.heardBuf;
           this.heardBuf = "";
           return;
         }
         this.echoed = "";
+        this.heardHis = echo === "no";
         // His words can arrive after the voice starts answering them.
         // A late bare yes is the answer already acked, so the second ack stays held.
         if (spokenText(this.heardBuf) && !(this.ackEcho && bareYes(spokenText(this.heardBuf)))) {
@@ -1252,11 +1254,16 @@ export class LiveCall {
     this.set({ caption: { id: this.lineIds[who], who, text } });
   }
 
+  private heardEcho(text: string) {
+    return this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(text), `${this.lastSaid} ${this.saidBuf}`) : "no";
+  }
+
   // Speech cut off mid-line (a reconnect) is kept as a line but never answers a card or an offer.
   private flushHeard(ended = true) {
     const text = spokenText(this.heardBuf);
     this.heardBuf = "";
     this.echoed = "";
+    this.heardHis = false;
     this.talkedOver = false;
     this.lineIds.user = 0;
     if (!text) return;
@@ -1846,6 +1853,8 @@ export class LiveCall {
     clearInterval(this.micTimer);
     clearTimeout(this.readyTimer);
     clearTimeout(this.closeTimer);
+    // Words from the speaker can still come back after close clears playback.
+    if (hangUp) this.talkedOver ||= this.deps.audio.playing;
     this.deps.audio.close();
     this.deps.gate?.close();
     const finish = (heard: LiveEngine | null) => {
@@ -1874,6 +1883,13 @@ export class LiveCall {
       clearTimeout(this.holdTimer);
       clearTimeout(this.wordsTimer);
       this.draining = this.drained = this.lateFinish = undefined;
+      // A matching start can belong to the caller once the rest of the words arrive.
+      if (this.lateHeard) {
+        const heard = this.heardBuf + this.lateHeard;
+        // Words already taken as the caller's keep their late end, and punctuation alone cannot turn his caption into echo.
+        this.heardBuf = !(this.heardHis && spokenText(this.heardBuf)) && spokenText(this.lateHeard) && this.heardEcho(this.echoed + heard) === "echo" ? "" : heard;
+        this.lateHeard = "";
+      }
       finish(engine);
     };
     if (firstWordsMs) this.awaitWords(firstWordsMs);
