@@ -27,6 +27,10 @@ import workerSlotsClip from "@/assets/whats-new/1.0.322-workers.mp4";
 import workerSlotsLightClip from "@/assets/whats-new/1.0.322-workers-light.mp4";
 import stripClip from "@/assets/whats-new/1.0.324-strip.mp4";
 import stripLightClip from "@/assets/whats-new/1.0.324-strip-light.mp4";
+import glassWavesClip from "@/assets/whats-new/1.0.331-glass-waves.mp4";
+import glassWavesLightClip from "@/assets/whats-new/1.0.331-glass-waves-light.mp4";
+import astraClip from "@/assets/whats-new/1.0.331-astra.mp4";
+import astraLightClip from "@/assets/whats-new/1.0.331-astra-light.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -307,6 +311,26 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.328": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.329": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.330": { tile: "none", reason: "No feature tile this release." },
+  "1.0.331": {
+    title: { en: "New in Wink 1.0.331", ko: "Wink 1.0.331 새 기능" },
+    tiles: [
+      {
+        clip: glassWavesClip,
+        lightClip: glassWavesLightClip,
+        title: { en: "Glass Waves", ko: "글라스 웨이브" },
+        line: { en: "Waves of light flow behind your messages.", ko: "대화창에 빛의 물결이 일렁여요." },
+        show: { skins: ["glass-waves"] },
+      },
+      {
+        clip: astraClip,
+        lightClip: astraLightClip,
+        title: { en: "GPT-6.3 Astra", ko: "GPT-6.3 Astra" },
+        line: { en: "Choose it from the Codex model list.", ko: "Codex 모델 목록에서 선택해 보세요." },
+        show: "models",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
