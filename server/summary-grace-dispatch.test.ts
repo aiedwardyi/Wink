@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { closedAskNotes } from "./ask-user.ts";
@@ -27,9 +28,16 @@ const messaging = source.slice(source.indexOf("      const canMessage ="), sourc
 const preparation = source.slice(source.indexOf("  const folded = currentTurnEpoch"), source.indexOf("\n  const persona = [", source.indexOf("  const folded = currentTurnEpoch")));
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const start = source.indexOf(marker) + marker.length;
-const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start)).replace("(base: string)", "(base)").replace("const late: string[]", "const late");
+const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start));
 const delivery = source.slice(source.indexOf("      if (holdNotes) newestPaneNoteId = undefined;"), source.indexOf("      store.markReactionsDelivered", start));
-const runDispatch = new Function("scope", `with (scope) { return (async () => {${messaging}\n${preparation}\nconst started = await (async () => {${dispatch}})();\n${delivery}\nreturn started;})(); }`);
+const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  ${messaging}
+  ${preparation}
+  const started = await (async () => {${dispatch}})();
+  ${delivery}
+  return started;
+} }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
+const runDispatch = new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<unknown>;
 
 beforeEach(() => {
   vi.useFakeTimers();
