@@ -142,6 +142,7 @@ const CHAT_STOPWORDS = new Set([
 // one resolve's folder checks by path and folders by line: a long chat names the same few folders thousands of times, and stat'ing each held the server ~300 ms per send
 let checkedFolders: Map<string, string | null> | undefined;
 let foldersInText: Map<string, string[]> | undefined;
+let mentionPatterns: Map<string, RegExp> | undefined;
 
 function existingFolder(input: string): string | null {
   const known = checkedFolders?.get(input);
@@ -157,11 +158,13 @@ function checkingFoldersOnce<T>(resolve: () => T, checked?: ReadonlyMap<string, 
   if (checkedFolders) return resolve();
   checkedFolders = new Map(checked);
   foldersInText = new Map();
+  mentionPatterns = new Map();
   try {
     return resolve();
   } finally {
     checkedFolders = undefined;
     foldersInText = undefined;
+    mentionPatterns = undefined;
   }
 }
 
@@ -225,11 +228,15 @@ export function projectSearchRoots(home = homedir()): string[] {
 const KO_NAME_PARTICLES = "에서|으로|로|을|를";
 
 function mentionPattern(name: string): RegExp {
+  const cached = mentionPatterns?.get(name);
+  if (cached) return cached;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
+  const pattern = new RegExp(
     `(?<![\\p{L}\\p{N}._-])${escaped}(?:${KO_NAME_PARTICLES})?(?![\\p{L}\\p{N}._-])`,
     "iu",
   );
+  mentionPatterns?.set(name, pattern);
+  return pattern;
 }
 
 function mentionsName(text: string, name: string): boolean {

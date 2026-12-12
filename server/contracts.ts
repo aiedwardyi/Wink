@@ -161,7 +161,7 @@ export type RuntimeEvent = RuntimeEventBase &
      * them. Per account, not per thread: the harness keeps the newest
      * report per instance. Only sent when the provider actually says how
      * full a window is, never derived from token counts. */
-    | { type: "account.rate-limits.updated"; windows: RateLimitWindow[]; observedAt?: string }
+    | { type: "account.rate-limits.updated"; windows: RateLimitWindow[]; observedAt?: string; singleWindow?: boolean }
     // `setup: true` marks a failure the user fixes by installing or
     // configuring something, not by retrying — the UI offers setup instead.
     // `signIn` offers that card for an account or permission error when
@@ -171,7 +171,7 @@ export type RuntimeEvent = RuntimeEventBase &
     // `signedOut` marks a confirmed sign-out of this account (Claude and Codex only).
     // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean } }
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -202,6 +202,8 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 // the first turn (the agentcal per-turn-process model) with resumeCursor
 // carrying the provider-native continuation (e.g. a claude session id).
 export interface SendTurnInput {
+  /** Check a claimed continuation again after the Codex handshake, before sending history. */
+  canContinue?: () => boolean;
   trace?: TurnTrace;
   threadId: ThreadId;
   text: string;

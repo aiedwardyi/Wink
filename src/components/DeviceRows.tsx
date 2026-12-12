@@ -10,6 +10,7 @@ import { api } from "@/state/store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StepMark } from "./DeviceSetupParts";
 import { useDevices } from "./DeviceSwitcher";
+import { PcLoadBars } from "./PcLoadBars";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { AccountGroup } from "./UsageDesk";
 
@@ -57,7 +58,7 @@ export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00
 /** The picker's other PCs; this one leads the page as This PC. */
 export function YourPcs() {
   const { t } = useI18n();
-  const [devices, reload, known] = useDevices(true, true, true);
+  const [devices, reload, known, loads] = useDevices(true, true, true, false);
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);
@@ -100,6 +101,7 @@ export function YourPcs() {
       </Presence>
     </>}>
       {others.map((device) => {
+        const load = loads.get(device.deviceId)?.value;
         const online = !device.offline && !device.checking;
         const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : undefined;
         return <DeviceRow key={device.deviceId} name={device.name} sub={sub} ready={online ? t("settings.devices.online") : undefined}
@@ -107,7 +109,9 @@ export function YourPcs() {
             : device.offline && onThisPc() ? <button type="button" onClick={() => {
               setRemoving(device);
               setAsking(true);
-            }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null} />;
+            }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null}>
+          {online && load && <PcLoadBars load={load} />}
+        </DeviceRow>;
       })}
     </DevicesSection>
   );

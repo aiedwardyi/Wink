@@ -667,10 +667,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         cancelQuickAsks(store, bot.id, [bot.threadId, runThread(routineRun) ?? bot.threadId]);
         if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
         store.patchBot(bot.id, { paneWakePaused: true });
-        // a turn still preparing has no session to interrupt yet
-        bumpTurnEpoch(bot.id);
         await routines!.cancelRun(routineRun.id);
-        if (inFlight) releaseInterruptedBot(bot.id, runThread(routineRun) ?? bot.threadId);
         if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
         return json(res, 200, { ok: true, returned });
       }

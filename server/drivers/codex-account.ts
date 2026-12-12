@@ -13,11 +13,32 @@ import { accountLabel, storedAccount } from "./auth-status.ts";
 export interface CodexAccount { type?: string; authenticated?: boolean; label?: string; identity?: string }
 const responseSchema = z.object({ account: z.object({ type: z.string(), email: z.string().nullish() }).nullable() });
 const authSchema = z.object({ auth_mode: z.string().nullish(), tokens: z.object({ id_token: z.string() }) });
+const turnAuthSchema = authSchema.extend({
+  tokens: z.object({ id_token: z.string(), account_id: z.string().nullish() }).nullish().catch(undefined),
+});
 
-export function codexApiKeyAccount(env: Record<string, string | undefined>): boolean {
+// Reuse the turn's existing auth-mode read. Only a capped turn needs to
+// decode the claims, and it must use the login from dispatch, not settlement.
+export function codexTurnAuth(env: Record<string, string | undefined>) {
   try {
-    return authSchema.pick({ auth_mode: true }).safeParse(JSON.parse(readFileSync(join(codexHome(env), "auth.json"), "utf8"))).data?.auth_mode === "apikey";
-  } catch { return false; }
+    const auth: unknown = JSON.parse(readFileSync(join(codexHome(env), "auth.json"), "utf8"));
+    return turnAuthSchema.parse(auth);
+  } catch { return undefined; }
+}
+
+export function codexLoginKey(auth: ReturnType<typeof codexTurnAuth>): string | undefined {
+  if (!auth?.tokens || auth.auth_mode === "apikey") return;
+  try {
+    const { tokens } = auth;
+    const claims = z.object({
+      sub: z.string().optional(), email: z.string().optional(), name: z.string().optional(),
+      "https://api.openai.com/auth": z.object({ chatgpt_account_id: z.string().optional() }).optional(),
+    }).parse(JSON.parse(Buffer.from(tokens.id_token.split(".")[1] ?? "", "base64url").toString("utf8")));
+    const account = tokens.account_id || claims["https://api.openai.com/auth"]?.chatgpt_account_id;
+    // Display names can collide. A name-only credential can only match the exact same token.
+    const user = claims.sub?.trim() || claims.email?.trim().toLowerCase() || (claims.name?.trim() && tokens.id_token);
+    if (user) return createHash("sha256").update(JSON.stringify([account, user])).digest("hex");
+  } catch { return undefined; }
 }
 
 export function codexAccount(env: Record<string, string | undefined>): string | undefined {

@@ -529,6 +529,7 @@ describe("whats new card", () => {
     ["en", "night-rain", "Night Rain moves while your bot works. It costs 0 tokens."],
     ["en", "warp", "Warp moves while your bot works. It costs 0 tokens."],
     ["en", "circuit", "Circuit moves while your bot works. It costs 0 tokens."],
+    ["en", "glass-waves", "Glass Waves moves while your bot works. It costs 0 tokens."],
     ["ko", "lagoon", "라군 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "snow", "스노우 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "neon-grid", "네온 그리드 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
@@ -536,6 +537,7 @@ describe("whats new card", () => {
     ["ko", "night-rain", "나이트 레인 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "warp", "워프 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
     ["ko", "circuit", "서킷 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
+    ["ko", "glass-waves", "글라스 웨이브 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
   ] as const)("shows an animated theme as one row in %s (%s), closed by its X", (locale, theme, line) => {
     applyLocale(locale);
     act(() => root.render(createElement(WhatsNewCard, { theme, closing: false, onClose })));

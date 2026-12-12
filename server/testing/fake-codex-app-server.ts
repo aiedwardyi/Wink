@@ -192,6 +192,14 @@ process.stdin.on("data", (chunk) => {
           });
         }
         break;
+      case "account/rateLimits/read": {
+        const file = process.env.FAKE_CODEX_PLAN;
+        if (file) {
+          writeFileSync(file + ".reads", "1", { flag: "a" });
+          out({ jsonrpc: "2.0", id: msg.id, result: { rateLimits: JSON.parse(readFileSync(file, "utf8")) } });
+        } else out({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      }
       case "account/read": {
         let apiKey = false;
         if (process.env.CODEX_HOME) {
@@ -239,6 +247,19 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "turn/start": {
+        const plan = process.env.FAKE_CODEX_PLAN;
+        if (plan) {
+          const rateLimits = JSON.parse(readFileSync(plan, "utf8"));
+          writeFileSync(plan + ".turns", JSON.stringify(msg.params.input) + "\n", { flag: "a" });
+          const spent = [rateLimits.primary, rateLimits.secondary].find(window => window?.usedPercent >= 100);
+          if (spent) {
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "limited" } } });
+            notify("turn/started", { turn: { id: "limited" } });
+            notify("account/rateLimits/updated", { rateLimits });
+            notify("turn/completed", { turn: { status: "failed", error: { codexErrorInfo: "usageLimitExceeded", message: "Plan spent", resets_at: spent.resetsAt } } });
+            break;
+          }
+        }
         if (mode === "text-rate-limited") {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "HTTP 429" } });
           break;
@@ -307,7 +328,7 @@ process.stdin.on("data", (chunk) => {
         if (mode === "mcp-elicitation") {
           const [serverName, named] = (process.env.FAKE_CODEX_ELICIT ?? "agents/list_bots").split("/");
           // with the catalog mounted the model reaches these only through the gateway (tool-catalog.ts OPTIONAL)
-          const hidden = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "link_room_fix", "post_to_group", "board_search", "board_post", "wake_me", "web_read"];
+          const hidden = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "link_room_fix", "post_to_group", "board_search", "board_post", "wake_me", "web_read"];
           const tool = serverName === "agents" && process.env.WINK_MCP_AGENTS_OMB_WINK_TOOL_CATALOG === "1" && hidden.includes(named) ? "call_wink_tool" : named;
           out({
             jsonrpc: "2.0",

@@ -15,10 +15,10 @@ const next = { instanceId: "next", model: "next-model", mode: "pinned" as const 
 let store: Store;
 let bot: ReturnType<Store["createBot"]>;
 let routine = false;
-const cancelRun = vi.fn(async () => {});
 const interruptTurn = vi.fn(async (_threadId: string) => {});
 const startTurn = vi.fn(async (_botId: string, _text: string, _opts?: unknown) => ({}));
 const release = vi.fn(() => store.setActivity(bot.id, "idle"));
+const cancelRun = vi.fn(async () => { release(); });
 const closeOpenApprovals = vi.fn();
 let heldUntil = Infinity;
 const onDriver = { botHasActiveTurn: (_botId: string, threadId = bot.threadId) => Boolean(bot.busy) || hasSession(threadId) };
@@ -165,6 +165,7 @@ describe("no reply switch acknowledgement", () => {
     const result = await request("interrupt", { threadId: bot.threadId, requireSettled: true });
     expect(result.data.stopped).toBe(true);
     expect(cancelRun).toHaveBeenCalledExactlyOnceWith("r1");
+    expect(release).toHaveBeenCalledTimes(1);
     expect(bot.modelSelection).toEqual(next);
   });
 

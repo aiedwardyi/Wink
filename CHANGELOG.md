@@ -2,6 +2,18 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.330] - 2026-12-12
+
+### Added
+- The PCs page and sidebar PC menu show live CPU and memory use for each online PC.
+
+### Changed
+- The first words of Claude’s replies appear sooner.
+
+### Fixed
+- On Mac, reopening an engine install takes you back to the same Terminal tab.
+- Clicking a bot in the sidebar opens its unread self-wake reply without a banner.
+
 ## [1.0.329] - 2026-12-12
 
 ### Fixed

@@ -3,11 +3,15 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeF
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { writeDeviceRecord } from "./device-sync.ts";
+import { createDevicePresence } from "./device-presence.ts";
+import { listDevices, writeDeviceRecord } from "./device-sync.ts";
+import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "./pc-load.ts";
+import { seatKey } from "./rooms/seat-key.ts";
+import { agentsHeaders } from "./testing/agents-caller.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
@@ -55,9 +59,10 @@ function makeHome() {
   return { home, sync, device };
 }
 
-async function start(home: string, port: number, extra: Record<string, string>) {
+async function start(home: string, port: number, extra: Record<string, string>, preload?: string) {
   stderr = "";
-  child = spawnTestNode(process.execPath, [join(root, "server/index.ts")], {
+  const args = preload ? ["--import", pathToFileURL(preload).href] : [];
+  child = spawnTestNode(process.execPath, [...args, join(root, "server/index.ts")], {
     cwd: root,
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
@@ -122,6 +127,32 @@ async function devices(port: number, token: string): Promise<string[]> {
 }
 
 describe("DELETE /api/devices/:id", () => {
+  it("leaves the synced device record untouched during 65 seconds of idle load sampling", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const setup = join(home, "idle-heartbeat.mjs");
+    writeFileSync(setup, `
+      import { mock } from "node:test";
+      process.on("message", (message) => {
+        if (message === "advance-heartbeat") {
+          mock.timers.tick(65_000);
+          process.send("heartbeat-advanced");
+        }
+      });
+      mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    `);
+    await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    const record = join(sync, "devices", "home.json");
+    const before = readFileSync(record, "utf8");
+    const server = child!;
+    await new Promise<void>((resolve) => {
+      server.on("message", (message) => { if (message === "heartbeat-advanced") resolve(); });
+      server.send("advance-heartbeat");
+    });
+    expect(readFileSync(record, "utf8")).toBe(before);
+    expect(JSON.parse(before)).not.toHaveProperty("load");
+  }, 120_000);
+
   it("removes an offline PC, even one that just went offline, and rewrites only this PC's record", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();
@@ -160,7 +191,206 @@ describe("DELETE /api/devices/:id", () => {
   }, 120_000);
 });
 
+it("returns an online peer's load on the first pc_load call with an empty cache", async () => {
+  const { home, sync } = makeHome();
+  const port = await freePort();
+  const dump = join(home, "claude.json");
+  writeFileSync(join(home, "data/config.json"), JSON.stringify({
+    instances: {
+      ghost: { driver: "not-a-real-driver", displayName: "Ghost" },
+      claude: { driver: "claudeAgent", config: { cli: join(root, "server/testing/fake-claude-cli.ts") } },
+    },
+  }));
+  const peer = { deviceId: "studio", name: "Studio", host: "studio.tail1234.ts.net" };
+  const setup = join(home, "peer-load.mjs");
+  writeFileSync(setup, `
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (input, options) => {
+      if (input === "https://${peer.host}/api/health") {
+        const session = "0123456789abcdef";
+        const load = new Headers(options?.headers).has("${PC_LOAD_PROOF_HEADER}")
+          ? { session, seq: 101, cpu: 37, memUsed: 4 * 1024 ** 3, memTotal: 16 * 1024 ** 3, at: Date.now() }
+          : undefined;
+        return Promise.resolve(Response.json({ app: "openmausbot", session, sampleSeq: 101, sampleAgeMs: 0, load }));
+      }
+      if (typeof input === "string" && input.endsWith(".tail1234.ts.net/api/health")) {
+        return Promise.resolve(Response.json({}, { status: 503 }));
+      }
+      return fetch(input, options);
+    };
+  `);
+  const token = await start(home, port, {
+    ORBIT_REMOTE_HOST: "home.tail1234.ts.net", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODE: "hang",
+  }, setup);
+  const headers = await agentsHeaders(async (method, path, body) => {
+    const response = await call(port, method, path, { authorization: `Bearer ${token}`, "content-type": "application/json" }, body);
+    return { status: response.status, body: JSON.parse(response.body) };
+  }, dump, "fixture", "fixture-thread");
+
+  writeDeviceRecord(sync, { ...peer, loadKey: seatKey(home) }, Date.now());
+  const response = await call(port, "GET", "/api/internal/pc-load?self=fixture", headers);
+  expect(response.status).toBe(200);
+  expect(JSON.parse(response.body).text).toContain("Studio: CPU 37%, memory 25% (4.0 of 16.0 GB)");
+}, 30_000);
+
 describe("GET /api/devices", () => {
+  it.each([
+    [false, false, -600_000], [false, true, 600_000],
+    [true, false, 600_000], [true, true, -600_000],
+  ])("rejects delayed pre-disconnect load (restart: %s, delivered after return: %s, skew: %d)", async (restart, afterReturn, skew) => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const peer = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net" };
+    const status = join(home, "peer-health");
+    const setup = join(home, "peer-health.mjs");
+    const session = "0123456789abcdef";
+    const nextSession = restart ? "fedcba9876543210" : session;
+    const health = (online: boolean, metadata = {}) => writeFileSync(status, JSON.stringify({ online, ...metadata }));
+    writeFileSync(setup, `
+      import { readFileSync } from "node:fs";
+      const fetch = globalThis.fetch;
+      globalThis.fetch = (input, options) => {
+        if (input === "https://${peer.host}/api/health") {
+          const { online, ...metadata } = JSON.parse(readFileSync(${JSON.stringify(status)}, "utf8"));
+          return Promise.resolve(Response.json({ app: "openmausbot", ...metadata }, { status: online ? 200 : 503 }));
+        }
+        if (input === "https://old.tail1234.ts.net/api/health") return Promise.resolve(Response.json({}, { status: 503 }));
+        return fetch(input, options);
+      };
+    `);
+    health(true, { session, sampleSeq: 101, sampleAgeMs: 100 });
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    const auth = { authorization: `Bearer ${token}` };
+    const get = async (path: string) => JSON.parse((await call(port, "GET", path, auth)).body);
+    const presence = async () => (await get("/api/devices")).devices.find((pc: { deviceId: string }) => pc.deviceId === peer.deviceId);
+    const load = async () => (await get("/api/devices?load=1")).loads?.work;
+    const at = Date.now() + skew;
+    const publish = (cpu: number, seq: number, boot = session) => {
+      writeDeviceRecord(sync, { ...peer, load: { cpu, memUsed: cpu, memTotal: 100, at, session: boot, seq } }, Date.now() + skew);
+    };
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
+    publish(91, 100);
+    expect(await load()).toMatchObject({ cpu: 91 });
+    health(false);
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: true });
+    if (!afterReturn) publish(86, 101);
+    health(true, restart ? { session: nextSession, sampleSeq: 200, sampleAgeMs: 100 } : { session, sampleSeq: 101, sampleAgeMs: 15_000 });
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false });
+    if (afterReturn) publish(86, 101);
+    expect(await load()).toBeUndefined();
+    publish(14, restart ? 200 : 102, nextSession);
+    expect(await load()).toMatchObject({ cpu: 14 });
+  }, 30_000);
+
+  it("keeps readings out of the plain roster and serves only the current PC without live peer barriers", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const token = await start(home, port, {});
+    const auth = { authorization: `Bearer ${token}` };
+    const now = Date.now();
+    const metrics = { cpu: 91, memUsed: 81, memTotal: 100 };
+    const publish = (deviceId: string, lastSeen: number) => writeDeviceRecord(sync, {
+      deviceId, name: deviceId, host: `${deviceId}.tail1234.ts.net`, load: { ...metrics, at: now + 600_000, session: "0123456789abcdef", seq: 101 },
+    }, lastSeen);
+    publish("work", now);
+    publish("old", now - HOUR);
+    expect((await call(port, "GET", "/api/devices?load=1")).status).toBe(401);
+    const empty = await call(port, "GET", "/api/devices?load=1", auth);
+    expect(empty.status).toBe(200);
+    expect(empty.body).toBe((await call(port, "GET", "/api/devices", auth)).body);
+    publish("home", now);
+    const roster = await call(port, "GET", "/api/devices", auth);
+    expect(roster.status).toBe(200);
+    expect(roster.body).toContain('"deviceId":"work"');
+    expect(roster.body).not.toContain('"load"');
+    const snapshot = await call(port, "GET", "/api/devices?load=1", auth);
+    expect(snapshot.status).toBe(200);
+    expect(JSON.parse(snapshot.body)).toEqual({ ...JSON.parse(roster.body), loads: { home: { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) } }, loadTtlMs: { home: expect.any(Number) } });
+    expect((await call(port, "GET", "/api/devices/load", auth)).status).toBe(404);
+  }, 120_000);
+
+  it("shares a live sample on health only with a synced peer that proves its identity", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const host = "home.tail1234.ts.net";
+    const work = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net" };
+    const viewer = createFixtureHome("pc-load-viewer-");
+    const auth = createPcLoadPeerAuth(viewer);
+    writeDeviceRecord(sync, { ...work, loadKey: seatKey(viewer) }, Date.now());
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: host });
+
+    const health = async (headers: Record<string, string> = {}) => {
+      const res = await call(port, "GET", "/api/health", { host, ...headers });
+      return Response.json(JSON.parse(res.body), { status: res.status });
+    };
+    const devices = listDevices(sync, "work", Date.now());
+    const remote = devices.find((device) => device.host === host)!;
+    expect(remote.loadKey).toBeDefined();
+    expect(JSON.parse(readFileSync(join(sync, "devices", "home.json"), "utf8"))).not.toHaveProperty("load");
+    expect((await call(port, "GET", "/api/devices", { authorization: `Bearer ${token}` })).body).not.toContain('"loadKey"');
+    expect(await (await health()).json()).not.toHaveProperty("load");
+    expect(await (await health(auth.headers("old", host, remote.loadKey!))).json()).not.toHaveProperty("load");
+    expect(await (await health({ [PC_LOAD_PROOF_HEADER]: `work.${"a".repeat(32)}.${"b".repeat(64)}` })).json()).not.toHaveProperty("load");
+
+    const presence = createDevicePresence(vi.fn((_url, options) => health(Object.fromEntries(new Headers(options?.headers)))), undefined,
+      (device) => auth.headers(work.deviceId, device.host, device.loadKey!));
+    await expect.poll(() => {
+      presence([remote], work.host);
+      return presence.liveLoad(host, work.host)?.sample;
+    }, { timeout: 6_000 }).toMatchObject({
+      cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number),
+    });
+  }, 120_000);
+
+  it.each([true, false])("withholds previous load when health recovers before the next sample (previous load requested: %s)", async (requested) => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const peer = { deviceId: "work", name: "Work", host: "work.tail1234.ts.net" };
+    const status = join(home, "peer-health");
+    const setup = join(home, "peer-health.mjs");
+    writeFileSync(setup, `
+      import { readFileSync } from "node:fs";
+      const fetch = globalThis.fetch;
+      globalThis.fetch = (input, options) => {
+        if (input === "https://${peer.host}/api/health") {
+          const state = readFileSync(${JSON.stringify(status)}, "utf8");
+          return Promise.resolve(Response.json({ app: "openmausbot", session: "0123456789abcdef", sampleSeq: 101, sampleAgeMs: 15_000 }, { status: state === "online" ? 200 : 503 }));
+        }
+        if (input === "https://old.tail1234.ts.net/api/health") return Promise.resolve(Response.json({}, { status: 503 }));
+        return fetch(input, options);
+      };
+    `);
+    writeFileSync(status, "online");
+    const skew = 600_000;
+    const old = { cpu: 91, memUsed: 81, memTotal: 100 };
+    const at = Date.now() + skew;
+    const identity = { session: "0123456789abcdef", seq: 101 };
+    writeDeviceRecord(sync, { ...peer, load: { ...old, at, ...identity } }, at);
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    const auth = { authorization: `Bearer ${token}` };
+    const get = async (path: string) => {
+      const response = await call(port, "GET", path, auth);
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body);
+    };
+    const load = async () => (await get("/api/devices?load=1")).loads?.work;
+    const presence = async () => (await get("/api/devices")).devices.find((device: { deviceId: string }) => device.deviceId === peer.deviceId);
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
+    if (requested) expect(await load()).toEqual(old);
+
+    writeFileSync(status, "offline");
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: true });
+    writeDeviceRecord(sync, { ...peer, load: { ...old, at, ...identity } }, Date.now() + skew);
+    writeFileSync(status, "online");
+    await expect.poll(presence, { timeout: 6_000 }).toMatchObject({ offline: false, checking: false });
+    expect(await load()).toBeUndefined();
+
+    const fresh = { cpu: 14, memUsed: 32, memTotal: 100 };
+    const returnedAt = Date.now() + skew;
+    writeDeviceRecord(sync, { ...peer, load: { ...fresh, ...identity, seq: 102, at: returnedAt } }, returnedAt);
+    expect(await load()).toEqual(fresh);
+  }, 30_000);
+
   it("lists a reinstalled PC once with a renamed tailnet host or an older record", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();

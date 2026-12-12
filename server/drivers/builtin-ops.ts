@@ -8,6 +8,7 @@ const OPS = {
     check_delegation: "read",
     wait_delegation: "read",
     usage_status: "read",
+    pc_load: "read",
     list_routines: "read",
     board_search: "read",
     search_my_chats: "read",

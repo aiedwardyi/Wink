@@ -13,6 +13,7 @@ import { LimitWaits, modelWeek } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
+import type { JsonObject } from "./schema.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
 const dirs: string[] = [];
@@ -111,6 +112,68 @@ it("M4: cancels a claim when the resolved selection changes at the provider boun
   h.state.now = row.nextCheckAt; await h.waits.tick();
   expect(h.waits.store.get(row.id)).toBeUndefined();
   expect(h.waits.held("bot")).toBe(false);
+});
+
+it.each(["legacy", "unknown", "during read", "before send"])("requires manual continuation when the login is unverifiable (%s)", async stage => {
+  let login: string | null = stage === "unknown" ? null : "original";
+  const h = harness({ loginKey: () => login });
+  h.waits.track("bot", "chat", h.selection);
+  h.waits.bind("chat", "turn");
+  h.waits.failed("chat", "turn", { resetsAt: h.state.now }, "message", ["five_hour", "seven_day"], stage === "legacy" ? undefined : "original");
+  h.waits.settled("chat", "turn", false);
+  const row = h.waits.store.all()[0]!;
+  h.usage.mockImplementationOnce(async () => {
+    if (stage === "during read") login = "replacement";
+    return { report: h.report(), retryAt: 0 };
+  });
+  let sent = false;
+  h.dispatch.mockImplementationOnce(async () => {
+    login = "replacement";
+    sent = h.waits.canDispatch(row.id, h.selection);
+  });
+  h.state.now = row.nextCheckAt;
+  await h.waits.tick();
+  expect(sent).toBe(false);
+  expect(h.dispatch).toHaveBeenCalledTimes(stage === "before send" ? 1 : 0);
+  expect(h.waits.store.get(row.id)?.state).toBe("manual");
+});
+
+it.each(["pinned", "no destination", "stop", "new instruction", "switch", "other device"])("protects a Claude handoff against %s", async stage => {
+  const selection = { instanceId: "codex", model: "gpt", mode: "automatic" as const };
+  let controlKey = "request";
+  let device = "pc-a";
+  const activate = vi.fn(() => { controlKey = "switched"; });
+  const handoff = vi.fn(() => stage === "no destination" ? undefined : { selection, controlKey: "switched", loginKey: "original", activate });
+  const h = harness({ handoff, current: () => ({ threadId: "chat", controlKey, busy: false }), deviceId: () => device,
+    loginKey: id => id === "codex" ? "original" : undefined });
+  h.waits.track("bot", "chat", { ...h.selection, mode: stage === "pinned" ? "pinned" : "automatic" });
+  h.waits.bind("chat", "turn");
+  h.waits.failed("chat", "turn", { resetsAt: h.state.now + MINUTE }, "message", ["five_hour", "seven_day"]);
+  if (stage === "other device") device = "pc-b";
+  h.waits.settled("chat", "turn", false, stage === "stop");
+  if (stage === "new instruction") h.waits.cancel("bot");
+  if (stage === "switch") controlKey = "explicit choice";
+  await Promise.resolve();
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(activate).toHaveBeenCalledTimes(stage === "new instruction" || stage === "switch" ? 1 : 0);
+  expect(h.waits.held("bot")).toBe(stage === "pinned" || stage === "no destination");
+});
+
+it.each(["omitted", "malformed", "previously confirmed"])("keeps waiting when the other Codex window is %s", async stage => {
+  const h = harness();
+  const primary = { usedPercent: 1, windowDurationMins: 10080, resetsAt: h.state.now / 1000 + 604800 };
+  const rateLimits: JsonObject = { primary };
+  if (stage !== "omitted") rateLimits.secondary = stage === "malformed" ? {} : null;
+  const refresh = createUsageRefresh({ now: () => h.state.now, rpc: async () => ({ rateLimits }) });
+  h.usage.mockImplementation(() => refresh("codex", { instanceId: "codex", fresh: true }));
+  h.waits.track("bot", "chat", { instanceId: "codex", model: "gpt" });
+  h.waits.bind("chat", "turn");
+  h.waits.failed("chat", "turn", { resetsAt: h.state.now }, "message", stage === "previously confirmed" ? ["five_hour", "seven_day"] : ["seven_day"]);
+  h.waits.settled("chat", "turn", false);
+  h.state.now = h.waits.store.all()[0]!.nextCheckAt;
+  await h.waits.tick();
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.waits.held("bot")).toBe(true);
 });
 
 it("L4: Cancel re-arms a worker-report burst that found the wait held", async () => {

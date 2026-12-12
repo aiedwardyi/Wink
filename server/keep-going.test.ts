@@ -406,14 +406,14 @@ describe("KeepGoing tick", () => {
 describe("KeepGoing rules block", () => {
   it("rides the turn instructions only while the switch is on", () => {
     const h = harness();
-    expect(h.keepGoing.rules("b1")).toBe("");
+    expect(h.keepGoing.rules("b1", "t1")).toBe("");
     h.keepGoing.enable("b1", "t1", h.state.packet);
-    expect(h.keepGoing.rules("b1")).toBe(` ${KEEP_GOING_RULES}`);
+    expect(h.keepGoing.rules("b1", "t1")).toBe(` ${KEEP_GOING_RULES}`);
     expect(KEEP_GOING_RULES).toMatch(/^Agentic Mode is on\./);
     expect(KEEP_GOING_RULES).toContain("Ask only for logins, deletes, money, or push/merge/release rules.");
     expect(estimateContextTokens([{ text: KEEP_GOING_RULES }]) - 6).toBeLessThanOrEqual(100);
     h.keepGoing.disable("b1");
-    expect(h.keepGoing.rules("b1")).toBe("");
+    expect(h.keepGoing.rules("b1", "t1")).toBe("");
   });
 });
 
@@ -605,9 +605,9 @@ describe("KeepGoing start_after", () => {
     h.keepGoing.enable("b1", "t1", h.state.packet);
     expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet, startAfter)).toEqual({ ok: true });
     h.state.now = Date.parse(startAfter) - 1;
-    expect(h.keepGoing.rules("b1")).toBe("");
+    expect(h.keepGoing.rules("b1", "t1")).toBe("");
     h.state.now++;
-    expect(h.keepGoing.rules("b1")).toBe(` ${KEEP_GOING_RULES}`);
+    expect(h.keepGoing.rules("b1", "t1")).toBe(` ${KEEP_GOING_RULES}`);
   });
 });
 
@@ -670,6 +670,31 @@ describe("KeepGoing review regressions", () => {
     expect(h.keepGoing.view("b1")).toEqual({ paused: "usage-stale" });
   });
 
+  it.each(["usage-unknown", "usage-stale"] as const)("keeps an explicit pause over %s until reapproval", async (reason) => {
+    const h = harness();
+    const fresh = h.state.usage!;
+    h.state.usage = reason === "usage-unknown" ? null
+      : { ...fresh, observedAt: new Date(NOON_KST - KEEP_GOING_USAGE_FRESH_MS - 1).toISOString() };
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    expect(await h.keepGoing.check("b1")).toEqual({ skipped: reason });
+
+    h.state.wakesPaused = true;
+    h.keepGoing.pause("b1", "bot-paused");
+    const reopened = new KeepGoing(h.deps);
+    // An ordinary question resumes pane reports, without approving automatic work.
+    h.state.wakesPaused = false;
+    reopened.turnStarted("b1", "t1", true);
+    h.state.usage = fresh;
+    reopened.tick();
+    h.state.now += KEEP_GOING_INTERVAL_MS;
+    reopened.tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(reopened.view("b1")).toEqual({ paused: "bot-paused" });
+    expect(reopened.fromTool("b1", "t1", true, h.state.packet)).toEqual({ ok: true });
+    expect(await reopened.check("b1")).toHaveProperty("dispatched");
+  });
+
   it("clears a usage pause once usage reads fresh again", async () => {
     const h = harness();
     const fresh = h.state.usage;
@@ -687,7 +712,7 @@ describe("KeepGoing review regressions", () => {
     h.keepGoing.enable("b1", "t1", h.state.packet);
     h.state.threadId = "t2";
     expect(h.keepGoing.view("b1")).toEqual({ paused: "task-changed" });
-    expect(h.keepGoing.rules("b1")).toBe("");
+    expect(h.keepGoing.rules("b1", "t1")).toBe("");
     h.state.threadId = "t1";
     expect(h.keepGoing.view("b1")).toEqual({ paused: null });
   });
@@ -696,7 +721,7 @@ describe("KeepGoing review regressions", () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);
     h.keepGoing.pause("b1", reason);
-    expect(h.keepGoing.rules("b1")).toBe("");
+    expect(h.keepGoing.rules("b1", "t1")).toBe("");
   });
 
   it("counts a skipped approved step as progress", async () => {
