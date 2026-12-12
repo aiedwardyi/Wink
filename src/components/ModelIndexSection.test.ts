@@ -91,14 +91,14 @@ describe("benchmark hotkey", () => {
 describe("coding tabs", () => {
   it("labels Legal Research Bench in English and Korean", async () => {
     pick("Benchmark", "Legal");
-    expect(host.textContent).toContain("Legal Research Bench, % all-pass");
+    expect(host.textContent).toContain("Legal Research Bench v2, % all-pass");
     expect(host.textContent).not.toContain("LegalBench, % accuracy");
     try {
       vi.stubGlobal("localStorage", { getItem: () => "ko" });
       applyLocale("ko");
       await mount();
       pick("벤치마크", "법률");
-      expect(host.textContent).toContain("Legal Research Bench, 전체 통과율 %");
+      expect(host.textContent).toContain("Legal Research Bench v2, 전체 통과율 %");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -124,23 +124,23 @@ describe("coding tabs", () => {
     ]);
     expect(group("Coding Benchmark")).toBeNull();
     pick("Benchmark", "Coding");
-    expect([...group("Coding Benchmark")!.querySelectorAll('[role="radio"]')].map((el) => el.textContent)).toEqual(["Terminal-Bench", "FrontierCode"]);
-    expect(chosen("Coding Benchmark")).toBe("Terminal-Bench");
-    expect(host.textContent).toContain("Terminal-Bench 4.0, % resolved");
-    pick("Coding Benchmark", "FrontierCode");
+    expect([...group("Coding Benchmark")!.querySelectorAll('[role="radio"]')].map((el) => el.textContent)).toEqual(["Terminal-Bench 4.1", "FrontierCode 2.0"]);
+    expect(chosen("Coding Benchmark")).toBe("Terminal-Bench 4.1");
+    expect(host.textContent).toContain("Terminal-Bench 4.1, % resolved");
+    pick("Coding Benchmark", "FrontierCode 2.0");
     expect(host.textContent).toContain("FrontierCode 2.0, mean score %");
   });
 
   it("keeps the chosen coding benchmark across view and tab switches", () => {
     pick("Benchmark", "Coding");
-    pick("Coding Benchmark", "FrontierCode");
+    pick("Coding Benchmark", "FrontierCode 2.0");
     pick("Chart", "Ranked");
-    expect(chosen("Coding Benchmark")).toBe("FrontierCode");
+    expect(chosen("Coding Benchmark")).toBe("FrontierCode 2.0");
     pick("Benchmark", "Legal");
     pick("Benchmark", "Coding");
-    expect(chosen("Coding Benchmark")).toBe("FrontierCode");
+    expect(chosen("Coding Benchmark")).toBe("FrontierCode 2.0");
     for (let i = 0; i < 7; i++) press(window);
-    expect(chosen("Coding Benchmark")).toBe("FrontierCode");
+    expect(chosen("Coding Benchmark")).toBe("FrontierCode 2.0");
     expect(host.textContent).toContain("FrontierCode 2.0, mean score %");
   });
 });
@@ -226,8 +226,8 @@ describe("model filter", () => {
     for (let i = 0; i < 7; i++) {
       expect(named(), tab() ?? "").not.toMatch(/GLM|Kimi|Qwen|DeepSeek|Inkling|Haiku 4\.5/);
       if (tab() === "Coding") {
-        pick("Coding Benchmark", "FrontierCode");
-        expect(named(), "FrontierCode").not.toMatch(/GLM|Kimi|Qwen|DeepSeek|Inkling|Haiku 4\.5/);
+        pick("Coding Benchmark", "FrontierCode 2.0");
+        expect(named(), "FrontierCode 2.0").not.toMatch(/GLM|Kimi|Qwen|DeepSeek|Inkling|Haiku 4\.5/);
       }
       press(window);
     }
@@ -241,8 +241,8 @@ describe("model filter", () => {
       expect(named(), benchmark).not.toMatch(retired);
     }
     pick("Benchmark", "Coding");
-    pick("Coding Benchmark", "FrontierCode");
-    expect(named(), "FrontierCode").not.toMatch(retired);
+    pick("Coding Benchmark", "FrontierCode 2.0");
+    expect(named(), "FrontierCode 2.0").not.toMatch(retired);
   });
 });
 
@@ -318,9 +318,9 @@ describe("promo price on the cost tab", () => {
       [...host.querySelectorAll("span")].filter((el) => !el.children.length && el.textContent?.includes(date)).map((el) => el.className.includes("break-keep"));
     const hydrogen = () => [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => (el.getAttribute("aria-label") ?? el.textContent)?.includes("Gemini 4 Hydrogen"))!;
     await costRow([2026, 10, 30], "Gemini 4 Hydrogen", "ko");
-    expect(kept()).toEqual([true, true]);
+    expect(kept()).toEqual([true]);
     act(() => hydrogen().focus());
-    expect(kept()).toEqual([true, true, true]);
+    expect(kept()).toEqual([true, true]);
     await mount();
     for (let i = 0; i < 5; i++) press(window);
     act(() => hydrogen().focus());
@@ -343,12 +343,12 @@ describe("score vs cost", () => {
         const grok = host.querySelector<SVGElement>('[aria-label="Grok 4.7 default"]')!;
         act(() => grok.focus());
         const tip = host.querySelector('[role="tooltip"]')?.textContent;
-        expect(tip).toContain("87.4");
-        expect(tip).toContain("84.5-91.5");
+        expect(tip).toContain("86.9");
+        expect(tip).toContain("82.1-89.5");
         expect(tip).toContain("$0.13");
-        expect(tip).not.toContain("87.4%");
+        expect(tip).not.toContain("86.9%");
         pick(chart, locale === "en" ? "Ranked" : "순위");
-        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(7);
+        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(12);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -405,8 +405,8 @@ describe("score vs cost", () => {
     pick("Benchmark", "Legal");
     expect(group("Chart")!.querySelector<HTMLButtonElement>('[role="radio"]')!.disabled).toBe(false);
     expect(chosen("Chart")).toBe("Score vs Cost");
-    expect(host.querySelector('[aria-label="Claude Fable 5 all"]')?.closest("[data-mi-move]")).not.toBeNull();
-    expect(host.textContent).toContain("Cost per task →");
+    expect(host.querySelector('[aria-label="GPT-6.3 Astra all"]')?.closest("[data-mi-move]")).not.toBeNull();
+    expect(host.textContent).toContain("Cost per test, Vals Legal Research Bench v2 (USD, log scale) →");
   });
 
   it("plots each effort at its own cost to run, not one list price", () => {
@@ -435,7 +435,7 @@ describe("score hover card", () => {
   };
 
   it.each(["en", "ko"] as const)("shows a filled checked date on hover and focus in %s", async (locale) => {
-    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5-1")! as typeof MODEL_INDEX_ENTRIES[number] & { scoreDate?: { date: string; kind: "checked" | "published" } };
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5-2")! as typeof MODEL_INDEX_ENTRIES[number] & { scoreDate?: { date: string; kind: "checked" | "published" } };
     row.scoreDate = { date: "2026-08-03", kind: "checked" };
     try {
       vi.stubGlobal("localStorage", { getItem: () => locale });
@@ -443,10 +443,10 @@ describe("score hover card", () => {
       await mount();
       for (let i = 0; i < 5; i++) press(window);
       const text = locale === "en" ? "as of Aug 2026" : "2026년 8월 기준";
-      expect(hoverTip("Claude Fable 5.1 all")).toContain(text);
+      expect(hoverTip("Claude Fable 5.2 all")).toContain(text);
       const radios = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"]')].at(-1)!;
       act(() => radios.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
-      const bar = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Fable 5.1"))!;
+      const bar = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Fable 5.2"))!;
       act(() => bar.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
       expect(host.querySelector('[role="tooltip"]')?.textContent).toContain(text);
     } finally {
@@ -456,11 +456,11 @@ describe("score hover card", () => {
   });
 
   it("shows a published score month without calling it a checked date", () => {
-    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5-1")!;
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5-2")!;
     row.scoreDate = { date: "2026-08-03", kind: "published" };
     try {
       pick("Benchmark", "Legal");
-      const tip = hoverTip("Claude Fable 5.1 all");
+      const tip = hoverTip("Claude Fable 5.2 all");
       expect(tip).toContain("Legal, Aug 2026");
       expect(tip).not.toContain("as of");
     } finally {
@@ -484,9 +484,11 @@ describe("score hover card", () => {
     expect(terminal).toMatch(/%Terminal-Bench/);
     expect(terminal).toContain("Cost per task");
     expect(terminal).not.toMatch(/95% CI|Harness/);
-    pick("Coding Benchmark", "FrontierCode");
-    expect(chosen("Chart")).toBe("Ranked");
-    expect(rowTip("Claude Opus 5.5medium")).toContain("33.1%FrontierCode");
+    pick("Coding Benchmark", "FrontierCode 2.0");
+    expect(chosen("Chart")).toBe("Score vs Cost");
+    expect(hoverTip("Claude Opus 5.5 medium")).toContain("Cost per task$1.71");
+    pick("Chart", "Ranked");
+    expect(rowTip("Claude Opus 5.5medium")).toContain("33.1%FrontierCode 2.0");
     pick("Benchmark", "Design");
     expect(host.textContent).not.toContain("GPT-5.6 Terra");
   });
@@ -715,8 +717,8 @@ describe("full screen chart", () => {
     const tabs = full?.querySelector('[role="radiogroup"]');
     expect(tabs).toBeTruthy();
     act(() => [...tabs!.querySelectorAll<HTMLButtonElement>("button")][1]!.click());
-    expect(full.textContent).toContain("Terminal-Bench");
-    expect(full.textContent).toContain("FrontierCode");
+    expect(full.textContent).toContain("Terminal-Bench 4.1");
+    expect(full.textContent).toContain("FrontierCode 2.0");
     act(() => full.querySelector<HTMLButtonElement>('button[aria-label]')!.click());
     expect(tab()).toBe(locale === "en" ? "Coding" : "코딩");
   });

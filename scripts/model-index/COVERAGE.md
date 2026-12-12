@@ -1,3 +1,37 @@
+# Model Index refresh, 2026-12-12
+
+Read 2026-12-12 UTC. Compared the 16 picker models at `362563e5` with the latest published edition of each chart. Coverage rose from 94 to 104 of 128 model and chart combinations. Five models have results on all eight charts, down from six. They are Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, GPT-6 Luna and Grok 4.7. All 259 scored picker rows have a run cost for the same benchmark and effort.
+
+| Chart and edition | Picker models | Picker rows | Rows with run cost | Picker values added / changed / removed | All mapped values added / changed / removed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Intelligence Index](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index) 5.0.1 → 5.0.2 | 13 → 15 | 55 → 61 | 55 → 61 | 12 / 52 / 0 | 12 / 79 / 0 |
+| [Terminal-Bench](https://artificialanalysis.ai/evaluations/terminalbench-4-1) 4.0 → 4.1 | 13 → 15 | 56 → 62 | 55 → 62 | 13 / 60 / 0 | 22 / 88 / 0 |
+| [FrontierCode](https://artificialanalysis.ai/evaluations/frontiercode-2-0) 2.0 | 15 → 15 | 61 → 61 | 0 → 61 | 61 / 15 / 0 | 78 / 15 / 0 |
+| [Rams Index](https://www.rams.ai/index) 0.6.1 → 0.6.3 | 7 → 12 | 7 → 12 | 7 → 12 | 20 / 21 / 0 | 20 / 34 / 0 |
+| [CyberBench](https://www.vals.ai/benchmarks/cyber) 1.1 | 7 → 7 | 8 → 8 | 8 → 8 | 0 / 0 / 0 | 0 / 0 / 0 |
+| [GDPval-AA](https://artificialanalysis.ai/evaluations/gdpval-aa) 2.1 | 10 → 11 | 41 → 42 | 41 → 42 | 2 / 78 / 0 | 3 / 127 / 0 |
+| [Legal Research Bench](https://www.vals.ai/benchmarks/legal_research) v1 → v2 | 13 → 13 | 14 → 13 | 14 → 13 | 4 / 22 / 6 | 4 / 30 / 12 |
+| List prices | 16 → 16 | 16 → 16 | — | 16 / 3 / 3 | 28 / 6 / 6 |
+| **Total** | **94 → 104** | **258 → 275** | **180 → 259** | **128 / 251 / 9** | **167 / 379 / 18** |
+
+A model counts once per chart if it has at least one row. Rows distinguish efforts. Each score, run cost, interval bound, list rate and context limit counts as one numeric value. Totals exclude dates, labels and computed price blends. All mapped values include seven comparison models outside the picker.
+
+GPT-6.3 Astra has Low, Medium, High, XHigh and Max results on all three AA charts that list it. Max scores 64.03 on Intelligence ($6.13 per task), 66.16% on Terminal-Bench ($5.30) and 48.36% on FrontierCode ($7.78). Vals reports 58.173% on Legal Research v2 at $21.64 per test. [Astra list prices](https://developers.openai.com/api/docs/models/gpt-6.3-astra) are $8 / $0.40 / $40 per million input / cached input / output tokens, rising to $16 / $0.80 / $60 above 272,000 input tokens.
+
+## Source gaps by chart
+
+- The [Intelligence](https://artificialanalysis.ai/api/evaluations/artificial-analysis-intelligence-index/models), [Terminal-Bench](https://artificialanalysis.ai/api/evaluations/terminalbench-4-1/models) and [FrontierCode](https://artificialanalysis.ai/api/evaluations/frontiercode-2-0/models) selectors omit Muse Spark 1.3 Contributor. They list Grok 4.7 at Low, High and XHigh, and Muse Ember 1.1 at Max. Muse Spark 1.3 has Max on all three and XHigh on Terminal-Bench. The other picker models have all their selectable efforts.
+- [Rams Index 0.6.3](https://www.rams.ai/index/data/models-v0.6.3.json) publishes a default result per model. GPT-6.3 Astra, Muse Spark 1.3, Muse Spark 1.3 Contributor and Muse Ember 1.1 are absent. This edition adds Claude Fable 5.2, GPT-6.2 Sol and all three Gemini 4 models.
+- [CyberBench 1.1](https://www.vals.ai/benchmarks/cyber) omits Claude Fable 5.2, GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, Muse Spark 1.3 Contributor, Muse Ember 1.1 and Gemini 4 Carbon, Neon and Hydrogen. Ember-1 is a Fireworks model. Muse Spark 1.3 has XHigh and Max results.
+- The [GDPval-AA 2.1 selector](https://artificialanalysis.ai/api/evaluations/gdpval-aa/models) omits GPT-6.3 Astra, Muse Spark 1.3 Contributor, Muse Ember 1.1, Gemini 4 Neon and Gemini 4 Hydrogen. GPT-6.2 Sol has Max only, Gemini 4 Carbon has High only, Grok 4.7 has Low, High and XHigh, and Muse Spark 1.3 has XHigh and Max.
+- [Legal Research v2](https://www.vals.ai/benchmarks/legal_research) omits Claude Fable 5.1, Muse Spark 1.3 Contributor and Muse Ember 1.1. The [original Muse Ember](https://www.vals.ai/models/meta_muse-ember) and [Muse Ember 1.1](https://www.vals.ai/models/meta_muse-ember-1-1) have separate pages. Ember 1.1 has only v1. V2 adds GPT-6.3 Astra and Gemini 4 Neon and lists only Max for Muse Spark 1.3. Other Vals results apply across efforts.
+
+## Costs and verification
+
+`node scripts/model-index/refresh.mjs --aa-public` reads the AA charts and their full model selectors. Intelligence uses the reported weighted cost per task. Terminal-Bench, FrontierCode and GDPval-AA divide the evaluation total by the published 66, 132 and 220 tasks respectively. All active rows were checked on December 12. No earlier edition fills a gap. Outside the picker, the Intelligence selector omits the run cost for Gemini 3.8 Flash Low.
+
+[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [Google](https://ai.google.dev/gemini-api/docs/pricing), [Meta](https://dev.meta.ai/docs/pricing-rate-limits), [OpenAI](https://developers.openai.com/api/docs/pricing) and [xAI](https://docs.x.ai/developers/pricing) cover all 16 picker models. Prices include the published GPT-6 and Grok context tiers. Grok's higher rate starts at 200,000 tokens. The December 1 rates for Gemini 4 Carbon and Argon now occupy the base fields, so the duplicate scheduled fields were removed.
+
 # Muse Ember 1.1 benchmark fill, 2026-12-10
 
 Read 2026-12-10 UTC. AA lists one Ember 1.1 effort (Max) in its [release comparison](https://artificialanalysis.ai/models/comparisons/muse-ember-1-1-vs-claude-opus-5-5).

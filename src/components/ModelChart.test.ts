@@ -37,7 +37,7 @@ async function mount({ view = "chart", grokSignedIn = true, model = "claude-opus
   localStorage.setItem("omb-model-picker-view", view);
   const instances = [
     engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
-    engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
+    engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]),
     engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn),
   ];
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Chart", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
@@ -96,6 +96,18 @@ describe("ModelChart", () => {
     expect(document.querySelector("[data-chart-now]")?.textContent).toBe("Nowclaude-opus-5-5 · high");
   });
 
+  it("shows the Intelligence score, FrontierCode score and Intelligence cost at each Astra stop", async () => {
+    await mount();
+    expect(document.querySelector(".chart-plot .cap")?.textContent).toContain("Intelligence v5.0.2");
+    for (const [level, intelligence, coding, cost] of [
+      ["low", "43.2", "23.3", "$0.39"], ["medium", "57.2", "44.8", "$1.01"], ["high", "61.1", "45.0", "$1.95"],
+      ["xhigh", "62.2", "44.6", "$2.74"], ["max", "64.0", "48.4", "$6.13"],
+    ]) {
+      await click(`[data-stop="gpt-6.3-astra:${level}"]`);
+      expect([model(), effort(), stat("intelligence"), stat("coding"), stat("cost")]).toEqual(["gpt-6.3-astra", level, intelligence, coding, cost]);
+    }
+  });
+
   it.each([
     ["claude-sonnet-5-5", "xhigh"],
     ["gpt-6.2-sol", "low"],
@@ -130,11 +142,11 @@ describe("ModelChart", () => {
     for (let i = 0; i < 8; i++) await key("ArrowLeft");
     expect(effort()).toBe("low");
     await key("2");
-    expect(model()).toBe("gpt-6.2-sol");
+    expect(model()).toBe("gpt-6.3-astra");
     await key("ArrowRight");
     expect(effort()).toBe("medium");
     await key("Enter");
-    expect(saved()).toEqual({ instanceId: "codex", model: "gpt-6.2-sol", effort: "medium", mode: "pinned" });
+    expect(saved()).toEqual({ instanceId: "codex", model: "gpt-6.3-astra", effort: "medium", mode: "pinned" });
   });
 
   it('shows "-" and a dashed reticle on the nearest scored stop where no score is published', async () => {

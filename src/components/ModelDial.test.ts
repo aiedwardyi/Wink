@@ -1148,7 +1148,7 @@ describe("ModelDial ring", () => {
     await mount();
     await wait(50);
     expect(reads).toBe(0);
-    expect(turns(cap()).at(-1)?.at(-1)).toBe(51.8359958227294 * 3.6);
+    expect(turns(cap()).at(-1)?.at(-1)).toBe(51.7854907722244 * 3.6);
   });
 
   it("jumps the ring under reduced motion without reading the spring curve", async () => {
@@ -1167,7 +1167,7 @@ describe("ModelDial ring", () => {
     media();
     await mount();
     await wait(50);
-    const from = 51.8359958227294 * 3.6;
+    const from = 51.7854907722244 * 3.6;
     await key("ArrowDown");
     expect(reads).toBe(1);
     const first = turns(cap()).at(-1)!;

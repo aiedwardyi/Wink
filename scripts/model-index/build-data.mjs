@@ -84,8 +84,10 @@ const literal = (value) =>
 function priceLabel(row, benchmark) {
   const vendor = VENDOR[new URL(row.source_url).hostname];
   if (!vendor) throw new Error(`${benchmark} ${row.model}: no vendor name for ${row.source_url}`);
+  const { upToTokens } = row.price;
+  const limit = upToTokens && (upToTokens % 1000 ? upToTokens.toLocaleString("en-US") : `${upToTokens / 1000}k`);
   const notes = [
-    row.price.upToTokens && `prompts up to ${row.price.upToTokens / 1000}k tokens`,
+    limit && `prompts up to ${limit} tokens`,
     row.price.until && `promo price through ${row.price.until}`,
   ].filter(Boolean);
   return `${[vendor, ...notes].join(", ")} (USD per 1M tokens)`;

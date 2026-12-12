@@ -2,7 +2,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import { Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, withPickerEffort, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
-import { dialPrice, dialRunCost, dialScore, dialShift, dialStep, dialTier } from "@/lib/model-dial";
+import { dialPrice, dialRunCost, dialScore, dialSource, dialShift, dialStep, dialTier } from "@/lib/model-dial";
 import { modelEffortLabel } from "@/lib/model-chip";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { reducedMotion } from "@/lib/phone-swipe";
@@ -11,7 +11,10 @@ import { ProviderMark } from "./ProviderIcons";
 import { engineChecking, needsCli, needsSignIn } from "./EngineSetup";
 import type { ModelDialHandle } from "./ModelDial";
 import { shortcutKeys } from "@/lib/shortcuts";
+import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 import "./ModelChart.css";
+
+const intelligence = { version: MODEL_INDEX_SOURCES["aa-intelligence-index"].version };
 
 const XMIN = 0.003;
 const DECADES = [0.01, 0.1, 1, 10];
@@ -351,13 +354,13 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
           </div>
           <p className="chart-delta" aria-live="polite">{delta}</p>
           <dl className="chart-stats">
-            <div><dt>{t("modelIndex.index.intelligence")}</dt><Rolled name="intelligence" value={stop?.score} format={one} /></div>
-            <div><dt>{t("modelIndex.index.coding")}</dt><Rolled name="coding" value={stop?.coding} format={one} /></div>
+            <div><dt title={dialSource("intelligence")}>{t("modelIndex.index.intelligence")}</dt><Rolled name="intelligence" value={stop?.score} format={one} /></div>
+            <div><dt title={dialSource("coding")}>{t("modelIndex.index.coding")}</dt><Rolled name="coding" value={stop?.coding} format={one} /></div>
             <div><dt>{t("model.chart.perTask")}</dt><Rolled name="cost" value={stop?.cost} format={usd} /></div>
           </dl>
         </div>
         <div ref={plotRef} className="chart-plot">
-          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("model.chart.aria")} onPointerOut={() => setTip(null)}>
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("model.chart.aria", intelligence)} onPointerOut={() => setTip(null)}>
             {[20, 40, 60].map((v) => <line key={v} className="grid" x1={px(pad.l)} x2={px(W - pad.r)} y1={px(Y(v))} y2={px(Y(v))} />)}
             {DECADES.map((v) => <line key={v} className="grid" x1={px(X(v))} x2={px(X(v))} y1={px(pad.t)} y2={px(H - pad.b)} />)}
             <path className="plus" d={DECADES.flatMap((v) => [20, 40, 60].map((score) => `M${px(X(v)) - 4} ${px(Y(score))}h8M${px(X(v))} ${px(Y(score)) - 4}v8`)).join("")} />
@@ -369,7 +372,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
             ].join("")} />
             <g className="cap">
               <path d={`M${pad.l + 4} ${capY}v${-arrow}m${-arrow * 0.4} ${arrow * 0.4}l${arrow * 0.4} ${-arrow * 0.4}l${arrow * 0.4} ${arrow * 0.4}`} />
-              <text x={pad.l + 4 + arrow} y={capY}>{t("model.chart.smarter")}</text>
+              <text x={pad.l + 4 + arrow} y={capY}>{t("model.chart.smarter", intelligence)}</text>
               <text x={W - pad.r - arrow - 6} y={capY} textAnchor="end">{t("model.chart.costAxis")}</text>
               <path d={`M${W - pad.r - arrow} ${capY - arrow * 0.42}h${arrow}m${-arrow * 0.4} ${-arrow * 0.4}l${arrow * 0.4} ${arrow * 0.4}l${-arrow * 0.4} ${arrow * 0.4}`} />
             </g>
@@ -391,7 +394,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
             <g className="labels">{labels.map((label) => <text key={label.text} className="lbl" data-sel={label.sel || undefined} x={label.tx} y={label.y + 11} textAnchor={label.anchor}>{label.text}</text>)}</g>
             {tip && (() => {
               const name = `${tip.line.name}${tip.line.tag ? ` ${tip.line.tag}` : ""}${tip.stop.option ? ` · ${modelEffortLabel(tip.stop.label, t)}` : ""}`;
-              const detail = `${t("modelIndex.index.intelligence")} ${one(tip.stop.score)} · ${usd(tip.stop.cost)}`;
+              const detail = `${t("modelIndex.axis.intelligence", intelligence)} ${one(tip.stop.score)} · ${usd(tip.stop.cost)}`;
               const w = Math.max(name.length, detail.length) * cw + 24;
               const x = Math.min(Math.max(tip.x, pad.l + w / 2), W - pad.r - w / 2);
               const y = tip.y < pad.t + 60 ? tip.y + 16 : tip.y - 58;
