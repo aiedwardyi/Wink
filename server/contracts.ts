@@ -176,8 +176,16 @@ export type RuntimeEvent = RuntimeEventBase &
     // `signedOut` marks a confirmed sign-out of this account (Claude and Codex only).
     // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string }
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: UsageLimit; loginKey?: string }
   );
+
+export interface UsageLimit {
+  /** Latest reported reset across all spent windows, used for retry. */
+  resetsAt: number | null;
+  /** Display only, when the named limit differs. Null means its reset is unknown. */
+  reasonResetsAt?: number | null;
+  model?: boolean;
+}
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
  * reports it. `usedPercent` is 0-100 and may exceed 100 on accounts that

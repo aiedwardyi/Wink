@@ -24,7 +24,7 @@ import { mentionedBots, roomResponders, typedText } from "../shared/room-routing
 export { mentionedBots, roomResponders };
 import { removeWorkspace } from "./workspace.ts";
 import { readSessionSystem, SESSION_SYSTEM_DIR, sessionSystemFile, writeSessionSystem } from "./session-system.ts";
-import { newId, type CloudBackend, type ModelSelection, type ThreadId } from "./contracts.ts";
+import { newId, type CloudBackend, type ModelSelection, type ThreadId, type UsageLimit } from "./contracts.ts";
 import { pickBotName } from "./names.ts";
 import { applyPendingModel } from "./pending-model.ts";
 import { clearAccountSessions } from "./account-sessions.ts";
@@ -193,7 +193,7 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    usageLimit?: UsageLimit;
     usageWait?: UsageWaitView;
     /** an auto-approval chip; the model replay skips it */
     approval?: boolean;

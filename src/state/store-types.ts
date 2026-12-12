@@ -1,4 +1,4 @@
-import type { CloudBackend, EffortLevel, RateLimitWindow } from "../../server/contracts.ts";
+import type { CloudBackend, EffortLevel, RateLimitWindow, UsageLimit } from "../../server/contracts.ts";
 import type { MausColor, MausMotion } from "@/lib/mascot";
 import type { BotAvatarChoice, BotAvatarCrop } from "../../shared/bot-avatar";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
@@ -108,7 +108,7 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    usageLimit?: UsageLimit;
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
   };
   /** user messages sent into a running turn - the model saw it mid-turn */

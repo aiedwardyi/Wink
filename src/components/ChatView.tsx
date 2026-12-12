@@ -226,7 +226,7 @@ export function ErrorRow({
   onRetry?: () => void;
   retryDisabled?: boolean;
   setupInstance?: InstanceInfo;
-  usageLimit?: { resetsAt: number | null; model?: boolean };
+  usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   signIn?: boolean;
   /** message is the provider's own line about the account: shown as written. */

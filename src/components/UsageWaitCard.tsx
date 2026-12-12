@@ -1,5 +1,6 @@
 // The quota subview of a chat error row: wait state, limit reason and a link to Usage.
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
+import type { UsageLimit } from "../../server/contracts";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { api, useOptionalStoreDispatch } from "@/state/store";
 import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
@@ -32,7 +33,7 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
   identities?: readonly (string | undefined)[];
   botId: string;
-  usageLimit: { resetsAt: number | null; model?: boolean };
+  usageLimit: UsageLimit;
   usageWait?: UsageWaitView;
   onRetry?: () => void;
   retryDisabled?: boolean;
@@ -43,7 +44,8 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const reset = !usageWait ? usageLimitReset(usageLimit.resetsAt, now) : null;
   const waiting = usageWait?.state === "waiting";
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
-  const details = limitReason(safeProviderText(message, identities), usageLimit.resetsAt, usageWait, locale, t);
+  const { reasonResetsAt = usageLimit.resetsAt } = usageLimit;
+  const details = limitReason(safeProviderText(message, identities), reasonResetsAt, usageWait, locale, t);
   return (
     <div className="animate-fade-in flex justify-start">
       <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">

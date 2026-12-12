@@ -508,8 +508,20 @@ describe("chatUsageLimit", () => {
     expect(parsed.map((w) => w.id)).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
     expect(chatUsageLimit("claude", "You've hit your limit", parsed, true, now)?.usageLimit).toEqual({ resetsAt: reset + 86400_000 });
   });
-  it.each(["You've hit your session limit · resets 3am (Asia/Seoul)", "You've hit your weekly limit · resets Nov 3"])("marks Claude's own limit wording: %s", (message) => {
-    expect(chatUsageLimit("claude", { error: "rate_limit", result: message }, windows, true, now)?.usageLimit).toEqual({ resetsAt: reset });
+  it.each([
+    ["You've hit your session limit · resets 3am (Asia/Seoul)", { resetsAt: reset }],
+    ["You've hit your weekly limit · resets Nov 3", { resetsAt: reset, reasonResetsAt: null }],
+  ] as const)("only attributes the five-hour reset to a session: %s", (message, expected) => {
+    expect(chatUsageLimit("claude", { error: "rate_limit", result: message }, windows, true, now)?.usageLimit).toEqual(expected);
+  });
+  it("resolves a yearless date in the provider zone without scheduling a retry", () => {
+    const message = "You've hit your weekly limit · resets Jan 2, 9:20pm (America/Los_Angeles)";
+    expect(chatUsageLimit("claude", message, [], true, Date.UTC(2026, 11, 30))?.usageLimit)
+      .toEqual({ resetsAt: null, reasonResetsAt: Date.UTC(2027, 0, 3, 5, 20) });
+  });
+  it.each(["Feb 30, 9am (UTC)", "Mar 14, 2:30am (America/Los_Angeles)", "Jan 4, 12am (Unknown/Zone)"])("ignores an invalid reset: %s", (date) => {
+    expect(chatUsageLimit("claude", `You've hit your weekly limit · resets ${date}`, [], true, Date.UTC(2027, 0, 1))?.usageLimit)
+      .toEqual({ resetsAt: null });
   });
   it("keeps an unknown reset null instead of inventing a delay", () => {
     expect(chatUsageLimit("claude", "You've hit your limit", [], true, now)?.usageLimit).toEqual({ resetsAt: null });
