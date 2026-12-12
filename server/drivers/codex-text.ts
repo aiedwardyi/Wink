@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 import { CODEX_ASTRA, earlierModels, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 import { codexRejectedAstra } from "../../shared/codex-astra.ts";
@@ -40,7 +41,16 @@ function textCatalog(env: Record<string, string | undefined>, model: string, cwd
   return dir;
 }
 
-export function createCodexText(cli: string, childEnv: () => Record<string, string | undefined>, defaultModel: () => string, account?: AccountContext) {
+interface AstraAttempt {
+  model: string;
+  rejected(userAgent?: string): void;
+  succeeded(actualModel: string): void;
+}
+
+export function createCodexText(
+  cli: string, childEnv: () => Record<string, string | undefined>, defaultModel: () => string,
+  account?: AccountContext, beginAstra?: () => AstraAttempt,
+) {
   const controllers = new Set<AbortController>();
   let disposed = false;
 
@@ -57,6 +67,9 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
     let catalogDir: string | undefined;
     const model = opts?.model ?? defaultModel();
     const selection = decodeSavedCodexSelection(model);
+    let astra: AstraAttempt | undefined;
+    let userAgent: string | undefined;
+    let actualModel: string | undefined;
     try {
       const source = childEnv();
       const env = account ? accountLaunch(account, "codex", [], source).env : source;
@@ -68,8 +81,12 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
       const cwd = join(DATA_DIR, "helpers", "codex-text");
       mkdirSync(cwd, { recursive: true });
       if (!selection.model) throw new Error("Codex text model missing");
+      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai") {
+        astra = beginAstra?.();
+        if (astra) selection.model = astra.model;
+      }
       catalogDir = textCatalog(env, selection.model, cwd, account);
-      return await new Promise<string>((resolve, reject) => {
+      const result = await new Promise<string>((resolve, reject) => {
         const child = spawnCli(cli, [
           "app-server", ...codexLocalProviderArgs(env, model),
           "-c", `model_catalog_json=${JSON.stringify(join(catalogDir!, "models.json"))}`,
@@ -136,6 +153,7 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
               continue;
             }
             const params = msg.params ?? {};
+            if (msg.method === "model/rerouted") actualModel = z.string().safeParse(params.toModel).data ?? actualModel;
             if (msg.method === "error" && !params.willRetry) {
               return finish(textUsageError(params.error?.message, { data: params.error }) ?? textFailure("Codex text generation failed", params.error?.message));
             }
@@ -152,7 +170,8 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
         });
         if (controller.signal.aborted) return abort();
         void (async () => {
-          await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
+          const initialized = await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
+          userAgent = z.string().safeParse(initialized?.userAgent).data;
           if (settled) return;
           send({ jsonrpc: "2.0", method: "initialized" });
           const config = await request("config/read", {});
@@ -164,18 +183,24 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
             baseInstructions: INSTRUCTIONS, developerInstructions: "", config: overrides,
           });
           if (!started?.thread?.id) throw new Error("Codex text thread missing");
+          actualModel = z.string().safeParse(started.model).data;
           await request("turn/start", {
             threadId: started.thread.id, input: [{ type: "text", text: prompt }],
             effort: "low", approvalPolicy: "never", sandboxPolicy: { type: "readOnly" },
           });
         })().catch((error: unknown) => finish(error instanceof Error ? error : new Error("Codex text failed")));
       });
+      astra?.succeeded(actualModel ?? selection.model);
+      return result;
     } catch (error) {
       const remaining = deadline - Date.now();
-      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error &&
-          (codexRejectedAstra(error.cause) || error.message === "Codex text model catalog unavailable" || (error as NodeJS.ErrnoException).code === "ENOENT") &&
-          remaining > 0 && !controller.signal.aborted) {
-        return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
+      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error) {
+        const rejected = codexRejectedAstra(error.cause);
+        if (rejected) astra?.rejected(userAgent);
+        if ((rejected || error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT")) &&
+            remaining > 0 && !controller.signal.aborted) {
+          return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
+        }
       }
       throw error;
     } finally {

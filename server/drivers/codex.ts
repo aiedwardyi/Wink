@@ -334,6 +334,34 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       observeAstraIdentity();
       return astraRejection && Date.now() < astraRejection.recheckAt ? PREVIOUS_CODEX_ASTRA.id : CODEX_ASTRA.id;
     };
+    const beginAstra = () => {
+      const model = modelForTurn(CODEX_ASTRA.id);
+      const scope = astraScope;
+      if (model === CODEX_ASTRA.id && astraRejection) {
+        // Only the first chat or helper after the cooldown checks rollout.
+        astraRejection.recheckAt = Date.now() + ASTRA_ROLLOUT_RECHECK_MS;
+      }
+      return {
+        model,
+        scope,
+        updateVersion: astraRejection?.updateVersion,
+        rejected(userAgent?: string) {
+          const version = codexVersion(userAgent) ?? cliVersion;
+          const updateVersion = codexNeedsAstraUpdate(version) ? version : undefined;
+          if (scope === astraScope) {
+            cliVersion ??= version;
+            astraConfirmed = false;
+            astraRejection = { updateVersion, recheckAt: updateVersion ? Infinity : Date.now() + ASTRA_ROLLOUT_RECHECK_MS };
+          }
+          return updateVersion;
+        },
+        succeeded(actualModel: string | undefined) {
+          if (scope !== astraScope || actualModel !== CODEX_ASTRA.id) return;
+          astraConfirmed = true;
+          astraRejection = undefined;
+        },
+      };
+    };
     let models = STATIC_CODEX_MODELS;
     const refreshModels = async () => {
       try {
@@ -360,7 +388,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
     };
     await refreshModels();
-    const text = createCodexText(config.cli, childEnv, () => models.default, input.account);
+    const text = createCodexText(config.cli, childEnv, () => models.default, input.account, beginAstra);
     const listeners = new Set<RuntimeEventListener>();
     interface Turn {
       stop: () => void;
@@ -460,15 +488,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const { threadId } = turn;
       if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       const requested = turn.model ?? models.default;
-      const astra = requestsAstra(requested);
-      let usingPreviousAstra = astra && modelForTurn(requested) === PREVIOUS_CODEX_ASTRA.id;
-      let updateVersion = usingPreviousAstra ? astraRejection?.updateVersion : undefined;
-      const availabilityScope = astraScope;
-      if (astra && !usingPreviousAstra && astraRejection) {
-        // The first send after the cooldown checks rollout. Concurrent sends
-        // continue on the working model while that check is in progress.
-        astraRejection.recheckAt = Date.now() + ASTRA_ROLLOUT_RECHECK_MS;
-      }
+      const astra = requestsAstra(requested) ? beginAstra() : undefined;
+      let usingPreviousAstra = astra?.model === PREVIOUS_CODEX_ASTRA.id;
+      let updateVersion = astra?.updateVersion;
       const last = lastThread.get(threadId);
       const resumeCursor = z.string().safeParse(turn.resumeCursor).data;
       const resumeModel = turn.resumeModel ?? (last?.cursor === resumeCursor ? last?.model : undefined);
@@ -674,10 +696,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (state.settled) return;
         state.settled = true;
         if (astra && ok && nativeDone) {
-          if (actualModel === CODEX_ASTRA.id && availabilityScope === astraScope) {
-            astraConfirmed = true;
-            astraRejection = undefined;
-          }
+          astra.succeeded(actualModel);
           announceSession?.();
         }
         for (const finish of [...asks.values()]) finish("deny", "Wink: the turn ended", "system");
@@ -709,13 +728,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const tryPreviousAstra = (message: unknown) => {
         if (!astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested ||
             !codexRejectedAstra(message)) return false;
-        const version = codexVersion(server.userAgent) ?? cliVersion;
-        updateVersion = codexNeedsAstraUpdate(version) ? version : undefined;
-        if (availabilityScope === astraScope) {
-          cliVersion ??= version;
-          astraConfirmed = false;
-          astraRejection = { updateVersion, recheckAt: updateVersion ? Infinity : Date.now() + ASTRA_ROLLOUT_RECHECK_MS };
-        }
+        updateVersion = astra.rejected(server.userAgent);
         if (!updateVersion) {
           emit({ ...base(threadId, turnId), type: "turn.notice", notice: "codex-astra-fallback" });
         }
@@ -1116,7 +1129,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!warm) {
           const initializedServer = await request("initialize", { clientInfo: { name: "openmausbot", version: "1" } });
           server.userAgent = z.string().safeParse(initializedServer?.userAgent).data;
-          if (astra && availabilityScope === astraScope && !cliVersion) {
+          if (astra?.scope === astraScope && !cliVersion) {
             cliVersion = codexVersion(server.userAgent);
             if (cliVersion && !codexNeedsAstraUpdate(cliVersion)) astraUpdateShown = false;
           }

@@ -103,7 +103,14 @@ export function offeredModel(engine: string, catalog: { default: string; options
 
 /** Older ids of a model, nearest first: the names an older catalog may still list it under. */
 export function earlierModels(engine: string, model: string): string[] {
-  return REPLACED_MODELS.filter((row) => row.engine === engine && currentModel(engine, row.from) === model).map((row) => row.from).reverse();
+  // Walk the oldest-first table backwards so intermediate replacements can
+  // also borrow metadata from their predecessors.
+  const ids = new Set([model]);
+  for (const row of REPLACED_MODELS.toReversed()) {
+    if (row.engine === engine && ids.has(row.to)) ids.add(row.from);
+  }
+  ids.delete(model);
+  return [...ids];
 }
 
 /** Same-engine rows to apply at start: each old id straight to its final model. */
