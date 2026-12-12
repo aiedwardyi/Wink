@@ -99,6 +99,15 @@ describe("RoomToolChip", () => {
     expect(chips.map((chip) => chip.querySelector("span.truncate")?.textContent)).toEqual(["@Atlas에게 보낸 메시지", "@Atlas의 답장"]);
   });
 
+  it("localizes a session limit in a Korean group without promising automatic resumption", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    const resetsAt = Date.now() + 3600_000;
+    const name = "error: You've hit your session limit · resets 3am (America/Los_Angeles)";
+    await renderRows([{ id: "limit", at: Date.now(), role: "bot", kind: "activity", tool: { name, usageLimit: { resetsAt } } }]);
+    const time = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(resetsAt);
+    expect(host.querySelector("[data-engine-details-body]")?.textContent).toBe(`5시간 한도에 도달했어요 · ${time} 초기화`);
+  });
+
   it("titles the chip in Korean in a room", async () => {
     localStorage.setItem("omb-locale", "ko");
     const chips = await renderRows([sent]);

@@ -1,11 +1,31 @@
-// The quota subview of a chat error row: today's wait states and the engine's own words, cleaned, then a link to Usage.
+// The quota subview of a chat error row: wait state, limit reason and a link to Usage.
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { api, useOptionalStoreDispatch } from "@/state/store";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { usageLimitReset } from "@/lib/usage";
 import { useNow } from "./PlanUsageBar";
+
+// Use the reset saved by chatUsageLimit, even on reopened rows. The next retry
+// can be later than the reset, and finished waits no longer have a headline.
+function limitReason(details: string, resetsAt: number | null, wait: UsageWaitView | undefined, locale: LocaleId, t: Translate) {
+  if (!details) return "";
+  const clock = new Intl.DateTimeFormat(locale, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+  const time = resetsAt == null || !Number.isFinite(new Date(resetsAt).getTime()) ? "" : clock.format(resetsAt);
+  if (locale === "en") {
+    return details.replace(/(\bresets )[^()·]+ \((UTC|GMT|[\w+-]+\/[\w/+-]+)\)/gi, (line, prefix, zone) =>
+      !time || zone === clock.resolvedOptions().timeZone ? line : prefix + time);
+  }
+  const window = /\bsession limit\b/i.test(details) ? t("usage.limits.session")
+    : wait?.weekly || /\bweekly limit\b/i.test(details) ? t("usage.limits.weekly") : null;
+  const reset = time && t("usage.desk.resetsAt", { time });
+  if (!window && (!wait || wait.state === "manual")) return reset || t("usage.limits.resetUnknown");
+  const reason = window ? t("chat.usageWindowLimit", { window }) : t("chat.usageLimit");
+  return reset ? `${reason} · ${reset}` : reason;
+}
 
 export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, retryDisabled, identities = [] }: {
   message: string;
@@ -23,7 +43,7 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const reset = !usageWait ? usageLimitReset(usageLimit.resetsAt, now) : null;
   const waiting = usageWait?.state === "waiting";
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
-  const details = safeProviderText(message, identities);
+  const details = limitReason(safeProviderText(message, identities), usageLimit.resetsAt, usageWait, locale, t);
   return (
     <div className="animate-fade-in flex justify-start">
       <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">

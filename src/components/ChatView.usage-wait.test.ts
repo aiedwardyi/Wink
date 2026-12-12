@@ -17,18 +17,52 @@ it("L6: the Korean weekly line says the limit is still reached", () => {
   expect(translate("ko", "chat.usageWaitWeekly", { time: "금 3:40" })).toContain("아직");
 });
 
-async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, model?: boolean) {
+async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, {
+  model, message = "Provider detail", reset = Date.now() + 60 * 60_000,
+}: { model?: boolean; message?: string; reset?: number | null } = {}) {
   localStorage.setItem("omb-locale", locale);
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
-  const reset = Date.now() + 60 * 60_000;
   const render = async (usageWait?: UsageWaitView) => act(async () => root.render(createElement(I18nProvider, null,
-    createElement(ErrorRow, { botId: "bot", message: "Provider detail", usageLimit: { resetsAt: reset, model }, usageWait, onRetry }))));
+    createElement(ErrorRow, { botId: "bot", message, usageLimit: { resetsAt: reset, model }, usageWait, onRetry }))));
   await render(view);
   return { host, render, reset, close: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
 
 const actions = (host: HTMLElement) => host.querySelectorAll<HTMLButtonElement>("button:not([data-all-usage])");
+
+it.each(["ko", "en"] as const)("shows the saved weekly reset in local time on both finished and untracked rows (%s)", async (locale) => {
+  const reset = Date.parse("2026-12-14T08:00:00Z");
+  const foreign = Intl.DateTimeFormat().resolvedOptions().timeZone === "America/Los_Angeles"
+    ? "Dec 14, 5pm (Asia/Seoul)" : "Dec 14, 12am (America/Los_Angeles)";
+  const raw = `You've hit your weekly limit · resets ${foreign}`;
+  const view = await mount(locale, { ...base, state: "finished", weekly: true }, undefined, { message: raw, reset });
+  const time = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(reset);
+  const expected = locale === "ko" ? `주간 한도에 도달했어요 · ${time} 초기화` : `You've hit your weekly limit · resets ${time}`;
+  try {
+    const reason = () => view.host.querySelector("[data-engine-details-body]")?.textContent;
+    expect(reason()).toBe(expected);
+    await view.render(undefined);
+    expect(reason()).toBe(expected);
+    expect(view.host.textContent).not.toContain(foreign);
+  } finally { await view.close(); }
+});
+
+it("leaves an already local English reset and surrounding details intact", async () => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const message = `You've hit your session limit · resets 3am (${zone}) (HTTP 429)`;
+  const view = await mount("en", base, undefined, { message });
+  try {
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(message);
+  } finally { await view.close(); }
+});
+
+it("keeps unknown Korean limits local without inventing a reset or promising a retry", async () => {
+  const view = await mount("ko", { ...base, state: "finished", resumesAt: null }, undefined, { message: "Plan spent", reset: null });
+  try {
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(translate("ko", "chat.usageLimit"));
+  } finally { await view.close(); }
+});
 
 it.each(["en", "ko"] as const)("renders every usage wait line in %s without duplicate rows", async (locale) => {
   const view = await mount(locale, base);
@@ -48,8 +82,8 @@ it.each(["en", "ko"] as const)("renders every usage wait line in %s without dupl
     expect(view.host.textContent).toContain(translate(locale, "chat.usageWaitManual"));
     expect(actions(view.host)).toHaveLength(0);
     expect(view.host.querySelector("[data-engine-details]")).toBeNull();
-    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe("Provider detail");
-    expect(view.host.textContent?.match(/Provider detail/g)).toHaveLength(1);
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain(locale === "en" ? "Provider detail" : "초기화");
+    expect(view.host.textContent?.match(/Provider detail/g) ?? []).toHaveLength(locale === "en" ? 1 : 0);
   } finally { await view.close(); }
 });
 
@@ -79,7 +113,7 @@ it.each(["en", "ko"] as const)("M5: untracked and ACP limits retain their reset 
 });
 
 it.each([["en", false], ["en", true], ["ko", false], ["ko", true]] as const)("a per-model cap gets its own body in %s (model %s)", async (locale, model) => {
-  const view = await mount(locale, undefined, undefined, model);
+  const view = await mount(locale, undefined, undefined, { model });
   try {
     const [shown, hidden] = model ? ["chat.usageLimitModelBody", "chat.usageLimitBody"] as const : ["chat.usageLimitBody", "chat.usageLimitModelBody"] as const;
     expect(view.host.textContent).toContain(translate(locale, shown));
