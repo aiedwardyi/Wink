@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { API_URL, BENCHMARKS, buildSnapshot, INDEX_PAGE, loadResponse, MANUAL, parseResponse, publishedIndexVersion, rawFileArg } from "./fetch-aa.mjs";
+import { API_URL, BENCHMARKS, buildChartSnapshot, buildSnapshot, INDEX_PAGE, loadResponse, MANUAL, parseResponse, publishedIndexVersion, rawFileArg } from "./fetch-aa.mjs";
 import { beginRun, Unverifiable } from "./lib.mjs";
 
 const { describe, it } = process.env.NODE_TEST_CONTEXT ? await import("node:test") : await import("vitest");
@@ -18,6 +18,49 @@ const models = {
 };
 const previous = { benchmark: "aa-intelligence-index", version: "4.3.2", index: "intelligence", label: "Artificial Analysis Intelligence Index v4.3.2", updated: null, rows: [] };
 const build = (extra = {}) => buildSnapshot({ rows: rows(), models, retrievedAt: "2026-10-28T00:00:00.000Z", previous, ...extra });
+
+describe("AA public evaluation charts", () => {
+  const model = { slug: "claude-opus-5-5-high", release: { slug: "claude-opus-5-5" }, effort: { slug: "high" }, score: 0.5 };
+  function chart(benchmark, version, title, data) {
+    const html = `<title>${title} | Artificial Analysis</title><p>66 tasks, 132 tasks, 220 tasks</p>`;
+    return buildChartSnapshot({ html, data, models, previous: { benchmark, version, rows: [] }, retrievedAt: "2026-12-12T00:00:00Z" }).snapshot;
+  }
+
+  it("takes the weighted Intelligence cost without substituting an evaluation total or a different effort", () => {
+    const row = { ...model, score: 52.04, costPerTask: { cost: { total: 3.46 } }, evalCost: { total: 9000 } };
+    const title = "Artificial Analysis Intelligence Index v5.0.2";
+    const result = chart("aa-intelligence-index", "5.0.2", title, [row, { ...row, effort: null }, { ...row, effort: { slug: "persistent" } }]);
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0].value, 52.04);
+    assert.equal(result.rows[0].cost_per_task, 3.46);
+    assert.equal(result.rows[0].effort, "high");
+    const missing = { ...row, effort: { slug: "low" }, costPerTask: null };
+    const partial = chart("aa-intelligence-index", "5.0.2", title, [row, missing]);
+    assert.equal(partial.rows.find((entry) => entry.effort === "low").cost_per_task, undefined);
+    assert.throws(() => chart("aa-intelligence-index", "5.0.2", title, [missing]), /missing run costs/);
+    assert.throws(() => chart("aa-intelligence-index", "5.0.1", title, [row]), /version/);
+  });
+
+  for (const [benchmark, version, title, tasks, score, value] of [
+    ["aa-terminal-bench", "4.1", "Terminal-Bench 4.1 Benchmark", 66, 0.484848484848485, 48.4848484848485],
+    ["aa-frontiercode", "2.0", "FrontierCode-AA 2.0 Benchmark", 132, 0.45, 45],
+    ["aa-gdpval", "2.1", "GDPval-AA v2.1 Benchmark", 220, 1548.98, 1548.98],
+  ]) {
+    it(`reads ${benchmark} at source precision with its own cost per task`, () => {
+      const row = { ...model, score, evalCost: { total: tasks * 2.5 } };
+      const run = (data) => chart(benchmark, version, title, data);
+      const [first] = run([row]).rows;
+      assert.equal(first.value, value);
+      assert.equal(first.cost_per_task, 2.5);
+      assert.equal(first.cost_benchmark, benchmark);
+      assert.equal(first.source_url, first.cost_source);
+      assert.throws(() => run([row, row]), /repeated/);
+      assert.throws(() => run([{ ...row, score: "bad" }]), /invalid score/);
+      assert.throws(() => run([{ ...row, evalCost: {} }]), /invalid cost/);
+      assert.throws(() => chart(benchmark, version, "Other", [row]), /version/);
+    });
+  }
+});
 
 describe("AA response", () => {
   it("maps named Max, Xhigh and High rows without mixing pricing into scores", () => {
@@ -188,7 +231,7 @@ describe("AA free API", () => {
 });
 
 describe("AA refresh integration", () => {
-  it("refreshes all fetched sources and both API charts together, leaving manual charts intact", () => {
+  it("refreshes just Intelligence from saved API data and all four AA charts with --aa-public", () => {
     const dir = mkdtempSync(join(scratch, "refresh-"));
     const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
     try {
@@ -203,11 +246,32 @@ describe("AA refresh integration", () => {
         const pages = { "platform.claude.com": "anthropic", "ai.google.dev": "google", "dev.meta.ai": "meta", "developers.openai.com": "openai", "docs.x.ai": "xai" };
         globalThis.fetch = async (url) => {
           const parsed = new URL(url);
-          if (parsed.hostname === "artificialanalysis.ai") throw new Error("unexpected live API call");
+          if (parsed.hostname === "artificialanalysis.ai") {
+            const pages = {
+              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.0.2",
+              "terminalbench-4-1": "Terminal-Bench 4.1 Benchmark",
+              "frontiercode-2-0": "FrontierCode-AA 2.0 Benchmark",
+              "gdpval-aa": "GDPval-AA v2.1 Benchmark",
+            };
+            const row = { slug: "claude-opus-5-5-high", release: { slug: "claude-opus-5-5" }, effort: { slug: "high" },
+              score: 0.45, costPerTask: { cost: { total: 2 } }, evalCost: { total: 132 } };
+            for (const [slug, title] of Object.entries(pages)) {
+              if (parsed.pathname === "/evaluations/" + slug) return { status: 200, text: async () => "<title>" + title + " | Artificial Analysis</title>66 tasks, 132 tasks, 220 tasks" };
+              if (parsed.pathname === "/api/evaluations/" + slug + "/models") return { status: 200, text: async () => JSON.stringify([row]) };
+            }
+            throw new Error("unexpected live API call");
+          }
           if (parsed.hostname === "ai.google.dev" && parsed.searchParams.get("hl") !== "en") throw new Error("missing English locale");
+          if (parsed.hostname === "developers.openai.com" && parsed.pathname.includes("/models/")) {
+            const name = parsed.pathname.split("/").at(-1);
+            const rates = { "gpt-6-astra": [10, 1, 50], "gpt-6.1-sol": [2, 0.1, 10], "gpt-6-luna": [0.1, 0.01, 0.5] };
+            const [input, cached, output] = rates[name];
+            return { status: 200, text: async () => "Input $" + input + " Cached input $" + cached + " Cache writes $1 Output $" + output
+              + " Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request." };
+          }
           const file = pages[parsed.hostname] ? pages[parsed.hostname] + "-pricing.html"
             : parsed.hostname === "www.rams.ai" ? (parsed.pathname === "/index" ? "rams-board.html" : "rams-index.json")
-            : parsed.pathname.endsWith("legal_research") ? "vals-legal-research.html" : "vals-cyber.html";
+            : parsed.pathname.endsWith("legal_research") ? "vals-legal-research-v2.html" : "vals-cyber.html";
           return { status: 200, text: async () => fixture(file) };
         };
       `);
@@ -224,7 +288,7 @@ describe("AA refresh integration", () => {
       assert(webdev.rows.some((row) => row.model === "gpt-6.1-terra" && row.score_date && row.value === 1672.6547058209349));
       assert(!run.stdout.includes("lmarena-webdev:"));
       const design = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/rams-index.json")));
-      assert.equal(design.rows.length, 12);
+      assert.equal(design.rows.length, 17);
       assert(design.rows.every((row) => row.cost_per_task > 0 && row.interval));
       const legal = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/vals-legal-research.json")));
       const legalBefore = JSON.parse(readFileSync(join(root, "shared/model-index-sources/vals-legal-research.json")));
@@ -237,6 +301,12 @@ describe("AA refresh integration", () => {
       const skipped = spawnSync(process.execPath, ["--import", stub.href, script], { encoding: "utf8", env });
       assert.equal(skipped.status, 0, skipped.stderr + skipped.stdout);
       assert.match(skipped.stdout, /AA: skipped/);
+      const charts = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-public"], { encoding: "utf8", env });
+      assert.equal(charts.status, 2, charts.stderr + charts.stdout);
+      assert.doesNotMatch(charts.stdout, /MANUAL|AA: skipped/);
+      for (const name of ["aa-intelligence-index", "aa-terminal-bench", "aa-frontiercode", "aa-gdpval"]) {
+        assert.match(charts.stdout, new RegExp(name + ": CHANGED, 1 rows"));
+      }
       const bad = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-raw", "--typo"], { encoding: "utf8", env });
       assert.equal(bad.status, 1);
       assert.match(bad.stderr, /usage/);
