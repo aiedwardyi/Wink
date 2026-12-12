@@ -12,6 +12,8 @@ import * as context from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import type { ProviderInstance, SendTurnInput } from "./contracts.ts";
 import { GrokAgentDriver } from "./drivers/acp/grok.ts";
+import { CodexDriver } from "./drivers/codex.ts";
+import { awaitDyingAppServers } from "./drivers/codex-catalog.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import * as mail from "./mail.ts";
@@ -113,6 +115,44 @@ afterEach(async () => {
   _resetSteerQueue();
   vi.restoreAllMocks();
   await removeTempDir(scratch);
+});
+
+it("replays the conversation on returning to the previous engine after Astra streams and fails", async () => {
+  const previous = { instanceId: "claude", model: "claude-opus-5-5" };
+  const store = new Store(() => previous);
+  const bot = store.createBot({}, { seedMessages: false });
+  const { threadId } = bot;
+  store.setResumeCursor(bot.id, previous.instanceId, "older", threadId);
+  store.markTaskDispatched(bot.id, threadId, previous.instanceId, previous.model);
+  const rejection = join(scratch, "rejection");
+  writeFileSync(rejection, "");
+  const instance = await CodexDriver.create({
+    instanceId: "codex", displayName: "Codex", enabled: true,
+    config: { cli: fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url)), fullAuto: true },
+    environment: {
+      CODEX_HOME: scratch, FAKE_CODEX_ASTRA_REJECTION: rejection,
+      FAKE_CODEX_TRANSIENTS: "1", FAKE_CODEX_PARTIAL_FAILS: "1", FAKE_CODEX_STATE: join(scratch, "state"),
+    },
+  });
+  live.push(instance);
+  const recorder = recordEvents(instance.adapter);
+  const turnSeeds = new Map([[threadId, { instanceId: "codex", astra: true }]]);
+  instance.adapter.onEvent((event) => {
+    if (event.type === "session.started") onSessionStarted({
+      event: { ...event, providerInstanceId: instance.instanceId }, store, bot, staleTurnEvent: () => false, turnSeeds, systemSeeds: new Map(),
+    });
+  });
+  await instance.adapter.sendTurn({ threadId, model: "gpt-6.2-astra", text: "continue", cwd: scratch });
+  expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false });
+  await awaitDyingAppServers(undefined, scratch);
+  expect(recorder.events.some((event) => event.type === "content.delta")).toBe(true);
+  const task = store.taskByThread(bot.id, threadId)!;
+  expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
+  expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
+  expect(turns.engineIsFresh({
+    ...previous, lastInstanceId: task.lastInstanceId, lastModel: task.lastModel, resumeCursors: task.resumeCursors,
+    sessionModelSwitch: "in-session", transcript: [{ role: "user", text: "continue" }],
+  })).toBe(true);
 });
 
 // A joined room stores the typed words as the task's user row (index.ts startTurn transcriptText), with no author

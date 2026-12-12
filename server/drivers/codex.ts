@@ -1203,7 +1203,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         announceSession = () => {
           announceSession = undefined;
-          emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? model ?? null });
+          emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: astra ? actualModel : startedModel ?? model ?? null });
         };
         if (!astra) announceSession();
         let prompt = resumeFailed ? (turn.resumeFallback?.text ?? turn.text) : turn.text;

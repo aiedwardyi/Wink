@@ -30,7 +30,9 @@ function textCatalog(env: Record<string, string | undefined>, model: string, cwd
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Codex text model catalog unavailable");
   }
   const cached = JSON.parse(readFileSync(path, "utf8"));
-  const info = [model, ...earlierModels("codex", model)].map((slug) => cached.models?.find((entry: { slug: string }) => entry.slug === slug)).find(Boolean);
+  const slugs = [model, ...earlierModels("codex", model)];
+  if (model === PREVIOUS_CODEX_ASTRA.id) slugs.push(CODEX_ASTRA.id);
+  const info = slugs.map((slug) => cached.models?.find((entry: { slug: string }) => entry.slug === slug)).find(Boolean);
   if (!info) throw new Error("Codex text model catalog unavailable");
   const dir = mkdtempSync(join(cwd, "catalog-"));
   // Model metadata can force Code Mode and native tools despite disabled feature flags.

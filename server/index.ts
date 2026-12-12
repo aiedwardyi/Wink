@@ -305,6 +305,7 @@ import {
   nativeSessionTokenBudget,
   reportedWindow,
   replayMessageText,
+  type ResumeSeed,
   resumeSessionUnseeded,
   sessionPromptFor,
   shouldRecycleProviderSession,
@@ -3328,7 +3329,7 @@ const liveTurnIdByThread = new Map<string, string>();
 const settledTurnIdByThread = new Map<string, string>();
 // Thread → what its running 1:1 turn certifies on completion: the summary id
 // (null: none) it was dispatched with, for the session it resumed or started.
-const turnSeeds = new TurnSeeds();
+const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean }>();
 // Thread → the system text its running 1:1 turn leaves its session holding.
 const systemSeeds = new TurnSeeds<{ instanceId: string; cursor: unknown; system: string }>();
 const summaryRepair = createSummaryRepair({
@@ -4368,7 +4369,11 @@ bus.subscribe((event: RuntimeEvent) => {
       if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId)) {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
-        if (seed?.instanceId === event.providerInstanceId) seed.cursor = event.sessionId;
+        if (seed?.instanceId === event.providerInstanceId) {
+          seed.cursor = event.sessionId;
+          // Astra announces the attempt that showed work, even if it later stops.
+          if (seed.astra && event.model) store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, event.model);
+        }
         const systemSeed = systemSeeds.get(event.threadId);
         if (systemSeed?.instanceId === event.providerInstanceId) {
           // a fresh session holds the system text it launched with, even if this turn stops
@@ -6421,6 +6426,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       supersededIds,
     }),
     instanceId,
+    astra,
     cursor: resume ? task.resumeCursors[instanceId] : undefined,
     ...(codexHistory ? { nativeReplay: true } : {}),
   });
@@ -6979,8 +6985,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (started.turnId && settledTurnIdByThread.get(threadId) !== started.turnId) liveTurnIdByThread.set(threadId, started.turnId);
       // dispatched: the rewind is spent
       if (rewound) store.patchBot(bot.id, { rewound: false });
-      // Astra records the model that actually answered after rollout handling settles.
-      // Keep the last model paired with the resume cursor until a new reply lands.
+      // Astra may fall back before showing work. Its session.started records the owner.
       if (!astra) {
         store.markTaskDispatched(bot.id, threadId, instanceId, model);
       }

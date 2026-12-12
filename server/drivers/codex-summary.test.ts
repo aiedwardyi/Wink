@@ -81,7 +81,7 @@ describe.each(["0.177.0", "0.177.3"])("Astra text generation with Codex %s", (ve
     ]);
   });
 
-  it.each([previous, "gpt-6-astra"])("shares a summary rejection with later helpers and chat with %s metadata", async (slug) => {
+  it.each([current, previous, "gpt-6-astra"])("shares a summary rejection with later helpers and chat with %s metadata", async (slug) => {
     await create(slug);
     const selected = summaryInstance(instance, current);
     await expect(selected.generateText!("first")).resolves.toBe("done from fake codex");
