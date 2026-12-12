@@ -21,7 +21,7 @@ import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
-import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
+import { canDeleteWhileWorking, runThread } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 
@@ -5714,11 +5714,18 @@ store.holdThreads(() => dispatchedThreads.values());
 const roomLanes = createRoomLanes();
 const laneHandoffs = createLaneHandoffs();
 
+function liveDivertedThread(botId: string): string | undefined {
+  for (const threadId of bus.divertedThreads()) {
+    if (store.taskByThread(botId, threadId) && threadHasLiveTurn(threadId)) return threadId;
+  }
+}
+
 /** Live ownership resolved BY BOT: this bot still holds the thread it was
  * working on, or the thread being asked about is held by someone. Both
  * matter — one provider process per bot, and one turn per thread. */
 function botHasLiveTurn(botId: string, threadId?: string): boolean {
   if (threadId !== undefined && threadHasLiveTurn(threadId)) return true;
+  if (liveDivertedThread(botId)) return true;
   const owned = dispatchedThreads.get(botId);
   if (owned === undefined || owned === threadId) return false;
   if (threadHasLiveTurn(owned)) return true;
@@ -5742,10 +5749,7 @@ function botHasActiveTurn(botId: string, threadId?: string): boolean {
   if (turnStartClaims.has(botId)) return true;
   const bot = store.bot(botId);
   if (!bot) return false;
-  // Queue drains ask by bot alone. A diverted wake can outlive the
-  // foreground dispatch, or be the only work on this chat.
-  return Boolean(bot.busy) || botHasLiveTurn(botId, threadId) ||
-    (threadId === undefined && bus.hasDiverted(bot.threadId) && threadHasLiveTurn(bot.threadId));
+  return Boolean(bot.busy) || botHasLiveTurn(botId, threadId);
 }
 
 /** A startTurn 409 that means "not yet", not "never": the caller holds its
@@ -9083,6 +9087,7 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
   continuations: bus,
+  liveDivertedThread,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   prepareLaunch,
   afterStartup: () => startupTiming.settled(),
@@ -10027,7 +10032,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         store,
         rooms: notesHomeRooms,
         owner: () => cfg.profile?.name?.trim() || "User",
-        working: (bot) => workingThreadId({ busy: Boolean(bot.busy), viewedThreadId: bot.threadId, liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}) })
+        working: (bot) => botChatRoutes.workingTask(bot)
           ?? store.groups.find((group) => group.busyBotId === bot.id)?.threadId ?? null,
       });
     }
@@ -10319,15 +10324,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     if (m && method === "DELETE") {
       const bot = store.bot(m[1]);
-      if (bot) {
-        const working = workingThreadId({
-          busy: Boolean(bot.busy),
-          viewedThreadId: bot.threadId,
-          liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
-        });
-        if (!canDeleteWhileWorking(m[2], working)) {
-          return json(res, 409, { error: "this task is running — stop it first" });
-        }
+      if (bot && !canDeleteWhileWorking(m[2], botChatRoutes.workingTask(bot))) {
+        return json(res, 409, { error: "this task is running — stop it first" });
       }
       const syncTarget = threadSyncTarget(m[2]);
       const updated = store.deleteTask(m[1], m[2]);

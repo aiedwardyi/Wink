@@ -48,6 +48,7 @@ type BotChatRouteDeps = {
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
   registry: ProviderRegistry;
   continuations?: Pick<ContinuationBus, "hasDiverted" | "stopDiverted">;
+  liveDivertedThread?: (botId: string) => string | undefined;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   prepareLaunch?: (bot: BotRecord, instance: ProviderInstance) => Pick<PrepareFocus, "fresh" | "resume"> | null;
   afterStartup?: () => Promise<void>;
@@ -168,6 +169,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     quick,
     queuePressure,
   } = deps;
+  const workingTask = (bot: BotRecord) => workingThreadId({
+    busy: Boolean(bot.busy),
+    viewedThreadId: bot.threadId,
+    liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
+  }) ?? deps.liveDivertedThread?.(bot.id) ?? null;
   const threadReleased = async (bot: BotRecord, stop: StopGeneration) => {
     const deadline = Date.now() + STOP_RELEASE_MS;
     while (botHasActiveTurn(bot.id, bot.threadId)) {
@@ -342,6 +348,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
   };
   return {
     taskFrame,
+    workingTask,
     cancelUsageWait: (res: ServerResponse, m: RegExpMatchArray) => {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       cancelUsageWait?.(m[1]!, m[2]);
@@ -698,7 +705,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       cancelQuickAsks(store, bot.id, [bot.threadId, bot.activeThreadId ?? bot.threadId]);
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });
-      const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? bot.threadId;
+      const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? deps.liveDivertedThread?.(bot.id) ?? bot.threadId;
       const diverted = deps.continuations?.stopDiverted(stoppedThreadId) ?? [];
       // A wake alone has no foreground dispatch or task packet to interrupt.
       // When both are active, Stop reaches both owners on this thread.
@@ -798,12 +805,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!bot) return json(res, 404, { error: "no such bot" });
       // Switching away from the thread that owns the live process loses
       // interrupt targeting. Aligning the open chat onto that thread is safe.
-      const working = workingThreadId({
-        busy: Boolean(bot.busy),
-        viewedThreadId: bot.threadId,
-        liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
-      });
-      if (!canSwitchWhileWorking(m[2], working)) {
+      if (!canSwitchWhileWorking(m[2], workingTask(bot))) {
         return json(res, 409, { error: "this bot is working - stop it before switching tasks" });
       }
       if (threadSyncGate.enabled) {
@@ -811,11 +813,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         const current = store.bot(bot.id);
         if (!current) return json(res, 404, { error: "no such bot" });
         const claimed = turnStartClaims.get(bot.id);
-        const active = claimed ?? workingThreadId({
-          busy: Boolean(current.busy),
-          viewedThreadId: current.threadId,
-          liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),
-        });
+        const active = claimed ?? workingTask(current);
         if (!canSwitchWhileWorking(m[2], active)) return json(res, 409, { error: "this bot is working - stop it before switching tasks" });
       } else pullSyncedThread(m[2]);
       if (bot.threadId !== m[2] && store.taskByThread(bot.id, m[2]!)) cancelUsageWait?.(bot.id);

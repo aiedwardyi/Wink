@@ -22,6 +22,7 @@ interface DivertedTurn {
 }
 
 export interface ContinuationBus extends EventSource {
+  divertedThreads(): Iterable<string>;
   hasDiverted(threadId: string): boolean;
   stopDiverted(threadId: string): string[];
 }
@@ -89,6 +90,7 @@ export function routeContinuations(source: EventSource, deps: {
     }
   });
   return {
+    divertedThreads: () => turns.keys(),
     hasDiverted: (threadId) => turns.has(threadId),
     stopDiverted(threadId) {
       const owners = turns.get(threadId);

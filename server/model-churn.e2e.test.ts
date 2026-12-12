@@ -60,8 +60,9 @@ type Bot = { id: string; threadId: string };
 type Row = { id: string; role: string; kind: string; text: string; stopped?: boolean };
 type Snapshot = Bot & { busy: boolean; messages: Row[]; tasks: { threadId: string; usage: TaskUsage }[]; modelSelection: ModelSelection; pendingModelSelection?: ModelSelection };
 
-type ChatRequest = { text: string; deliver?: "after" } | { threadId?: string; requireSettled?: boolean };
+type ChatRequest = { text: string; deliver?: "after"; threadId?: string; sendId?: string; actedAt?: number } | { threadId?: string; requireSettled?: boolean };
 type RequestBody = ChatRequest | { modelSelection: ModelSelection; holdForSwitch?: boolean; notifications?: boolean }
+  | { chiefOfStaff: boolean } | { name: string; memberIds: string[] } | { groupId: string; messageId: string }
   | { toBotId: string; message: string }
   | { botId: string; threadId: string; slugs: string[]; resumeKey: string }
   | { fromBotId: string; fromThreadId: string; credentialId: "custom"; service: { name: string; host: string } }
@@ -514,6 +515,55 @@ it("Stop releases a previous engine's running continuation before its result", a
   const done = await idle(bot, ack(tag, codex));
   expect(done.messages.filter(m => m.kind === "note")).toEqual([]);
 });
+
+it.each(["Stop", "release"])("keeps queued sends through Take notes home until %s", async action => {
+  const other = await create();
+  const peer = await create();
+  const { group } = await api("POST", "groups", { name: "Design", memberIds: [other.id, peer.id] });
+  const { message } = await api("POST", `groups/${group.id}/messages`, { text: "Review the schedule" });
+  await vi.waitFor(async () => {
+    const room = (await api("GET", "bots")).groups.find((g: Bot) => g.id === group.id);
+    expect(room.working).toBe(false);
+  }, { timeout: 12_000 });
+
+  const { bot, pid } = await heldWake();
+  const queue = [ticket(), ticket()];
+  const queuedRows = (state: Snapshot) => state.messages.filter(m => m.role === "user" && queue.includes(m.text)).map(m => m.text);
+  const before = receipts().length;
+  const tag = ticket();
+  try {
+    await api("PATCH", "bots/" + bot.id, { chiefOfStaff: true });
+    for (const text of queue) {
+      const send = { text, threadId: bot.threadId, sendId: crypto.randomUUID(), actedAt: Date.now() };
+      expect((await post(bot, "messages", { ...send, deliver: "after" })).queued).toBe(true);
+    }
+    const saved = await api("POST", "notes-home", { groupId: group.id, messageId: message.id });
+    expect(saved.botId).toBe(bot.id);
+    if (saved.open) await post(bot, "tasks/" + saved.threadId, {});
+    else await expect(post(bot, "tasks/" + saved.threadId, {})).rejects.toThrow("409");
+
+    // An unrelated completion drains every bot's queue.
+    await post(other, "messages", { text: tag });
+    await idle(other, ack(tag, claude));
+    const pending = (await api("GET", "bots")).queued[bot.threadId] ?? [];
+    if (saved.open) await post(bot, "tasks/" + bot.threadId, {});
+    expect.soft(pending.map((row: Row) => row.text)).toEqual(queue);
+    expect.soft(queuedRows(await read(bot))).toEqual([]);
+    expect.soft(receipts().slice(before).map(r => r.reply)).toEqual([ack(tag, claude)]);
+    expect.soft(saved.open).toBe(false);
+    if (action === "Stop") {
+      const stop = await post(bot, "interrupt", {});
+      expect(stop.returned.map((row: Row) => row.text)).toEqual(queue);
+      await vi.waitFor(() => expect([...engines.values()]).not.toContain(pid + " job"), { timeout: 5000 });
+    }
+  } finally {
+    writeFileSync(file("result"), "empty");
+  }
+  const sent = action === "Stop" ? [] : queue;
+  const done = await idle(bot, sent.length ? ack(sent[1], codex) : undefined);
+  expect(queuedRows(done)).toEqual(sent);
+  expect(receipts().slice(before).map(r => r.reply)).toEqual([ack(tag, claude), ...sent.map(text => ack(text, codex))]);
+}, 35_000);
 
 it.each(["fail", "empty", "ok"])("drains a queued send as soon as a previous engine settles (%s)", async result => {
   const { bot } = await heldWake();
