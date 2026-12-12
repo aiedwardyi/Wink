@@ -268,8 +268,9 @@ describe("unsettled request", () => {
   it("reads the packet from before this send, and a Resume card names it once", () => {
     expect(indexSource).toContain('const unsettled = routineTurn ? "" : unsettledRequest(priorTaskPacket, messagesBeforeSummary, skipTranscript);');
     expect(indexSource).toContain('(opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : latestUser?.text) || ""');
-    const options = "{ recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }";
-    expect(indexSource.split(options)).toHaveLength(3);
+    expect(indexSource).toContain("{ recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }");
+    expect(indexSource).toContain('taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord,');
+    expect(indexSource).toContain('{ recovering, latestUserText: ownerHandoff ? "" : recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }');
   });
 });
 

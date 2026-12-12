@@ -21,7 +21,8 @@ import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 const server = fileURLToPath(new URL(".", import.meta.url));
 const engineModels = { claude: "claude-fake", codex: "gpt-fake-default" } as const;
 type Engine = keyof typeof engineModels;
-const names = ["idle", "fit", "reports", "tool", "burst", "question", "short-answer", "long-answer", "image", "native", "crowded"] as const;
+const names = ["idle", "fit", "reports", "tool", "burst", "question", "short-answer", "long-answer", "image", "native", "crowded",
+  "draft", "decisions", "outcome"] as const;
 type Chat = typeof names[number];
 const turns = 240;
 const hours = 2;
@@ -43,6 +44,10 @@ const recentImageDecision = "Use these two screenshots to check the focus ring."
 const longHead = "Keep every command in the review transcript below.";
 const longEnd = "The last correction is to keep the bottom control and widen its target.";
 const longText = [longHead, "Example review output. ".repeat(8500), longEnd].join("\n");
+const draft = "Draft begins. " + "Previous copy. ".repeat(13_400) + "Draft ends.";
+const restriction = "Never publish the preview outside our design team.";
+const confirmation = "Confirmed that the staging project has no public access.";
+const outcome = "Halt release due to pending signoff.";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2lZ1sAAAAASUVORK5CYII=", "base64");
 const workerText = (name: string, repeats = 26) => `Worker report ${name}. ${"Checked the mock release against the saved fixture. ".repeat(repeats).trimEnd()}`;
 
@@ -84,6 +89,32 @@ function fixture(name: Chat, images: readonly string[], now: number, sideFile: s
   const add = (at: number, row: Omit<Message, "at" | "id" | "parentId">) => {
     rows.push({ ...row, at, id: `${name}-row-${rows.length}`, parentId: rows.at(-1)?.id ?? null });
   };
+  if (name === "draft" || name === "decisions" || name === "outcome") {
+    const start = now - 240 * minute;
+    add(start, { role: "user", kind: "text", text: "Check the release preview." });
+    if (name === "outcome") {
+      add(now - 2 * minute, { role: "bot", kind: "note", origin: "worker",
+        text: "[pane worker] Inspection started. " + "Checks are complete. ".repeat(320) + outcome });
+      add(now - minute, { role: "user", kind: "text", text: "Hold the worker result until we finish the layout." });
+    } else {
+      add(start + 1, { role: "bot", kind: "compaction", compaction: {
+        v: 1, summary: "The preview needs a release review.", coveredThroughId: rows[0]!.id, firstKeptId: null,
+        contextWindow: MODEL_CONTEXT_FALLBACK, estimatedTokensBefore: 100, sourceMessageCount: 1,
+      } });
+      if (name === "draft") {
+        add(now - minute, { role: "user", kind: "text", text: "Please check this paragraph." });
+        add(now - minute + 1, { role: "bot", kind: "text", text: draft });
+      } else {
+        add(start + 2, { role: "user", kind: "text", text: "Notes about this review. ".repeat(30) + restriction });
+        add(start + 3, { role: "bot", kind: "text", text: "Notes on the outcome. ".repeat(55) + confirmation });
+        for (let i = 64; i > 0; i--) {
+          add(now - i * minute, { role: "user", kind: "text", text: "Please check the placement on this example." });
+          add(now - i * minute + 1, { role: "bot", kind: "text", text: "Checking the placement and sizing against the reference. ".repeat(9) });
+        }
+      }
+    }
+    return { activeLeafId: rows.at(-1)!.id, messages: rows };
+  }
   const hasNotes = name === "tool" || name === "burst" || name === "reports";
   const decisions = new Map([[185, oldImageDecision], [213, dial], [214, theme], [215, nuance], [220, displaced], [238, recentImageDecision]]);
   for (let index = 0; index < turns; index++) {
@@ -407,6 +438,30 @@ describe("provider switch replay", () => {
     if (home) removeTestData(home);
     console.log(JSON.stringify({ firstTextMs, pickerMs: pickerMs.map((ms) => Number(ms.toFixed(2))) }));
   });
+
+  it.each([
+    ["draft", "Please revise the last paragraph of your draft."],
+    ["decisions", "Please continue the review."],
+    ["outcome", "Based on the last worker report, is it safe to ship?"],
+  ] as const)("keeps prior work across a switch (%s)", async (chat, request) => {
+    await pick(chat, "codex");
+    await send(chat, request);
+    const { history, prompt } = await received("codex", request);
+    await idle(chat);
+    const input = history + prompt;
+    expect(tokens(input)).toBeLessThan(MODEL_CONTEXT_FALLBACK * 0.75);
+    if (chat === "draft") expect(input.includes(draft)).toBe(true);
+    if (chat === "decisions") {
+      expect.soft(input.includes(restriction)).toBe(true);
+      expect(input.includes(confirmation)).toBe(true);
+    }
+    if (chat === "outcome") {
+      expect(input).toContain("Inspection started.");
+      expect(input).toContain(outcome);
+      expect(input).toContain("Full worker note in chat row outcome-row-1");
+      expect(input).not.toContain("Checks are complete. ".repeat(320));
+    }
+  }, 45_000);
 
   it("keeps the same decisions when the helper response fits", async () => {
     scriptSummary(210);

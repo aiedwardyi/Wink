@@ -141,7 +141,9 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   live.push(instance);
   const recorder = recordEvents(instance.adapter);
   const turnSeeds = new turns.TurnSeeds<turns.ResumeSeed & { astra: boolean }>();
-  const seed = turnSeeds.set(threadId, { instanceId: "codex", astra: true, cursor: undefined, compactionId: null });
+  // A fresh fallback may omit a summary that the previous cursor held.
+  const seed = turnSeeds.set(threadId, { instanceId: "codex", astra: true, cursor: "previous", compactionId: "previous-summary" });
+  seed.fallbackCompactionId = null;
   instance.adapter.onEvent((event) => {
     if (event.type === "session.started") onSessionStarted({
       event: { ...event, providerInstanceId: instance.instanceId }, store, bot, staleTurnEvent: () => false, turnSeeds, systemSeeds: new Map(),
@@ -164,7 +166,7 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   });
   const task = store.taskByThread(bot.id, threadId)!;
   expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
-  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1" });
+  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1", compactionId: null });
   expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
   expect(turns.engineIsFresh({
     ...previous, lastInstanceId: task.lastInstanceId, lastModel: task.lastModel, resumeCursors: task.resumeCursors,

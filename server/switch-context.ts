@@ -225,52 +225,60 @@ export function packHandoff(input: PackInput) {
   const kept = fitWords(words, room + input.liveTokens);
   const transcript: ReplayMessage[] = [];
   let left = Math.max(0, room - kept.reduce((sum, row) => sum + row.cost, 0));
+  let omitted = 0;
+  const keep = (row: Row, budget: number, report = false) => {
+    if (row.cost > budget) {
+      if (budget < 128) { omitted++; return 0; }
+      const reference = report ? `\n[Full worker note in chat row ${row.id}]` : "";
+      const text = ends(row.id, row.message.text, budget - (report ? tokens(reference) : 0)) + reference;
+      const cost = tokens(text) + 10;
+      if (cost > budget) { omitted++; return 0; }
+      row = { ...row, cost, message: { ...row.message, text } };
+    }
+    kept.push(row);
+    left -= row.cost;
+    return row.cost;
+  };
+  // The planner's split is a proposed summary boundary. Only the saved summary
+  // actually covers rows. Reserve the latest reply even if a tool ran after it.
+  const latest = history.findLast((row) => row.message.role === "assistant" && messages[row.index]!.kind === "text");
+  if (latest) keep(latest, left);
+  const historyCost = history.reduce((sum, row) => row === latest ? sum : sum + row.cost, 0);
+  const reserved = historyCost <= left ? historyCost : 0;
   let compactionId: string | null = null;
   if (plan.previous) {
+    const spare = left - reserved;
     const summary = { ...plan.transcript[0]!, text: plan.transcript[0]!.text.replace("; everything after it follows verbatim.", ".") };
-    if (tokens(summary.text) + 8 <= left) {
+    if (tokens(summary.text) + 8 <= spare) {
       transcript.push(summary);
       left -= tokens(summary.text) + 8;
       compactionId = plan.previous.messageId;
-    } else if (left > 160) {
-      const text = ends(plan.previous.messageId, summary.text, Math.floor(left * 0.7));
+    } else if (spare > 160) {
+      const text = ends(plan.previous.messageId, summary.text, Math.floor(spare * 0.7));
       transcript.push({ role: "assistant", text });
       left -= tokens(text) + 8;
-    }
+    } else omitted++;
   }
-  if (plan.needed && left > 32) {
+  let reportRoom = Math.min(REPORT_TOKENS, left - reserved);
+  const newest = reports.reverse().sort((a, b) => Number(referenced.has(b.id)) - Number(referenced.has(a.id)));
+  for (const row of newest) reportRoom -= keep(row, reportRoom, true);
+  // Replaying the full rows already carries their typed values. A previous
+  // summary may still be missing values from the rows it covered.
+  if (plan.needed && (plan.previous || historyCost > left) && left - reserved > 32) {
     const values = typedValuesBlock(plan.typedLines.filter(({ index, line }) => {
       const row = messages[index]!;
       return !protectedIds.has(row.id) && !duplicates.has(row.id) && !row.guest && typedByHost(row) &&
-        (index > covered || !plan.previous?.value.summary.includes(line));
-    }), Math.min(12_000, (left - 16) * 3));
+        (index > covered ? historyCost > left : !plan.previous?.value.summary.includes(line));
+    }), Math.min(12_000, (left - reserved - 16) * 3));
     if (values) {
       transcript.push({ role: "assistant", text: redactSecretsInText(values) });
       left -= tokens(values) + 8;
     }
   }
-  if (room + input.liveTokens > 0) transcript.push({ role: "assistant", text: header });
-  let reportRoom = Math.min(REPORT_TOKENS, left);
-  const newest = reports.reverse().sort((a, b) => Number(referenced.has(b.id)) - Number(referenced.has(a.id)));
-  for (const row of newest) {
-    if (row.cost > reportRoom) {
-      if (!referenced.has(row.id) || reportRoom < 128) continue;
-      const text = ends(row.id, row.message.text, reportRoom);
-      row.message.text = text;
-      row.cost = tokens(text) + 8;
-    }
-    kept.push(row);
-    reportRoom -= row.cost;
-    left -= row.cost;
-  }
-  // Preserve the planner's recent tail and borrow a bounded amount of older context.
-  let older = 4_000;
-  const boundary = plan.needed ? plan.old.at(-1)?.pathIndex ?? -1 : -1;
-  for (const row of history.reverse()) {
-    if (row.cost > left || (row.index <= boundary && row.cost > older)) continue;
-    if (row.index <= boundary) older -= row.cost;
-    kept.push(row);
-    left -= row.cost;
+  for (const row of history.reverse()) if (row !== latest) keep(row, left);
+  if (room + input.liveTokens > 0) {
+    const cuts = omitted ? `\n[Wink omitted ${omitted} history items]` : "";
+    transcript.push({ role: "assistant", text: header + cuts });
   }
   for (const row of kept.sort((a, b) => a.index - b.index)) transcript.push(row.message);
   return { transcript, compactionId, overhead };

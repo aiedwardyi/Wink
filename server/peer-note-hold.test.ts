@@ -269,7 +269,7 @@ describe("worker notes while a bot answers a bot", () => {
       "    return steerUntilTaken(adapter, threadId, text, () => peerInputJoined(threadId));",
       "  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds) : undefined;",
       "  const messagesBeforeSummary = taskRows(store.activePath(threadId));\n  holdNotes?.(messagesBeforeSummary);\n",
-      "  const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);\n  holdNotes?.(activeMessages);\n",
+      "  const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);\n  holdNotes?.(activeMessages);\n",
       "skipTranscript.add(message.id);\n            holdNotes?.(messages);\n            const refreshedNotes = planNotes(messages);",
       "        return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {",
       "  watched.reply.release();\n  settlePeerUserReplies(threadId);\n  return finishDelegatedTurn(commsBus, { ...watched, engine: watched.reply.engine }, ok, reply, failureName);",

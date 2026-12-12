@@ -5000,6 +5000,7 @@ bus.subscribe((event: RuntimeEvent) => {
           // Stop can land after Codex accepted the prompt but before its first output.
           if (seed?.astra && seed.instanceId === event.providerInstanceId && event.promptAccepted && event.acceptedSession) {
             const { sessionId, model } = event.acceptedSession;
+            if (seed.cursor !== sessionId && seed.fallbackCompactionId !== undefined) seed.compactionId = seed.fallbackCompactionId;
             seed.cursor = sessionId;
             if (systemSeed?.instanceId === seed.instanceId) systemSeed.cursor = sessionId;
             store.setResumeCursor(bot.id, seed.instanceId, sessionId, event.threadId);

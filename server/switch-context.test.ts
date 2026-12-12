@@ -92,6 +92,27 @@ it("bounds a giant UTF-8 row around its omitted byte range and keeps a short cor
   expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }]) + overhead).toBeLessThan(nativeReplayBudget(data.window));
 });
 
+it.each([900, 3_000])("prioritizes the latest reply and marks real cuts under pressure (%i lines)", (lines) => {
+  const earlier = user("old", "Earlier instructions.", { at: boundary - 1 });
+  const draft = "First line. " + "리뷰🍃".repeat(lines) + " Last line.";
+  const data = input([earlier, saved(earlier, "Earlier notes. ".repeat(650)),
+    user("request", "Write the draft."), user("draft", draft, { role: "bot" }),
+    user("tool", "", { role: "bot", kind: "activity", tool: { name: "Read", ok: true } }),
+    user("note", "[pane check] " + "Report. ".repeat(800), { role: "bot", kind: "note" }),
+  ], 6_000, "Revise. ".repeat(100));
+  const { transcript, overhead, compactionId } = packHandoff(data);
+  const text = transcript.map((row) => row.text).join("\n");
+  expect(text).toContain("Write the draft.");
+  expect(text).toContain("[Wink omitted");
+  expect(compactionId).toBeNull();
+  if (lines === 900) expect(text).toContain(draft);
+  else {
+    expect(text).toMatch(/First line\. .*\n\[Wink omitted draft UTF-8 bytes .*\n.* Last line\./);
+    expect(text).not.toContain("�");
+  }
+  expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }]) + overhead).toBeLessThan(nativeReplayBudget(data.window));
+});
+
 it("shares one projection across inline, native, unsupported injection and failed resume", () => {
   const row = user("source", "Keep the last correction.");
   const data = input([row, saved(row)]);
