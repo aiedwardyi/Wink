@@ -217,6 +217,35 @@ describe("no reply switch acknowledgement", () => {
     expect((await result).data.stopped).toBe(true);
   });
 
+  it.each([true, false])("plain Stop wins during driver cleanup, switch interrupt first = %s", async (switchFirst) => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hello" });
+    const entered = deferred<void>();
+    const released = deferred<void>();
+    interruptTurn.mockImplementationOnce(() => {
+      entered.resolve();
+      return released.promise;
+    });
+    const switching = { threadId: bot.threadId, requireSettled: true };
+    const first = request("interrupt", switchFirst ? switching : {});
+    await entered.promise;
+    const second = await request("interrupt", switchFirst ? {} : switching);
+    released.resolve();
+    const response = await first;
+    expect((switchFirst ? response : second).data.stopped).toBe(false);
+    expect((await request("edit", { text: source.text, expectedSelection: next }, source.id)).status).toBe(409);
+    expect(store.activeLeaf(bot.threadId)).toBe(source.id);
+    expect(startTurn).not.toHaveBeenCalled();
+    expect((await request("edit", { text: "ordinary edit" }, source.id)).status).toBe(202);
+  });
+
+  it("cannot reuse a settled switch after another save of the same pick", async () => {
+    const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hello" });
+    expect((await request("interrupt", { requireSettled: true })).data.stopped).toBe(true);
+    store.patchBot(bot.id, { modelSelection: { ...next } });
+    expect((await request("edit", { text: source.text, expectedSelection: next }, source.id)).status).toBe(409);
+    expect(startTurn).not.toHaveBeenCalled();
+  });
+
   it("K16b Switch after the answer finished keeps the answer", async () => {
     const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Run the report" });
     const answer = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "The report is ready" });

@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs } from "./config.ts";
-import { foldContinuationStart, joinRunningTurn, type ContinuationDeps } from "./continuation-turn.ts";
+import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationDeps } from "./continuation-turn.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
+import { EventBus } from "./harness/bus.ts";
 import { drainSteeredMessages, queueSteeredMessage, _queuedCount, _resetSteerQueue, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
@@ -48,6 +49,46 @@ function rig(bot: BotRecord, claimed = false) {
   };
   return { watchdog, disowned, deps };
 }
+
+describe("previous engine continuations", () => {
+  const base = { provider: "claudeAgent", providerInstanceId: "old", threadId: "thread", turnId: "wake", createdAt: "2026-01-01", eventId: "event" } as const;
+
+  it("keeps the foreground turn live and delivers one note even if the account changes again", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const deny = vi.fn();
+    const live = vi.fn();
+    let current = "new";
+    routeContinuations(source, { previousEngine: (_, id) => id !== current, note, deny }).subscribe(live);
+    source.publish({ ...base, type: "turn.started" });
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "first" });
+    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "first" });
+    const foreground = { ...base, providerInstanceId: current, type: "turn.started" } as const;
+    source.publish(foreground);
+    current = "old";
+    source.publish({ ...base, type: "request.opened", requestId: "r", requestType: "permission", tool: "read", summary: "file" });
+    expect(deny).toHaveBeenCalledExactlyOnceWith("thread", "old", "r");
+    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "second" });
+    expect(note).not.toHaveBeenCalled();
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(note).toHaveBeenCalledExactlyOnceWith("thread", "first\n\nsecond");
+    expect(live).toHaveBeenCalledExactlyOnceWith(foreground);
+  });
+
+  it("keeps streamed output without a final item and drops failed partials", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const live = vi.fn();
+    routeContinuations(source, { previousEngine: () => true, note, deny: vi.fn() }).subscribe(live);
+    for (const turnId of ["failed", "done"]) {
+      source.publish({ ...base, turnId, type: "turn.started" });
+      source.publish({ ...base, turnId, type: "content.delta", streamKind: "assistant_text", delta: turnId });
+      source.publish({ ...base, turnId, type: "turn.completed", ok: turnId === "done" });
+    }
+    expect(note).toHaveBeenCalledExactlyOnceWith("thread", "done");
+    expect(live).not.toHaveBeenCalled();
+  });
+});
 
 describe("foldContinuationStart", () => {
   afterEach(() => _resetSteerQueue());

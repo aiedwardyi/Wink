@@ -21,7 +21,9 @@ export function taggedReply(input: string | { text?: string }[]): string | undef
   if (!dir) return;
   const prompt = Array.isArray(input) ? input.map(part => part.text).join("\n") : input;
   const tag = prompt.match(/ticket-\d+/g)?.at(-1);
-  const reply = `ack ${tag} by ${process.env.FAKE_ENGINE}`;
+  const reply = prompt.includes("background task done") && prompt.includes("A pane note arrived.")
+    ? `ack background by ${process.env.FAKE_ENGINE}`
+    : `ack ${tag} by ${process.env.FAKE_ENGINE}`;
   appendFileSync(join(dir, "receipts"), JSON.stringify({ reply, prompt, pid: process.pid }) + "\n");
   return reply;
 }

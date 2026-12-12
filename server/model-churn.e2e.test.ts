@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import type { ModelSelection } from "./contracts.ts";
 import { readTaskResumePacket } from "./task-state.ts";
@@ -91,7 +91,22 @@ beforeAll(async () => {
   // The notes extractor independently quotes old user lines to an engine.
   writeFileSync(file(".orbit/config.json"), JSON.stringify({ instances, features: { memoryNotes: false } }));
   // Windows child.kill bypasses the registry's shutdown handler.
-  const boot = 'await import("./server/index.ts"); process.on("message", m => { if (m === "done") process.emit("SIGTERM"); });';
+  // Count actual server spawns, including helpers that never reach the
+  // fake-engine tracker. Sample only around an already warm conversation.
+  const boot = `
+    import { ChildProcess } from "node:child_process";
+    const spawn = ChildProcess.prototype.spawn;
+    const starts = [];
+    ChildProcess.prototype.spawn = function (options) {
+      starts.push(options.file);
+      return spawn.call(this, options);
+    };
+    await import("./server/index.ts");
+    process.on("message", m => {
+      if (m === "done") process.emit("SIGTERM");
+      if (m === "spawns") process.send(starts.splice(0));
+    });
+  `;
   child = spawnHarness(process.execPath, ["--input-type=module", "-e", boot], {
     cwd: join(import.meta.dirname, ".."), windowsHide: true,
     env: {
@@ -133,6 +148,11 @@ const read = async (bot: Bot): Promise<Snapshot> =>
 const post = (bot: Bot, path: string, data: ChatRequest) => api("POST", "bots/" + bot.id + "/" + path, data);
 const replies = (bot: Snapshot) => bot.messages.filter(m => m.role === "bot" && m.kind === "text" && !m.stopped).map(m => m.text);
 const ticket = () => "ticket-" + ++sent;
+async function takeSpawns() {
+  const result = once(child, "message");
+  child.send("spawns");
+  return (await result)[0];
+}
 const ack = (tag: string, model: ModelSelection) => "ack " + tag + " by " + model.instanceId;
 async function pick(bot: Bot, modelSelection: ModelSelection, holdForSwitch = false) {
   const { bot: picked } = await api("PATCH", "bots/" + bot.id, { modelSelection, holdForSwitch });
@@ -191,6 +211,8 @@ it("delivers every queued request once across streamed text, tools and effort ch
     if (!targets.length) targets = [...others];
     const [target] = targets.splice(draw(targets.length), 1);
     const first = ticket();
+    const warmSend = remaining === count;
+    if (warmSend) await takeSpawns();
     const source = await held(bot, first);
     inputs.push(source.text);
     expected.push(ack(first, claude));
@@ -200,6 +222,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
       expect((await pick(bot, model)).busy).toBe(true);
       remaining--;
     }
+    if (warmSend) expect(await takeSpawns(), "warm send and live switches").toEqual([]);
     const next = burst.at(-1)!;
     const second = ticket();
     const third = ticket();
@@ -281,17 +304,6 @@ it("Stop returns the queue in order, cancels the partial reply and leaves the ne
   expect(wire.filter(text => text !== ack(tag, claude))).toEqual(replies(state));
 });
 
-// Keep setup, successful foreground replies and unexpected errors outside
-// the inverted assertion. --strict runs the same assertion normally.
-function knownBreak(name: string, probe: () => Promise<number>, expected: number) {
-  describe("known failure: " + name, () => {
-    let actual: number;
-    beforeAll(async () => { actual = await probe(); });
-    const check = process.env.OMB_CHURN_STRICT === "1" ? it : it.fails;
-    check("expected reply count " + expected, () => expect(actual, name).toBe(expected));
-  });
-}
-
 // Same three requests as switchFromNoReply. A later plain Stop can reach
 // the server after the switch stop but before its edit.
 async function rerun(laterStop: boolean) {
@@ -306,8 +318,9 @@ async function rerun(laterStop: boolean) {
     method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({ text: source.text, expectedSelection: codex }),
   });
-  expect(laterStop ? [200, 202, 409] : [202]).toContain(res.status);
+  expect(res.status).toBe(laterStop ? 409 : 202);
   const state = await idle(bot);
+  if (laterStop) expect(state.messages.filter(m => m.role === "user").map(m => m.id)).toEqual([source.id]);
   const answers = replies(state);
   if (answers.length) expect(answers).toEqual([ack(tag, codex)]);
   expect(receipts().slice(before).map(r => r.reply)).toEqual(answers);
@@ -317,7 +330,9 @@ async function rerun(laterStop: boolean) {
 it("reruns a live switch exactly once on the selected engine", async () => {
   expect(await rerun(false)).toBe(1);
 });
-knownBreak("a delayed switch rerun overrides a newer Stop", () => rerun(true), 0);
+it("drops a delayed switch rerun after a newer Stop", async () => {
+  expect(await rerun(true)).toBe(0);
+});
 
 async function background(overlap: boolean) {
   const before = receipts().length;
@@ -342,25 +357,25 @@ async function background(overlap: boolean) {
     else await idle(bot, ack(next, codex));
     expect([...engines.values()]).toContain(pid + " job");
     gate("wake");
-    const frame = await stream.until(f => f.event?.threadId === bot.threadId && f.event.providerInstanceId === "job" &&
-      f.event.type === "turn.completed" && stream.frames.indexOf(f) >= from);
-    expect(frame.event.ok).toBe(true);
+    await stream.until(f => f.threadId === bot.threadId && f.message?.kind === "note" && f.message.text === "background task done");
     if (overlap) expect((await read(bot)).busy).toBe(true);
   } finally {
     rmSync(file("tool"), { force: true });
   }
-  const done = await idle(bot);
+  const done = await idle(bot, "ack background by codex");
   expect(done.modelSelection).toMatchObject(codex);
-  const messages = replies(done);
-  const foreground = [ack(first, job), ack(next, codex)];
-  expect(messages.filter(text => text !== "background task done")).toEqual(foreground);
-  expect(receipts().slice(before).map(r => r.reply)).toEqual(foreground);
-  const completions = messages.filter(text => text === "background task done").length;
-  expect(completions).toBeLessThanOrEqual(1);
-  return completions;
+  const expected = [ack(first, job), ack(next, codex), "ack background by codex"];
+  expect(replies(done)).toEqual(expected);
+  expect(done.messages.filter(m => m.kind === "note").map(m => m.text)).toEqual(["background task done"]);
+  const wire = receipts().slice(before);
+  expect(wire.map(r => r.reply)).toEqual(expected);
+  expect(wire.at(-1)!.prompt.match(/background task done/g)).toHaveLength(1);
+  expect(stream.frames.slice(from).filter(f => f.event?.threadId === bot.threadId && f.event.providerInstanceId === "job")).toEqual([]);
 }
 
 it("delivers the background completion once after the new engine goes idle", async () => {
-  expect(await background(false)).toBe(1);
+  await background(false);
 });
-knownBreak("the previous engine's background reply disappears during the new engine's tool call", () => background(true), 1);
+it("delivers the previous engine's completion once during a new engine's tool call", async () => {
+  await background(true);
+});

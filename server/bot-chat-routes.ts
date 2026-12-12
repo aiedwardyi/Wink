@@ -93,6 +93,24 @@ type BotChatRouteDeps = {
 
 type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: string) => boolean; usage?: QuickDeps["usage"] };
 
+// Each save creates a new selection object. Applying a pending pick moves
+// that same object onto the bot. A plain Stop revokes that pick even if
+// the switch interrupt is still in transit or waiting on the driver.
+interface StopGeneration {
+  selection: BotRecord["modelSelection"];
+  threadId: string;
+  settled: boolean;
+}
+const latestStop = new WeakMap<BotRecord, StopGeneration>();
+
+function beginStop(bot: BotRecord, switching: boolean): StopGeneration | undefined {
+  const selection = bot.pendingModelSelection ?? bot.modelSelection;
+  if (switching && latestStop.get(bot)?.selection === selection) return;
+  const stop = { selection, threadId: bot.threadId, settled: false };
+  latestStop.set(bot, stop);
+  return stop;
+}
+
 export function createBotChatRoutes(deps: BotChatRouteDeps) {
   const instanceForBot = deps.instanceForBot ?? ((bot: BotRecord) => deps.registry.get(bot.modelSelection.instanceId));
   const cardAnswers = new KeyedTurns();
@@ -148,12 +166,14 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     quick,
     queuePressure,
   } = deps;
-  const threadReleased = async (bot: BotRecord) => {
+  const threadReleased = async (bot: BotRecord, stop: StopGeneration) => {
     const deadline = Date.now() + STOP_RELEASE_MS;
     while (botHasActiveTurn(bot.id, bot.threadId)) {
       if (Date.now() >= deadline) return false;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    if (latestStop.get(bot) !== stop || stop.threadId !== bot.threadId || stop.selection !== bot.modelSelection) return false;
+    stop.settled = true;
     return true;
   };
   // A task frame carries the whole chat: one Map is loading lands first rather than be read here, and goes out only while the bot is still on it.
@@ -542,8 +562,17 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (botHasActiveTurn(bot.id, bot.threadId)) {
         return json(res, 409, { error: "the bot is working - stop it before editing" });
       }
-      if (body.expectedSelection && !sameModelSelection(bot.modelSelection, body.expectedSelection)) {
-        return json(res, 409, { error: "the model changed before the reply could be rerun" });
+      if (body.expectedSelection) {
+        if (!sameModelSelection(bot.modelSelection, body.expectedSelection)) {
+          return json(res, 409, { error: "the model changed before the reply could be rerun" });
+        }
+        // The edit already carries the original row id. A successful
+        // branch gets a fresh id, even when the prompt text is identical.
+        const stop = latestStop.get(bot);
+        if (!stop?.settled || stop.threadId !== bot.threadId || stop.selection !== bot.modelSelection ||
+            store.findLastOnPath(bot.threadId, (row) => row.role === "user" && row.kind === "text" && !row.queued)?.id !== messageId) {
+          return json(res, 409, { error: "the switch was cancelled" });
+        }
       }
       const source = store.messagesFor(bot.threadId).find((msg) => msg.id === messageId);
       if (!source || source.role !== "user" || source.kind !== "text") {
@@ -554,6 +583,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           error: `provider instance "${bot.modelSelection.instanceId}" is unavailable - pick another model in settings`,
         });
       }
+      latestStop.delete(bot);
       const message = store.branchMessage(bot.threadId, messageId, text);
       if (!message) return json(res, 404, { error: "no such message" });
       store.patchBot(bot.id, { rewound: true });
@@ -627,6 +657,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           return json(res, 409, { error: "this bot is running a routine in another conversation" });
         }
         const inFlight = Boolean(bot.busy || botHasActiveTurn(bot.id));
+        const stop = beginStop(bot, requireSettled);
+        if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
         taskResumes.forgetBot(bot.id);
         cancelPeerUserReplies(bot.id);
         const returned = cancelQueuedSends(bot.id);
@@ -637,7 +669,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         bumpTurnEpoch(bot.id);
         await routines!.cancelRun(routineRun.id);
         if (inFlight) releaseInterruptedBot(bot.id, runThread(routineRun) ?? bot.threadId);
-        if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
+        if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
         return json(res, 200, { ok: true, returned });
       }
       const instance = instanceForBot(bot);
@@ -657,6 +689,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       cancelUsageWait?.(bot.id);
       if (requireSettled && !inFlight) return json(res, 200, { ok: true, stopped: false, returned: [] });
       if (requireSettled && (!instance || busyGroup)) return json(res, 409, { error: "the waiting turn cannot be interrupted" });
+      const stop = beginStop(bot, requireSettled);
+      if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
       taskResumes.forgetBot(bot.id);
       cancelPeerUserReplies(bot.id);
       const returned = cancelQueuedSends(bot.id);
@@ -679,7 +713,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         await instance?.adapter.interruptTurn(stoppedThreadId).catch(() => {});
       }
       if (inFlight) releaseInterruptedBot(bot.id, stoppedThreadId);
-      if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
+      if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
       return json(res, 200, { ok: true, returned });
     },
     resumeTask: async (res: ServerResponse, m: RegExpMatchArray) => {

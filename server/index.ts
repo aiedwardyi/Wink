@@ -317,7 +317,7 @@ import {
 } from "./turn-context.ts";
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
-import { foldContinuationStart, joinRunningTurn } from "./continuation-turn.ts";
+import { foldContinuationStart, joinRunningTurn, routeContinuations } from "./continuation-turn.ts";
 import { switchHeld } from "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
@@ -632,9 +632,10 @@ utilityParentPort?.on("message", (event) => {
   }
 });
 
-const bus = new EventBus();
-bus.attach(registry.instances());
-const providerReload = new ProviderReload(registry, bus, instanceConfigs(cfg, accounts.snapshot));
+const providerEvents = new EventBus();
+providerEvents.attach(registry.instances());
+const providerReload = new ProviderReload(registry, providerEvents, instanceConfigs(cfg, accounts.snapshot));
+const bus = routeContinuations(providerEvents, { previousEngine, note: continuationNote, deny: denyContinuationRequest });
 
 // ── peer-agent comms wiring ────────────────────────────────────────────
 // A shared secret guards the localhost-only /api/internal endpoints the
@@ -3929,6 +3930,31 @@ bus.subscribe((event: RuntimeEvent) => {
     watchdog.touch(event.threadId);
   }
 });
+
+function previousEngine(threadId: string, instanceId: string) {
+  // A dispatched turn owns its captured account until it settles, even
+  // when the picker already shows a different pending model.
+  const running = providerReload.current(threadId);
+  if (running) return running.instanceId !== instanceId;
+  const bot = store.botByThread(threadId);
+  if (!bot) return false;
+  if (botAccounts.catalogInstanceId(bot.modelSelection) !== instanceId) return true;
+  const last = store.taskByThread(bot.id, threadId);
+  return (last?.lastInstanceId !== undefined && last.lastInstanceId !== instanceId) ||
+    (last?.lastModel !== undefined && last.lastModel !== bot.modelSelection.model);
+}
+
+function continuationNote(threadId: string, text: string) {
+  const bot = store.botByThread(threadId);
+  if (!bot) return;
+  store.appendMessage(threadId, { role: "bot", kind: "note", text: redactSecretsInText(text), origin: profileSyncSettings.deviceId });
+  paneWake.noteArrived(bot.id, threadId);
+}
+
+function denyContinuationRequest(threadId: string, instanceId: string, requestId: string) {
+  void registry.get(instanceId)?.adapter.respondToRequest(threadId, requestId, { behavior: "deny", message: BACKGROUND_DENY_NOTE })
+    .catch((error) => console.warn("background request denial failed", error));
+}
 
 // Continuation turns carry the provider's own turnId. Disowned ones settle
 // without touching the bot, which is busy on another thread.
