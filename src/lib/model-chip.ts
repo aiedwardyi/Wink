@@ -1,5 +1,5 @@
 import type { MessageKey } from "./i18n-catalog.ts";
-import { currentModel, replacedModelLabel } from "../../shared/replaced-models.ts";
+import { replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 type ModelLabelSource = { driverKind?: string; models: { options: readonly { id: string; label: string }[] } };
@@ -10,7 +10,7 @@ export function catalogModelLabel(
 ): string {
   const label = instance?.models.options.find((option) => option.id === model)?.label;
   if (label !== undefined || instance?.driverKind !== "codex") return label ?? model;
-  const current = currentModel("codex", model);
+  const current = savedModel("codex", model);
   return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel("codex", current) ?? model;
 }
 
@@ -84,6 +84,7 @@ const EFFORT_MESSAGE_KEYS = new Map<string, MessageKey>([
   ["xhigh", "model.extraHigh"],
   ["max", "model.effortMax"],
   ["ultra", "model.effortUltra"],
+  ["persistent", "model.effortPersistent"],
 ]);
 
 export function modelEffortLabel(effort: string, t: Translate): string {

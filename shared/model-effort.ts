@@ -1,4 +1,7 @@
 import type { EffortLevel } from "../server/contracts.ts";
+import { CODEX_ASTRA } from "./replaced-models.ts";
+
+export const CODEX_ASTRA_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const satisfies readonly EffortLevel[];
 
 const DEFAULTS = new Map<string, EffortLevel>([
   ["claudeAgent:claude-fable-5-2", "high"],
@@ -8,6 +11,7 @@ const DEFAULTS = new Map<string, EffortLevel>([
   ["claudeAgent:claude-sonnet-5-5", "high"],
   ["claudeAgent:claude-haiku-5-5", "high"],
   ["codex:gpt-6.2-astra", "low"],
+  [`codex:${CODEX_ASTRA.id}`, "low"],
   ["codex:gpt-6.2-sol", "low"],
   ["codex:gpt-6.1-terra", "medium"],
   ["codex:gpt-6-luna", "medium"],
@@ -38,6 +42,9 @@ export function isEffortOffered(
   levels: readonly EffortLevel[] = [],
 ): boolean {
   if (!levels.includes(effort)) return false;
+  if (driverKind === "codex" && (effort === "ultra" || effort === "persistent")) {
+    return model === CODEX_ASTRA.id || model === `openai::${CODEX_ASTRA.id}`;
+  }
   if (effort === "xhigh" && driverKind === "grokAgent" && !grokModelTakesXhigh(model)) return false;
   return true;
 }

@@ -31,6 +31,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
 });
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
+const ASTRA_REJECTION_MESSAGE = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
 
 /** Every credential this process could be holding, plus two nobody has heard
  * of yet — the allowlist has to exclude those for the same reason, under
@@ -126,6 +127,72 @@ describe("CodexDriver turns (fake app-server)", () => {
     chmodSync(FAKE_CLI, 0o755);
     scratch = mkdtempSync(join(tmpdir(), "omb-codex-test-"));
     gitEnvBefore = new Map(GIT_ENV_NAMES.map((name) => [name, process.env[name]]));
+  });
+
+  it("answers on GPT-6.2 Astra with an update note and uses the new CLI on the next turn", async () => {
+    const rejection = join(scratch, "astra-rejection");
+    writeFileSync(rejection, ASTRA_REJECTION_MESSAGE);
+    vi.stubEnv("FAKE_CODEX_VERSION", "0.177.0");
+    try {
+      await create({ environment: { FAKE_CODEX_ASTRA_REJECTION: rejection } });
+      const turn = { threadId: "t-astra-update", model: "gpt-6.2-astra", text: "hello" };
+      const first = await instance.adapter.sendTurn(turn);
+      expect(await recorder.until((event) => event.type === "turn.completed" && event.turnId === first.turnId))
+        .toMatchObject({ ok: true, model: "gpt-6.2-astra" });
+      const notices = recorder.events.filter((event) => event.type === "turn.notice");
+      expect(notices).toEqual([expect.objectContaining({ notice: "codex-astra-update" })]);
+      const reply = recorder.events.find((event) => event.type === "item.completed" && event.itemType === "assistant_text");
+      expect(reply).toBeDefined();
+      expect(recorder.events.indexOf(notices[0]!)).toBeGreaterThan(recorder.events.indexOf(reply!));
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+      expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
+
+      vi.stubEnv("FAKE_CODEX_VERSION", "0.177.3");
+      writeFileSync(rejection, "");
+      const next = await instance.adapter.sendTurn({ ...turn, text: "next" });
+      expect(await recorder.until((event) => event.type === "turn.completed" && event.turnId === next.turnId))
+        .toMatchObject({ ok: true, model: "gpt-6.3-astra" });
+      expect(recorder.events.filter((event) => event.type === "turn.notice")).toHaveLength(1);
+      expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("falls back on Astra rollout rejection and tries GPT-6.3 Astra again on the next turn", async () => {
+    const rejection = join(scratch, "astra-rejection");
+    writeFileSync(rejection, ASTRA_REJECTION_MESSAGE);
+    await create({ environment: { FAKE_CODEX_ASTRA_REJECTION: rejection, FAKE_CODEX_VERSION: "0.177.1" } });
+    await instance.adapter.sendTurn({ threadId: "t-astra-rollout", model: "gpt-6.2-astra", text: "hello" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.filter((event) => event.type === "turn.completed")).toEqual([expect.objectContaining({ ok: true, model: "gpt-6.2-astra" })]);
+    expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(recorder.events.filter((event) => event.type === "turn.notice")).toEqual([expect.objectContaining({ notice: "codex-astra-fallback" })]);
+
+    writeFileSync(rejection, "");
+    await instance.adapter.sendTurn({ threadId: "t-astra-rollout", model: "gpt-6.2-astra", text: "again" });
+    await recorder.until((event) => event.type === "turn.completed" && event.model === "gpt-6.3-astra");
+    expect(recorder.events.filter((event) => event.type === "turn.completed")).toEqual([
+      expect.objectContaining({ ok: true, model: "gpt-6.2-astra" }),
+      expect.objectContaining({ ok: true, model: "gpt-6.3-astra" }),
+    ]);
+    expect(recorder.events.filter((event) => event.type === "turn.notice")).toHaveLength(1);
+  });
+
+  it("starts a new signed-in user's Astra-only turn without a setup prompt", async () => {
+    const rejection = join(scratch, "astra-rejection");
+    writeFileSync(rejection, "");
+    const data = [{ id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", isDefault: true }];
+    await create({ environment: {
+      FAKE_CODEX_ASTRA_REJECTION: rejection, FAKE_CODEX_VERSION: "0.177.1",
+      FAKE_CODEX_MODEL_PAGES: JSON.stringify([{ data, nextCursor: null }]),
+    } });
+    expect(instance.models).toEqual({ default: "gpt-6.3-astra", options: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }] });
+    await instance.adapter.sendTurn({ threadId: "t-astra-only", model: instance.models.default, text: "hello" });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.filter((event) => event.type === "turn.completed")).toEqual([expect.objectContaining({ ok: true, model: "gpt-6.3-astra" })]);
+    expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(recorder.events.filter((event) => event.type === "turn.notice")).toEqual([]);
   });
 
   afterEach(async () => {
@@ -1843,7 +1910,7 @@ describe("CodexDriver turns (fake app-server)", () => {
   it("declares the effort levels the app-server accepts", async () => {
     await create();
     expect(instance.adapter.capabilities.effortLevels).toEqual([
-      "low", "medium", "high", "xhigh", "max",
+      "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
     ]);
   });
 

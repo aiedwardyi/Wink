@@ -40,10 +40,14 @@ import {
   awaitDyingAppServers,
   codexHome,
   decodeCodexSelection,
+  decodeSavedCodexSelection,
   readCodexModelCatalog,
   retireAppServer,
   STATIC_CODEX_MODELS,
 } from "./codex-catalog.ts";
+import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
+import { codexNeedsAstraUpdate, codexRejectedAstra } from "../../shared/codex-astra.ts";
+import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { forkCodex } from "./codex-fork.ts";
@@ -204,6 +208,7 @@ type AppServer = {
   child: ReturnType<typeof spawnCli>;
   nextId: number;
   stderr: string;
+  userAgent?: string;
   /** The turn reading it; frames that land while idle belong to nobody. */
   turn?: { line(msg: any): void; error(e: Error): void; close(code: number | null): void };
   lease?: Lease;
@@ -255,6 +260,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     let engineAccount: CodexAccount = {};
     let admitted = !input.account;
     let accountBlocked = false;
+    let astraConfirmed = false;
     const childEnv = (): Record<string, string | undefined> => {
       const env: Record<string, string | undefined> = {
         ...process.env,
@@ -384,6 +390,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // this turn so activity elsewhere cannot cancel or revive its retry.
       let stopRequested = false;
       let stateRuntimeRetried = false;
+      const requested = decodeCodexSelection(turn.model ?? models.default);
+      const astra = requested.modelProvider === "openai" && requested.model === CODEX_ASTRA.id;
+      let usingPreviousAstra = false;
+      let showAstraUpdate = false;
       const { threadId } = turn;
       if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       const turnId = newId();
@@ -391,7 +401,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       trace?.identify({ threadId, turnId, engine: "codex" });
       const launchSpec = () => {
         const env = childEnv();
-        const appServerArgs = baseAppServerArgs(env, turn.model);
+        const model = astra ? (usingPreviousAstra ? PREVIOUS_CODEX_ASTRA.id : CODEX_ASTRA.id) : turn.model;
+        const appServerArgs = baseAppServerArgs(env, model);
         if (turn.integrations?.composio) {
           mountMcpServer(appServerArgs, env, "openmausbot_connectors", turn.integrations.composio);
         }
@@ -433,9 +444,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const { approvalPolicy, sandbox } = codexPolicy(config.fullAuto, turn);
         // Everything fixed at spawn or thread/resume; the mounts' tokens live per boot, bot and thread.
         const fingerprint = createHash("sha256")
-          .update(JSON.stringify([config.cli, appServerArgs, cwd, Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)), approvalPolicy, sandbox, turn.model ?? "", turn.effort ?? ""]))
+          .update(JSON.stringify([config.cli, appServerArgs, cwd, Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)), approvalPolicy, sandbox, model ?? "", turn.effort ?? ""]))
           .digest("hex");
-        return { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint };
+        return { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model };
       };
       const first = launchSpec();
       // A stale warm app-server is dropped here, so the wait below covers it too.
@@ -459,7 +470,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const authRequired = (message: unknown) => [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && isSignOut(message);
 
       const launchAttempt = async (attempt: number): Promise<void> => {
-        const { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint } = attempt === 0 ? first : launchSpec();
+        const { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model } = attempt === 0 ? first : launchSpec();
         const warm = attempt === 0 ? firstWarm : undefined;
         const endSpawn = trace?.span("spawn", warm ? "warm" : "cold", attempt);
         const server = warm ?? spawnAppServer(threadId, appServerArgs, cwd, env);
@@ -471,6 +482,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         child.once("error", () => endSpawn?.("error"));
       }
       let abandoned = false;
+      let showedWork = false;
       // no_reply_needed ended the turn; frames still in flight belong to nobody
       let ending = false;
       let initialized = false;
@@ -521,6 +533,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
       let nativeThreadId: string | null = null;
       let nativeTurnId: string | null = null;
+      let actualModel = model;
+      let announceSession: (() => void) | undefined;
       const rpcPending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
       const send = (obj: unknown) => {
@@ -580,6 +594,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const settle = (ok: boolean, stopReason: string | null) => {
         if (state.settled) return;
         state.settled = true;
+        if (astra && ok && nativeDone) {
+          astraConfirmed = actualModel === CODEX_ASTRA.id;
+          announceSession?.();
+        }
         for (const finish of [...asks.values()]) finish("deny", "Wink: the turn ended", "system");
         for (const p of rpcPending.values()) p.reject(new Error("turn settled"));
         rpcPending.clear();
@@ -587,18 +605,43 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // kept before turn.completed: the queue drain on it sends the next turn at once
         const kept = ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
           && keepWarm(server, threadId, fingerprint, nativeThreadId);
+        if (ok && usingPreviousAstra && showAstraUpdate) {
+          emit({ ...base(threadId, turnId), type: "turn.notice", notice: "codex-astra-update" });
+        }
         emit({
           ...base(threadId, turnId),
           type: "turn.completed",
           ok,
           stopReason,
           cost: null,
+          ...(astra && ok && nativeDone ? { model: actualModel } : {}),
           ...(state.usage ? { usage: state.usage } : {}),
           prompt: promptTokens,
           contextWindow,
           ...(state.promptAccepted ? { promptAccepted: true } : {}),
         });
         if (!kept) stop(); // the app-server never exits on its own
+      };
+
+      const tryPreviousAstra = (message: unknown) => {
+        if (!astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested ||
+            !codexRejectedAstra(message)) return false;
+        astraConfirmed = false;
+        showAstraUpdate = codexNeedsAstraUpdate(server.userAgent);
+        if (!showAstraUpdate) {
+          emit({ ...base(threadId, turnId), type: "turn.notice", notice: "codex-astra-fallback" });
+        }
+        usingPreviousAstra = true;
+        abandoned = true;
+        for (const call of rpcPending.values()) call.reject(new Error("retrying on GPT-6.2 Astra"));
+        rpcPending.clear();
+        server.lease?.release("model fallback");
+        retireAppServer(child, retirementHome);
+        void awaitDyingAppServers(2_000, retirementHome).then(() => {
+          if (stopRequested) settle(false, "interrupted");
+          else return launchAttempt(attempt + 1);
+        }).catch(() => settle(false, "spawn_error"));
+        return true;
       };
 
       // server→client approval request → canonical request.opened
@@ -617,6 +660,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         ...(turn.integrations?.terminal ? askPreallowedOps("terminal").map((op) => `terminal/${op}`) : []),
       ]);
       const handleServerRequest = (msg: any) => {
+        showedWork = true;
+        announceSession?.();
         const method = msg.method as string;
         const params = msg.params ?? {};
         const legacy = method === "execCommandApproval" || method === "applyPatchApproval";
@@ -705,6 +750,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const p = msg.params ?? {};
         if (state.turnRequested && p.turnId === nativeTurnId && nativeTurnId) trace?.mark("first_event");
         switch (msg.method) {
+          case "model/rerouted":
+            if (p.turnId === nativeTurnId && typeof p.toModel === "string") actualModel = p.toModel;
+            break;
           case "turn/started":
             nativeTurnId = p.turn?.id ?? null;
             trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
@@ -715,6 +763,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           case "item/agentMessage/delta": {
             const delta = typeof p.delta === "string" ? p.delta : "";
             if (delta) {
+              showedWork = true;
+              announceSession?.();
               state.sawStreamDelta = true;
               emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
             }
@@ -747,6 +797,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               : item.type === "webSearch" ? "WebSearch"
               : undefined;
             if (title) {
+              showedWork = true;
+              announceSession?.();
               const started: Extract<RuntimeEvent, { type: "item.started" }> = {
                 ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId: item.id, title,
               };
@@ -760,6 +812,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             const item = p.item ?? {};
             if (item.type === "agentMessage") {
               if (item.text?.trim()) {
+                showedWork = true;
+                announceSession?.();
                 if (item.phase !== "commentary") state.lastText = item.text;
                 if (!state.sawStreamDelta) {
                   emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: item.text });
@@ -771,6 +825,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 });
               }
             } else if (["commandExecution", "fileChange", "mcpToolCall", "webSearch"].includes(item.type)) {
+              showedWork = true;
+              announceSession?.();
               const parsed = toolItemSchema.safeParse(item);
               const ok = item.status !== "failed" && item.status !== "declined"
                 && !(parsed.success && parsed.data.type === "commandExecution" && parsed.data.exitCode != null && parsed.data.exitCode !== 0);
@@ -834,6 +890,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             trace?.mark("native_completion");
             const t = p.turn ?? {};
             nativeDone = t.status === "completed";
+            if (t.status === "failed" && tryPreviousAstra(t.error?.message)) break;
             if ((t.status === "failed" && !stopRequested && promoFailure(t.error)) || promoReported) {
               settle(false, "api_credit_promo");
               break;
@@ -870,6 +927,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                   maxAttempts: tries ? Number(tries[2]) + 1 : undefined,
                 });
               } else if (!stopRequested) {
+                if (tryPreviousAstra(message)) break;
                 if (promoReported) break;
                 const limit = usageFailure(p);
                 if (limit && !usageLimitReported) {
@@ -938,6 +996,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         }
         if (!state.settled) {
+          if (tryPreviousAstra(stderr)) return;
           if (promoFailure(stderr) || promoReported) {
             settle(false, "api_credit_promo");
             return;
@@ -967,7 +1026,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // nothing streamed yet, and never for auth/shape errors or interrupts
       try {
         if (!warm) {
-          await request("initialize", { clientInfo: { name: "openmausbot", version: "1" } });
+          const initializedServer = await request("initialize", { clientInfo: { name: "openmausbot", version: "1" } });
+          server.userAgent = initializedServer?.userAgent;
           send({ jsonrpc: "2.0", method: "initialized", params: {} });
         }
         initialized = true;
@@ -978,11 +1038,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           } catch {}
           if (state.settled || stopRequested) return;
         }
-        const cursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
+        const cursor = !usingPreviousAstra && typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
         // a warm app-server already holds this thread, loaded under the same policy
         let codexThreadId: string | null = warm ? cursor : null;
         let startedModel: string | null = null;
-        let resumeFailed = false;
+        let resumeFailed = usingPreviousAstra && typeof turn.resumeCursor === "string";
         // Ask must reach the person; otherwise the user's own approvals_reviewer decides.
         const approvalsReviewer = approvalPolicy === "untrusted" ? "user" : undefined;
         // read-only: every MCP server but Wink's read-only agents proxy when this turn mounts it, every plugin (they bring their own servers,
@@ -1001,15 +1061,20 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (cursor && !warm && !sameAccess) resumeFailed = true;
         if (cursor && !warm && sameAccess) {
           try {
-            const resumed = await request("thread/resume", { threadId: cursor, approvalPolicy, approvalsReviewer, sandbox, ...(turn.readOnly && { config: mcpOff }) });
+            const resumed = await request("thread/resume", {
+              threadId: cursor, approvalPolicy, approvalsReviewer, sandbox,
+              ...(astra && { model: CODEX_ASTRA.id }),
+              ...(turn.readOnly && { config: mcpOff }),
+            });
             codexThreadId = resumed?.thread?.id ?? cursor;
+            if (astra && typeof resumed?.model === "string") actualModel = resumed.model;
           } catch {
             resumeFailed = true;
             trace?.mark("resume_fallback");
           }
         }
         if (!codexThreadId) {
-          const selection = decodeCodexSelection(turn.model);
+          const selection = usingPreviousAstra ? decodeSavedCodexSelection(model) : decodeCodexSelection(model);
           const started = await request("thread/start", {
             cwd: turn.cwd ?? homedir(),
             model: selection.model,
@@ -1024,12 +1089,17 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           trace?.delivered("thread/start", () => ({ system: turn.system ?? "" }));
           codexThreadId = started?.thread?.id ?? null;
           startedModel = started?.model ?? null;
+          if (astra && startedModel) actualModel = startedModel;
         }
         if (codexThreadId) {
-          lastThread.set(threadId, { cwd: turn.cwd ?? homedir(), model: turn.model, cursor: codexThreadId });
+          lastThread.set(threadId, { cwd: turn.cwd ?? homedir(), model, cursor: codexThreadId });
           readOnlyThreads.set(codexThreadId, turn.readOnly === true);
         }
-        emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? turn.model ?? null });
+        announceSession = () => {
+          announceSession = undefined;
+          emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? model ?? null });
+        };
+        if (!astra) announceSession();
         let prompt = resumeFailed ? (turn.resumeFallback?.text ?? turn.text) : turn.text;
         const replay = turn.nativeReplayPrefix;
         if (!cursor && replay && prompt.startsWith(replay)) {
@@ -1074,7 +1144,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // all. So a thread keeps the last level it was sent until it is
           // sent another, and choosing Default lands on the bot's next new
           // thread rather than the current one.
-          ...(turn.effort ? { effort: turn.effort } : {}),
+          ...(turn.effort ? { effort: usingPreviousAstra && turn.effort === "persistent" ? "max" : turn.effort } : {}),
         });
         nativeTurnId = startedTurn?.turn?.id ?? nativeTurnId;
         trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
@@ -1083,6 +1153,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (abandoned) return;
         const failure = e instanceof Error ? e : { text: String(e) };
         const message = e instanceof Error ? e.message : String(e);
+        if (tryPreviousAstra(message)) return;
         if (!state.settled && (promoFailure(e) || promoReported)) {
           settle(false, "api_credit_promo");
           return;
@@ -1163,7 +1234,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   return {
     instanceId,
     ...(input.account ? { account: input.account } : {}),
-    ...(input.account ? { invalidateAccount: () => { admitted = false; listeners.clear(); } } : {}),
+    ...(input.account ? { invalidateAccount: () => { admitted = false; astraConfirmed = false; listeners.clear(); } } : {}),
     ...(input.account ? { accountBusy: () => active.size > 0 || text.busy() } : {}),
     setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
     driverKind: DRIVER_KIND,
@@ -1173,6 +1244,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       return models;
     },
     refreshModels,
+    confirmedModel: (model) => model === CODEX_ASTRA.id && astraConfirmed,
     snapshot,
     loginConfig: () => ({ cli: config.cli, env: childEnv() }),
     generateText: (prompt, options) => {
@@ -1199,7 +1271,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         phoneMcp: true,
         browserMcp: true,
         images: true,
-        effortLevels: ["low", "medium", "high", "xhigh", "max"],
+        effortLevels: CODEX_ASTRA_EFFORTS,
         rateLimits: true,
         readOnlyTurns: true,
         askApproval: !config.fullAuto,

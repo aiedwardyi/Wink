@@ -9,7 +9,12 @@ export interface ReplacedModel {
   toLabel: string;
   /** The new model cannot continue the old one's native session. */
   resetSession?: true;
+  /** Save the replacement only after the engine completes a turn with it. */
+  confirm?: true;
 }
+
+export const CODEX_ASTRA = { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" } as const;
+export const PREVIOUS_CODEX_ASTRA = { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" } as const;
 
 function geminiTierLabel(family: string, effort: string): string {
   return `${family} (${effort[0]!.toUpperCase()}${effort.slice(1)})`;
@@ -35,6 +40,7 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "codex", from: "gpt-5.6-terra", to: "gpt-6.1-terra", fromLabel: "GPT-5.6 Terra", toLabel: "GPT-6.1 Terra", resetSession: true },
   { engine: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", fromLabel: "GPT-6.1 Sol", toLabel: "GPT-6.2 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-astra", to: "gpt-6.2-astra", fromLabel: "GPT-6 Astra", toLabel: "GPT-6.2 Astra", resetSession: true },
+  { engine: "codex", from: PREVIOUS_CODEX_ASTRA.id, to: CODEX_ASTRA.id, fromLabel: PREVIOUS_CODEX_ASTRA.label, toLabel: CODEX_ASTRA.label, resetSession: true, confirm: true },
   { engine: "boxAgent", from: "gpt-5.4", to: "gpt-6.2-sol", fromLabel: "GPT-5.4 (Codex)", toLabel: "GPT-6.2 Sol (Codex)" },
   { engine: "grokAgent", from: "grok-4.6", to: "grok-4.7", fromLabel: "Grok 4.6", toLabel: "Grok 4.7" },
   { engine: "museAgent", from: "muse-ember-1.0", to: "muse-ember-1.1", fromLabel: "Meta Muse Ember", toLabel: "Meta Muse Ember 1.1" },
@@ -71,8 +77,20 @@ const rowOf = (engine: string, model: string) => REPLACED_MODELS.find((row) => r
 
 /** The model a saved id stands for today; an id nothing replaced comes back unchanged. */
 export function currentModel(engine: string, model: string): string {
+  return resolveModel(engine, model, true);
+}
+
+/** The model safe to persist before trying a replacement with the selected account. */
+export function savedModel(engine: string, model: string): string {
+  return resolveModel(engine, model, false);
+}
+
+function resolveModel(engine: string, model: string, includeUnconfirmed: boolean): string {
   let id = model;
-  for (let row = rowOf(engine, unqualified(engine, id)); row; row = rowOf(engine, id)) id = row.to;
+  for (let row = rowOf(engine, unqualified(engine, id)); row; row = rowOf(engine, id)) {
+    if (row.confirm && !includeUnconfirmed) break;
+    id = row.to;
+  }
   return id;
 }
 
@@ -90,8 +108,8 @@ export function earlierModels(engine: string, model: string): string[] {
 
 /** Same-engine rows to apply at start: each old id straight to its final model. */
 export function replacedModelMoves(engine: ReplacedModel["engine"]): Array<{ from: string; to: string; resetSession: boolean }> {
-  return REPLACED_MODELS.filter((row) => row.engine === engine).flatMap((row) => {
-    const move = { from: row.from, to: currentModel(engine, row.from), resetSession: row.resetSession === true };
+  return REPLACED_MODELS.filter((row) => row.engine === engine && !row.confirm).flatMap((row) => {
+    const move = { from: row.from, to: savedModel(engine, row.from), resetSession: row.resetSession === true };
     return engine === "codex" ? [move, { ...move, from: `${OPENAI_PREFIX}${row.from}` }] : [move];
   });
 }

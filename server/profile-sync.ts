@@ -9,7 +9,7 @@ import { isEffortLevel, type ModelSelection } from "./contracts.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
-import { currentModel } from "../shared/replaced-models.ts";
+import { savedModel } from "../shared/replaced-models.ts";
 import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../shared/section-names.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
@@ -818,7 +818,7 @@ export function mergeSyncedModelSelection(
   if (typeof synced !== "string" || !synced) return current;
   const instanceId = typeof apply.instanceId === "string" && apply.instanceId ? apply.instanceId : current.instanceId;
   const kind = driverKind?.(instanceId) ?? "";
-  let model = currentModel(kind, synced);
+  let model = savedModel(kind, synced);
   if (!offers(instanceId, model)) {
     if (kind !== "codex") return current;
     const decoded = decodeCodexSelection(model);

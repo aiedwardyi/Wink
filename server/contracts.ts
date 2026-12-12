@@ -24,7 +24,7 @@ export type ProviderErrorCode =
 
 /** Reasoning-effort levels, ascending. A union of everything any engine
  * accepts; each driver declares the subset its CLI will take. */
-export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 /** Narrow untrusted API/config input before it becomes a model selection. */
@@ -82,6 +82,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "session.started"; sessionId: string | null; model?: string | null }
     | { type: "session.exited"; reason?: string }
     | { type: "turn.started" }
+    | { type: "turn.notice"; notice: "codex-astra-update" | "codex-astra-fallback" }
     | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" }
     | {
         type: "turn.retrying";
@@ -96,6 +97,8 @@ export type RuntimeEvent = RuntimeEventBase &
     | {
         type: "turn.completed";
         ok: boolean;
+        /** Actual model when an attempt can fall back to another one. */
+        model?: string;
         stopReason?: string | null;
         cost?: number | null;
         denials?: string[];
@@ -511,6 +514,8 @@ export interface SideHandle {
 export interface ProviderInstance {
   readonly account?: import("./account-policy.ts").AccountContext;
   accountBusy?(): boolean;
+  /** Whether this loaded account has completed a turn with a staged replacement. */
+  confirmedModel?(model: string): boolean;
   setAccountBlocked?(blocked: boolean): void;
   invalidateAccount?(): void;
   readonly instanceId: InstanceId;

@@ -1,11 +1,12 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { earlierModels } from "../../shared/replaced-models.ts";
+import { CODEX_ASTRA, earlierModels, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
+import { codexRejectedAstra } from "../../shared/codex-astra.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { spawnCli } from "../procs.ts";
-import { awaitDyingAppServers, codexHome, decodeCodexSelection, retireAppServer } from "./codex-catalog.ts";
+import { awaitDyingAppServers, codexHome, decodeSavedCodexSelection, retireAppServer } from "./codex-catalog.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { textUsageError } from "./rate-limits.ts";
@@ -19,7 +20,7 @@ const DISABLED_FEATURES = [
   "multi_agent", "apps", "plugins", "search_tool", "memories", "sleep_tool", "request_permissions_tool", "goals", "code_mode_only",
 ];
 
-const textFailure = (label: string, message: unknown) => new Error(isSignOut(message) ? `${label}: ${String(message)}` : label);
+const textFailure = (label: string, message: unknown) => new Error(isSignOut(message) ? `${label}: ${String(message)}` : label, { cause: message });
 
 function textCatalog(env: Record<string, string | undefined>, model: string, cwd: string, account?: AccountContext): string {
   const path = join(account?.home ?? codexHome(env), "models_cache.json");
@@ -54,6 +55,8 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
     const deadline = Date.now() + timeoutMs;
     const timer = setTimeout(() => controller.abort(new Error("Codex text timed out")), timeoutMs);
     let catalogDir: string | undefined;
+    const model = opts?.model ?? defaultModel();
+    const selection = decodeSavedCodexSelection(model);
     try {
       const source = childEnv();
       const env = account ? accountLaunch(account, "codex", [], source).env : source;
@@ -61,8 +64,6 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
       await awaitDyingAppServers(Math.max(0, Math.min(2_000, timeoutMs)), home);
       if (controller.signal.aborted || Date.now() >= deadline) throw controller.signal.reason ?? new Error("Codex text timed out");
       applyCredentialAllowlist(env, ["UNSLOTH_STUDIO_AUTH_TOKEN"]);
-      const model = opts?.model ?? defaultModel();
-      const selection = decodeCodexSelection(model);
       if (account && selection.modelProvider !== "openai") throw new Error("Unsupported subscription model");
       const cwd = join(DATA_DIR, "helpers", "codex-text");
       mkdirSync(cwd, { recursive: true });
@@ -169,6 +170,14 @@ export function createCodexText(cli: string, childEnv: () => Record<string, stri
           });
         })().catch((error: unknown) => finish(error instanceof Error ? error : new Error("Codex text failed")));
       });
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error &&
+          (codexRejectedAstra(error.cause) || error.message === "Codex text model catalog unavailable" || (error as NodeJS.ErrnoException).code === "ENOENT") &&
+          remaining > 0 && !controller.signal.aborted) {
+        return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       controllers.delete(controller);

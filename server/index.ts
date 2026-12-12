@@ -20,7 +20,8 @@ import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../shared/codex-astra.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
@@ -982,11 +983,11 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
   const live = store.bot(bot.id);
   if (!live || !sameModelSelection(live.modelSelection, saved)) return selection;
   const line = !kind || selection.model === saved.model ? null
-    : keyMove ? GEMINI_KEY_MODEL_MOVED : currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
+    : keyMove ? GEMINI_KEY_MODEL_MOVED : savedModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
   if (line) {
     store.patchBot(bot.id, { modelSelection: { ...chosen, model: selection.model } });
     store.appendMessage(task?.threadId ?? live.activeThreadId ?? live.threadId, { role: "bot", kind: "activity", tool: { name: line, ok: true } });
-  } else if (automatic && !sameModelSelection(chosen, saved)) {
+  } else if (automatic && !sameModelSelection(chosen, saved) && (!kind || currentModel(kind, saved.model) === savedModel(kind, saved.model))) {
     store.patchBot(bot.id, { modelSelection: chosen });
   }
   return selection;
@@ -1094,9 +1095,8 @@ function checkedModelSelection(
     if (!target) {
       return { ok: false, status: 400, error: `model instance "${selection.instanceId}" is unavailable` };
     }
-    const offered =
-      selection.model === target.models.default ||
-      target.models.options.some((option) => option.id === selection.model);
+    const resolvedModel = currentModel(target.driverKind, selection.model);
+    const offered = resolvedModel === target.models.default || target.models.options.some((option) => option.id === resolvedModel);
     if (!offered) {
       return {
         ok: false,
@@ -3712,6 +3712,7 @@ const workerLaunch = createWorkerLaunch({
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
   accounts: () => accounts.snapshot, credit: codexCreditFor,
   geminiModels: (id) => registry.get(id)?.models,
+  confirmedModel: (id, model) => registry.get(id)?.confirmedModel?.(model) === true,
   available: (id, generation) => !registry.accountBlocked(id) && Boolean(registry.get(id))
     && (generation === 0 ? !registry.get(id)?.account : accounts.get(id)?.state === "ready" && registry.get(id)?.account?.generation === generation),
 });
@@ -4315,6 +4316,15 @@ bus.subscribe((event: RuntimeEvent) => {
         }
       }
       break;
+    case "turn.notice": {
+      const update = event.notice === "codex-astra-update";
+      pushMessage({ role: "bot", kind: "activity", tool: {
+        name: update ? CODEX_ASTRA_UPDATE : CODEX_ASTRA_FALLBACK,
+        ok: true,
+        ...(update ? { updateInstanceId: event.providerInstanceId } : {}),
+      } });
+      break;
+    }
     case "item.completed":
       if (event.itemType === "assistant_text") {
         if (persistPeerUserReply(store, event, lastReply)) break;
@@ -4793,6 +4803,15 @@ bus.subscribe((event: RuntimeEvent) => {
       turnUsage.set(event.threadId, { input: event.input, output: event.output, cachedInput: event.cachedInput });
       break;
     case "turn.completed": {
+      if (event.model && event.provider === "codex" && event.providerInstanceId && turnOwnerId &&
+          !staleTurnEvent(event.threadId, event.turnId)) {
+        if (bot) store.markTaskDispatched(bot.id, event.threadId, event.providerInstanceId, event.model);
+        const saved = store.bot(turnOwnerId)?.modelSelection;
+        if (event.model === CODEX_ASTRA.id && saved && savedModel("codex", saved.model) !== event.model &&
+            currentModel("codex", saved.model) === event.model && botAccounts.catalogInstanceId(saved) === event.providerInstanceId) {
+          store.patchBot(turnOwnerId, { modelSelection: { ...saved, model: event.model } });
+        }
+      }
       const verifyOwner = event.turnId ? turnRegistry.get(event.turnId) : undefined;
       const verifyStartedAt = turnStartedAtMs.get(event.threadId) ?? Date.now();
       const verifyDisposition = turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt: turnInterruptedAt.get(event.threadId) ?? 0, dispatchedAt: turnDispatchedAt.get(event.threadId) ?? 0, stopReason: event.stopReason });
@@ -6896,8 +6915,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (started.turnId && settledTurnIdByThread.get(threadId) !== started.turnId) liveTurnIdByThread.set(threadId, started.turnId);
       // dispatched: the rewind is spent
       if (rewound) store.patchBot(bot.id, { rewound: false });
-      // and this engine now owns the thread's most recent turn
-      store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      // Astra records the model that actually answered after rollout handling settles.
+      // Keep the last model paired with the resume cursor until a new reply lands.
+      if (instance.driverKind !== "codex" || model !== CODEX_ASTRA.id) {
+        store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      }
       // a turn can settle before dispatch returns, and a poller started
       // after its own turn.completed would never be torn down — it would
       // keep polling the box forever, carrying dead per-turn state. busy

@@ -1,5 +1,5 @@
 import { isEffortOffered } from "../shared/model-effort.ts";
-import { currentModel, offeredModel } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import type { AutomaticCandidate, AutomaticCapability } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
@@ -91,17 +91,18 @@ export class BotAccounts {
 
   private offered(id: string, selection: ModelSelection): ModelSelection {
     const instance = this.registry.get(id);
-    if (instance?.driverKind !== "antigravityAgent") return selection;
+    if (instance?.driverKind !== "antigravityAgent" && instance?.driverKind !== "codex") return selection;
     const model = offeredModel(instance.driverKind, instance.models, selection.model);
     return model === selection.model ? selection : { ...selection, model };
   }
 
   checkSelection(selection: ModelSelection): ModelSelection {
-    selection = this.current(selection);
     if (/^acct_[0-9a-f-]{36}$/.test(selection.instanceId)) throw new AccountError("Use Set as Main on the Usage page to choose this engine's account", 400);
     const accountId = this.routedAccount(selection.instanceId);
-    if (accountId) this.validate(accountId, selection);
-    return selection;
+    if (accountId) this.validate(accountId, this.current(selection));
+    const kind = this.registry.get(accountId ?? selection.instanceId)?.driverKind;
+    const model = kind ? savedModel(kind, selection.model) : selection.model;
+    return model === selection.model ? selection : { ...selection, model };
   }
 
   automaticCandidate(candidate: AutomaticCandidate, lookup: (id: string) => AutomaticCandidate | undefined): AutomaticCandidate {

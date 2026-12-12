@@ -82,11 +82,11 @@ describe("STATIC_CODEX_MODELS", () => {
   });
 
   it("offers only the models Codex still serves with ChatGPT sign-in", () => {
-    expect(STATIC_CODEX_MODELS.options.map((option) => option.id)).toEqual(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+    expect(STATIC_CODEX_MODELS.options.map((option) => option.id)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
   });
 
-  it("includes GPT-6.2 Astra in the suggested official rows", () => {
-    expect(STATIC_CODEX_MODELS.options[0]).toEqual({ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" });
+  it("includes GPT-6.3 Astra in the suggested official rows", () => {
+    expect(STATIC_CODEX_MODELS.options[0]).toEqual({ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" });
     expect(STATIC_CODEX_MODELS.default).toBe("gpt-6.2-sol");
   });
 
@@ -96,7 +96,7 @@ describe("STATIC_CODEX_MODELS", () => {
         default: "gpt-fake-default",
         options: [{ id: "gpt-fake-default", label: "GPT Fake Default" }],
       }).options.map((option) => option.id),
-    ).toEqual(["gpt-6.2-astra", "gpt-fake-default"]);
+    ).toEqual(["gpt-6.3-astra", "gpt-fake-default"]);
   });
 
   it("keeps a live Astra row and its label when the catalog already has one", () => {
@@ -104,19 +104,19 @@ describe("STATIC_CODEX_MODELS", () => {
       default: "gpt-fake-default",
       options: [
         { id: "gpt-fake-default", label: "GPT Fake Default" },
-        { id: "gpt-6.2-astra", label: "GPT-6.2-Astra Fast" },
+        { id: "gpt-6.3-astra", label: "GPT-6.3-Astra Fast" },
       ],
     };
     const merged = withSuggestedCodexAstra(live);
     expect(merged.default).toBe("gpt-fake-default");
-    expect(merged.options.filter((option) => option.id === "gpt-6.2-astra")).toEqual([
-      { id: "gpt-6.2-astra", label: "GPT-6.2-Astra Fast" },
+    expect(merged.options.filter((option) => option.id === "gpt-6.3-astra")).toEqual([
+      { id: "gpt-6.3-astra", label: "GPT-6.3-Astra Fast" },
     ]);
   });
 });
 
 describe("withCurrentCodexModels", () => {
-  it("swaps a live 6.1 Sol or 6 Astra row and the default for their 6.2 models", () => {
+  it("swaps a live 6.1 Sol or 6 Astra row and the default for their current models", () => {
     expect(
       withCurrentCodexModels({
         default: "gpt-6.1-sol",
@@ -124,7 +124,7 @@ describe("withCurrentCodexModels", () => {
       }),
     ).toEqual({
       default: "gpt-6.2-sol",
-      options: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }, { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" }],
+      options: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }, { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" }],
     });
   });
 
@@ -166,7 +166,7 @@ describe("readCodexModelCatalog", () => {
     expect(catalog).toEqual({
       default: "gpt-fake-default",
       options: [
-        { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
+        { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
         { id: "gpt-fake-default", label: "GPT Fake Default" },
         { id: "gpt-page-two", label: "GPT Page Two" },
       ],

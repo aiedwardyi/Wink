@@ -3,7 +3,7 @@
 // unusable model lists stay out of the way until the engine is ready.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
-import { api, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } from "@/state/store";
+import { api, useEngineLoginRefresh, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -11,6 +11,8 @@ import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { useEngineInstall } from "@/lib/use-engine-install";
+import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -100,6 +102,43 @@ export async function openEngineInstallOrCopy(instanceId: string, command: strin
   }
   return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
     navigator.clipboard.writeText(text),
+  );
+}
+
+const astraCliReady = (row: InstanceInfo) => row.snapshot.state === "available" &&
+  Boolean(row.snapshot.version) && !codexNeedsAstraUpdate(row.snapshot.version);
+
+export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) {
+  const { state, refreshInstances } = useStore();
+  const { t } = useI18n();
+  const instance = state.instances.find((row) => row.instanceId === instanceId);
+  const command = installCommandFor(instance?.install, instance?.installHost);
+  const [status, setStatus] = useState<"running" | "opened" | "copied" | null>(null);
+  const busy = useRef(false);
+  const ready = instance !== undefined && astraCliReady(instance);
+  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), status !== null, astraCliReady);
+
+  async function update() {
+    if (!instance || !command || busy.current) return;
+    busy.current = true;
+    try {
+      begin(instance.instanceId);
+      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true));
+    } catch {
+      fail(instance.instanceId);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  const failed = instance && attempts[instance.instanceId]?.failed;
+  return (
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-[13px] text-ink-secondary">
+      <span>{t("chat.codexAstraUpdate")}</span>
+      {!ready && command && <button type="button" className="text-accent underline disabled:opacity-60" disabled={Boolean(status && !failed)} onClick={() => void update()}>
+          {status === "copied" && !failed ? t("engine.commandCopied") : status && !failed ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+      </button>}
+    </div>
   );
 }
 

@@ -30,9 +30,12 @@ import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.env.FAKE_CODEX_MODE ?? "happy";
+const astraRejection = process.env.FAKE_CODEX_ASTRA_REJECTION;
+const version = process.env.FAKE_CODEX_VERSION ?? "0.147.0";
+let selectedModel: string | undefined;
 
 if (process.argv[2] === "--version") {
-  process.stdout.write("codex-cli 0.147.0\n");
+  process.stdout.write(`codex-cli ${version}\n`);
   process.exit(0);
 }
 if (process.argv[2] === "login" && process.argv[3] === "status") {
@@ -151,7 +154,7 @@ process.stdin.on("data", (chunk) => {
 
     switch (msg.method) {
       case "initialize":
-        out({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
+        out({ jsonrpc: "2.0", id: msg.id, result: { ok: true, userAgent: `codex/${version}` } });
         break;
       case "plugin/reconcile":
         out(process.env.FAKE_CODEX_RECONCILE_ERROR
@@ -214,7 +217,8 @@ process.stdin.on("data", (chunk) => {
         }
         break;
       case "thread/start":
-        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: "fake-codex-model" } });
+        selectedModel = msg.params?.model;
+        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection ? selectedModel : "fake-codex-model" } });
         break;
       case "config/read":
         out({ jsonrpc: "2.0", id: msg.id, result: { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}") } });
@@ -238,6 +242,16 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "turn/start": {
+        if (selectedModel === "gpt-6.3-astra" && astraRejection) {
+          const message = readFileSync(astraRejection, "utf8");
+          if (message) {
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
+            const error = { message, codexErrorInfo: "badRequest" };
+            notify("error", { error, willRetry: false, threadId: "codex-thread-1", turnId: "native-turn-1" });
+            notify("turn/completed", { turn: { status: "failed", error } });
+            break;
+          }
+        }
         if (mode === "text-rate-limited") {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "HTTP 429" } });
           break;

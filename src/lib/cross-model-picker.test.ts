@@ -5,11 +5,30 @@ import type { InstanceInfo } from "@/state/store";
 import { STATIC_CLAUDE_MODELS } from "../../server/drivers/claude.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
 import { STATIC_GROK_MODELS } from "../../server/drivers/acp/grok.ts";
+import { STATIC_CODEX_MODELS } from "../../server/drivers/codex-catalog.ts";
+import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 import { catalogModelLabel } from "./model-chip";
 
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 
 describe("picker catalogs", () => {
+  it("puts GPT-6.3 Astra in the first Codex slot with its full effort list", () => {
+    const instance: InstanceInfo = {
+      instanceId: "codex", driverKind: "codex", displayName: "Codex",
+      snapshot: { state: "available", authenticated: true },
+      models: STATIC_CODEX_MODELS,
+      capabilities: { effortLevels: CODEX_ASTRA_EFFORTS },
+    };
+    const selection = { instanceId: "codex", model: "gpt-6.3-astra" };
+    const [row] = pickerRows([instance], selection);
+    expect(row.cells[0].options).toEqual([{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }]);
+    expect(pickerEfforts(row, row.cells[0]).map((option) => option.id))
+      .toEqual(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    expect(withPickerEffort(instance, selection).effort).toBe("low");
+    expect(pickerEfforts(row, row.cells[1]).map((option) => option.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(catalogModelLabel(instance, "gpt-6.2-astra")).toBe("GPT-6.2 Astra");
+  });
+
   it("uses Main readiness while preserving the engine id and catalog", () => {
     const base: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
       snapshot: { state: "available", authenticated: false }, pickerSnapshot: { state: "available", authenticated: true },
@@ -178,11 +197,11 @@ describe("picker catalogs", () => {
   it("leaves the full driver catalog intact while keeping only the requested models", () => {
     const instance: InstanceInfo = {
       instanceId: "codex", driverKind: "codex", displayName: "OpenAI", snapshot: { state: "available" },
-      models: { default: "other-model", options: ["other-model", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"].map((id) => ({ id, label: id })) },
+      models: { default: "other-model", options: ["other-model", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"].map((id) => ({ id, label: id })) },
     };
     const before = JSON.stringify(instance.models);
-    const rows = pickerRows([instance], { instanceId: "codex", model: "gpt-6.2-astra" });
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+    const rows = pickerRows([instance], { instanceId: "codex", model: "gpt-6.3-astra" });
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
     expect(JSON.stringify(instance.models)).toBe(before);
   });
 
