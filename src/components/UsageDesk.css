@@ -46,6 +46,9 @@
 .usage-cells { display: block; flex: none; width: round(var(--cells-w, 120px), 1px / var(--dpr, 1)); height: round(var(--cell-h, 7px), 1px / var(--dpr, 1)); fill: currentColor; }
 .usage-cells > [data-cell="off"] { fill-opacity: 0.25; }
 .usage-cells-mini { --cells-w: 70px; --cell-h: 4px; }
+[data-pc-load] { --cells-w: 96px; --cell-h: 6px; --usage-label-width: 4.4em; }
+[data-pc-load] .usage-cells { transition: color var(--motion-large) var(--ease-standard); }
+[data-pc-load] .usage-cells > polygon { transition: fill-opacity var(--motion-large) var(--ease-standard); }
 .usage-sections .usage-cells-mini { transition-property: none; }
 .usage-meter { display: grid; grid-template-columns: var(--usage-label-width) max-content minmax(0, 1fr); column-gap: 8px; align-items: baseline; font-size: 12.5px; line-height: 18px; color: var(--color-ink); font-variant-numeric: tabular-nums; }
 .usage-meter:lang(ko) { --usage-label-width: 3.4em; }

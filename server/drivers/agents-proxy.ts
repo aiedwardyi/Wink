@@ -22,6 +22,7 @@
 //   call_api(credential_id, method, url)  → call a service with its saved key
 //   request_credential(id, reason?)       → show a secure, allowlisted key card
 //   usage_status()                        → the Usage page's % left and resets, read-only
+//   pc_load()                             → each PC's CPU and memory load, read-only
 //   list_routines()                       → inspect this bot's scheduled work
 //   propose_routine(...)                  → show a confirmation card for a new routine
 //   propose_routine_action(...)           → show a confirmation card for a routine change
@@ -596,9 +597,14 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
+    name: "pc_load",
+    description: "Owner chats only. Live CPU, memory and terminal_spawn host per PC. Check before a fan-out or heavy run.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "list_routines",
     description:
-      "List routines owned by this bot, one row each: id, name, schedule, status, and next run. Pass routine_id for one routine's record, with up to 2,000 characters of its instructions and its latest run. The result includes the computer's authoritative current time and timezone; use those when interpreting relative dates. Only call this when the user asks about routines or wants to change one.",
+      "List this bot's routines on request (ID, name, schedule, status, next run). With routine_id, get the latest run and up to 2,000 characters of its instructions. Use returned time and timezone for relative dates.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1127,6 +1133,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   }
   if (name === "usage_status") {
     const r = await api(`/api/internal/usage?self=${encodeURIComponent(BOT_ID)}`);
+    return { text: String(r.text ?? "") };
+  }
+  if (name === "pc_load") {
+    const r = await api(`/api/internal/pc-load?self=${encodeURIComponent(BOT_ID)}`);
     return { text: String(r.text ?? "") };
   }
   if (name === "list_routines") {
