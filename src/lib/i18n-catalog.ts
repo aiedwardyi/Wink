@@ -1742,8 +1742,10 @@ export const en = {
 
   "noEngines.title": "Connect an AI",
   "noEngines.body": "Your bots need an AI account. Most people start with Claude.",
+  "noEngines.account": "Your bots need an AI account.",
   "noEngines.phoneBody": "Your bots need an AI account. Set one up in Wink on your PC. Most people start with Claude.",
   "engineConnect.install": "Install {name}",
+  "engineConnect.needsNewerMac": "Needs macOS 13 or later",
   "engineConnect.note": "A window opens and installs Claude. Then sign in with a paid Claude account.",
   "engine.macInstallNote": "A black Terminal window with scrolling text is normal during AI setup. Click Allow if asked, then return to Wink when it’s done.",
   "engine.macInstallTitle": "Setting up {name}",
@@ -4039,8 +4041,10 @@ export const ko = {
 
   "noEngines.title": "AI를 연결하세요",
   "noEngines.body": "봇에는 AI 계정이 필요해요. 대부분 Claude로 시작해요.",
+  "noEngines.account": "봇에는 AI 계정이 필요해요.",
   "noEngines.phoneBody": "봇에는 AI 계정이 필요해요. PC의 Wink에서 설정하세요. 대부분 Claude로 시작해요.",
   "engineConnect.install": "{name} 설치",
+  "engineConnect.needsNewerMac": "macOS 13 이상에서 쓸 수 있어요",
   "engineConnect.note": "창이 열리면서 Claude가 설치돼요. 그다음 유료 Claude 계정으로 로그인하세요.",
   "engine.macInstallNote": "AI를 설정할 때 검은색 터미널 창에 글자가 올라가는 건 정상이에요. 권한을 물으면 ‘허용’을 누르고, 끝나면 Wink로 돌아오세요.",
   "engine.macInstallTitle": "{name} 설정 중",

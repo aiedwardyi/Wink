@@ -18,6 +18,7 @@ ipcRenderer.on("package:install", (_event, url) => {
 contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
+  systemVersion: process.platform === "darwin" ? process.getSystemVersion() : undefined,
   terminal: {
     appearance: () => invoke("terminal:appearance"),
     open: (input) => invoke("terminal:open", input),
