@@ -153,6 +153,7 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
     }));
     child = spawn(process.execPath, ["--import", pathToFileURL(HOOK).href, join(SERVER_DIR, "index.ts")], {
       cwd: ROOT,
+      windowsHide: true,
       env: {
         ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
           .flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),

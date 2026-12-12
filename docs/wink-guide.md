@@ -60,7 +60,7 @@
 
 ## Routines
 
-- Use `list_routines` for this bot's routines, current time and timezone. `propose_routine` and `propose_routine_action` make cards; end the turn and wait for user confirmation before claiming a change.
+- Use `list_routines` for this bot's routines, current time and timezone. Claude uses `propose_routine_request`. Other engines use `propose_routine` to create a routine and `propose_routine_action` to change one. End the turn after showing the card and wait for user confirmation before claiming a change.
 - Wink must be running on the scheduling PC, including for cloud routines. Local routines use the bot's setup; cloud routines run in Box and need its key.
 
 ## Invited team report pilot

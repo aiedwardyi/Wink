@@ -121,7 +121,7 @@ describe("events", () => {
       ["state", ["counts", "bots"], 5], ["state", ["counts", "phones"], 10], ["state", ["ui", "skinsTried"], 100],
       ["state", ["engines", 0, "cli"], "2.1.90.4"], ["state", ["engines", 0, "accounts"], 10], ["state", ["keys"], ["composio", "notion"]],
       ["launch", ["prevMin"], 7], ["launch", ["mainMs"], -1], ["launch", ["mainMs"], 1.5], ["first_reply", ["tries"], 0],
-      ["turn", ["costUsd"], 0.375], ["turn", ["ctxPct"], 101], ["turn", ["len"], 5], ["turn", ["images"], 21], ["turn", ["retries"], 10],
+      ["turn", ["costUsd"], 0.375000001], ["turn", ["ctxPct"], 101], ["turn", ["len"], 5], ["turn", ["images"], 21], ["turn", ["retries"], 10],
       ["turn", ["tools"], 1000], ["turn", ["h"], h + 0.5], ["worker", ["parallel"], 33], ["worker", ["min"], 20], ["crash", ["up"], 4],
       ["crash", ["stack"], "0123456789abcdef"], ["crash", ["frame"], "C:/Users/minsu/app.js:1:2"], ["crash", ["frame"], "index.js"],
       ["error", ["status"], 99], ["error", ["n"], 0], ["stall", ["ms"], 1500], ["update", ["to"], "1.0"], ["screen", ["n"], 0],

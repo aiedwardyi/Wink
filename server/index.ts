@@ -5494,6 +5494,10 @@ function unnamedRootStart(): never {
   throw new Error("startTurn: a turn nobody typed needs rootStart (scheduled for a routine, wake_me or pane-note fire; inherit-thread otherwise)");
 }
 
+const ROUTINE_GUIDANCE = (driverKind: string) =>
+  `For explicit routine requests, use list_routines to list or review and ${driverKind === "claudeAgent" ? "propose_routine_request" : "propose_routine or propose_routine_action"} to schedule, run or change. Wait for card confirmation before claiming a change.`;
+const TASK_STATE_GUIDANCE =
+  `Record verified milestones, plan changes, blockers and new files with update_task_state, also before long work. Skip per-tool updates. On a user stop or wait for a model switch, set pause_automatic_wakes to true and end. ${TASK_ASKS_PROMPT}`;
 const SHOW_IMAGE_GUIDANCE =
   "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. For a schedule, timeline, comparison, table, diagram or demo, also save a self-contained offline HTML page in your folder and link it as a side tab. Start it <html class=\"wink\"> so Wink themes it: use classes card, grid, tag, fill (solid label) and c1-c8 (or var(--c1)); write CSS for layout only, fluid down to a 500 px tab; put schedules on an hour grid drawn to scale. Keep the key point in chat; not for plain answers. To create an image or logo, call generate_image first.";
 
@@ -6653,10 +6657,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           : "";
       const credentialPrompt = canMessage ? ` ${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}` : "";
       const routinePrompt = canMessage
-        ? " If the user explicitly asks to list or review, schedule, run, or change routines, use list_routines and propose_routine or propose_routine_action. A proposal is not applied until the user confirms its in-app card, so never claim the action completed before that confirmation. For a one-off later step in this chat, call wake_me instead of a countdown in a terminal pane."
+        ? ` ${ROUTINE_GUIDANCE(instance.driverKind)} For a one-off later step in this chat, call wake_me instead of a terminal countdown.`
         : "";
       const taskStatePrompt = integrations.agents && !readOnly
-        ? ` Keep the durable task record current with update_task_state after meaningful plan changes, completed milestones, new blockers, or created files. Record only verified progress, use it before long operations, and do not call it after every tool. If the user asks you to stop working or to wait while they switch models, call update_task_state with pause_automatic_wakes: true, then end your turn. ${TASK_ASKS_PROMPT}`
+        ? ` ${TASK_STATE_GUIDANCE}`
         : "";
       const reactPrompt = canMessage ? ` ${reactionToolGuidance()}` : "";
       const showImagePrompt = canMessage ? ` ${slimStaticText(SHOW_IMAGE_GUIDANCE, instance.driverKind)}` : "";
@@ -7886,10 +7890,8 @@ async function runClaimedGroupMemberTurn(
     coordinationPrompt,
     canMessage && teamReports.prompt().trimStart(),
     canMessage && `${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}`,
-    canMessage &&
-      "If the user explicitly asks to list or review, schedule, run, or change routines, use list_routines and propose_routine or propose_routine_action. A proposal is not applied until the user confirms its in-app card, so never claim the action completed before that confirmation.",
-    integrations.agents &&
-      `Keep the durable task record current with update_task_state after meaningful plan changes, completed milestones, new blockers, or created files. Record only verified progress, use it before long operations, and do not call it after every tool. If the user asks you to stop working or to wait while they switch models, call update_task_state with pause_automatic_wakes: true, then end your turn. ${TASK_ASKS_PROMPT}`,
+    canMessage && ROUTINE_GUIDANCE(instance.driverKind),
+    integrations.agents && TASK_STATE_GUIDANCE,
     // a read-only teammate turn still mounts react: a reaction is not a write
     Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH && reactionToolGuidance(),
     canMessage && SHOW_IMAGE_GUIDANCE,

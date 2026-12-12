@@ -298,6 +298,13 @@ describe("ClaudeDriver.decodeConfig", () => {
     expect(ClaudeDriver.decodeConfig({ tools: [] }).tools).toEqual([]);
   });
 
+  it("decodes a positive integer skill description cap", () => {
+    expect(ClaudeDriver.decodeConfig({ skillListingMaxDescChars: 256 }).skillListingMaxDescChars).toBe(256);
+    for (const invalid of [0, -1, 1.5, "128", Infinity, null]) {
+      expect(() => ClaudeDriver.decodeConfig({ skillListingMaxDescChars: invalid })).toThrow(/skillListingMaxDescChars/);
+    }
+  });
+
   it.each([
     ["tools", "Read"],
     ["tools", ["Read", " "]],
@@ -1264,9 +1271,10 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     child.kill();
     const eager = tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"] !== false);
     expect(eager.map((tool) => tool.name)).toContain("search_my_chats");
-    const chars = JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))).length;
+    expect(eager.filter((tool) => tool.name.startsWith("propose_routine")).map((tool) => tool.name)).toEqual(["propose_routine_request"]);
+    const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
     expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "wake_me", "link_room_fix", "post_to_group"]);
-    expect(chars, `Claude re-reads ${chars} chars of agents tool schemas on every call. Defer a rarely used tool (tool-catalog.ts OPTIONAL, deferOptional) or shorten a description; raise this budget only with measured token numbers.`).toBeLessThanOrEqual(16_500);
+    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(14_000);
   });
 
   it("pre-allows terminal_read but leaves terminal_send to the permission prompt", async () => {
@@ -1704,6 +1712,48 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(done).toMatchObject({ turnId, ok: true, cost: 0.02, usage: { input: 24, output: 10, cachedInput: 4 } });
     expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
     expect(instance.adapter.hasSession("t-late-steer")).toBe(false);
+  });
+
+  it("charges per-result model costs across a live session and resume, with a safe legacy baseline", async () => {
+    const cli = join(scratch, "cost-loop.mjs");
+    writeFileSync(cli, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const argv = process.argv.slice(2);
+const session = argv[argv.indexOf(argv.includes("--resume") ? "--resume" : "--session-id") + 1];
+const out = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+out({ type: "system", subtype: "init", session_id: session });
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "user") return;
+  out({ type: "result", is_error: false, ...JSON.parse(frame.message.content) });
+});
+`);
+    chmodSync(cli, 0o755);
+    await create(undefined, {}, { cli });
+    const send = async (threadId: string, result: Record<string, unknown>, resumeCursor?: string) => {
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: JSON.stringify(result), resumeCursor });
+      return recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+    };
+    const first = await send("cost", {
+      total_cost_usd: 0.035,
+      model_usage_since_last_result: { sonnet: { costUSD: 0.03 }, haiku: { costUSD: 0.005 }, invalid: { costUSD: "0.9" } },
+    });
+    expect(first).toMatchObject({ cost: expect.closeTo(0.035, 10) });
+    const started = await recorder.until((event) => event.type === "session.started");
+    const cursor = (started as { sessionId: string }).sessionId;
+    expect(await send("cost", {
+      total_cost_usd: 0.035,
+      model_usage_since_last_result: { sonnet: { costUSD: 0 } },
+    }, cursor)).toMatchObject({ cost: 0 });
+    expect(await send("cost", { total_cost_usd: 0.065 }, cursor)).toMatchObject({ cost: expect.closeTo(0.03, 10) });
+    await instance.adapter.stopAll();
+    expect(await send("cost", { total_cost_usd: 0.095 }, cursor)).toMatchObject({ cost: null });
+    expect(await send("cost", { total_cost_usd: 0.125 }, cursor)).toMatchObject({ cost: expect.closeTo(0.03, 10) });
+    await instance.adapter.stopAll();
+    expect(await send("cost", {
+      total_cost_usd: 0.155,
+      model_usage_since_last_result: { sonnet: { costUSD: 0.03 } },
+    }, cursor)).toMatchObject({ cost: 0.03 });
   });
 
   it("keeps a held result's cost when the follow-up is interrupted", async () => {
@@ -4170,6 +4220,30 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(seen.argv[seen.argv.indexOf("--setting-sources") + 1]).toBe("project");
     expect(seen.argv.filter((a: string) => a === "--setting-sources")).toHaveLength(1);
     expect(seen.argv).not.toContain("--bare");
+  });
+
+  it.each([128, 256])("opts into a %i-character skill cap and keeps Ask rules in the same settings", async (cap) => {
+    const dump = join(scratch, "cap.json");
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump }, { skillListingMaxDescChars: cap });
+    await instance.adapter.sendTurn({ threadId: "t-skill-cap", text: "hi", cwd: scratch, approval: "ask" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
+    expect(argv.filter((arg) => arg === "--settings")).toHaveLength(1);
+    expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toMatchObject({
+      skillListingMaxDescChars: cap,
+      permissions: { ask: expect.arrayContaining(["Write"]) },
+      sandbox: { autoAllowBashIfSandboxed: false },
+    });
+  });
+
+  it("lets explicit project settings take precedence over the skill cap", async () => {
+    const dump = join(scratch, "cap.json");
+    mkdirSync(join(scratch, ".claude"));
+    writeFileSync(join(scratch, ".claude", "settings.json"), JSON.stringify({ skillListingMaxDescChars: 512 }));
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump }, { skillListingMaxDescChars: 128 });
+    await instance.adapter.sendTurn({ threadId: "t-skill-cap-override", text: "hi", cwd: scratch, leanStartup: true });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8")).argv).not.toContain("--settings");
   });
 
   it("adds no setting-sources flag when leanStartup is off", async () => {

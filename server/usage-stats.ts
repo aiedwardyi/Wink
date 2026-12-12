@@ -110,6 +110,10 @@ function clean(row: Row, schema: Schema): StatsEvent | null {
   if (event.e === "launch") step("prevMin", schema.MINUTE_STEPS);
   if (event.e === "worker") step("min", schema.MINUTE_STEPS);
   if (event.e === "stall") step("ms", schema.STALL_STEPS);
+  if (event.e === "turn" && typeof event.costUsd === "number") {
+    const units = whole(event.costUsd * schema.STATS_COST_SCALE, 100_000 * schema.STATS_COST_SCALE);
+    event.costUsd = units === undefined ? undefined : units / schema.STATS_COST_SCALE;
+  }
   const parsed = schema.statsEventSchema.safeParse(event);
   if (parsed.success) return parsed.data;
   return event.e === "turn_error" ? schema.statsEventSchema.safeParse({ ...event, code: "other" }).data ?? null : null;
@@ -549,7 +553,7 @@ export function createUsageStats(options: UsageStatsOptions) {
             spawnMs: whole(facts.spawnMs, 7 * 24 * HOUR), readyMs: whole(facts.readyMs, 7 * 24 * HOUR), ttftMs: since(turn?.first), doneMs: since(Date.now()),
             reused: facts.reused, tools: whole(turn?.tools, 999), toolFails: whole(turn?.toolFails, 999), asks: whole(turn?.asks, 999),
             asksAuto: whole(turn?.asksAuto, 999), denied: whole(turn?.denied, 999), tokIn: whole(event.usage?.input, 1e9), tokOut: whole(event.usage?.output, 1e9),
-            tokCached: whole(event.usage?.cachedInput, 1e9), costUsd: event.cost == null ? undefined : Math.min(100_000, Math.max(0, Math.round(event.cost * 100) / 100)),
+            tokCached: whole(event.usage?.cachedInput, 1e9), costUsd: event.cost ?? undefined,
             ctxPct: event.prompt && event.contextWindow ? whole(100 * event.prompt.last / event.contextWindow, 100) : undefined,
             images: whole(facts.images, 20), files: whole(facts.files, 20),
             len: facts.chars === undefined ? undefined : LEN_CUTS.filter((cut) => facts.chars! >= cut).length,
