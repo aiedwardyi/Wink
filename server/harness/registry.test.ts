@@ -280,6 +280,36 @@ describe("ProviderRegistry", () => {
     } finally { await registry.disposeAll(); }
   });
 
+  it("offers retry after a stalled Claude verification without interrupting renewal", async () => {
+    const dir = mkdtempSync(join(testHome(), "login-check-"));
+    const script = join(dir, "login.cjs");
+    writeFileSync(script, "process.exit(0)");
+    const registry = new ProviderRegistry([BUILT_IN_DRIVERS.find((driver) => driver.driverKind === "claudeAgent")!]);
+    let answer!: Parameters<typeof procs.execCli>[3];
+    try {
+      await registry.load({ a: { driver: "claudeAgent", config: { cli: `"${process.execPath}" "${script}"` } } });
+      await registry.startSignIn("a", false, "pc:", true);
+      await registry.logins.wait("a");
+      vi.useFakeTimers();
+      const check = vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, cb) => { answer = cb; });
+      const settled = registry.settleSignIn("a", registry.logins.generation("a"));
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(check.mock.calls[0][2].timeout).toBeUndefined();
+      expect.soft((await registry.describeKnown())[0]).toMatchObject({ loginState: "failed", snapshot: { state: "available", authChecked: true } });
+      answer(null, JSON.stringify({ loggedIn: true }));
+      await settled;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(registry.logins.state("a")).toBe("failed");
+      expect(registry.signedIn("a")).not.toBe(true);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      await registry.disposeAll();
+      removeTestData(dir);
+    }
+  });
+
   it("gates Claude login listeners while keeping cancellation scoped", async () => {
     const dir = mkdtempSync(join(testHome(), "login-instances-"));
     const script = join(dir, "cli.cjs");
