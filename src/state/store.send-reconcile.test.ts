@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { withAcceptedMessages } from "@/lib/send-accept";
+import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
 import { rememberQueuedDraft, takeQueuedDraft } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
@@ -164,6 +165,24 @@ it.each([
   await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
   await vi.waitFor(() => expect(store.state.bots[0]?.messages[0]?.card?.answered).toBeUndefined());
   expect(store.state.error).toBe(error);
+});
+
+it.each(["dismissal", "linked answer", "missed patch"])("settles a stale room choice after a %s without a second send", async (cause) => {
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "options", from: { botId: bot.id, name: bot.name, color: "green" },
+    card: { title: "Q", subtitle: "Swap?", options: ["Yes", "No"], askUser: true, staysOpen: true } };
+  const closed = { ...ask, card: { ...ask.card!, dismissed: true } };
+  const answer = { ...accepted(group.threadId), text: "No", answersCard: ask.id };
+  const settlement = cause === "linked answer" ? { message: ask, answer } : cause === "dismissal" ? { message: closed } : {};
+  const post = vi.fn(async () => Response.json({ error: "question already settled", ...settlement }, { status: 409 }));
+  await mount(() => Response.json({ messages: cause === "missed patch" ? [closed] : [] }), post, [bot], [{ ...group, messages: [ask] }]);
+  const tap = () => act(async () => store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "Yes" }));
+  await tap();
+  const messages = store.state.groups[0]!.messages;
+  expect(askUserStatus(messages, ask)).toEqual(cause === "linked answer" ? { state: "answered", reply: "No" } : { state: "dismissed" });
+  if (cause === "linked answer") expect(messages).toContainEqual(answer);
+  await tap();
+  expect(post).toHaveBeenCalledOnce();
+  expect(store.state.acceptedSends[group.threadId]).toBeUndefined();
 });
 
 it("leaves a group card open when the single choice send is refused", async () => {

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
+import { askUserCardPatchSchema } from "./ask-user.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
@@ -21,7 +21,7 @@ import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
 import { acceptedSendMatch, KeyedTurns, parseSendId, type SendSequencer } from "./send-idempotency.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
-import { answerPrefix, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, askStates, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { coldLoad } from "./cold-thread.ts";
 import type { BotRecord, GroupDefaultResponder, GroupRecord, Message, Store } from "./store.ts";
@@ -103,6 +103,20 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   // a Stop that lands while a room send awaits its steer
   const roomStops = new Map<string, number>();
   const cardAnswers = new KeyedTurns();
+  // A synced room displays every row, including siblings outside the selected parent chain.
+  const questionConflict = (rows: Message[], asked: Message) => {
+    const state = askStates(rows).get(asked);
+    if (!state || state.state === "waiting") return;
+    const answer = state.state === "answered" ? state.by : undefined;
+    // Older windows can only apply a card patch. Project the answer without changing storage.
+    const message = state.state === "answered" && !asked.card!.answered
+      ? { ...asked, card: { ...asked.card!, answered: state.reply } }
+      : asked;
+    return {
+      status: 409,
+      body: { error: "question already settled", message: clientMessage(message), answer: answer && clientMessage(answer) },
+    };
+  };
   const roomBots = (memberIds: string[], people: readonly string[] = []) => roomBotsRefusal(memberIds.map((id) => store.bot(id)!), people);
   /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. */
   const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>) => {
@@ -453,10 +467,11 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       }
       const sendId = parseSendId(body.sendId);
       const cardId = typeof body.cardId === "string" && body.cardId ? body.cardId : undefined;
-      const answered = typeof body.answered === "string" ? body.answered : undefined;
+      // Previous clients send only cardId and the (possibly quoted) option text.
+      const choice = cardId && shownAnswer({ role: "user", kind: "text", text, answersCard: cardId });
+      const answered = body.answered === undefined ? choice : typeof body.answered === "string" ? body.answered : undefined;
       if ((body.cardId !== undefined || body.answered !== undefined) &&
-          (!cardId || answered === undefined || body.replyToId ||
-           (text !== answered && shownAnswer({ role: "user", kind: "text", text, answersCard: cardId }) !== answered))) {
+          (!cardId || answered === undefined || body.replyToId || (text !== answered && choice !== answered))) {
         return json(res, 400, { error: "send a question card and one of its choices together" });
       }
       const replyTo = resolveReplyTarget(threadId, body.replyToId);
@@ -501,13 +516,14 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           };
           const choiceAsker = (current: GroupRecord) => {
             if (!cardId) return undefined;
-            const path = store.activePath(threadId);
-            const asked = path.find((message) => message.id === cardId);
+            const rows = store.messagesFor(threadId);
+            const asked = rows.find((message) => message.id === cardId);
             if (!asked || !isAskUserCard(asked)) throw Object.assign(new Error("no such question card"), { status: 404 });
             if (answered === undefined || !asked.card!.options.includes(answered) || (text !== answered && text !== `${answerPrefix(asked)}${answered}`)) {
               throw Object.assign(new Error("choose an option from the question card"), { status: 400 });
             }
-            if (settledAsk(path, cardId)) throw Object.assign(new Error("question already settled"), { status: 409 });
+            const conflict = questionConflict(rows, asked);
+            if (conflict) return conflict;
             const asker = asked.from?.botId;
             const bot = asker ? store.bot(asker) : undefined;
             if (!bot || bot.hidden || !current.memberIds.includes(bot.id)) {
@@ -517,6 +533,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           };
           const current = activeGroup();
           const askerId = choiceAsker(current);
+          if (typeof askerId === "object") return askerId;
           if (cardId && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
           const canSteer = Boolean(current.busyBotId && (!askerId || askerId === current.busyBotId));
           const steered = canSteer
@@ -529,6 +546,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             const ready = canSteer ? activeGroup() : current;
             // A typed answer uses the open asker as its fallback. A choice always goes to its own asker.
             const asker = (canSteer ? choiceAsker(ready) : askerId) ?? scanQuestion(store.messagesFor(threadId))?.from?.botId;
+            if (typeof asker === "object") return asker;
             message = startGroupTurn(ready.id, text, replyTo, sendId, asker, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
           }
           const roomIdle = idle();
@@ -582,14 +600,26 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
     patchCard: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such group" });
+      const { threadId } = group;
       const patch = askUserCardPatchSchema.parse(await readBody(req));
-      if (patch.answered !== undefined) return json(res, 409, { error: "send the choice with a group message" });
-      return cardAnswers.run(`${group.threadId}:${m[2]}`, async () => {
-        const existing = store.row(group.threadId, m[2]);
+      return cardAnswers.run(`${threadId}:${m[2]}`, async () => {
+        if (store.group(group.id)?.threadId !== threadId) return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
+        const rows = store.messagesFor(threadId);
+        const existing = rows.find(row => row.id === m[2]);
         if (!existing?.card?.askUser) return json(res, 404, { error: "no such card" });
-        const settled = patch.dismissed && settledAsk(store.activePath(group.threadId), existing.id);
-        if (settled) return json(res, 409, { error: "question already settled", message: clientMessage(settled) });
-        const patched = patch.dismissed && store.patchMessage(group.threadId, m[2], { card: { ...existing.card, dismissed: true } });
+        if (patch.answered === undefined && patch.dismissed && (existing.card.dismissed || existing.card.answered === ANSWERED_IN_CHAT)) {
+          return json(res, 200, { message: clientMessage(existing) });
+        }
+        const conflict = questionConflict(rows, existing);
+        if (conflict) return json(res, conflict.status, conflict.body);
+        // Legacy PATCH is a preflight only. A failed or switched POST must leave the choice open.
+        if (patch.answered !== undefined) {
+          if (!isAskUserCard(existing) || !existing.card.options.includes(patch.answered)) {
+            return json(res, 400, { error: "choose an option from the question card" });
+          }
+          return json(res, 200, { message: clientMessage(existing) });
+        }
+        const patched = patch.dismissed && store.patchMessage(threadId, m[2], { card: { ...existing.card, dismissed: true } });
         return json(res, 200, { message: clientMessage(patched || existing) });
       });
     },

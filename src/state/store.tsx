@@ -1177,16 +1177,17 @@ export function api(...args: Parameters<typeof request>): Promise<any> {
 }
 
 /** Phone browsers fail in-flight fetches when the tab backgrounds, even ones the server already accepted. */
-async function acceptedSend(state: AppState, threadId: string, sendId: string, text: string): Promise<Message | null> {
+async function recoverSend(state: AppState, threadId: string, sendId: string, text: string) {
   const isSend = (message: Message) =>
     message.role === "user" && message.sendId === sendId && message.text === text.trim();
   const held = (
     state.bots.find((bot) => bot.threadId === threadId)?.messages ??
     state.groups.find((group) => group.threadId === threadId)?.messages
   )?.find(isSend);
-  if (held) return held;
+  if (held) return { accepted: held, rows: [] };
   const page = await api(`/api/threads/${threadId}/messages?limit=200`, { signal: AbortSignal.timeout(5_000) }).catch(() => null);
-  return Array.isArray(page?.messages) ? ((page.messages as Message[]).find(isSend) ?? null) : null;
+  const rows: Message[] = Array.isArray(page?.messages) ? page.messages : [];
+  return { accepted: rows.find(isSend), rows };
 }
 
 function normalizeSnapshotFailure(cause: unknown): Error {
@@ -1486,11 +1487,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const dispatch = useMemo(() => {
     const showError = errorBanner.show;
+    const applySettlement = (threadId: string, cardId: string, message?: Message, answer?: Message) => {
+      const closed = message?.id === cardId && Boolean(message.card?.dismissed || message.card?.answered);
+      const linked = answer?.answersCard === cardId;
+      if (closed) rawDispatch({ type: "messagePatched", threadId, message });
+      if (linked) rawDispatch({ type: "messageAdded", threadId, message: answer });
+      return closed || linked;
+    };
     // 409: the question settled elsewhere (a screen that missed the close), so show its row and send nothing
     const stillOpen = async (res: Response, threadId: string | undefined) => {
       if (res.status !== 409) return true;
-      const { message } = await res.json().catch(() => ({}));
+      const { message, answer } = await res.json().catch(() => ({}));
       if (message && threadId) rawDispatch({ type: "messagePatched", threadId, message });
+      if (threadId && message && answer?.answersCard === message.id) rawDispatch({ type: "messageAdded", threadId, message: answer });
       return false;
     };
 
@@ -1719,7 +1728,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .then(settle)
             .catch(async (error) => {
               const accepted =
-                typeof threadId === "string" ? await acceptedSend(stateRef.current, threadId, sendId, action.text) : null;
+                typeof threadId === "string" ? (await recoverSend(stateRef.current, threadId, sendId, action.text)).accepted : null;
               if (accepted && typeof threadId === "string") {
                 retainDraft = Boolean(accepted.quick);
                 if (action.queueId) rawDispatch({ type: "consumePendingQueued", threadId, queueId: action.queueId });
@@ -1856,12 +1865,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "answerGroupCard": {
           const room = stateRef.current.groups.find((group) => group.id === action.groupId);
-          const asked = room?.messages.find((message) => message.id === action.messageId);
-          if (!room || !asked || !canAnswerCard(room.messages, asked.id)) break;
+          if (!room || (action.view && action.view.threadId !== room.threadId)) break;
+          const messages = action.view?.messages ?? room.messages;
+          const asked = messages.find((message) => message.id === action.messageId);
+          if (!asked || !canAnswerCard(messages, asked.id) || !canAnswerCard(room.messages, asked.id)) break;
           if (stateRef.current.acceptedSends[room.threadId]?.some((send) => send.posting && send.answersCard === asked.id)) break;
           wrapped({
             type: "sendGroup", groupId: room.id, threadId: room.threadId,
-            text: answerText(room.messages, asked, action.answer), cardId: asked.id, answered: action.answer,
+            text: answerText(messages, asked, action.answer), cardId: asked.id, answered: action.answer,
           });
           break;
         }
@@ -2061,8 +2072,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
             .catch(async (error) => {
               cancelledSendsRef.current.delete(sendId);
-              const accepted =
-                typeof threadId === "string" ? await acceptedSend(stateRef.current, threadId, sendId, action.text) : null;
+              const conflict = action.cardId && error?.conflict?.message?.id === action.cardId ? error.conflict : undefined;
+              const recovery = threadId && !conflict ? await recoverSend(stateRef.current, threadId, sendId, action.text) : undefined;
+              const accepted = recovery?.accepted;
               if (accepted && typeof threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId, message: accepted });
                 rawDispatch({ type: "sendSettled", threadId, sendId });
@@ -2070,6 +2082,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (typeof threadId === "string") {
                 rawDispatch({ type: "sendRejected", threadId, sendId });
+                if (action.cardId) {
+                  // A missed close can arrive with the refusal or on the existing receipt lookup.
+                  const message = conflict?.message ?? recovery?.rows.find(row => row.id === action.cardId);
+                  const answer = conflict?.answer ?? recovery?.rows.find(row => row.answersCard === action.cardId);
+                  if (applySettlement(threadId, action.cardId, message, answer)) return;
+                }
               }
               showError(roomFileRefusal(error) ?? error);
               action.onError?.();

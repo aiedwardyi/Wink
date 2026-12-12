@@ -64,7 +64,7 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
     resolveReplyTarget: load("resolveReplyTarget", { store, roomFile }), startGroupTurn, clientMessage: (row: Message) => row,
     publicGroupState: (g: object) => g, groupWithThread: (g: object) => g, broadcast: nop,
   } as unknown as Parameters<typeof createGroupRoutes>[0]);
-  const request = async (route: "patchCard" | "postMessage" | "switchTask", body: object, subid = "") => {
+  const response = async (route: "patchCard" | "postMessage" | "switchTask", body: object, subid = "") => {
     const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
     const res = { writeHead: vi.fn(), end: vi.fn() };
     const match = ["", id, subid] as RegExpMatchArray;
@@ -72,21 +72,86 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
       if (route === "switchTask") await routes.switchTask(res as unknown as ServerResponse, match, new URL("http://localhost/?messages=0"));
       else await routes[route](req, res as unknown as ServerResponse, match);
       await queue.get(id);
-      return res.writeHead.mock.calls[0][0] as number;
+      return { status: res.writeHead.mock.calls[0][0] as number, body: JSON.parse(res.end.mock.calls[0][0]) };
     } catch (error) {
       const status = (error as { status?: number }).status;
-      if (status) return status;
+      if (status) return { status, body: {} };
       throw error;
     }
   };
+  const request = async (...args: Parameters<typeof response>) => (await response(...args)).status;
   const post = (text: string, extra: object = {}) => request("postMessage", { text, threadId, ...extra });
   const tap = async (q: Message, choice = "Yes") => {
     const text = answerText(rows(), q, choice);
     expect(await post(text, { cardId: q.id, answered: choice })).toBe(202);
     return rows().findLast(m => m.role === "user")!;
   };
-  return { store, members, group, threadId, rows, card, from, calls, request, post, tap, rule, steer };
+  return { store, members, group, threadId, rows, card, from, calls, response, request, post, tap, rule, steer };
 }
+
+it.each([false, true])("keeps an active pick before words completing an archived name (reply: %s)", async (reply) => {
+  const f = fixture(["QA", "QA review", "Lead"]);
+  f.rule("mentions");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  const line = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  const mentionIds = [f.members[0]!.id];
+  expect(await f.post("@QA review this", { mentionIds, replyToId: reply ? line.id : undefined })).toBe(202);
+  expect(f.calls).toEqual(["QA"]);
+  expect(f.rows().some(m => m.tool?.name.includes("archived"))).toBe(false);
+  f.rule("everyone");
+  expect(await f.post("@QA review this")).toBe(202);
+  expect(f.calls).toEqual(["QA"]);
+  expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+it("answers a synced question outside the active path and honors its linked answer on another branch", async () => {
+  const f = fixture();
+  const root = f.store.appendMessage(f.threadId, { role: "user", kind: "text", text: "Start" });
+  const ask = f.card(1, "Ready?");
+  const sibling = f.store.appendMessage(f.threadId, { role: "bot", kind: "options", parentId: root.id,
+    from: f.from(2), card: { ...ask.card!, subtitle: "Continue?" } });
+  expect(waitingCards(f.store.activePath(f.threadId))).toEqual([sibling.id]);
+  expect(waitingCards(f.rows())).toEqual([ask.id, sibling.id]);
+  const answer = await f.tap(ask);
+  f.store.appendMessage(f.threadId, { role: "bot", kind: "text", parentId: ask.id, text: "Synced" });
+  expect(waitingCards(f.store.activePath(f.threadId))).toEqual([ask.id]);
+  expect(await f.post("No", { cardId: ask.id, answered: "No" })).toBe(409);
+  expect(await f.request("patchCard", { dismissed: true }, ask.id)).toBe(409);
+  expect(f.rows().filter(m => m.answersCard === ask.id)).toEqual([answer]);
+  expect(waitingCards(f.rows())).toEqual([sibling.id]);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("returns the settled question and any linked answer to a stale room tap", async () => {
+  const f = fixture();
+  const ask = f.card(1, "Ready?");
+  const stale = (cardId: string) => f.response("postMessage", { threadId: f.threadId, text: "Yes", cardId, answered: "Yes" });
+  expect(await f.request("patchCard", { dismissed: true }, ask.id)).toBe(200);
+  expect(await stale(ask.id)).toMatchObject({ status: 409, body: { message: { id: ask.id, card: { dismissed: true } } } });
+  const next = f.card(2, "Continue?");
+  const answer = await f.tap(next, "No");
+  expect(await stale(next.id)).toMatchObject({ status: 409, body: { message: { id: next.id }, answer: { id: answer.id, answersCard: next.id } } });
+  expect(f.calls).toEqual(["Unit3"]);
+});
+
+it("validates a legacy choice PATCH but commits only the linked POST", async () => {
+  const f = fixture();
+  const ask = f.card(1, "Notify @everyone?");
+  const newer = f.card(2, "Continue?");
+  expect(await f.request("patchCard", { answered: "Yes" }, ask.id)).toBe(200);
+  expect(waitingCards(f.rows())).toEqual([ask.id, newer.id]);
+  expect(await f.request("patchCard", { answered: "Invalid" }, ask.id)).toBe(400);
+  expect(await f.post("Invalid", { cardId: ask.id })).toBe(400);
+  expect(await f.post("Re: “Other?”\nYes", { cardId: ask.id })).toBe(400);
+  expect(await f.post(answerText(f.rows(), ask, "Yes"), { cardId: ask.id })).toBe(202);
+  expect(waitingCards(f.rows())).toEqual([newer.id]);
+  expect(await f.response("patchCard", { answered: "No" }, ask.id)).toMatchObject({
+    status: 409, body: { message: { id: ask.id, card: { answered: "Yes" } }, answer: { answersCard: ask.id } },
+  });
+  expect(await f.post("No", { cardId: ask.id })).toBe(409);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
 it("C0 explicit typed tag beats a reply, and a normal card tap reaches its asker", async () => {
   const f = fixture();
   const m = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "previous", from: f.from(0) });
@@ -99,7 +164,8 @@ it("accepts one group choice after a task switch refused the previous attempt", 
   const other = f.store.createGroupTask(f.group.id, "second")!;
   expect(await f.request("switchTask", {}, f.threadId)).toBe(200);
   const q = f.card(1, "Ready?");
-  expect(await f.request("patchCard", { answered: "Yes" }, q.id)).toBe(409);
+  expect(await f.request("patchCard", { answered: "Yes" }, q.id)).toBe(200);
+  expect(waitingCards(f.rows())).toEqual([q.id]);
   expect(await f.request("switchTask", {}, other.threadId)).toBe(200);
   expect(await f.post("Yes", { cardId: q.id, answered: "Yes" })).toBe(409);
   const persisted = new Store(() => ({ instanceId: "fake", model: "m" })).messagesFor(f.threadId);

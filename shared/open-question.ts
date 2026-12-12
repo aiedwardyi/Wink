@@ -14,9 +14,9 @@ interface Row {
   card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean };
 }
 
-export type AskState =
+export type AskState<T extends Row = Row> =
   | { state: "waiting" }
-  | { state: "answered"; reply: string; by?: Row }
+  | { state: "answered"; reply: string; by?: T }
   | { state: "dismissed" }
   | { state: "superseded" }
   | { state: "askedAgain" };
@@ -70,8 +70,8 @@ const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.bo
  * an older card closes as the person types past it or a newer card arrives. */
 /** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path.
  * `cut`: rows above `messages` were not loaded, so a quote naming none of these cards answers one of those. */
-export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState> {
-  const states = new Map<T, AskState>();
+export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState<T>> {
+  const states = new Map<T, AskState<T>>();
   const asked: T[] = [];
   let open: T[] = [];
   const answer = (card: T, text: string, by: T) => {

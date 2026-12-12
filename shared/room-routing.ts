@@ -37,7 +37,14 @@ export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; i
 export type RoomPersonTag = string | { id: string; name: string };
 
 /** Bots @'d by name, longest name first, in order; a picked id settles same-named bots, and a picked person keeps their name from a bot. `others` are people who take a tag from a bot, never wake. */
-export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], picked: readonly string[] = [], others: readonly RoomPersonTag[] = []): T[] {
+export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(
+  text: string,
+  peers: readonly T[],
+  picked: readonly string[] = [],
+  others: readonly RoomPersonTag[] = [],
+  scope: "active" | "archived" = "active",
+): T[] {
+  if (scope === "archived") return tags(typedText(text), peers, others, picked, true).archived;
   return tags(text, peers, others, picked).bots;
 }
 
@@ -47,13 +54,17 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
   return found.everyone || found.bots.length > 0;
 }
 
-function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], picked: readonly string[]) {
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], picked: readonly string[], includeArchived = false) {
+  const candidate = (bot: T) => ({ bot, key: fold(bot.name.trim()), id: bot.id });
+  const hidden = includeArchived ? peers.filter((p) => p.hidden && p.name.trim()) : [];
   const candidates: Array<{ bot: T | null; key: string; id?: string }> = [
-    ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()), id: bot.id })),
+    ...peers.filter((p) => !p.hidden && p.name.trim()).map(candidate),
     ...[...others, "everyone"].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
+    ...hidden.map(candidate),
   ].sort((a, b) => b.key.length - a.key.length);
   const lower = fold(text);
   const bots: T[] = [];
+  const archived: T[] = [];
   let everyone = false;
   let other = false;
   let at = -1;
@@ -61,7 +72,9 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     if (at > 0 && !/\s/.test(lower[at - 1]!)) continue;
     const rest = lower.slice(at + 1);
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
-    const first = named[0];
+    // Words after an explicit pick can complete a longer archived name.
+    const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
+    const first = pickedLive || named[0];
     if (!first) continue;
     // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
     // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
@@ -72,9 +85,12 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
       else other = true;
       continue;
     }
-    if (!bots.includes(hit.bot)) bots.push(hit.bot);
+    if (hit.bot.hidden) {
+      archived.push(hit.bot);
+      other = true;
+    } else if (!bots.includes(hit.bot)) bots.push(hit.bot);
   }
-  return { bots, everyone, other };
+  return { bots, archived, everyone, other };
 }
 
 /**
@@ -93,8 +109,7 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   people: readonly RoomPersonTag[] = [],
 ): T[] {
   const own = members.filter((member) => !member.hidden && !member.owner);
-  const archived = members.filter((member) => member.hidden);
-  const found = tags(typedText(text), members, [...people, ...archived], picked ?? []);
+  const found = tags(typedText(text), members, people, picked ?? [], true);
   if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
   if (found.bots.length) return found.bots;
   // a picked person was chosen on purpose, over the bot the line quotes

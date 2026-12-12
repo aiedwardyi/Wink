@@ -8168,8 +8168,8 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
   const archived = members.filter((member) => member.hidden);
   // a reply to an archived member addresses it unless the line tags someone else
   const repliedArchived = archived.find((member) => member.id === replyTo?.from?.botId);
-  const addressedArchived = answersCard ? undefined : mentionedBots(text, archived.map(({ name }) => ({ name })))[0]
-    ?? (repliedArchived && !roomResponders(text, members, { kind: "mentions" }).length ? repliedArchived : undefined);
+  const addressedArchived = answersCard || !archived.length ? undefined : mentionedBots(text, members, mentionIds, [], "archived")[0]
+    ?? (repliedArchived && !roomResponders(text, members, { kind: "mentions" }, null, mentionIds).length ? repliedArchived : undefined);
   if (addressedArchived) {
     store.appendMessage(threadId, {
       role: "bot",

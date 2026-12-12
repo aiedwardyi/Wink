@@ -743,7 +743,7 @@ export type Action =
   | { type: "answerCard"; botId: string; messageId: string; answer: string }
   | { type: "dismissCard"; botId: string; messageId: string }
   /** rooms: a member's ask_user question, answered by a room message */
-  | { type: "answerGroupCard"; groupId: string; messageId: string; answer: string }
+  | { type: "answerGroupCard"; groupId: string; messageId: string; answer: string; view?: { threadId: string; messages: readonly Message[] } }
   | { type: "dismissGroupCard"; groupId: string; messageId: string }
   // permission cards answer by THREAD, so a request raised inside a room
   // can be answered the same way as one in a 1:1 chat
