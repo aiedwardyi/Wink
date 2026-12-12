@@ -6,23 +6,23 @@ import { beginRun, readModels, readSnapshot, Unverifiable } from "./lib.mjs";
 const { describe, it } = process.env.NODE_TEST_CONTEXT ? await import("node:test") : await import("vitest");
 const fixture = () => parseResponse(readFileSync(new URL("./fixtures/rams-index.json", import.meta.url), "utf8"));
 const previous = () => readSnapshot("rams-index");
-const build = (data = fixture()) => buildSnapshot({ data, models: readModels(), retrievedAt: "2026-11-03T12:00:00Z", previous: previous() });
-const board = '<a href="/index/data/models-v0.6.1.json">Download</a>';
+const build = (data = fixture()) => buildSnapshot({ data, models: readModels(), retrievedAt: "2026-12-12T05:00:00Z", previous: previous() });
+const board = '<a href="/index/data/models-v0.6.3.json">Download</a>';
 
 describe("Rams Index", () => {
   it("discovers one published edition without constructing a latest-data path", () => {
-    expect(editionUrl(board)).toBe(`${PAGE_URL}/data/models-v0.6.1.json`);
+    expect(editionUrl(board)).toBe(`${PAGE_URL}/data/models-v0.6.3.json`);
     expect(() => editionUrl("<html>")).toThrow(Unverifiable);
-    expect(() => editionUrl(board + board.replace("0.6.1", "0.6.2"))).toThrow(Unverifiable);
+    expect(() => editionUrl(board + board.replace("0.6.3", "0.6.2"))).toThrow(Unverifiable);
   });
 
   it("retains source precision, default effort and each page's published cost and interval", () => {
     const { snapshot, unmapped } = build();
-    expect(snapshot.rows).toHaveLength(12);
-    expect(snapshot.updated).toBe("2026-10-29");
-    expect(snapshot.rows.find((row) => row.model === "gpt-6.1-sol")).toMatchObject({ effort: "default", value: 92, cost_per_task: 0.15, interval: { low: 90.3, high: 93.8 }, cost_benchmark: "rams-index" });
+    expect(snapshot.rows).toHaveLength(17);
+    expect(snapshot.updated).toBe("2026-11-23");
+    expect(snapshot.rows.find((row) => row.model === "gpt-6.1-sol")).toMatchObject({ effort: "default", value: 87.8, cost_per_task: 0.15, interval: { low: 84.1, high: 90.4 }, cost_benchmark: "rams-index" });
     expect(snapshot.rows.find((row) => row.model === "gpt-6-luna")?.cost_per_task).toBe(0.005);
-    expect(snapshot.rows.every((row) => row.source_url === row.cost_source && row.source_url.endsWith("models-v0.6.1.json"))).toBe(true);
+    expect(snapshot.rows.every((row) => row.source_url === row.cost_source && row.source_url.endsWith("models-v0.6.3.json"))).toBe(true);
     expect(snapshot.rows.some((row) => row.model.startsWith("muse-spark"))).toBe(false);
     expect(unmapped).toContain("Muse Spark Open");
   });
@@ -54,8 +54,8 @@ describe("Rams Index", () => {
     };
     try {
       beginRun();
-      expect((await fetchSnapshot()).snapshot.rows).toHaveLength(12);
-      expect(calls).toEqual([PAGE_URL, `${PAGE_URL}/data/models-v0.6.1.json`]);
+      expect((await fetchSnapshot()).snapshot.rows).toHaveLength(17);
+      expect(calls).toEqual([PAGE_URL, `${PAGE_URL}/data/models-v0.6.3.json`]);
       beginRun();
       data = { ...fixture(), season: "0.6.2", edition: "models-v0.6.2" };
       await expect(fetchSnapshot()).rejects.toThrow(/disagrees/);
