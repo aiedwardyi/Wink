@@ -20,7 +20,7 @@ export interface ScanInput {
   owned: string[];
 }
 
-type Stamp = { identity: string; size: number; mtime: string };
+type Stamp = { identity: string; size: number; mtime: string; ctime?: string };
 type Entry = Transcript & Stamp & { engine: Engine; checkpoint: number; prefix: string; digest?: string };
 type Cache = { version: number; cutoff: number; files: Record<string, Entry> };
 const VERSION = 2;
@@ -89,9 +89,14 @@ function* discover(input: ScanInput): Generator<[Engine, string]> {
 
 const stamp = (stat: BigIntStats): Stamp => ({
   identity: keyOf([stat.dev, stat.ino, stat.birthtimeNs].join(":")), size: Number(stat.size), mtime: String(stat.mtimeNs),
+  // A coarse change time can hide a rewrite that restores mtime.
+  ctime: stat.ctimeNs > 0n && stat.ctimeNs % 1_000_000n !== 0n ? String(stat.ctimeNs) : undefined,
 });
 function sameFile(a: Stamp, b: Stamp) {
   return a.identity === b.identity && a.size === b.size && a.mtime === b.mtime;
+}
+function sameStamp(a: Stamp, b: Stamp) {
+  return sameFile(a, b) && a.ctime === b.ctime;
 }
 const plain = (info: BigIntStats) => info.isFile() && info.nlink === 1n;
 const MAX_LINE = 8 * 1024 * 1024;
@@ -139,12 +144,13 @@ function lines(fd: number, state: Entry, cutoff: number, hash: Hash) {
 }
 
 function unchanged(fd: number, prior: Entry, info: Stamp) {
-  if (!sameFile(prior, info)) return false;
+  if (!sameFile(prior, info)) return;
+  if (info.ctime && info.ctime === prior.ctime) return prior;
   const expected = prior.digest ?? (prior.offset === info.size ? prior.prefix : undefined);
-  if (!expected) return false;
+  if (!expected) return;
   const hash = createHash("sha256");
   for (const bytes of chunks(fd, 0, info.size)) hash.update(bytes);
-  return hash.digest("base64url") === expected;
+  if (hash.digest("base64url") === expected) return prior.ctime === info.ctime ? prior : { ...prior, ...info };
 }
 
 function appended(fd: number, prior: Entry, info: Stamp) {
@@ -167,17 +173,18 @@ function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: nu
   try {
     const stable = () => {
       const current = fstatSync(fd, { bigint: true });
-      return plain(current) && sameFile(info, stamp(current));
+      return plain(current) && sameStamp(info, stamp(current));
     };
     if (!stable()) return prior;
-    if (prior && unchanged(fd, prior, info)) return prior;
+    const cached = prior && unchanged(fd, prior, info);
+    if (cached) return cached;
     const hash = prior && appended(fd, prior, info);
     const state: Entry = prior && hash
       ? { ...prior, ...info, replies: [...prior.replies] }
       : { ...info, engine, session: "", veto: false, replies: [], offset: 0, checkpoint: 0, prefix: "" };
     lines(fd, state, cutoff, hash ?? createHash("sha256"));
     if (state.veto) state.replies = [];
-    return stable() && sameFile(info, stamp(lstatSync(path, { bigint: true }))) ? state : prior;
+    return stable() && sameStamp(info, stamp(lstatSync(path, { bigint: true }))) ? state : prior;
   } finally {
     closeSync(fd);
   }

@@ -100,15 +100,27 @@ it("keeps deleted days, collapses archive copies and copied prefixes, and applie
   expect(scan()).toEqual([]);
 });
 
+it("reads zero transcript bytes on a warm restart with an unchanged file", ({ skip }) => {
+  save(codex, meta(), ...turn("first"), { padding: "x".repeat(512 * 1024) }, ...turn("second"));
+  const { size, ctimeNs } = fs.statSync(codex, { bigint: true });
+  if (ctimeNs % 1_000_000n === 0n) skip("Requires sub-millisecond change time");
+  const read = vi.spyOn(fs, "readSync");
+  const bytes = () => read.mock.results.reduce((sum, result) => sum + result.value, 0);
+  expect(scan()[0]?.count).toBe(2);
+  expect(bytes()).toBe(Number(size));
+  read.mockClear();
+  expect(scan()[0]?.count).toBe(2);
+  expect(bytes()).toBe(0);
+});
+
 it("skips parsing unchanged files, replays an incomplete tail, and replaces rewritten or truncated contributions", () => {
   save(claude, user, answer("a"), user);
   appendFileSync(claude, lines(answer("b")).slice(0, -1));
   expect(scan()[0]?.count).toBe(1);
-  const read = vi.spyOn(fs, "readSync");
   const decode = vi.spyOn(readers, "decode");
   expect(scan()[0]?.count).toBe(1);
-  expect(read).toHaveBeenCalledTimes(1);
   expect(decode).not.toHaveBeenCalled();
+  const read = vi.spyOn(fs, "readSync");
   appendFileSync(claude, "\n");
   expect(scan()[0]?.count).toBe(2);
   expect(read).toHaveBeenCalledWith(expect.any(Number), expect.any(Buffer), 0, expect.any(Number), Buffer.byteLength(lines(user)));
