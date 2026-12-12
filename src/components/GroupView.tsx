@@ -195,6 +195,7 @@ export function RoomToolChip({
       botId={member?.id ?? ""}
       botName={member?.name ?? message.from?.name}
       message={tool.name.slice(6).trim()}
+      receivedAt={message.at}
       onRetry={handleRetry}
       retryDisabled={retried}
       setupInstance={setupId ? state.instances.find((instance) => instance.instanceId === setupId) : undefined}

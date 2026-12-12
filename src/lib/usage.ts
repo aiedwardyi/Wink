@@ -158,6 +158,46 @@ export function resetPhrase(
   }
 }
 
+/** Resolve the provider's wall clock against the saved row, even after reopening.
+ * The retry deadline can belong to a completely different quota window. */
+export function providerReset(message: string, receivedAt: number) {
+  const match = /\bresets\s+((?:([a-z]{3})\s+(\d{1,2}),?\s+)?(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\s+\(([\w/+-]+)\))/i.exec(message);
+  if (!match) return null;
+  const [, text, name, day, hour, minute = "0", period, timeZone] = match;
+  const hours = Number(hour) % 12 + (period.toLowerCase() === "pm" ? 12 : 0);
+  // An invalid reported time must not be replaced with a different window's countdown.
+  const invalid = { text, timeZone, at: null };
+  try {
+    const clock = new Intl.DateTimeFormat("en-US", {
+      timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23",
+    });
+    const parts = (at: number) => Object.fromEntries(clock.formatToParts(at).map(p => [p.type, Number(p.value)]));
+    const local = parts(receivedAt);
+    let target: number;
+    if (name) {
+      const month = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ").indexOf(name.toLowerCase());
+      if (month < 0) return invalid;
+      const monthDiff = local.month - 1 - month;
+      const year = local.year + (monthDiff > 6 ? 1 : monthDiff < -6 ? -1 : 0);
+      target = Date.UTC(year, month, Number(day), hours, Number(minute));
+      if (new Date(target).getUTCMonth() !== month) return invalid;
+    } else {
+      const tomorrow = hours * 60 + Number(minute) < local.hour * 60 + local.minute;
+      target = Date.UTC(local.year, local.month - 1, local.day + Number(tomorrow), hours, Number(minute));
+    }
+    // Correct the UTC guess by the zone offset at the target, checking again
+    // across DST changes. A nonexistent local time never matches.
+    let at = target;
+    for (let i = 0; i < 3; i++) {
+      const p = parts(at);
+      const delta = target - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+      if (delta === 0) return { text, timeZone: clock.resolvedOptions().timeZone, at };
+      at += delta;
+    }
+  } catch { /* Unrecognized provider time zone. */ }
+  return invalid;
+}
+
 /** The reset line on a usage-limit error chip. Only a reset the provider
  * actually reported gets a line — an error is the wrong place to explain
  * that a time is missing. */
