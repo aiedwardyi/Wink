@@ -405,7 +405,6 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
   :scope {
     --dial-blue: #3594ff;
     --dial-halo: color-mix(in srgb, var(--dial-blue) 44%, transparent);
-    --dial-tint: color-mix(in srgb, var(--dial-blue) 28%, transparent);
     --ink-2: #354561;
     --ink-3: #455472;
     --ink-4: var(--ink-3);
@@ -419,7 +418,15 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
     --dial-near-fade: .97;
     background: white url("../assets/dial-silk.jpg") center top / 100% 80% no-repeat;
   }
-  .dial-stage { --accent-ink: #1555ae; }
+  .dial-stage { --dial-tint: color-mix(in srgb, var(--accent) 28%, transparent); }
+  .dial-stage:not([data-max]) { --accent-ink: #1555ae; }
+  :where(.dial-stage:not([data-max])) {
+    .dial-shock { background: var(--accent); }
+    .dial-link { background: var(--accent); }
+    .dial-nub { background: var(--accent-ink); }
+    .dial-card[aria-pressed="true"] .dial-card-badge { background: #ebf4ff; border-color: var(--dial-tint); }
+    .dial-cta { background: #e9f3ff; }
+  }
   .dial-scene-base { background: none; }
   .dial-face {
     border-radius: 50%;
@@ -432,11 +439,6 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
   .dial-wedge stop { stop-opacity: .16; }
   .dial-notch path:first-child { fill: #ced9ee; fill-opacity: 1; }
   .dial-notch[data-lit] .lit { opacity: 1; filter: drop-shadow(0 0 3px var(--dial-halo)); }
-  .dial-stage[data-max] :is(.dial-notch, .dial-overdrive path) { --hot: var(--accent); --halo: var(--dial-halo); --glow: .35; }
-  .dial-stage[data-max] .dial-bar b { background: none; color: var(--accent-ink); }
-  .dial-shock { background: var(--accent); }
-  .dial-link { background: var(--accent); }
-  .dial-nub { background: var(--accent-ink); }
   .dial-tile {
     background: radial-gradient(circle at 50% 32%, white 12%, #edf2ff 72%);
     box-shadow: inset 0 1px 1px white, inset 0 0 0 1px #11193914, 0 0 24px #818cf82b, 0 15px 20px -6px #39458038;
@@ -447,12 +449,10 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
   .dial-card[aria-hidden="true"] { opacity: .92; background: #f2f6ffde; }
   .dial-card:not([aria-pressed="true"]) :is(.dial-card-line, .dial-card-badge) { color: var(--ink-3); }
   .dial-card[aria-pressed="true"] { background: white; border-color: var(--accent); box-shadow: 0 0 0 6px white; }
-  .dial-card[aria-pressed="true"] .dial-card-badge { background: #ebf4ff; border-color: var(--dial-tint); }
   .dial-frame { box-shadow: 0 0 0 1px var(--accent), 0 7px 20px var(--dial-tint); }
   .dial-bar { background: white; border-color: var(--dial-card-edge); }
   .dial-rail { background: #ffffffed; border-color: var(--dial-card-edge); }
   .dial-rail button[data-pick], .dial-cta { color: var(--accent-ink); }
-  .dial-cta { background: #e9f3ff; }
   .dial-stats button:disabled { background: #eef1f8; color: var(--ink-3); opacity: 1; }
   [data-dial-setup] p, [data-dial-sign-in] input::placeholder { color: var(--ink-2); }
   .dial-typeahead { border-radius: 4px; background: white; box-shadow: 0 0 0 6px white, 0 0 0 7px var(--dial-card-edge); }

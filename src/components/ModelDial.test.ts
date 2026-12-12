@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { modelDialEnabled } from "@/lib/feature-flags";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { modelFamilyAccent } from "@/lib/model-chip";
 import { savePickerLook } from "@/lib/picker-look";
 import * as phoneSwipe from "@/lib/phone-swipe";
 import type { Bot, InstanceInfo } from "@/state/store";
@@ -187,6 +188,35 @@ describe("ModelDial", () => {
       await act(async () => savePickerLook(look));
       expect(dial.hasAttribute("data-light")).toBe(false);
     }
+  });
+
+  it.each([
+    ["claude-opus-5-5", "claudeAgent", 0],
+    ["gpt-6.2-sol", "codex", 2],
+  ] as const)("restores the family accent at Max in the light dial for %s", async (model, driverKind, steps) => {
+    media();
+    savePickerLook("light");
+    await mount();
+    for (let i = 0; i < steps; i++) await key("ArrowDown");
+    expect(selected()).toBe(model);
+
+    const dial = document.querySelector<HTMLElement>(".model-dial")!;
+    const stage = dial.querySelector<HTMLElement>(".dial-stage")!;
+    const colors = () => [
+      stage.style.getPropertyValue("--accent"),
+      ...[...stage.querySelectorAll<HTMLElement>(".dial-chamber[data-on], .dial-wedge[data-on], .dial-logo[data-on], .dial-frame[data-on]")]
+        .map((el) => el.style.getPropertyValue("--c")),
+    ];
+    expect(effort()).toBe("high");
+    expect(colors()).toEqual(Array(5).fill("var(--dial-blue)"));
+    await key("ArrowRight");
+    await key("ArrowRight");
+    expect(effort()).toBe("max");
+    expect(dial.hasAttribute("data-light")).toBe(true);
+    expect(colors()).toEqual(Array(5).fill(modelFamilyAccent(driverKind)));
+    await key("ArrowLeft");
+    expect(effort()).toBe("Extra high");
+    expect(colors()).toEqual(Array(5).fill("var(--dial-blue)"));
   });
 
   it("steps models with up and down and wraps at the ends", async () => {

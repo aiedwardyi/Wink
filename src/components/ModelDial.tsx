@@ -206,7 +206,7 @@ export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, hand
   const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
   const labLocked = rows[lab] ? locked(rows[lab]!) : false;
   const pickable = canCommit(draft);
-  const accent = (row?: PickerRow) => light ? "var(--dial-blue)" : modelFamilyAccent(row?.instance.driverKind);
+  const accent = (row?: PickerRow) => light && !max ? "var(--dial-blue)" : modelFamilyAccent(row?.instance.driverKind);
   const step = 360 / Math.max(count, 1);
   const labStep = 360 / Math.max(rows.length, 1);
   const names = models.map((model) => {
