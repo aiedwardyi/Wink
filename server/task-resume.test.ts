@@ -269,6 +269,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   };
   new Function(...Object.keys(deps), fold)(...Object.values(deps));
   const deleteDeps = {
+    bus: { divertedThreads: () => [] },
     botAccounts: { instance: () => undefined },
     registry: { get: () => undefined }, store: { ...store, deleteBot: noop },
     stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop }, webhooks: { disableForBot: noop },
