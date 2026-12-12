@@ -115,6 +115,8 @@ export type RuntimeEvent = RuntimeEventBase &
         /** The provider took this turn's prompt into its session before the
          * turn ended, so the session holds it even when the turn did not. */
         promptAccepted?: boolean;
+        /** Session that accepted the prompt before the driver could announce it. */
+        acceptedSession?: { sessionId: string; model: string };
       }
     | {
         type: "item.started";

@@ -7,6 +7,7 @@
 //   FAKE_CODEX_MODE   happy (default) | approval | resume | stream | windows-command |
 //                     mcp-elicitation | logged-in-stdout | logged-out | unauthorized
 //                     | bench-quiet (no tool items — latency floor)
+//                     | accepted (wait for Stop before showing work)
 //                     | usage-calls (two model calls: `last` per call, `total` the thread)
 //                     | approval-pair (two approvals in one stdout chunk, then exits)
 //   FAKE_CODEX_ELICIT  "server/tool" the mcp-elicitation asks about (default agents/list_bots);
@@ -326,6 +327,10 @@ process.stdin.on("data", (chunk) => {
         }
         out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
         notify("turn/started", { threadId: "codex-thread-1", turn: { id: "native-turn-1" } });
+        if (mode === "accepted") {
+          notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 7, outputTokens: 0 } } });
+          break;
+        }
         if (mode.startsWith("steer")) {
           notify("item/agentMessage/delta", { delta: "working" });
           for (const [i, message] of JSON.parse(process.env.FAKE_CODEX_COMMENTARY ?? "[]").entries()) notify("item/completed", { item: { id: `c${i + 1}`, type: "agentMessage", ...message } });

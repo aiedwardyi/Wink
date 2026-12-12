@@ -4989,6 +4989,15 @@ bus.subscribe((event: RuntimeEvent) => {
         if (!superseded && !disowned && (event.promptAccepted || event.ok && !interrupted)) heldQuestions.delete(event.threadId);
         if (!superseded && !disowned) {
           const seed = turnSeeds.take(event.threadId, event.turnId);
+          const systemSeed = systemSeeds.take(event.threadId, event.turnId);
+          // Stop can land after Codex accepted the prompt but before its first output.
+          if (seed?.astra && seed.instanceId === event.providerInstanceId && event.promptAccepted && event.acceptedSession) {
+            const { sessionId, model } = event.acceptedSession;
+            seed.cursor = sessionId;
+            if (systemSeed?.instanceId === seed.instanceId) systemSeed.cursor = sessionId;
+            store.setResumeCursor(bot.id, seed.instanceId, sessionId, event.threadId);
+            store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, model);
+          }
           if (seed && turnSeedsSession({
             ok: event.ok,
             interrupted,
@@ -5004,7 +5013,6 @@ bus.subscribe((event: RuntimeEvent) => {
               ...(seed.nativeReplay ? { nativeReplay: true } : {}),
             });
           }
-          const systemSeed = systemSeeds.take(event.threadId, event.turnId);
           if (systemSeed && turnSeedsSession({
             ok: event.ok,
             interrupted,

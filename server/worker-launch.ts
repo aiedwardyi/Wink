@@ -187,7 +187,7 @@ export function workerCommand(command: string, unmanaged = false, plain?: { envi
     const from = original[index].replace(/^--model=/, "");
     const to = arg.replace(/^--model=/, "");
     const replacement = raw.includes(from) ? raw.replace(from, to)
-      : /model_reasoning_effort/.test(from) ? raw.replace(/\b(?:ultra|persistent)(?=["'\s]*$)/, "max") : arg;
+      : /model_reasoning_effort/.test(from) ? raw.replace(/\b(?:ultra|persistent)(?=[\\"'\s]*$)/, "max") : arg;
     return text.slice(0, offset + start) + replacement + text.slice(offset + end);
   }, command);
   return { kind: "managed" as const, executable, args, rewritten: rewritten !== command ? rewritten : undefined, environment, home, ...engine };

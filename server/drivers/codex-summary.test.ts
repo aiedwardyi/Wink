@@ -137,6 +137,10 @@ describe("Codex summaries", () => {
             if (msg.method === "turn/start") {
               send({ id: msg.id, result: { turn: { id: "summary-turn" } } });
               if (mode === "hang") return;
+              if (mode === "flat-rejection") {
+                mode = "success";
+                return send({ method: "error", params: { message: "Unsupported model: gpt-6.3-astra", willRetry: false } });
+              }
               if (mode === "rpc-error") return send({ method: "error", params: { error: { message: "summary failed" }, willRetry: false } });
               if (mode === "recorded") {
                 for (const event of recorded.reply.events) send(event);
@@ -164,6 +168,13 @@ describe("Codex summaries", () => {
   it("R8 exposes one-shot text generation and its deadline", () => {
     expect(instance.generateText).toBeTypeOf("function");
     expect(instance.textTimeoutMs).toBeGreaterThan(0);
+  });
+
+  it("falls back once on a flat Astra rejection", async () => {
+    mode = "flat-rejection";
+    await expect(instance.generateText!("summarize", { model: "gpt-6.3-astra" })).resolves.toBe(SUMMARY);
+    expect(calls.filter((call) => call.method === "thread/start").map((call) => call.params.model))
+      .toEqual(["gpt-6.3-astra", "gpt-6.2-astra"]);
   });
 
   it("parses a recorded app-server text reply", async () => {

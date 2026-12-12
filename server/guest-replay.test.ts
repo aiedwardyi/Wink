@@ -117,7 +117,8 @@ afterEach(async () => {
   await removeTempDir(scratch);
 });
 
-it("replays the conversation on returning to the previous engine after Astra streams and fails", async () => {
+it.each(["streams and fails", "stops before showing work"])("replays the conversation on returning to the previous engine after Astra %s", async (scenario) => {
+  const stop = scenario === "stops before showing work";
   const previous = { instanceId: "claude", model: "claude-opus-5-5" };
   const store = new Store(() => previous);
   const bot = store.createBot({}, { seedMessages: false });
@@ -131,23 +132,38 @@ it("replays the conversation on returning to the previous engine after Astra str
     config: { cli: fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url)), fullAuto: true },
     environment: {
       CODEX_HOME: scratch, FAKE_CODEX_ASTRA_REJECTION: rejection,
-      FAKE_CODEX_TRANSIENTS: "1", FAKE_CODEX_PARTIAL_FAILS: "1", FAKE_CODEX_STATE: join(scratch, "state"),
+      ...(stop ? { FAKE_CODEX_MODE: "accepted" } : {
+        FAKE_CODEX_TRANSIENTS: "1", FAKE_CODEX_PARTIAL_FAILS: "1", FAKE_CODEX_STATE: join(scratch, "state"),
+      }),
     },
   });
   live.push(instance);
   const recorder = recordEvents(instance.adapter);
-  const turnSeeds = new Map([[threadId, { instanceId: "codex", astra: true }]]);
+  const turnSeeds = new turns.TurnSeeds<turns.ResumeSeed & { astra: boolean }>();
+  const seed = turnSeeds.set(threadId, { instanceId: "codex", astra: true, cursor: undefined, compactionId: null });
   instance.adapter.onEvent((event) => {
     if (event.type === "session.started") onSessionStarted({
       event: { ...event, providerInstanceId: instance.instanceId }, store, bot, staleTurnEvent: () => false, turnSeeds, systemSeeds: new Map(),
     });
   });
-  await instance.adapter.sendTurn({ threadId, model: "gpt-6.2-astra", text: "continue", cwd: scratch });
-  expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false });
+  const started = await instance.adapter.sendTurn({ threadId, model: "gpt-6.2-astra", text: "continue", cwd: scratch });
+  seed.turnId = started.turnId;
+  if (stop) {
+    await recorder.until((event) => event.type === "thread.token-usage.updated");
+    await instance.adapter.interruptTurn(threadId);
+  }
+  const done = await recorder.until((event) => event.type === "turn.completed");
+  expect(done).toMatchObject(stop ? { ok: false, promptAccepted: true, stopReason: "interrupted" } : { ok: false });
   await awaitDyingAppServers(undefined, scratch);
-  expect(recorder.events.some((event) => event.type === "content.delta")).toBe(true);
+  expect(recorder.events.some((event) => event.type === "content.delta")).toBe(!stop);
+  const completion = section("          const seed = turnSeeds.take(", "          let flushNotes = false;");
+  new Function("scope", `with (scope) { ${completion} }`)({
+    event: { ...done, providerInstanceId: instance.instanceId }, store, bot, turnSeeds, systemSeeds: new turns.TurnSeeds(),
+    interrupted: stop, turnSeedsSession: turns.turnSeedsSession,
+  });
   const task = store.taskByThread(bot.id, threadId)!;
   expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
+  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1" });
   expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
   expect(turns.engineIsFresh({
     ...previous, lastInstanceId: task.lastInstanceId, lastModel: task.lastModel, resumeCursors: task.resumeCursors,

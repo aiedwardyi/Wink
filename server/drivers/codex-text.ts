@@ -157,7 +157,8 @@ export function createCodexText(
             const params = msg.params ?? {};
             if (msg.method === "model/rerouted") actualModel = z.string().safeParse(params.toModel).data ?? actualModel;
             if (msg.method === "error" && !params.willRetry) {
-              return finish(textUsageError(params.error?.message, { data: params.error }) ?? textFailure("Codex text generation failed", params.error?.message));
+              const message = params.message ?? params.error?.message;
+              return finish(textUsageError(message, { data: params.error }) ?? textFailure("Codex text generation failed", message));
             }
             if (msg.method === "item/completed" && params.item?.type === "agentMessage") {
               const item = params.item;

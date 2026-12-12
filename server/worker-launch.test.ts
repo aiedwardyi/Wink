@@ -939,6 +939,18 @@ describe("trusted worker accounts", () => {
     expect(official).toMatchObject({ kind: "unrouted", session: { model: "gpt-6.2-sol", effort: "high" } });
   });
 
+  it("preserves escaped quotes when rewriting Codex effort", async () => {
+    vi.stubGlobal("process", { ...process, platform: "linux" });
+    try {
+      const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+      const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+      const command = String.raw`codex -m gpt-6.3-astra -c "model_reasoning_effort=\"persistent\"" task`;
+      expect(await prepare({ botId: "bot", command, environment: {}, unrouted: true })).toMatchObject({
+        kind: "unrouted", command: command.replace("persistent", "max"), session: { effort: "max" },
+      });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each([
     ['-c "model_reasoning_effort=\'ultra\'"', '-c "model_reasoning_effort=\'max\'"'],
     ["--config=model_reasoning_effort=persistent", "--config=model_reasoning_effort=max"],

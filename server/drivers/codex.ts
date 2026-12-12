@@ -729,6 +729,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           prompt: promptTokens,
           contextWindow,
           ...(state.promptAccepted ? { promptAccepted: true } : {}),
+          ...(astra && state.promptAccepted && !abandoned && announceSession && nativeThreadId && actualModel
+            ? { acceptedSession: { sessionId: nativeThreadId, model: actualModel } } : {}),
         });
         if (!kept) stop(); // the app-server never exits on its own
       };

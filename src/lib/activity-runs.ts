@@ -351,7 +351,7 @@ function noticesFor(steps: Message[], byStep: Map<string, LinkedApproval[]>): Ma
 function foldable(message: Message): boolean {
   const tool = message.tool;
   if (message.kind !== "activity" || !tool) return false;
-  if (message.comm) return false;
+  if (message.comm || tool.name === CODEX_ASTRA_UPDATE) return false;
   if (tool.name.startsWith("error:") || tool.name === "memory.save" || OWNER_SEARCH.test(tool.name) || isCommsNotice(tool.name)) return false;
   return true;
 }
