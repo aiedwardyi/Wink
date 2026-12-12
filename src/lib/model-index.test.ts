@@ -88,6 +88,19 @@ describe("model index data", () => {
     }
   });
 
+  it("shows sourced GPT-6.3 Astra results and leaves the other charts blank", () => {
+    expect(MODEL_INDEX_ENTRIES.some((entry) => entry.model === "gpt-6.2-astra")).toBe(false);
+    const astra = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === "gpt-6.3-astra");
+    expect(astra.filter((entry) => entry.index === "coding").map(({ effort, score }) => [effort, score])).toEqual([
+      ["low", 23.3], ["medium", 44.8], ["high", 45], ["xhigh", 44.6], ["max", 48.4],
+    ]);
+    expect(astra.find((entry) => entry.index === "cost")?.price).toEqual({
+      input: 8, cachedInput: 0.4, output: 40, upToTokens: 272000,
+      above: { input: 16, cachedInput: 0.8, output: 60 },
+    });
+    expect(astra.every(({ index }) => index === "cost" || index === "coding")).toBe(true);
+  });
+
   it("prices every picker model its vendor still lists, once, per 1M tokens, blended 7:2:1", () => {
     const cost = indexView("cost", []).points;
     expect(cost.map((e) => e.model).sort()).toEqual([...CHARTED].sort());
@@ -189,7 +202,7 @@ describe("sourced data", () => {
 
   it("charts Legal Research Bench for 15 models at each run's own cost", () => {
     const legal = MODEL_INDEX_ENTRIES.filter((e) => e.index === "legal");
-    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => !id.endsWith("-contributor") && id !== "gemini-4-neon").sort());
+    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => !id.endsWith("-contributor") && id !== "gemini-4-neon" && id !== "gpt-6.3-astra").sort());
     for (const e of legal) {
       expect([e.benchmark, e.costBenchmark, e.costSource], e.model).toEqual(["vals-legal-research", "vals-legal-research", "https://www.vals.ai/benchmarks/legal_research"]);
       expect(e.cost, e.model).toBeGreaterThan(0);
@@ -207,7 +220,7 @@ describe("sourced data", () => {
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
     expect(new Set(points.map((e) => e.model)).size).toBe(7);
-    expect(missing.map((e) => e.model).sort()).toEqual(["claude-fable-5-2", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol", "muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
+    expect(missing.map((e) => e.model).sort()).toEqual(["claude-fable-5-2", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.3-astra", "muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
       expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.1.json");

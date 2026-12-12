@@ -189,16 +189,26 @@
       "kind": "vendor"
     },
     {
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "effort": "all",
       "price": {
         "input": 8,
         "cachedInput": 0.4,
-        "output": 40
+        "output": 40,
+        "upToTokens": 272000,
+        "above": {
+          "input": 16,
+          "cachedInput": 0.8,
+          "output": 60
+        }
       },
-      "source_url": "https://developers.openai.com/api/docs/pricing",
-      "retrieved_at": "2026-11-21T05:28:07.150Z",
-      "kind": "vendor"
+      "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "retrieved_at": "2026-12-12T00:05:03.462Z",
+      "kind": "vendor",
+      "score_date": {
+        "date": "2026-12-12",
+        "kind": "checked"
+      }
     },
     {
       "model": "gpt-6.2-sol",

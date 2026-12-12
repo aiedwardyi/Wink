@@ -6,10 +6,11 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
+import { currentModelEffort } from "../shared/model-effort.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
-import { currentModel } from "../shared/replaced-models.ts";
+import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA, savedModel } from "../shared/replaced-models.ts";
 import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../shared/section-names.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
@@ -807,6 +808,14 @@ export function publishableSyncChanges(synced: Record<string, string>, item: Syn
   return { ...item, changes: Object.fromEntries(Object.entries(item.changes).filter(([field]) => !refused.has(field))) };
 }
 
+/** The shared Astra ID is understood by older peers and resolves through the replacement table on newer ones. */
+export function portableSyncModel(kind: string | undefined, model: string): string {
+  if (kind !== "codex") return model;
+  const decoded = decodeCodexSelection(model);
+  return decoded.modelProvider === OFFICIAL_CODEX_PROVIDER && decoded.model === CODEX_ASTRA.id
+    ? PREVIOUS_CODEX_ASTRA.id : model;
+}
+
 /** Only the model fields the import plan allows move; the merged selection must still be one the instance offers. */
 export function mergeSyncedModelSelection(
   current: ModelSelection,
@@ -818,7 +827,11 @@ export function mergeSyncedModelSelection(
   if (typeof synced !== "string" || !synced) return current;
   const instanceId = typeof apply.instanceId === "string" && apply.instanceId ? apply.instanceId : current.instanceId;
   const kind = driverKind?.(instanceId) ?? "";
-  let model = currentModel(kind, synced);
+  let model = savedModel(kind, synced);
+  if (kind === "codex" && "model" in apply && portableSyncModel(kind, model) === PREVIOUS_CODEX_ASTRA.id) {
+    const qualified = encodeCodexSelection(OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA.id);
+    model = [CODEX_ASTRA.id, qualified].find((id) => offers(instanceId, id)) ?? model;
+  }
   if (!offers(instanceId, model)) {
     if (kind !== "codex") return current;
     const decoded = decodeCodexSelection(model);
@@ -831,6 +844,7 @@ export function mergeSyncedModelSelection(
     if (isEffortLevel(apply.effort)) merged.effort = apply.effort;
     else delete merged.effort;
   }
+  if (merged.effort) merged.effort = currentModelEffort(kind, merged.effort);
   if ("modelMode" in apply) {
     if (apply.modelMode === "automatic" || apply.modelMode === "pinned") merged.mode = apply.modelMode;
     else delete merged.mode;

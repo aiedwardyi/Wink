@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { grokModelTakesXhigh, isEffortOffered, offeredEffortLevels } from "../shared/model-effort.ts";
+import { currentModelEffort, grokModelTakesXhigh, isEffortOffered, offeredEffortLevels } from "../shared/model-effort.ts";
+
+it.each(["ultra", "persistent"] as const)("maps saved Codex %s to Max without offering it", (saved) => {
+  expect(currentModelEffort("codex", saved)).toBe("max");
+  expect(currentModelEffort("museAgent", saved)).toBe(saved);
+  expect(isEffortOffered("codex", "openai::gpt-6.3-astra", saved, ["max", saved])).toBe(false);
+});
 import type { EffortLevel } from "./contracts.ts";
 
 const GROK_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh"];

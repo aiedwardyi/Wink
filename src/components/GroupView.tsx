@@ -3,6 +3,8 @@
 // does not become a wall of competing motion. Plain messages go to the room's
 // default responder; @mentions override that routing.
 import { ActivityChip, ErrorRow, NoteMessage, PinnedBanner, commPeer } from "./ChatView";
+import { CodexAstraUpdateNotice } from "./EngineSetup";
+import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { ChatScene, sceneOf } from "./ChatScene";
@@ -183,6 +185,7 @@ export function RoomToolChip({
       </div>
     );
   }
+  if (tool.name === CODEX_ASTRA_UPDATE) return <CodexAstraUpdateNotice instanceId={tool.updateInstanceId} />;
   if (!tool.name.startsWith("error:")) return <ActivityChip message={message} notices={notices} />;
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
   const accountId = tool.accountId;

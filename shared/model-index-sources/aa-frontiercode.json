@@ -350,44 +350,64 @@
       "kind": "independent"
     },
     {
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "effort": "low",
-      "value": 32.6629292929293,
-      "source_url": "https://artificialanalysis.ai/models/gpt-6-2-astra-low",
-      "retrieved_at": "2026-11-21T05:32:15.440Z",
-      "kind": "independent"
+      "value": 23.3,
+      "source_url": "https://artificialanalysis.ai/pt/models/comparisons",
+      "retrieved_at": "2026-12-12T00:05:03.462Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-12",
+        "kind": "checked"
+      }
     },
     {
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "effort": "medium",
-      "value": 46.559797979798,
-      "source_url": "https://artificialanalysis.ai/models/gpt-6-2-astra-medium",
-      "retrieved_at": "2026-11-21T05:32:15.440Z",
-      "kind": "independent"
+      "value": 44.8,
+      "source_url": "https://artificialanalysis.ai/pt/models/comparisons",
+      "retrieved_at": "2026-12-12T00:05:03.462Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-12",
+        "kind": "checked"
+      }
     },
     {
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "effort": "high",
-      "value": 47.1319444444444,
-      "source_url": "https://artificialanalysis.ai/models/gpt-6-2-astra-high",
-      "retrieved_at": "2026-11-21T05:32:15.440Z",
-      "kind": "independent"
+      "value": 45,
+      "source_url": "https://artificialanalysis.ai/pt/models/comparisons",
+      "retrieved_at": "2026-12-12T00:05:03.462Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-12",
+        "kind": "checked"
+      }
     },
     {
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "effort": "xhigh",
-      "value": 48.9513383838384,
-      "source_url": "https://artificialanalysis.ai/models/gpt-6-2-astra-xhigh",
-      "retrieved_at": "2026-11-21T05:32:15.440Z",
-      "kind": "independent"
+      "value": 44.6,
+      "source_url": "https://artificialanalysis.ai/pt/models/comparisons",
+      "retrieved_at": "2026-12-12T00:05:03.462Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-12",
+        "kind": "checked"
+      }
     },
     {
-      "model": "gpt-6.2-astra",
+      "model": "gpt-6.3-astra",
       "effort": "max",
-      "value": 45.3801767676768,
-      "source_url": "https://artificialanalysis.ai/models/gpt-6-2-astra",
-      "retrieved_at": "2026-11-21T05:32:15.440Z",
-      "kind": "independent"
+      "value": 48.4,
+      "source_url": "https://artificialanalysis.ai/pt/models/comparisons",
+      "retrieved_at": "2026-12-12T00:05:03.462Z",
+      "kind": "independent",
+      "score_date": {
+        "date": "2026-12-12",
+        "kind": "checked"
+      }
     },
     {
       "model": "gpt-6.2-sol",

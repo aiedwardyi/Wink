@@ -13,6 +13,7 @@ import { saveModelPickerView, type ModelPickerView } from "@/lib/model-picker-vi
 import type { Action, Bot, InstanceInfo, ModelSelection } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 import { effortFlowTier } from "./QuickModelPicker";
+import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 let root: Root;
@@ -109,7 +110,7 @@ const isGray = (hex: string) => {
 };
 
 const claude = makeInstance("claude", "claudeAgent", [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }], ["low", "medium", "high", "xhigh", "max"]);
-const codex = makeInstance("codex", "codex", [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }, { id: "gpt-6.2-mini", label: "GPT-6.2 Mini" }], ["low", "medium", "high", "xhigh", "max"]);
+const codex = makeInstance("codex", "codex", [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }, { id: "gpt-6.2-mini", label: "GPT-6.2 Mini" }], CODEX_ASTRA_EFFORTS);
 const atHigh: ModelSelection = { instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" };
 
 const triggerBtn = () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]:not([data-picker-style-button])')!;
@@ -135,6 +136,14 @@ afterEach(async () => {
 });
 
 describe("Quick picker style", () => {
+  it("shows exactly five Astra efforts and opens a saved Persistent pick on Max", async () => {
+    await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "persistent" }, [codex]);
+    await act(async () => triggerBtn().click());
+    expect([...quickCard()!.querySelectorAll("[data-quick-effort]")].map((el) => el.getAttribute("data-quick-effort")))
+      .toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(quickCard()!.querySelector('[data-quick-effort="max"]')?.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("opens under the top-right button, owns Alt+T like the full picker, and switches with the other styles", async () => {
     await mountPicker(atHigh, [claude, codex]);
     expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("Claude Opus 5.5");
@@ -228,7 +237,7 @@ describe("Quick picker style", () => {
     expect(quickCard()?.querySelector(".quick-thumb-neon")).not.toBeNull();
 
     await click('[data-quick-lab="codex"]');
-    await click('[data-quick-model="gpt-6.2-astra"]');
+    await click('[data-quick-model="gpt-6.3-astra"]');
     expect(quickCard()?.getAttribute("data-flow")).toBe("max");
     expect(quickCard()?.style.getPropertyValue("--quick-accent")).toBe(modelFamilyAccent("codex"));
 
@@ -292,8 +301,8 @@ describe("Quick picker style", () => {
     expect(quickCard()?.getAttribute("role")).toBe("dialog");
 
     await click('[data-quick-lab="codex"]');
-    await press(quickCard()!.querySelector('[data-quick-model="gpt-6.2-astra"]')!, "Enter");
-    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("GPT-6.2 Astra");
+    await press(quickCard()!.querySelector('[data-quick-model="gpt-6.3-astra"]')!, "Enter");
+    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("GPT-6.3 Astra");
     expect(quickCard()?.hasAttribute("data-closing")).toBe(true);
     expect(isDialogActive(document)).toBe(false);
   });
@@ -314,11 +323,11 @@ describe("Quick picker style", () => {
     await clickThenPress('[data-quick-lab="codex"]', "ArrowLeft");
     expect(effort()).toBe("high");
     await clickThenPress('[data-quick-lab="claude"]', "ArrowDown");
-    expect(model()).toBe("gpt-6.2-astra");
+    expect(model()).toBe("gpt-6.3-astra");
 
-    await clickThenPress('[data-quick-model="gpt-6.2-astra"]', "ArrowRight");
+    await clickThenPress('[data-quick-model="gpt-6.3-astra"]', "ArrowRight");
     expect(effort()).toBe("xhigh");
-    await clickThenPress('[data-quick-model="gpt-6.2-astra"]', "ArrowUp");
+    await clickThenPress('[data-quick-model="gpt-6.3-astra"]', "ArrowUp");
     expect(model()).toBe("claude-opus-5-5");
 
     await clickThenPress('[data-quick-effort="low"]', "ArrowRight");
@@ -507,8 +516,8 @@ describe("Quick from What's New", () => {
     expect(localStorage.getItem("omb-model-picker-view")).toBe("dial");
 
     await click('[data-quick-lab="codex"]');
-    await click('[data-quick-model="gpt-6.2-astra"]');
-    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("GPT-6.2 Astra");
+    await click('[data-quick-model="gpt-6.3-astra"]');
+    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("GPT-6.3 Astra");
 
     await altKey(quickCard()!, "KeyM");
     await act(async () => triggerBtn().click());

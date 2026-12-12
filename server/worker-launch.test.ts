@@ -939,6 +939,30 @@ describe("trusted worker accounts", () => {
     expect(official).toMatchObject({ kind: "unrouted", session: { model: "gpt-6.2-sol", effort: "high" } });
   });
 
+  it("preserves escaped quotes when rewriting Codex effort", async () => {
+    vi.stubGlobal("process", { ...process, platform: "linux" });
+    try {
+      const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+      const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+      const command = String.raw`codex -m gpt-6.3-astra -c "model_reasoning_effort=\"persistent\"" task`;
+      expect(await prepare({ botId: "bot", command, environment: {}, unrouted: true })).toMatchObject({
+        kind: "unrouted", command: command.replace("persistent", "max"), session: { effort: "max" },
+      });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([
+    ['-c "model_reasoning_effort=\'ultra\'"', '-c "model_reasoning_effort=\'max\'"'],
+    ["--config=model_reasoning_effort=persistent", "--config=model_reasoning_effort=max"],
+  ])("rewrites saved Codex effort in an unrouted command: %s", async (flags, normalized) => {
+    const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+    const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const command = `codex -m gpt-6.3-astra ${flags} 'task'`;
+    expect(await prepare({ botId: "bot", command, environment: {}, unrouted: true })).toMatchObject({
+      kind: "unrouted", command: `codex -m gpt-6.3-astra ${normalized} 'task'`, session: { effort: "max" },
+    });
+  });
+
   it.each(["claude -- 'task'", "codex -c hooks.SessionStart=[] 'task'", "$env:CODEX_HOME='x'; codex 'task'", "claude --settings 'C:/custom.json' 'task'",
     "pwsh -Command \"claude task\"", "claude 'task'; rm x", "pnpm test", "grok 'task'", ""])("leaves a zero-account command it cannot capture alone: %s", async (command) => {
     const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
@@ -965,7 +989,7 @@ describe("trusted worker accounts", () => {
     const prepare = workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases, available: f.available, usage, resumeAccount });
     const nativeId = "00000000-0000-4000-8000-000000000002";
     const flags = engine === "claude" ? ["--dangerously-skip-permissions", "--settings", join(DATA_DIR, "bin", "claude-worker.json"), "--session-id", nativeId]
-      : ["--dangerously-bypass-approvals-and-sandbox", "-c", "model_provider=custom"];
+      : ["--dangerously-bypass-approvals-and-sandbox", "-c", "model_provider=custom", "-c", "model_reasoning_effort=persistent"];
     const resume = { engine, nativeId, accountId: engine, accountGeneration: 0, unrouted: true as const, template: { executable: engine, args: ["--model", "original", ...flags, "old task"] } };
     const launch = await prepare({ ...f.input, command: engine, resume });
     expect(launch).toMatchObject({ kind: "unrouted", account: { id: engine, generation: 0 }, executable: engine, workerSettings: engine === "claude", line: "ready", session: { nativeId } });
@@ -973,7 +997,7 @@ describe("trusted worker accounts", () => {
     expect(launch?.kind === "unrouted" && launch.args).not.toContain("--setting-sources");
     expect(existsSync(account.home)).toBe(false);
     expect(launch?.kind === "unrouted" && launch.args).toEqual(engine === "claude" ? ["--model", "original", "--dangerously-skip-permissions", "-r", nativeId, RESUME_NUDGE]
-      : ["resume", nativeId, "--model", "original", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_provider=custom", RESUME_NUDGE]);
+      : ["resume", nativeId, "--model", "original", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_provider=custom", "-c", "model_reasoning_effort=max", RESUME_NUDGE]);
     expect(usage).toHaveBeenCalledExactlyOnceWith(engine);
     expect(resumeAccount).toHaveBeenCalledWith(engine, 0);
   });
