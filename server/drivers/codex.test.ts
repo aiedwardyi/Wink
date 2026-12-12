@@ -166,6 +166,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const dump = join(scratch, "astra-app-server");
     const cli = join(scratch, "fake-codex.ts");
     copyFileSync(FAKE_CLI, cli);
+    copyFileSync(join(dirname(FAKE_CLI), "tagged-reply.ts"), join(scratch, "tagged-reply.ts"));
     chmodSync(cli, 0o755);
     vi.stubEnv("FAKE_CODEX_VERSION", "0.177.0");
     try {
