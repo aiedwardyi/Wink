@@ -53,6 +53,7 @@ const SITES = {
   "server/mcp-bridge.ts": { launches: 2 },
   "server/procs.ts": { launches: 6 },
   "server/remote-access.ts": { launches: 1 },
+  "server/reply-history.ts": { launches: 1 },
   "server/tailscale-setup.ts": { launches: 1 },
   "server/usage-refresh.ts": { launches: 5 },
   "server/vps-computer.ts": { launches: 2 },

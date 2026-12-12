@@ -81,7 +81,7 @@ const recordJavascript = ts.transpileModule(`function rec(scope) { with (scope) 
 const taskRecordOf = new Function(`${recordJavascript}\nreturn rec;`)();
 // The engine event that stores a turn's cursor
 const sessionStarted = section('    case "session.started":', "\n      break;").replace('case "session.started":', "");
-const onSessionStarted = new Function(`${ts.transpileModule(`function on(scope) { with (scope) { ${sessionStarted} } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn on;`)();
+const onSessionStarted = new Function("replyHistory", `${ts.transpileModule(`function on(scope) { with (scope) { ${sessionStarted} } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn on;`)({ driven: () => {} });
 
 const fakeCli = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const model = "fake-model";
