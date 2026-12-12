@@ -48,7 +48,7 @@ export const PcLoadBars = memo(function PcLoadBars({ load }: { load: PcLoad }) {
 export const PcLoadLine = memo(function PcLoadLine({ load }: { load: PcLoad }) {
   const { t } = useI18n();
   const figure = (id: string, label: string, percent: number) => (
-    <span data-load={id} aria-label={t("settings.devices.loadInUse", { label, percent })}>
+    <span role="group" data-load={id} aria-label={t("settings.devices.loadInUse", { label, percent })}>
       <span aria-hidden="true">{label} </span>
       <span aria-hidden="true" className={cn("tabular-nums text-ink transition-colors", warmth(percent))}>{percent}%</span>
     </span>

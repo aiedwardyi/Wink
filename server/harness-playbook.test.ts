@@ -53,8 +53,9 @@ describe("harness playbook", () => {
 
   it("has fan-outs read pc_load and place heavy work on the PC with the most room", () => {
     const body = harnessPlaybookBody().replace(/\s+/g, " ");
-    expect(body).toContain("In owner chats, call pc_load before heavy work and use the PC with the most room. terminal_spawn `host` runs");
-    expect(body.indexOf("call pc_load")).toBeGreaterThan(body.indexOf("## Panes"));
+    const guidance = "Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool.";
+    expect(body).toContain(guidance);
+    expect(body.indexOf(guidance)).toBeGreaterThan(body.indexOf("## Panes"));
   });
 
   it("sends a playbook with no on-demand line whole", async () => {

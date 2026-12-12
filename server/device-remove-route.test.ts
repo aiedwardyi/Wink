@@ -11,6 +11,7 @@ import { createDevicePresence } from "./device-presence.ts";
 import { listDevices, writeDeviceRecord } from "./device-sync.ts";
 import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "./pc-load.ts";
 import { seatKey } from "./rooms/seat-key.ts";
+import { agentsHeaders } from "./testing/agents-caller.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
@@ -189,6 +190,48 @@ describe("DELETE /api/devices/:id", () => {
     expect(await devices(port, token)).toEqual(["home", "old", "work"]);
   }, 120_000);
 });
+
+it("returns an online peer's load on the first pc_load call with an empty cache", async () => {
+  const { home, sync } = makeHome();
+  const port = await freePort();
+  const dump = join(home, "claude.json");
+  writeFileSync(join(home, "data/config.json"), JSON.stringify({
+    instances: {
+      ghost: { driver: "not-a-real-driver", displayName: "Ghost" },
+      claude: { driver: "claudeAgent", config: { cli: join(root, "server/testing/fake-claude-cli.ts") } },
+    },
+  }));
+  const peer = { deviceId: "studio", name: "Studio", host: "studio.tail1234.ts.net" };
+  const setup = join(home, "peer-load.mjs");
+  writeFileSync(setup, `
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (input, options) => {
+      if (input === "https://${peer.host}/api/health") {
+        const session = "0123456789abcdef";
+        const load = new Headers(options?.headers).has("${PC_LOAD_PROOF_HEADER}")
+          ? { session, seq: 101, cpu: 37, memUsed: 4 * 1024 ** 3, memTotal: 16 * 1024 ** 3, at: Date.now() }
+          : undefined;
+        return Promise.resolve(Response.json({ app: "openmausbot", session, sampleSeq: 101, sampleAgeMs: 0, load }));
+      }
+      if (typeof input === "string" && input.endsWith(".tail1234.ts.net/api/health")) {
+        return Promise.resolve(Response.json({}, { status: 503 }));
+      }
+      return fetch(input, options);
+    };
+  `);
+  const token = await start(home, port, {
+    ORBIT_REMOTE_HOST: "home.tail1234.ts.net", FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODE: "hang",
+  }, setup);
+  const headers = await agentsHeaders(async (method, path, body) => {
+    const response = await call(port, method, path, { authorization: `Bearer ${token}`, "content-type": "application/json" }, body);
+    return { status: response.status, body: JSON.parse(response.body) };
+  }, dump, "fixture", "fixture-thread");
+
+  writeDeviceRecord(sync, { ...peer, loadKey: seatKey(home) }, Date.now());
+  const response = await call(port, "GET", "/api/internal/pc-load?self=fixture", headers);
+  expect(response.status).toBe(200);
+  expect(JSON.parse(response.body).text).toContain("Studio: CPU 37%, memory 25% (4.0 of 16.0 GB)");
+}, 30_000);
 
 describe("GET /api/devices", () => {
   it.each([

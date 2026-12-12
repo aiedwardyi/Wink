@@ -9102,9 +9102,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 403, { error: "PC load is only available in the owner's own chats." });
         }
         const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
+        const others = (await devicePresence.refreshLoads(syncedDevices(true), REMOTE_HOST, remoteRetry.status().state === "checking")).filter((device) => !device.current);
         const now = Date.now();
         const here = { deviceId: profileSyncSettings.deviceId, name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), host: REMOTE_HOST ?? "", current: true, offline: false, lastSeen: now };
-        const others = devicePresence(syncedDevices(true, now), REMOTE_HOST, remoteRetry.status().state === "checking").filter((device) => !device.current);
         const devices = [here, ...others];
         const loads = resolveDeviceLoads(devices, now, REMOTE_HOST);
         return json(res, 200, { text: pcLoadText(devices.map((device) => ({ ...device, load: loads.get(device.deviceId) })), now, {

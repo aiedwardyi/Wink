@@ -92,7 +92,7 @@ describe("DeviceSwitcher", () => {
     await tick();
     const line = (id: string) => document.querySelector(`[data-device-id="${id}"] [data-pc-load]`);
     expect(line("home")?.textContent).toBe("CPU 12%·Memory 25%");
-    expect([...line("work")!.querySelectorAll("[data-load]")].map((figure) => figure.getAttribute("aria-label"))).toEqual(["CPU: 91% in use", "Memory: 81% in use"]);
+    expect([...line("work")!.querySelectorAll('[role="group"][data-load]')].map((figure) => figure.getAttribute("aria-label"))).toEqual(["CPU: 91% in use", "Memory: 81% in use"]);
     expect(line("work")!.querySelector('[data-load="cpu"] .tabular-nums')?.className).toContain("text-danger");
     expect(line("work")!.querySelector('[data-load="memory"] .tabular-nums')?.className).toContain("text-warning");
     expect(line("laptop")).toBeNull();

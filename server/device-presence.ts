@@ -9,7 +9,7 @@ const TAILNET_HOST = /^[a-z0-9-]+\.([a-z0-9-]+\.ts\.net)$/;
 
 type LoadBarrier = { session: string; sampleSeq: number; sampleAgeMs: number; minSeq: number; revision: number };
 type LiveLoad = { sample: PcLoad; sampledAt: number };
-type Peer = { online?: boolean; timedOut?: boolean; at: number; pending: boolean; unavailableAt?: number; load?: LoadBarrier; verified?: boolean; loadKey?: string; live?: LiveLoad };
+type Peer = { online?: boolean; timedOut?: boolean; at: number; pending?: Promise<void>; unavailableAt?: number; load?: LoadBarrier; verified?: boolean; loadKey?: string; live?: LiveLoad };
 
 export function createDevicePresence(request: typeof fetch = fetch, now = () => performance.now(), loadHeaders?: (item: DeviceListItem) => Record<string, string> | undefined) {
   const peers = new Map<string, Peer>();
@@ -22,17 +22,22 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
       void queue.shift()!().finally(() => { active -= 1; drain(); });
     }
   };
-  const health = (item: DeviceListItem) => {
+  const cachedPeer = (item: DeviceListItem) => {
+    const peer = peers.get(item.host);
+    return peer?.loadKey === item.loadKey ? peer : undefined;
+  };
+  const health = (item: DeviceListItem, deadline?: AbortSignal) => {
     let peer = peers.get(item.host);
     if (!peer || peer.loadKey !== item.loadKey) {
-      peer = { at: 0, pending: false, loadKey: item.loadKey, unavailableAt: peer?.unavailableAt };
+      peer = { at: 0, loadKey: item.loadKey, unavailableAt: peer?.unavailableAt };
       peers.set(item.host, peer);
     }
     const state = peer;
-    if (!state.pending && (state.online === undefined || now() - state.at >= CACHE_MS)) {
-      state.pending = true;
-      queue.push(async () => {
-        const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const needsLoad = deadline && item.loadKey && state.verified;
+    if (!state.pending && !deadline?.aborted && (needsLoad || state.online === undefined || now() - state.at >= CACHE_MS)) {
+      const check = async () => {
+        if (deadline?.aborted || peers.get(item.host) !== state) return;
+        const signal = deadline ?? AbortSignal.timeout(TIMEOUT_MS);
         const startedAt = now();
         try {
           const headers = state.verified && (!state.live || startedAt - state.live.sampledAt >= PC_LOAD_MS) ? loadHeaders?.(item) : undefined;
@@ -71,14 +76,19 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
             state.unavailableAt = state.at;
             state.live = undefined;
           }
-          state.pending = false;
         }
+      };
+      state.pending = new Promise<void>((resolve) => {
+        queue.push(() => check().finally(() => {
+          state.pending = undefined;
+          resolve();
+        }));
       });
       drain();
     }
     return state;
   };
-  const read = (items: DeviceListItem[], localHost: string | undefined, localChecking = false): DeviceListItem[] => {
+  const read = (items: DeviceListItem[], localHost: string | undefined, localChecking = false, check: (item: DeviceListItem) => Peer | undefined = health): DeviceListItem[] => {
     const tailnet = TAILNET_HOST.exec(localHost ?? "")?.[1];
     const hosts = new Set(items.map((item) => item.host));
     for (const host of peers.keys()) if (!hosts.has(host)) peers.delete(host);
@@ -86,9 +96,9 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
       if (item.current) return { ...item, offline: false, checking: false };
       if (!tailnet && localChecking && TAILNET_HOST.test(item.host)) return { ...item, offline: false, checking: true };
       if (!tailnet || TAILNET_HOST.exec(item.host)?.[1] !== tailnet) return item;
-      const state = health(item);
+      const state = check(item);
       // Live Wink health wins over a Drive record that has not caught up yet.
-      return { ...item, checking: state.online === undefined, offline: state.online === false, unreachable: state.timedOut };
+      return { ...item, checking: state?.online === undefined, offline: state?.online === false, unreachable: state?.timedOut };
     });
   };
   /** Starts the health checks once this PC's tailnet is known, so the first read can already answer. */
@@ -115,5 +125,29 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
     const ageMs = now() - live.sampledAt;
     return ageMs < PC_LOAD_STALE_MS ? { sample: live.sample, ageMs } : undefined;
   };
-  return Object.assign(read, { probe, barrier, allowsLoad, liveLoad });
+  const refreshLoads = async (items: DeviceListItem[], localHost: string | undefined, localChecking = false) => {
+    const tailnet = TAILNET_HOST.exec(localHost ?? "")?.[1];
+    const missing = items.filter((item) => {
+      if (!tailnet || item.current || TAILNET_HOST.exec(item.host)?.[1] !== tailnet) return false;
+      if (!cachedPeer(item) || !liveLoad(item.host, localHost)) return true;
+      health(item);
+      return false;
+    });
+    if (missing.length) {
+      const deadline = AbortSignal.timeout(TIMEOUT_MS);
+      const expired = new Promise<void>((resolve) => deadline.addEventListener("abort", () => resolve(), { once: true }));
+      const checks = missing.map(async (item) => {
+        const state = health(item, deadline);
+        const verified = state.verified;
+        await state.pending;
+        // A cold peer needs a plain health check before it can receive a signed load request.
+        if (!verified && state.verified && item.loadKey && cachedPeer(item) === state) {
+          await health(item, deadline).pending;
+        }
+      });
+      await Promise.race([Promise.all(checks), expired]);
+    }
+    return read(items, localHost, localChecking, cachedPeer);
+  };
+  return Object.assign(read, { probe, barrier, allowsLoad, liveLoad, refreshLoads });
 }

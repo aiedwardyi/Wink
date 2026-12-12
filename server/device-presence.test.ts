@@ -151,6 +151,31 @@ function hangingProbe() {
   return { request, timeout };
 }
 
+it("shares one health timeout across the plain check and signed load request", async () => {
+  vi.useFakeTimers();
+  const { request, timeout } = hangingProbe();
+  try {
+    request.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve(Response.json(liveHealth)), 1_000);
+    }));
+    const headers = { "x-wink-pc-load": "proof" };
+    const presence = createDevicePresence(request, undefined, () => headers);
+    const work = pc("work", { loadKey: "key" });
+    const settled = vi.fn();
+    const refresh = presence.refreshLoads([work], local).then(settled);
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(request.mock.calls.map(([, init]) => init.headers)).toEqual([undefined, headers]);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await refresh;
+    expect(settled).toHaveBeenCalledWith([expect.objectContaining({ checking: false, offline: false, unreachable: true })]);
+    expect(presence.liveLoad(work.host, local)).toBeUndefined();
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(1_500);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
 it("answers on the first read once the local tailnet name has landed", async () => {
   const request = vi.fn().mockResolvedValue(Response.json({ app: "openmausbot" }));
   const now = vi.fn(() => 0);
