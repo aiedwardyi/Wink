@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { firstReplyDurations } from "./claude-first-reply.mjs";
+import { claudeRequests, firstReplyDurations, jsonLines } from "./claude-first-reply.mjs";
 
 describe("Claude first-reply timings", () => {
   const trace = {
@@ -44,5 +47,25 @@ describe("Claude first-reply timings", () => {
       requestMatches: 1, requestToUpstreamMs: 0, requestToFirstTextMs: 0, upstreamToStdoutMs: 0.15,
     });
     expect(firstReplyDurations(attempt, [], [{ session: "session", at: 10_022 }])).toMatchObject({ requestMatches: 0 });
+  });
+});
+
+describe("Claude native request logs", () => {
+  it("reads api requests from session logs and skips broken lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "first-reply-"));
+    try {
+      writeFileSync(join(dir, "a.jsonl"), [
+        JSON.stringify({ type: "api-request", sessionId: "s1", timestamp: "2026-12-12T00:00:00.000Z" }),
+        "{not json",
+        JSON.stringify({ type: "assistant", sessionId: "s1", timestamp: "2026-12-12T00:00:01.000Z" }),
+      ].join("\n"));
+      writeFileSync(join(dir, "notes.txt"), "ignored");
+      expect(jsonLines(join(dir, "a.jsonl"))).toHaveLength(2);
+      expect(jsonLines(join(dir, "missing.jsonl"))).toEqual([]);
+      expect(claudeRequests(dir)).toEqual([{ session: "s1", at: Date.parse("2026-12-12T00:00:00.000Z") }]);
+      expect(claudeRequests(join(dir, "missing"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
