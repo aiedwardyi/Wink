@@ -9869,7 +9869,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
       };
       if (typeof open === "string") {
-        warmFirst(open);
+        warmSelected(open);
         openChat = open;
       }
       // taken before the cold pages are read off this thread: an event meanwhile replays, and the client folds repeats by id
@@ -10864,7 +10864,7 @@ void recoverQuickAsks(store, bootReads().then((rows) => rows.asks), { read: cold
   .then(drainQueuedSends).catch((error: unknown) => console.warn("[quick] drain after recovery failed", error));
 // the chat the window shows, by the newest bots read
 let openChat: string | undefined;
-const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (start) => startupTiming.afterPaint("warm chats", start));
+const warmSelected = warmChats(store, () => [...store.bots, ...store.groups], (start) => startupTiming.afterPaint("warm chats", start));
 // the open chat's engine starts once, after the after-paint jobs, so the first send after a restart finds it warm
 void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
   const bot = openChat ? store.bot(openChat) : undefined;

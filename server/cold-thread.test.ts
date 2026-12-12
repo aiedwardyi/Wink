@@ -159,7 +159,7 @@ describe("older page from a thread's rows", () => {
 });
 
 describe("warm chats", () => {
-  it("loads every chat after the paint, the open one first", async () => {
+  it("loads only the selected chat after paint and serves other chats from saved tails", async () => {
     const setup = fresh();
     const bots = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
     for (const bot of bots) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
@@ -170,11 +170,16 @@ describe("warm chats", () => {
     open(bots[2]!.id);
     expect(read).not.toHaveBeenCalled();
     await start();
-    await vi.waitFor(() => expect(bots.every((bot) => store.loaded(bot.threadId))).toBe(true));
-    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([bots[2]!.threadId, bots[0]!.threadId, bots[1]!.threadId]);
+    for (let turn = 0; turn < bots.length; turn++) await new Promise(setImmediate);
+    expect(bots.map((bot) => store.loaded(bot.threadId))).toEqual([false, false, true]);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([bots[2]!.threadId]);
+    for (const bot of bots.slice(0, 2)) {
+      expect(await chatListPage(store, bot.threadId, 50)).toEqual(fullPage(bot.threadId, 50));
+      expect(store.loaded(bot.threadId)).toBe(false);
+    }
   });
 
-  it("never loads a chat over the row cap, and warms the rest", async () => {
+  it("keeps an oversized selection and other chats cold", async () => {
     const setup = fresh();
     const [big, small] = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
     setup.appendMessage(small!.threadId, { role: "user", kind: "text", text: "hi" });
@@ -186,32 +191,33 @@ describe("warm chats", () => {
     const store = fresh();
     const read = vi.spyOn(store, "warm");
     let start!: () => Promise<void>;
-    warmChats(store, () => [big!, small!], (begin) => (start = begin));
+    const open = warmChats(store, () => [big!, small!], (begin) => (start = begin));
+    open(big!.id);
     await start();
-    await vi.waitFor(() => expect(store.loaded(small!.threadId)).toBe(true));
-    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([small!.threadId]);
+    await new Promise(setImmediate);
+    expect(read).not.toHaveBeenCalled();
     expect(store.loaded(big!.threadId)).toBe(false);
+    expect(store.loaded(small!.threadId)).toBe(false);
   });
 
-  it("warms each chat once, and only into spare room", async () => {
+  it("warms only the latest selection and leaves a full cache alone", async () => {
     const setup = fresh();
-    const bots = Array.from({ length: 4 }, () => setup.createBot({}, { seedMessages: false }));
+    const bots = Array.from({ length: 3 }, () => setup.createBot({}, { seedMessages: false }));
     for (const bot of bots) for (const text of ["a", "b", "c"]) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text });
-    const store = new Store(() => ({ instanceId: "claude", model: "opus" }), { threadCacheChars: readThread(bots[0]!.threadId, "").chars * 2.5 });
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }), { threadCacheChars: readThread(bots[0]!.threadId, "").chars });
+    store.messagesFor(bots[0]!.threadId);
     const read = vi.spyOn(store, "warm");
-    let listed = 0;
     let start!: () => Promise<void>;
-    warmChats(store, () => {
-      if (++listed > 10) throw new Error("warming never ends");
-      return bots;
-    }, (begin) => (start = begin));
+    const open = warmChats(store, () => bots, (begin) => (start = begin));
+    open(bots[1]!.id);
+    open(bots[2]!.id);
     await start();
-    await vi.waitFor(() => expect(listed).toBe(5));
-    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual(bots.map((bot) => bot.threadId));
-    expect(bots.map((bot) => store.loaded(bot.threadId))).toEqual([true, true, false, false]);
+    await new Promise(setImmediate);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([bots[2]!.threadId]);
+    expect(bots.map((bot) => store.loaded(bot.threadId))).toEqual([true, false, false]);
   });
 
-  it("keeps warming past a thread that fails to load", async () => {
+  it("keeps other chats cold when warming the selected chat fails", async () => {
     const setup = fresh();
     const bots = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
     const store = fresh();
@@ -222,10 +228,23 @@ describe("warm chats", () => {
     });
     vi.spyOn(console, "error").mockImplementation(() => {});
     let start!: () => Promise<void>;
-    warmChats(store, () => bots, (begin) => (start = begin));
+    const open = warmChats(store, () => bots, (begin) => (start = begin));
+    open(bots[0]!.id);
     await start();
-    await vi.waitFor(() => expect(store.loaded(bots[1]!.threadId)).toBe(true));
-    expect(read.mock.calls.filter(([threadId]) => threadId === bots[0]!.threadId)).toHaveLength(1);
+    await new Promise(setImmediate);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([bots[0]!.threadId]);
+    expect(bots.map((bot) => store.loaded(bot.threadId))).toEqual([false, false]);
+  });
+
+  it("leaves chats cold when no selection was reported before paint", async () => {
+    const bot = fresh().createBot({}, { seedMessages: false });
+    const store = fresh();
+    let start!: () => Promise<void>;
+    const open = warmChats(store, () => [bot], (begin) => (start = begin));
+    await start();
+    open(bot.id);
+    await new Promise(setImmediate);
+    expect(store.loaded(bot.threadId)).toBe(false);
   });
 
   function loading(rows: number) {
@@ -236,7 +255,8 @@ describe("warm chats", () => {
     const read = vi.spyOn(store, "warm");
     const adopt = vi.spyOn(store, "adopt");
     let start!: () => Promise<void>;
-    warmChats(store, () => [bot], (begin) => (start = begin));
+    const open = warmChats(store, () => [bot], (begin) => (start = begin));
+    open(bot.id);
     return { bot, store, read, adopt, start: () => start() };
   }
 
@@ -265,7 +285,7 @@ describe("warm chats", () => {
     expect({ warms: read.mock.calls.length, adopts: adopt.mock.calls.length, loaded: store.loaded(bot.threadId) }).toEqual({ warms: 1, adopts: 0, loaded: true });
   });
 
-  it("warms the chats behind one whose load is still reading", async () => {
+  it("keeps other chats cold while the selected chat is still reading", async () => {
     const setup = fresh();
     const [a, b] = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
     for (const bot of [a!, b!]) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
@@ -278,17 +298,18 @@ describe("warm chats", () => {
     const store = fresh();
     const read = vi.spyOn(store, "warm");
     let start!: () => Promise<void>;
-    warmChats(store, () => [a!, b!], (begin) => (start = begin));
+    const open = warmChats(store, () => [a!, b!], (begin) => (start = begin));
+    open(a!.id);
     const load = coldLoad(store, a!.threadId);
     await start();
-    await vi.waitFor(() => expect(store.loaded(b!.threadId)).toBe(true));
+    await new Promise(setImmediate);
     expect(coldLoading(a!.threadId)).toBe(load);
-    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([b!.threadId]);
+    expect(read).not.toHaveBeenCalled();
     release!();
     await load;
     await new Promise(setImmediate);
-    expect([store.loaded(a!.threadId), store.loaded(b!.threadId)]).toEqual([true, true]);
-    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([b!.threadId]);
+    expect([store.loaded(a!.threadId), store.loaded(b!.threadId)]).toEqual([true, false]);
+    expect(read).not.toHaveBeenCalled();
   });
 });
 

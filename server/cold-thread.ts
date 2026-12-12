@@ -437,19 +437,12 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
 /** Chats past this many rows keep their tail page until a write or an older page loads them: a 237k-row chat took 3 s. */
 export const WARM_ROW_CAP = 5_000;
 
-/** Loads the chats' transcripts after the first paint, one per task and the open chat first, so a switch or send rarely waits on a load. */
 export function warmChats(
   store: Pick<Store, "loaded" | "warm">,
   chats: () => ReadonlyArray<{ id: string; threadId: string }>,
   afterPaint: (start: () => Promise<void>) => void,
 ): (open: string) => void {
-  let first: string | undefined;
-  // each chat once: the thread cache may evict a warmed chat, and warming it again would never end
-  const tried = new Set<string>();
-  const next = () => {
-    const cold = chats().filter((chat) => !store.loaded(chat.threadId) && !tried.has(chat.threadId));
-    return cold.find((chat) => chat.id === first) ?? cold[0];
-  };
+  let selected: string | undefined;
   const settle = (threadId: string) => {
     // a chat coldLoad is reading lands off this thread, and a warm would read it whole here; one that ends without landing it is warmed then
     const load = loads.get(threadId);
@@ -461,14 +454,9 @@ export function warmChats(
       console.error("warm chats failed", threadId, error);
     }
   };
-  const warm = async () => {
-    for (let chat = next(); chat; chat = next()) {
-      tried.add(chat.threadId);
-      await new Promise((resolve) => setImmediate(resolve));
-      settle(chat.threadId);
-    }
-  };
-  // not awaited: the warm stays out of the startup line's checks time
-  afterPaint(async () => void warm());
-  return (open) => { first ??= open; };
+  afterPaint(async () => {
+    const chat = chats().find(({ id }) => id === selected);
+    if (chat) setImmediate(() => settle(chat.threadId));
+  });
+  return (open) => { selected = open; };
 }
