@@ -293,6 +293,7 @@ beforeAll(async () => {
       OMB_STATIC_DIR: staticDir,
       ORBIT_REMOTE_AUTO: "0",
       CLOCK_FILE: clockFile,
+      CLOCK_CPU_COUNTERS: "1",
       // Production uses 15s. Keep the real timer path while making the
       // browser-visible heartbeat assertion fast and deterministic.
       OMB_SSE_HEARTBEAT_MS: "50",
@@ -931,7 +932,7 @@ describe("harness HTTP API", () => {
       };
       const now = Date.now() + PC_LOAD_MS;
       writeFileSync(clockFile, `=${now}`);
-      expect(await readLoad()).toMatch(/^- .+ \(this PC\): CPU \d{1,3}%, memory \d{1,3}% \(\d+\.\d of \d+\.\d GB\), sampled 0s ago/m);
+      expect(await readLoad()).toMatch(/^- .+ \(this PC\): CPU 0%, memory \d{1,3}% \(\d+\.\d of \d+\.\d GB\), sampled 0s ago/m);
       writeFileSync(clockFile, `=${now + 1_000}`);
       expect(await readLoad()).toContain("sampled 1s ago");
       writeFileSync(clockFile, `=${now + PC_LOAD_MS}`);
