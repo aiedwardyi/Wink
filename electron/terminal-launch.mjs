@@ -62,6 +62,7 @@ export async function openBlankTerminal(platform = process.platform, run = execF
       ["-e", 'tell application "Terminal" to activate'],
       undefined,
       run,
+      true,
     );
   }
   if (platform === "win32") {
@@ -112,12 +113,89 @@ function signInEnv(driverKind, platform) {
 function openMacTerminal(script, run) {
   return launch("osascript", [
     "-e", 'tell application "Terminal"',
-    "-e", `set signIn to do script ${JSON.stringify(script)}`,
-    "-e", "activate",
-    "-e", "set number of columns of signIn to 120",
-    "-e", "set number of rows of signIn to 40",
+    "-e", `set terminalTab to do script ${JSON.stringify(script)}`,
+    ...sizeMacTerminal.flatMap((line) => ["-e", line]),
     "-e", "end tell",
-  ], undefined, run);
+  ], undefined, run, true);
+}
+
+// The command has already been queued. A presentation error must not send it again.
+const sizeMacTerminal = [
+  "try", "activate", "end try",
+  "try", "set number of columns of terminalTab to 120", "set number of rows of terminalTab to 40", "end try",
+];
+
+// Each dispatch opens a fresh Terminal session. Its leader (state flag "s")
+// keeps the same PID and start time as foreground installer processes change.
+const installSession = [
+  "on installSession(deviceName)",
+  `set sessionMarker to do shell script ("LC_ALL=C TZ=UTC0 /bin/ps -o pid= -o lstart= -o state= -t " & quoted form of deviceName & " | /usr/bin/awk '$NF ~ /s/ { NF--; print }'")`,
+  'if sessionMarker is "" then error "Could not identify the Terminal session"',
+  "return sessionMarker",
+  "end installSession",
+];
+
+export function createMacInstallLauncher(run = execFile) {
+  const tabs = new Map();
+  const retire = (id, tab) => {
+    tabs.delete(id);
+    // Cleanup must not turn a successful replacement dispatch into a failure.
+    try { rmSync(tab.failureFile, { force: true }); } catch { /* best effort */ }
+  };
+  const runScript = (lines) => new Promise((resolve) => {
+    run("osascript", lines.flatMap((line) => ["-e", line]), undefined, (error, stdout) => {
+      resolve(error ? null : stdout.trim());
+    });
+  });
+  return async (install, instanceId) => {
+    const previous = tabs.get(instanceId);
+    if (previous && !defaultExistsSync(previous.failureFile)) {
+      if (!previous.tty || !previous.session) throw new Error("Could not identify the install Terminal tab");
+      const found = await runScript([
+        ...installSession,
+        'if application "Terminal" is not running then return false',
+        'tell application "Terminal"',
+        "repeat with terminalWindow in windows",
+        "repeat with terminalTab in tabs of terminalWindow",
+        "set installTTY to tty of terminalTab",
+        `if installTTY is ${JSON.stringify(previous.tty)} then`,
+        `if my installSession(installTTY) is not ${JSON.stringify(previous.session)} then return false`,
+        "try", "set selected tab of terminalWindow to contents of terminalTab", "end try",
+        "try", "set index of terminalWindow to 1", "activate", "end try",
+        "return true",
+        "end if", "end repeat", "end repeat", "end tell",
+        "return false",
+      ]);
+      if (!defaultExistsSync(previous.failureFile)) {
+        if (found === "true") return true;
+        if (found !== "false") throw new Error("Could not find the install Terminal tab");
+      }
+    }
+    if (previous) retire(instanceId, previous);
+    // A missing descriptor permits a tab check, never a new dispatch.
+    if (!install) return false;
+    // A failed installer leaves its shell open even though the attempt ended.
+    const failureFile = joinPath(tmpdir(), `wink-install-${randomUUID()}.failed`);
+    const dispatched = await runScript([
+      ...installSession,
+      'tell application "Terminal"',
+      'set terminalTab to do script ""',
+      "set installTTY to tty of terminalTab",
+      'if installTTY is "" then error "Terminal tab has no tty"',
+      "set sessionMarker to my installSession(installTTY)",
+      `do script ${JSON.stringify(buildInstallScript(install, "darwin", failureFile))} in terminalTab`,
+      ...sizeMacTerminal,
+      'return installTTY & "|" & sessionMarker',
+      "end tell",
+    ]).catch(() => null);
+    if (dispatched === null) return false;
+    const [tty, session] = dispatched.split("|");
+    for (const [id, tab] of tabs) {
+      if (tab.tty === tty) retire(id, tab);
+    }
+    tabs.set(instanceId, { tty, session, failureFile });
+    return true;
+  };
 }
 
 export async function openSignInTerminal({ command, driverKind }, platform = process.platform, run = execFile) {
@@ -135,7 +213,7 @@ export async function openSignInTerminal({ command, driverKind }, platform = pro
 // the window runs under -NoExit, where a plain `exit` only leaves the script, so this ends the process.
 const CLOSE_WINDOW = "[System.Environment]::Exit(0)";
 
-export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform) {
+export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform, failureFile) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
   if (platform === "win32") {
     // The Codex installer otherwise ends on a "Start Codex now?" prompt the sign-in step would wait behind.
@@ -172,7 +250,17 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
       CLOSE_WINDOW,
     ].join("\n");
   }
-  return `echo '${installingLine(driverKind, locale)}'\n(\nset -o pipefail\n${command}\n)${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""} && exit`;
+  const steps = `(\nset -o pipefail\n${command}\n)${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""}`;
+  // Ctrl+C can skip the interactive shell's trailing commands. Catch it in
+  // the foreground job without changing the user's shell traps.
+  const attempt = failureFile ? [
+    "(",
+    `wink_install_failed() { : > '${failureFile.replaceAll("'", "'\\''")}'; exit "$1"; }`,
+    "trap 'wink_install_failed 130' INT",
+    `${steps} || wink_install_failed $?`,
+    ")",
+  ].join("\n") : steps;
+  return `echo '${installingLine(driverKind, locale)}'\n${attempt} && exit`;
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {

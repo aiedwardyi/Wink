@@ -43,8 +43,8 @@ async function installThenSignInPending(bots: Bot[], platform = "darwin") {
     store.dispatch!({ type: "hydrate", bots, groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
   });
   const install = await vi.waitFor(() => {
-    const button = [...host.querySelectorAll("button")].find((node) => node.textContent === "ClaudeInstall");
-    expect(button).toBeDefined();
+    const button = host.querySelector<HTMLButtonElement>('[data-engine-connect="claude"] button:not(:disabled)');
+    expect(button).not.toBeNull();
     return button!;
   });
   await act(async () => install.click());

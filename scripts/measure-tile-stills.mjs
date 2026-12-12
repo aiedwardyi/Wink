@@ -22,7 +22,7 @@ const { pictureContext } = await import(pathToFileURL(join(repo, ".claude/skills
 const state = JSON.parse(readFileSync(join(verifyRoot, "state.json"), "utf8"));
 const tiles = join(repo, "src/scenes/tiles");
 const stillFile = (skin) => [join(tiles, `${skin}-tall.jpg`), join(tiles, `${skin}-tall.png`)].find(existsSync);
-const SKINS = ["samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"];
+const SKINS = ["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"];
 // Every phone width people hold, and a portrait desktop window: the still is one picture, so it must hold at all of them.
 const SIZES = capture ? { 390: pictureContext(390) } : {
   ...Object.fromEntries([360, 375, 390, 393, 412, 430].map((width) => [width, pictureContext(width)])),
