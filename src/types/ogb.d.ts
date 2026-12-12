@@ -77,6 +77,7 @@ declare global {
   interface Window {
     ogb?: {
       platform: NodeJS.Platform;
+      systemVersion?: string;
       terminal?: {
         readBot?(botId: string, options: { panesOnly: true }): Promise<Pick<TerminalBotSnapshot, "botId" | "state" | "capturedAt" | "panes">>;
         readBot?(botId: string, options?: { panesOnly?: false }): Promise<TerminalBotSnapshot>;

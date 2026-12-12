@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import type { InstanceInfo } from "@/state/store";
 import { isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
-import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
 import { engineReady } from "./EngineSetup";
 import { OnboardingFinish } from "./OnboardingFinish";
@@ -22,6 +22,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const refreshInstancesRef = useRef<() => Promise<void>>(async () => {});
   const dialogRef = useRef<HTMLDivElement>(null);
   const welcomed = useRef(false);
+  const hasReadyEngine = instances?.some((instance) =>
+    supportedForSetup(instance) && !isRetiredEngineKind(instance.driverKind) && engineReady(instance)) ?? false;
 
   useEffect(() => {
     let active = true;
@@ -80,7 +82,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     const controls = () => [...dialog.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
     )];
-    const primary = step === 1 && instances?.some(engineReady)
+    const primary = step === 1 && hasReadyEngine
       ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
     // The last step takes focus itself, so a held Enter cannot skip it.
     (step === 2 ? dialog : primary ?? controls()[0])?.focus();
@@ -126,9 +128,6 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     trackOnboard("ready");
     setStep(2);
   };
-
-  const live = (instances ?? []).filter((instance) => !isRetiredEngineKind(instance.driverKind));
-  const hasReadyEngine = live.some(engineReady);
 
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
@@ -195,7 +194,9 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             <div className="flex flex-col items-center text-center">
               <OrbitMark size={48} shadow="tight" />
               <h1 id="onboarding-title" className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
-              <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
+              <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">
+                {!emptyConnect ? t("onboarding.enginesFound") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
+              </p>
             </div>
             {emptyConnect && instances ? <div className="mt-5 flex min-h-0 flex-col">
               <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />

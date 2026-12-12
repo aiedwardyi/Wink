@@ -3,14 +3,23 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-function bridge(invoke, events = {}) {
+function bridge(invoke, events = {}, host = { platform: "win32" }) {
   let api;
   vm.runInNewContext(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8"), {
     require: () => ({ contextBridge: { exposeInMainWorld: (_name, value) => { api = value; } }, ipcRenderer: { on() {}, invoke, ...events }, webUtils: {} }),
-    process: { platform: "win32" }, Error,
+    process: host, Error,
   });
   return api;
 }
+
+test("reads the macOS version once when exposing the platform", () => {
+  let reads = 0;
+  const api = bridge(undefined, {}, { platform: "darwin", getSystemVersion() { reads++; return "12.7"; } });
+  assert.equal(reads, 1);
+  assert.equal(api.platform, "darwin");
+  assert.equal(api.systemVersion, "12.7");
+  assert.equal(reads, 1);
+});
 
 test("updater pushes win over an older subscription snapshot and stop silences late snapshots", async () => {
   let resolve;

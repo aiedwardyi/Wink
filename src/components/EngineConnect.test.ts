@@ -92,6 +92,67 @@ afterEach(async () => {
 });
 
 describe("first engine connection", () => {
+  describe("setup compatibility", () => {
+    beforeEach(() => {
+      Object.assign(window.ogb!, { platform: "darwin", systemVersion: "12.7" });
+      for (const row of instances) row.install!.command!.darwin = `install-${row.instanceId}`;
+    });
+
+    it.each(["en", "ko"] as const)("offers Codex on an empty macOS 12 Mac in %s", async (locale) => {
+      persistPreference(locale);
+      await render();
+      await click(translate(locale, "noEngines.title"));
+      const first = host.querySelector("[data-engine-connect]")!;
+      expect.soft(first.getAttribute("data-engine-connect")).toBe("codex");
+      expect.soft(first.textContent).toContain("ChatGPT");
+      expect.soft(host.querySelector("h1 + p")?.textContent).toBe(locale === "en" ? "Your bots need an AI account." : "봇에는 AI 계정이 필요해요.");
+      const claude = host.querySelector('[data-engine-connect="claude"]')!;
+      expect.soft(claude.querySelector("button")).toBeNull();
+      expect.soft(claude.querySelector(".text-ink-secondary")?.textContent).toBe(locale === "en" ? "Needs macOS 13 or later" : "macOS 13 이상에서 쓸 수 있어요");
+      await click(translate(locale, "engineConnect.commands"));
+      const commands = host.querySelector("[data-engine-connect-commands]")!;
+      expect(commands.textContent).not.toContain("install-claude");
+      expect(commands.textContent).toContain("install-codex");
+      await press(first);
+      expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("codex");
+    });
+
+    it("features installed Grok ahead of detected Claude on macOS 12", async () => {
+      instances[0]!.snapshot = { state: "available", authenticated: true };
+      instances[2]!.snapshot = { state: "available", authenticated: false };
+      await render();
+      await click("Continue");
+      expect(host.querySelector("[data-engine-connect] button")?.textContent).toBe("GrokSign In");
+      expect(host.querySelector('[data-engine-connect="claude"] button')).toBeNull();
+      expect(host.querySelector<HTMLButtonElement>("[data-engine-connect-primary]")?.disabled).toBe(true);
+    });
+
+    it("keeps a signed-in engine first on macOS 12 and leaves Claude unavailable", async () => {
+      instances[2]!.snapshot = { state: "available", authenticated: true };
+      await render(createElement(NoEngines));
+      expect(host.querySelector("[data-engine-connect]")?.textContent).toContain("Grok is ready");
+      expect(host.querySelector("h1 + p")?.textContent).toBe("Your bots need an AI account.");
+      expect(host.querySelector('[data-engine-connect="claude"] button')).toBeNull();
+    });
+
+    it("falls back to Codex when only Claude is detected on macOS 12", async () => {
+      instances[0]!.snapshot = { state: "available", authenticated: true };
+      await connect();
+      expect(host.querySelector("[data-engine-connect]")?.getAttribute("data-engine-connect")).toBe("codex");
+      expect(host.querySelector("[data-onboarding-ready]")).toBeNull();
+    });
+
+    it.each([["darwin", "13.0"], ["win32", "10.0"], ["linux", "6.1"]])("still offers Claude on %s %s", async (platform, systemVersion) => {
+      Object.assign(window.ogb!, { platform, systemVersion });
+      await connect();
+      expect(host.textContent).toContain("Most people start with Claude.");
+      const first = host.querySelector("[data-engine-connect]")!;
+      expect(first.getAttribute("data-engine-connect")).toBe("claude");
+      await press(first);
+      expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    });
+  });
+
   it.each(["en", "ko"] as const)("keeps installed CLI sign-in when Main is signed out in %s", async (locale) => {
     persistPreference(locale);
     const base = { ...instances[0]!, accountOf: "claude", accountState: "ready" as const,
