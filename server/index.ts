@@ -6801,7 +6801,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           (detailedRepliesEnabled(cfg) ? DETAILED_REPLY_INSTRUCTIONS : ALWAYS_REPLY_INSTRUCTIONS) +
           DEFAULT_RULES +
           accessRules(live.adapter.access?.({ approval, ...(readOnly ? { readOnly } : {}), cwd, leanStartup, integrations }), integrations) +
-          (opts?.keepGoingWake ? "" : keepGoing.rules(bot.id)) +
+          (opts?.keepGoingWake ? "" : keepGoing.rules(bot.id, threadId)) +
           // a joined room's session answers everyone there, so it never carries the owner's About You
           tracePart("memory", roomTaskThreads().has(threadId) ? "" : aboutYouPrompt(bot.id)) +
           tracePart("memory", privateWorkspace ? memorySystemPrompt(bot.id, false, memoryNotesEnabled(cfg, bot)) : "") +
@@ -6895,7 +6895,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         }
         logSummaryWait();
         if (opts?.limitWaitId && !limitWaits.canDispatch(opts.limitWaitId, selection)) throw new Error("Usage wait cancelled before dispatch");
-        if (!opts?.automationSource && !routineTurnThreads.has(threadId) && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) {
+        if (opts?.automationSource) {
+          if (opts.rootStart?.kind === "scheduled" && routines?.checkCancelled(opts.rootStart.fireKey)) {
+            throw Object.assign(new Error("routine cancelled before dispatch"), { cancelled: true });
+          }
+        } else if (!routineTurnThreads.has(threadId) && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) {
           limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
         }
         pendingInterruptThreads.started(threadId, bot.id, epoch);
@@ -7098,6 +7102,26 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
 }
 
 startupTiming.mark("boot.routines");
+/** Shared by the calendar, Stop and the scheduler. A preparing turn has no session yet. */
+async function interruptRoutineTurn(botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) {
+  const bot = store.bot(botId);
+  if (!bot || (turnStartClaims.get(botId) ?? bot.activeThreadId) !== threadId) return;
+  if (turnId && runningTurnIdByThread.get(threadId) !== turnId) return;
+  const dispatched = turnDispatchedAt.get(threadId);
+  const epoch = bumpTurnEpoch(botId);
+  markThreadInterrupted(threadId, botId, epoch - 1);
+  const instance = runOn === "cloud"
+    ? registry.instances().find((candidate) => candidate.driverKind === "boxAgent") ?? null
+    : botAccounts.instance(bot, threadId);
+  await instance?.adapter.interruptTurn(threadId, turnId).catch(() => {});
+  // A provider can settle synchronously and let a held send take ownership.
+  if (currentTurnEpoch(botId) !== epoch || turnDispatchedAt.get(threadId) !== dispatched) return;
+  const current = runningTurnIdByThread.get(threadId);
+  if (current && current !== turnId) return;
+  closeOpenApprovals(threadId);
+  if (bot.activeThreadId === threadId) releaseInterruptedBot(botId, threadId);
+}
+
 routines = new RoutineManager({
   emit: broadcast,
   botState: (botId, threadId) => routineBotState({
@@ -7133,7 +7157,7 @@ routines = new RoutineManager({
         new Set(),
         line,
         onDispatchError,
-        () => routines!.isCancelled(run.id),
+        () => routines!.checkCancelled(run.id),
         undefined,
         run.cardMessageId ? new Set([run.cardMessageId]) : undefined,
         rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id }),
@@ -7153,16 +7177,7 @@ routines = new RoutineManager({
       onDispatchError,
     });
   },
-  interruptTurn: async (botId, threadId, runOn) => {
-    const bot = store.bot(botId);
-    const instance = runOn === "cloud"
-      ? registry.instances().find((candidate) => candidate.driverKind === "boxAgent") ?? null
-      : bot
-        ? botAccounts.instance(bot, threadId)
-        : null;
-    await instance?.adapter.interruptTurn(threadId).catch(() => {});
-    closeOpenApprovals(threadId);
-  },
+  interruptTurn: interruptRoutineTurn,
   onRunChanged: syncRoutineRunToSource,
   onInterval: () => { keepGoing.tick(); void limitWaits.tick().catch((error) => console.error("limit-waits: check failed", error)); },
   onRunFailed: (run) => {
@@ -9416,17 +9431,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     const runMatch = path.match(/^\/api\/routine-runs\/([\w-]+)\/(cancel|seen)$/);
     if (runMatch && method === "POST") {
-      const live = runMatch[2] === "cancel"
-        ? routines!.listRuns().find((candidate) => candidate.id === runMatch[1] && candidate.status === "running")
-        : undefined;
-      const bot = live ? store.bot(live.botId) : undefined;
-      const inFlight = Boolean(bot && (bot.busy || botHasActiveTurn(bot.id)));
-      // a turn still preparing has no session to interrupt yet
-      if (bot) bumpTurnEpoch(bot.id);
       const run = runMatch[2] === "cancel"
         ? await routines!.cancelRun(runMatch[1])
         : routines!.markSeen(runMatch[1]);
-      if (live && bot && inFlight) releaseInterruptedBot(bot.id, runThread(live) ?? bot.threadId);
       return run ? json(res, 200, { run }) : json(res, 404, { error: "no such active run" });
     }
 

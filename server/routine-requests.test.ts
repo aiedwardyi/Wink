@@ -13,7 +13,8 @@ import {
   type RoutineRequestStore,
   type RoutineToolDefinitionInput,
 } from "./routine-requests.ts";
-import { RoutineManager } from "./routines.ts";
+import { RoutineManager, type RoutineManagerOptions } from "./routines.ts";
+import { setWake } from "./self-wake.ts";
 import type { JsonValue } from "./schema.ts";
 
 class MemoryStore implements RoutineRequestStore {
@@ -63,14 +64,15 @@ function harness(
   const clock = { now: start };
   const dir = mkdtempSync(join(tmpdir(), "omb-routine-request-"));
   tempDirs.push(dir);
-  const routines = new RoutineManager({
+  const options: RoutineManagerOptions = {
     file: join(dir, "routines.json"),
     now: () => clock.now,
     botState: (botId) => (botId === "missing" ? "missing" : "busy"),
     createTask: () => null,
     startTurn: async () => {},
     startChatTurn: async () => {},
-  });
+  };
+  const routines = new RoutineManager(options);
   const store = new MemoryStore();
   const service = new RoutineRequestService({
     store,
@@ -80,7 +82,7 @@ function harness(
     cloudReady,
     canPersist,
   });
-  return { clock, routines, service, store };
+  return { clock, routines, service, store, options };
 }
 
 function createProposal(overrides: Partial<RoutineToolDefinitionInput> = {}): RoutineProposalInput {
@@ -289,6 +291,46 @@ describe("RoutineRequestService", () => {
     expect(routines.listRoutines()[0]!.durationMinutes).toBe(5);
     await confirm({ action: "update", routineId: routines.listRoutines()[0]!.id, changes: { durationMinutes: 600 } });
     expect(routines.listRoutines()[0]!.durationMinutes).toBe(600);
+  });
+
+  it("expires the confirmed maximum once and starts the queued self-wake on the same sweep", async () => {
+    const { service, routines, clock, options } = harness();
+    const owner = { botId: "bot-a", threadId: "thread-a" };
+    const started: string[] = [];
+    const interrupted: string[] = [];
+    let busy = false;
+    options.botState = () => busy ? "busy" : "ready";
+    options.startChatTurn = async (run) => { started.push(run.routineId); busy = true; };
+    options.interruptTurn = async (_, threadId) => { interrupted.push(threadId); busy = false; };
+    const at = clock.now + 120_000;
+    const card = await service.propose({ ...owner, proposal: createProposal({
+      durationMinutes: 15, schedule: { type: "once", at: new Date(at).toISOString() },
+    }) });
+    expect(card.detail).toContain("Maximum duration: 15 minutes");
+    expect(service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+    const id = routines.listRoutines()[0]!.id;
+    const wake = setWake(routines, { ...owner, at: new Date(at + 60_000).toISOString(), note: "Follow up" }, clock.now);
+    if (!wake.ok) throw new Error(wake.error);
+
+    clock.now = at;
+    await routines.tick();
+    routines.update(id, { durationMinutes: 60 });
+    const deadline = at + 15 * 60_000;
+    clock.now = deadline - 1;
+    await routines.tick();
+    expect(started).toEqual([id]);
+    expect(routines.listRuns()[0]).toMatchObject({ routineId: wake.id, status: "queued" });
+    clock.now = deadline;
+    await routines.tick();
+    expect(started).toEqual([id, wake.id]);
+    clock.now += 60_000;
+    await routines.tick();
+    expect(interrupted).toEqual([owner.threadId]);
+    expect(started).toEqual([id, wake.id]);
+    expect(routines.listRuns()).toMatchObject([
+      { routineId: wake.id, status: "running" },
+      { routineId: id, durationMinutes: 15, status: "cancelled", finishedAt: deadline },
+    ]);
   });
 
   it("refuses a cloud routine before creating a card when cloud execution is not ready", async () => {

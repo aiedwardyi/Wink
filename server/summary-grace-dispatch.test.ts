@@ -44,11 +44,12 @@ afterEach(() => {
 
 describe("summary grace dispatch", () => {
   it("omits continuation rules from a scheduler dispatch", () => {
-    const line = source.split("\n").find((line) => line.includes("keepGoing.rules(bot.id)"))!.trim().replace(/\s*\+$/, "");
-    const rules = new Function("opts", "keepGoing", "bot", `return ${line};`);
-    const keepGoing = { rules: () => ` ${KEEP_GOING_RULES}` };
-    expect(rules(keepGoingTurnOptions("thread"), keepGoing, { id: "bot" })).toBe("");
-    expect(rules({}, keepGoing, { id: "bot" })).toContain(KEEP_GOING_RULES);
+    const line = source.split("\n").find((line) => line.includes("keepGoing.rules("))!.trim().replace(/\s*\+$/, "");
+    const rules = new Function("opts", "keepGoing", "bot", "threadId", `return ${line};`);
+    const keepGoing = { rules: vi.fn(() => ` ${KEEP_GOING_RULES}`) };
+    expect(rules(keepGoingTurnOptions("thread"), keepGoing, { id: "bot" }, "thread")).toBe("");
+    expect(rules({}, keepGoing, { id: "bot" }, "thread")).toContain(KEEP_GOING_RULES);
+    expect(keepGoing.rules).toHaveBeenCalledWith("bot", "thread");
   });
 
   it.each([

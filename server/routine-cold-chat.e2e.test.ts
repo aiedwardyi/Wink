@@ -3,9 +3,11 @@ import type { ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
+import { KEEP_GOING_RULES } from "./keep-going.ts";
+import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch as fetch, spawnHarness as spawn } from "./testing/harness-auth.ts";
 import { openSse } from "./testing/sse.ts";
@@ -25,7 +27,7 @@ afterEach(async () => {
   home = undefined;
 });
 
-async function boot(dir: string) {
+async function boot(dir: string, clockFile?: string) {
   const port = 30800 + Math.floor(Math.random() * 10_000);
   const base = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = { HOME: dir, USERPROFILE: dir, OMB_PORT: String(port) };
@@ -33,7 +35,12 @@ async function boot(dir: string) {
   if (process.env.PATH) env.PATH = process.env.PATH;
   // Without SystemRoot, winsock fails to initialize in the child.
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
-  const server = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], { cwd: join(SERVER_DIR, ".."), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const args = [join(SERVER_DIR, "index.ts")];
+  if (clockFile) {
+    env.CLOCK_FILE = clockFile;
+    args.unshift("--import", pathToFileURL(join(SERVER_DIR, "testing", "clock-hook.ts")).href);
+  }
+  const server = spawn(process.execPath, args, { cwd: join(SERVER_DIR, ".."), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   child = server;
   let stderr = "";
   server.stderr!.on("data", (chunk) => (stderr += chunk));
@@ -105,7 +112,7 @@ function wakeProfile(at: number, sourceThreadId = "source", queued = false) {
   };
   writeFileSync(join(data, "bots.json"), JSON.stringify([bot]));
   writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {
-    claude: { driver: "claudeAgent", config: { cli: CLI, fullAuto: true }, environment: { FAKE_CLAUDE_HOLD_DIR: dir } },
+    claude: { driver: "claudeAgent", config: { cli: CLI, fullAuto: true }, environment: { FAKE_CLAUDE_HOLD_DIR: dir, FAKE_CLAUDE_PROMPT_LOG: join(dir, "inputs.jsonl") } },
   } }));
   const wake = { name: "Wake", wake: true, prompt: "Say hello", botId: bot.id, runOn: "maus", sourceThreadId, durationMinutes: 30 };
   const routines = queued ? [] : [{ ...wake, id: "timer", enabled: true, schedule: { type: "once", at }, nextRunAt: at, createdAt: at - 1000, updatedAt: at - 1000 }];
@@ -117,6 +124,61 @@ function wakeProfile(at: number, sourceThreadId = "source", queued = false) {
 type Api = Awaited<ReturnType<typeof boot>>;
 const wakeRun = async (api: Api) => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.routineId === "timer");
 const openChat = async (api: Api) => (await api("GET", "/api/bots?messages=10")).body.bots.find((bot: any) => bot.id === "bot");
+
+function providerInputs(dir: string): { text: string; systemPrompt: string }[] {
+  return readFileSync(join(dir, "inputs.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+}
+
+it.each([
+  ["open", true, true],
+  ["source", false, false],
+  ["source", true, false],
+] as const)("scopes Agentic Mode rules for a wake in %s with the open chat enabled=%s", async (thread, enabled, carriesRules) => {
+  const dir = wakeProfile(Date.now(), thread);
+  const data = join(dir, ".orbit");
+  if (enabled) {
+    const profile = saveProfileSyncSettings(data, loadProfileSyncSettings(data));
+    writeFileSync(join(data, "keep-going.json"), JSON.stringify({ v: 1, bots: { bot: {
+      on: true, ownerDeviceId: profile.deviceId, threadId: "open", revision: 1,
+      steps: ["prepare summary"], approvedAt: Date.now(), receipts: [],
+    } } }));
+  }
+  const api = await boot(dir);
+  await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "completed", sourceThreadId: thread });
+  const bot = await openChat(api);
+  expect(bot.threadId).toBe("open");
+  expect(bot.keepGoing ?? null).toEqual(enabled ? { paused: null } : null);
+  const inputs = providerInputs(dir);
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]!.text).toContain("Say hello");
+  expect(inputs[0]!.systemPrompt.includes(KEEP_GOING_RULES)).toBe(carriesRules);
+}, 30_000);
+
+it("interrupts a one-minute routine and delivers the next wake exactly once", async () => {
+  const now = Date.now();
+  const dir = wakeProfile(now + 30_000);
+  const clock = join(dir, "clock");
+  writeFileSync(clock, "=" + now);
+  const api = await boot(dir, clock);
+  const scheduled = await api("POST", "/api/routines", {
+    name: "Brief", prompt: "hold:brief", botId: "bot", runOn: "maus", durationMinutes: 1, schedule: { type: "once", at: now },
+  });
+  expect(scheduled.status).toBe(201);
+  const brief = async () => (await api("GET", "/api/routines")).body.runs.find((run: any) => run.routineId === scheduled.body.routine.id);
+  try {
+    await expect.poll(brief, { timeout: 15_000 }).toMatchObject({ status: "running", durationMinutes: 1, startedAt: now });
+    await expect.poll(() => providerInputs(dir)[0]?.text, { timeout: 10_000 }).toContain("hold:brief");
+    writeFileSync(clock, "=" + (now + 59_999));
+    await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "queued" });
+    expect((await brief()).status).toBe("running");
+    writeFileSync(clock, "=" + (now + 60_000));
+    await expect.poll(brief, { timeout: 15_000 }).toMatchObject({ status: "cancelled", finishedAt: now + 60_000 });
+    await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "completed", sourceThreadId: "source" });
+    expect(providerInputs(dir).map((input) => input.text)).toEqual([expect.stringContaining("hold:brief"), expect.stringContaining("Say hello")]);
+  } finally {
+    writeFileSync(join(dir, "brief"), "");
+  }
+}, 80_000);
 
 it("opens a committed wake with a bounded page after a manual request", async () => {
   const api = await boot(wakeProfile(Date.now(), "source", true));

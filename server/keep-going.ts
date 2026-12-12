@@ -65,6 +65,10 @@ const fileSchema = z.object({ v: z.literal(1), bots: z.record(z.string(), entryS
 type Entry = z.infer<typeof entrySchema>;
 type Receipt = z.infer<typeof receiptSchema>;
 
+function usagePause(reason: Entry["paused"]): boolean {
+  return reason === "usage-unknown" || reason === "usage-stale";
+}
+
 export interface KeepGoingTurnOptions {
   threadId: string;
   cardContinuation: true;
@@ -191,11 +195,12 @@ export class KeepGoing {
   }
 
   /** Turn instructions while the switch is on and unpaused. */
-  rules(botId: string): string {
-    const view = this.view(botId);
-    const startAfter = this.bots[botId]?.startAfter;
+  rules(botId: string, threadId: string): string {
+    const entry = this.bots[botId];
+    if (!entry?.on || entry.threadId !== threadId) return "";
+    const startAfter = entry.startAfter;
     if (startAfter && this.now() < Date.parse(startAfter)) return "";
-    return view && !view.paused ? ` ${KEEP_GOING_RULES}` : "";
+    return this.view(botId)?.paused === null ? ` ${KEEP_GOING_RULES}` : "";
   }
 
   turnStarted(botId: string, threadId: string, byUser: boolean): void {
@@ -231,7 +236,8 @@ export class KeepGoing {
 
   pause(botId: string, reason: NonNullable<Entry["paused"]>): void {
     const entry = this.bots[botId];
-    if (!entry?.on || entry.paused) return;
+    if (!entry?.on) return;
+    if (entry.paused && !(reason === "bot-paused" && usagePause(entry.paused))) return;
     entry.paused = reason;
     this.save();
     this.deps.changed(botId);
@@ -292,7 +298,7 @@ export class KeepGoing {
       return this.skip(botId, usage);
     }
     const current = this.bots[botId]!;
-    if (current.paused === "usage-unknown" || current.paused === "usage-stale") {
+    if (usagePause(current.paused)) {
       delete current.paused;
       this.save();
       this.deps.changed(botId);
@@ -331,7 +337,7 @@ export class KeepGoing {
     if (!entry?.on) return { skipped: "off" };
     if (entry.ownerDeviceId !== this.deps.deviceId()) return { skipped: "not-owner" };
     // a usage pause clears itself once usage reads fresh again
-    if (entry.paused && entry.paused !== "usage-unknown" && entry.paused !== "usage-stale") return { skipped: "paused" };
+    if (entry.paused && !usagePause(entry.paused)) return { skipped: "paused" };
     if (this.deps.wakesPaused(botId)) return { skipped: "wakes-paused" };
     const threadId = this.deps.botThreadId(botId);
     if (threadId !== entry.threadId) return { skipped: "task-changed" };

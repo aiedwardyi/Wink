@@ -114,10 +114,13 @@ describe("user stop on queued sends", () => {
     const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8");
     const route = source.slice(source.indexOf("    interrupt: async ("), source.indexOf("    resumeTask: async ("));
     const [routine, turn] = route.split("const instance = instanceForBot(bot);");
-    for (const branch of [routine!, turn!]) {
+    for (const [branch, release] of [
+      [routine!, "await routines!.cancelRun(routineRun.id)"],
+      [turn!, "releaseInterruptedBot("],
+    ] as const) {
       const cancel = branch.indexOf("const returned = cancelQueuedSends(bot.id);");
       expect(cancel).toBeGreaterThan(-1);
-      expect(branch.indexOf("releaseInterruptedBot(")).toBeGreaterThan(cancel);
+      expect(branch.indexOf(release)).toBeGreaterThan(cancel);
       expect(branch).toContain("return json(res, 200, { ok: true, returned });");
     }
   });
