@@ -7,6 +7,7 @@ import { api, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } fro
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
@@ -100,6 +101,11 @@ const subscribeToPaste = (listener: () => void) => {
   return () => { pasteListeners.delete(listener); };
 };
 const getPasteOwner = () => pasteOwner;
+function setPasteOwner(owner: string | undefined) {
+  if (pasteOwner === owner) return;
+  pasteOwner = owner;
+  for (const listener of pasteListeners) listener();
+}
 
 export function useInstallPasteOwner() {
   return useSyncExternalStore(subscribeToPaste, getPasteOwner, () => undefined);
@@ -109,11 +115,10 @@ export function useInstallPasteOwner() {
 // settles. Serialize them with manual copies so guidance follows write order.
 function withInstallClipboard<T extends InstallStatus>(owner: string, action: () => Promise<T>): Promise<T> {
   const result = clipboardQueue.then(async () => {
+    const previous = pasteOwner;
+    setPasteOwner(undefined);
     const status = await action();
-    if (status !== "running") {
-      pasteOwner = owner;
-      for (const listener of pasteListeners) listener();
-    }
+    setPasteOwner(status === "running" ? previous : owner);
     return status;
   });
   clipboardQueue = result.then(() => {}, () => {});
@@ -158,7 +163,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   const { t } = useI18n();
   const pasteId = useId();
   const pasteOwner = useInstallPasteOwner();
-  const [status, setStatus] = useState<"copied" | "opened" | "running" | null>(null);
+  const [status, setStatus] = useState<InstallStatus | "retry" | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const oneClickInstall = Boolean(installInstanceId && window.ogb?.openEngineInstall);
@@ -166,7 +171,13 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   const canOpen = Boolean(signInInstanceId ? window.ogb?.openEngineSignIn : (installInstanceId && window.ogb?.openEngineInstall) || window.ogb?.openInstallTerminal);
   const automaticSignIn = Boolean(signInInstanceId && !/\bYOUR_[A-Z0-9_]+\b/.test(command));
 
-  const settle = (next: "copied" | "opened" | "running") => {
+  useEffect(() => {
+    if (!macInstall || status !== "running") return;
+    const timer = setTimeout(() => setStatus("retry"), INSTALL_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [macInstall, status]);
+
+  const settle = (next: InstallStatus) => {
     setStatus(next);
     if (!macInstall) window.setTimeout(() => setStatus(null), 2200);
   };
@@ -215,7 +226,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   };
 
   if (macInstall) {
-    const ownedStatus = status === "running" || pasteOwner === pasteId ? status : null;
+    const ownedStatus = status === "running" || status === "retry" || pasteOwner === pasteId ? status : null;
     const phase = busy ? "running" : copyFailed ? "failed" : ownedStatus;
     const guide = macInstallGuide(t, instance.displayName, phase, command);
     return <EngineGuide driverKind={instance.driverKind} {...guide} help={phase || showMacInstallNote ? guide.help : undefined} command={command}>

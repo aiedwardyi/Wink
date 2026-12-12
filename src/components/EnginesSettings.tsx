@@ -92,11 +92,16 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstallAttempt, 
   };
   if (macInstall && installCommand && !engineChecking(current) && (showInstallGuide || busy || installStatus)) {
     const phase = busy ? "running" : installStatus === "running" && retryInstall ? "retry" : installStatus;
+    const guide = macInstallGuide(t, current.displayName, phase, installCommand);
     return <div data-engine-row={current.instanceId} className="min-w-0">
-      <EngineGuide driverKind={current.driverKind} {...macInstallGuide(t, current.displayName, phase, installCommand)}>
-        <button type="button" disabled={busy} onClick={() => void install()} className={ENGINE_GUIDE_BUTTON}>
-          {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
-        </button>
+      <EngineGuide driverKind={current.driverKind} {...guide} command={phase === "failed" ? installCommand : guide.command}>
+        <div className="flex flex-col items-end gap-1.5">
+          <button type="button" disabled={busy} onClick={() => void install()} className={ENGINE_GUIDE_BUTTON}>
+            {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
+          </button>
+          {phase === "failed" && current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
+            className={cn(ROW_BUTTON, "text-ink")}>{t("engine.viewGuide")}</a>}
+        </div>
       </EngineGuide>
     </div>;
   }

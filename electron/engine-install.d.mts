@@ -8,6 +8,6 @@ export declare function registerEngineInstall(ipcMain: { handle(channel: string,
   platform?: string;
   locale?(): string;
   fetch?(url: string, init: RequestInit): Promise<{ ok: boolean; json(): Promise<InstallDescriptor> }>;
-  open?(install: InstallDescriptor, instanceId: string): Promise<boolean>;
+  open?(install: InstallDescriptor | null, instanceId: string): Promise<boolean>;
   blank?(): Promise<boolean>;
 }): void;

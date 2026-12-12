@@ -5,4 +5,4 @@ type CaptureLauncher = (file: string, args: string[], options: undefined, done: 
 export declare function openInstallTerminal(install: InstallDescriptor, platform?: string, run?: Launcher): Promise<boolean>;
 export declare function openSignInTerminal(signIn: InstallDescriptor, platform?: string, run?: Launcher): Promise<boolean>;
 export declare function openBlankTerminal(platform?: string, run?: Launcher): Promise<boolean>;
-export declare function createMacInstallLauncher(run?: CaptureLauncher): (install: InstallDescriptor, instanceId: string) => Promise<boolean>;
+export declare function createMacInstallLauncher(run?: CaptureLauncher): (install: InstallDescriptor | null, instanceId: string) => Promise<boolean>;

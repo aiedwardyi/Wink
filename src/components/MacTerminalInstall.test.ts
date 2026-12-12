@@ -41,6 +41,7 @@ function bridge(code: number | "missing", blankCode = code) {
   let resolveInstall = true;
   let dispatchScript = "";
   let pauseDispatch: (() => Promise<void>) | undefined;
+  let pauseActivation: Promise<void> | undefined;
   function child(file: string, args: string[], _options?: unknown, done?: (error: Error | null, stdout: string) => void) {
     expect(file).toBe("osascript");
     const script = args.filter((_, index) => index % 2).join("\n");
@@ -57,6 +58,7 @@ function bridge(code: number | "missing", blankCode = code) {
       calls.push(step);
       proc.emit("spawn");
       if (step === "dispatch" && pauseDispatch) await pauseDispatch();
+      if (step === "activate" && pauseActivation) await pauseActivation;
       if (step === "dispatch" && result === 0) {
         dispatchScript = script;
         exists = true;
@@ -88,6 +90,7 @@ function bridge(code: number | "missing", blankCode = code) {
     denyFocus: () => { focusCode = 1; },
     failResolution: () => { resolveInstall = false; },
     holdDispatch: (pause: () => Promise<void>) => { pauseDispatch = pause; },
+    holdActivation: (pause: Promise<void>) => { pauseActivation = pause; },
     get dispatchScript() { return dispatchScript; },
   };
 }
@@ -152,6 +155,82 @@ function failInstaller(dispatchScript: string) {
 }
 
 describe("Mac first launch", () => {
+  it.each(["onboarding", "Settings"])("retires the previous paste instructions before activation finishes in %s", async (surface) => {
+    const b = bridge(1);
+    await (surface === "onboarding" ? onboard(b) : settings(b));
+    const engine = (id: string) => host.querySelector<HTMLElement>(`[data-engine-connect="${id}"], [data-engine-row="${id}"]`)!;
+    await act(async () => engine("claude").querySelector("button")!.click());
+    expect(engine("claude").textContent).toContain("Command copied");
+    let release!: () => void;
+    b.holdActivation(new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      await act(async () => engine("codex").querySelector("button")!.click());
+      expect(b.copied.at(-1)).toBe(spec("codex").command);
+      expect(engine("claude").textContent).not.toMatch(/Command copied|paste and press Return/);
+    } finally {
+      await act(async () => release());
+    }
+    expect(engine("codex").querySelector("code")?.textContent).toBe(spec("codex").command);
+  });
+
+  it.each(["failed", "closed"])("allows manual retries when lookup fails after a %s install", async (state) => {
+    const b = bridge(0, 1);
+    await onboard(b);
+    await press();
+    if (state === "failed") expect(failInstaller(b.dispatchScript)).toContain("still-open:22");
+    else b.closeTab();
+    await act(async () => vi.advanceTimersByTimeAsync(600000));
+    b.failResolution();
+    await press();
+    await press();
+    expect(b.copied).toEqual([spec("claude").command, spec("claude").command]);
+    expect(b.calls.slice(-2)).toEqual(["activate", "activate"]);
+    expect(row().textContent).toContain("Open Terminal, paste and press Return.");
+  });
+
+  it("checks the live tab even without a descriptor and refuses an uncertain retry", async () => {
+    const b = bridge(0);
+    await b.install("claude");
+    b.failResolution();
+    expect(await b.install("claude")).toBe("running");
+    b.denyFocus();
+    await expect(b.install("claude")).rejects.toThrow("Could not find the install Terminal tab");
+    expect(b.calls).toEqual(["dispatch", "focus", "focus"]);
+    expect(b.copied).toEqual([]);
+  });
+
+  it.each(providers)("keeps the %s setup guide available in Settings when copying fails", async (id) => {
+    const b = bridge(1);
+    b.copy.mockImplementation(() => { throw new Error("Clipboard unavailable"); });
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Clipboard unavailable"));
+    await settings(b);
+    const engine = host.querySelector<HTMLElement>(`[data-engine-row="${id}"]`)!;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => engine.querySelector("button")!.click());
+      expect(engine.textContent).not.toContain("Command copied");
+      expect(engine.querySelector("a")?.getAttribute("href")).toBe(fleet.find((row) => row.instanceId === id)!.install!.docsUrl);
+      expect(engine.querySelector("code")?.textContent).toBe(spec(id).command);
+    }
+  });
+
+  it("restores Copy in Show Commands when setup times out", async () => {
+    const b = bridge(0);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await onboard(b);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-engine-connect-panel] button[aria-controls]")!.click());
+    const card = host.querySelector<HTMLElement>("[data-engine-connect-commands] [data-sign-in-card]")!;
+    const copy = card.querySelector<HTMLButtonElement>('[aria-label="Copy Command"]')!;
+    await act(async () => card.querySelector("button")!.click());
+    expect(copy.disabled).toBe(true);
+    expect(failInstaller(b.dispatchScript)).toContain("still-open:22");
+    await act(async () => vi.advanceTimersByTimeAsync(1200000));
+    expect(card.textContent).toContain("Try Again");
+    expect(copy.disabled).toBe(false);
+    await act(async () => copy.click());
+    expect(write).toHaveBeenCalledExactlyOnceWith(spec("claude").command);
+    expect(card.textContent).toContain("Command copied");
+  });
+
   it("offers the manual command after a failed install lookup", async () => {
     const b = bridge(0, 1);
     b.failResolution();

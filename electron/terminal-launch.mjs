@@ -156,6 +156,8 @@ export function createMacInstallLauncher(run = execFile) {
       rmSync(previous.failureFile, { force: true });
       tabs.delete(instanceId);
     }
+    // A missing descriptor permits a tab check, never a new dispatch.
+    if (!install) return false;
     // A failed installer leaves its shell open. Only the command's failure
     // marker or a closed tab permits another dispatch.
     const failureFile = joinPath(tmpdir(), `wink-install-${randomUUID()}.failed`);

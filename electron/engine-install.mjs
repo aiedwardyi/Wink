@@ -3,7 +3,6 @@ import { createMacInstallLauncher, openBlankTerminal, openInstallTerminal } from
 export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, locale, platform = process.platform,
   open = platform === "darwin" ? createMacInstallLauncher() : (install) => openInstallTerminal(install, platform), blank = () => openBlankTerminal(platform) }) {
   const inFlight = new Map();
-  const macLaunched = new Set();
   const resolveInstall = async (instanceId) => {
     const { port, token } = server();
     const response = await fetch(`http://127.0.0.1:${port}/api/instances/${encodeURIComponent(instanceId)}/install`, {
@@ -25,11 +24,11 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
     const attempt = { result: Promise.resolve().then(async () => {
       try {
         const install = await resolveInstall(instanceId).catch((error) => {
-          // A prior dispatch may still be active even if the descriptor is unavailable.
-          if (platform === "darwin" && !macLaunched.has(instanceId)) return null;
+          if (platform === "darwin") return null;
           throw error;
         });
-        if (!install) return "manual";
+        // Only the launcher knows whether a previous attempt is still live.
+        if (!install) return await open(null, instanceId) ? "running" : "manual";
         const spec = installOnly === true || (platform === "win32" && install.login) ? { ...install, signInCommand: undefined } : install;
         const localized = locale ? { ...spec, locale: locale() } : spec;
         let running;
@@ -40,11 +39,9 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
           console.error("[engine-install] terminal launch failed:", error);
         }
         if (running) {
-          if (platform === "darwin") macLaunched.add(instanceId);
           if (platform === "win32") attempt.until = Date.now() + 10000;
           return "running";
         }
-        macLaunched.delete(instanceId);
         copy(install.command);
         return await blank() ? "opened" : "copied";
       } finally {
