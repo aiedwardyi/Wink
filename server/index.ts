@@ -320,7 +320,7 @@ import {
 } from "./turn-context.ts";
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
-import { foldContinuationStart, joinRunningTurn, routeContinuations } from "./continuation-turn.ts";
+import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationUsage } from "./continuation-turn.ts";
 import { switchHeld } from "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
@@ -641,7 +641,8 @@ const providerEvents = new EventBus();
 providerEvents.attach(registry.instances());
 const providerReload = new ProviderReload(registry, providerEvents, instanceConfigs(cfg, accounts.snapshot));
 const bus = routeContinuations(providerEvents, {
-  previousEngine, started: broadcastContinuationState, note: continuationNote, deny: denyContinuationRequest, settled: continuationSettled,
+  previousEngine, started: broadcastContinuationState, watch: watchContinuation,
+  note: continuationNote, deny: denyContinuationRequest, settled: continuationSettled,
 });
 
 // ── peer-agent comms wiring ────────────────────────────────────────────
@@ -4052,13 +4053,26 @@ function broadcastContinuationState(threadId: string) {
   if (bot && !bot.busy) broadcast({ kind: "bot", bot: wireBot(bot) });
 }
 
-function continuationSettled(threadId: string) {
+function watchContinuation(threadId: string, instanceId: string, turnId: string, markStopped: () => void) {
+  const bot = store.botByThread(threadId);
+  if (!bot) return;
+  return watchdog.watchDiverted(threadId, bot.id, () => {
+    markStopped();
+    void registry.get(instanceId)?.adapter.interruptTurn(threadId, turnId)
+      .catch((error) => console.warn("background turn interrupt failed", error));
+  });
+}
+
+function continuationSettled(threadId: string, usage: ContinuationUsage) {
+  const bot = store.botByThread(threadId);
+  if (bot) store.addTaskUsage(bot.id, threadId, usage);
   // The driver released its session. Give queued user text first use of
   // any new note, without settling the foreground provider or watchdog.
   drainQueuedSends();
   paneWake.settled();
   drainConnectorResumes();
   drainSecretResumes();
+  drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
   broadcastContinuationState(threadId);
 }
 

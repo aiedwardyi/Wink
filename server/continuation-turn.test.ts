@@ -123,7 +123,7 @@ describe("previous engine continuations", () => {
     source.publish({ ...base, type: "turn.completed", ok: true });
     expect(bus.hasDiverted("thread")).toBe(false);
     expect(bus.hasDiverted("other")).toBe(true);
-    expect(settled).toHaveBeenCalledExactlyOnceWith("thread");
+    expect(settled).toHaveBeenCalledExactlyOnceWith("thread", { costUsd: null });
     expect(note).not.toHaveBeenCalled();
     expect(watchdog.watching("thread")).toBe(true);
     source.publish({ ...other, type: "content.delta", streamKind: "assistant_text", delta: "kept" });
@@ -132,6 +132,72 @@ describe("previous engine continuations", () => {
     source.publish({ ...foreground, type: "turn.completed", ok: true });
     expect(watchdog.watching("thread")).toBe(false);
     expect(settled).toHaveBeenCalledTimes(2);
+  });
+
+  it("banks stopped spend once and keeps each engine's latest token report separate", () => {
+    const source = new EventBus(vi.fn());
+    const settled = vi.fn();
+    const note = vi.fn();
+    const live = vi.fn();
+    const bus = routeContinuations(source, { previousEngine: () => true, started: vi.fn(), note, deny: vi.fn(), settled });
+    bus.subscribe(live);
+    const other = { ...base, providerInstanceId: "another", turnId: "second" };
+    for (const turn of [base, other]) source.publish({ ...turn, type: "turn.started" });
+    for (const input of [2, 7]) source.publish({ ...base, type: "thread.token-usage.updated", input, cachedInput: 1, output: 4 });
+    source.publish({ ...other, type: "thread.token-usage.updated", input: 12, output: 1 });
+    bus.stopDiverted("thread");
+    source.publish({ ...base, type: "turn.completed", ok: false, cost: 0.25 });
+    source.publish({ ...other, type: "turn.completed", ok: true, cost: 0.5, usage: { input: 15, cachedInput: 3, output: 5 } });
+    expect(settled.mock.calls).toEqual([
+      ["thread", { input: 7, cachedInput: 1, output: 4, costUsd: 0.25 }],
+      ["thread", { input: 15, cachedInput: 3, output: 5, costUsd: 0.5 }],
+    ]);
+    expect(note).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("stalls only the silent engine while a foreground turn and another tool stay live", () => {
+    let now = 0;
+    const onStall = vi.fn();
+    const onQuiet = vi.fn();
+    const dog = new TurnWatchdog({ stallMs: 100, checkMs: 10, now: () => now, onStall, onQuiet });
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    const interrupt = vi.fn();
+    const bus = routeContinuations(source, {
+      previousEngine: () => true, started: vi.fn(), settled: vi.fn(), deny: vi.fn(), note,
+      watch: (thread, instance, id, markStopped) => dog.watchDiverted(thread, "bot", () => {
+        markStopped();
+        interrupt(instance, id);
+      }),
+    });
+    const tool = { ...base, providerInstanceId: "tool", turnId: "other", itemId: "call", itemType: "tool" } as const;
+    dog.watch(base.threadId, "bot");
+    source.publish({ ...base, type: "turn.started" });
+    source.publish({ ...tool, type: "turn.started" });
+    source.publish({ ...tool, type: "item.started" });
+    now = 80;
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "partial" });
+    dog.touch(base.threadId);
+    now = 100;
+    dog.sweep();
+    expect(interrupt).not.toHaveBeenCalled();
+    dog.touch(base.threadId);
+    now = 180;
+    dog.sweep();
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("old", "wake");
+    source.publish({ ...base, type: "turn.completed", ok: true });
+    expect(note).not.toHaveBeenCalled();
+    expect(bus.hasDiverted(base.threadId)).toBe(true);
+    expect(dog.watching(base.threadId)).toBe(true);
+    expect(onStall).not.toHaveBeenCalled();
+    expect(onQuiet).not.toHaveBeenCalled();
+    source.publish({ ...tool, type: "item.completed", ok: true });
+    source.publish({ ...tool, type: "turn.completed", ok: true });
+    dog.settle(base.threadId);
+    now = 300;
+    dog.sweep();
+    expect(interrupt).toHaveBeenCalledTimes(1);
   });
 });
 

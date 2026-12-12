@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import type { ModelSelection } from "./contracts.ts";
+import type { TaskUsage } from "./store.ts";
 import { readTaskResumePacket } from "./task-state.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch, harnessToken, spawnHarness } from "./testing/harness-auth.ts";
@@ -57,10 +58,11 @@ const tracker = createServer(socket => {
 });
 type Bot = { id: string; threadId: string };
 type Row = { id: string; role: string; kind: string; text: string; stopped?: boolean };
-type Snapshot = Bot & { busy: boolean; messages: Row[]; modelSelection: ModelSelection; pendingModelSelection?: ModelSelection };
+type Snapshot = Bot & { busy: boolean; messages: Row[]; tasks: { threadId: string; usage: TaskUsage }[]; modelSelection: ModelSelection; pendingModelSelection?: ModelSelection };
 
 type ChatRequest = { text: string; deliver?: "after" } | { threadId?: string; requireSettled?: boolean };
 type RequestBody = ChatRequest | { modelSelection: ModelSelection; holdForSwitch?: boolean; notifications?: boolean }
+  | { toBotId: string; message: string }
   | { botId: string; threadId: string; slugs: string[]; resumeKey: string }
   | { fromBotId: string; fromThreadId: string; credentialId: "custom"; service: { name: string; host: string } }
   | { customKeys: Record<string, { name: string; header: string; prefix: string; key: string }> }
@@ -109,6 +111,14 @@ beforeAll(async () => {
   // fake-engine tracker. Sample only around an already warm conversation.
   const boot = `
     import { ChildProcess } from "node:child_process";
+    import { TurnWatchdog } from "./server/turn-watchdog.ts";
+    const start = TurnWatchdog.prototype.start;
+    TurnWatchdog.prototype.start = function () {
+      process.on("message", m => {
+        if (m === "stall") this.sweep(Date.now() + 21 * 60_000);
+      });
+      start.call(this);
+    };
     const spawn = ChildProcess.prototype.spawn;
     const starts = [];
     ChildProcess.prototype.spawn = function (options) {
@@ -198,11 +208,11 @@ async function held(bot: Bot, tag: string) {
 
 const goal = "Validate archive integrity";
 const ask = "Verify checksums against the manifest";
+const senderToken = () => JSON.parse(readFileSync(file("dump"), "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
 async function record(bot: Bot) {
-  const token = JSON.parse(readFileSync(file("dump"), "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
   await api("POST", "internal/task-state", {
     fromBotId: bot.id, fromThreadId: bot.threadId, goal, asks: [{ ask, status: "open" }],
-  }, token);
+  }, senderToken());
 }
 
 it("delivers every queued request once across streamed text, tools and effort changes", async () => {
@@ -443,6 +453,36 @@ async function heldWake() {
   return { bot, pid, from };
 }
 
+it.each(["empty", "fail"])("counts diverted usage without showing the turn (%s)", async result => {
+  const { bot, from } = await heldWake();
+  const usage = (state: Snapshot) => state.tasks.find(task => task.threadId === bot.threadId)!.usage;
+  const before = await read(bot);
+  const prior = usage(before);
+  writeFileSync(file("result"), result);
+  const after = await idle(bot);
+  expect(usage(after)).toMatchObject({
+    input: prior.input + 10, output: prior.output + 5, costUsd: (prior.costUsd ?? 0) + 0.01, turns: prior.turns + 1,
+  });
+  expect(after.messages).toEqual(before.messages);
+  expect(stream.frames.slice(from).filter(f => f.event?.threadId === bot.threadId && f.event.providerInstanceId === "job")).toEqual([]);
+});
+
+it("releases queued text when a silent diverted turn stalls", async () => {
+  const { bot, pid } = await heldWake();
+  const tag = ticket();
+  expect((await post(bot, "messages", { text: tag, deliver: "after" })).queued).toBe(true);
+  const before = receipts().length;
+  try {
+    child.send("stall");
+    await vi.waitFor(() => expect(receipts()[before]?.reply).toBe(ack(tag, codex)), { timeout: 3000 });
+    await vi.waitFor(() => expect([...engines.values()]).not.toContain(pid + " job"), { timeout: 5000 });
+  } finally {
+    writeFileSync(file("result"), "empty");
+    await idle(bot, ack(tag, codex));
+  }
+  expect(receipts().slice(before).map(r => r.reply)).toEqual([ack(tag, codex)]);
+});
+
 it("shows an open chat as busy only while the previous engine is running", async () => {
   const { bot, from } = await heldWake();
   const state = (busy: boolean, since: number) => stream.until(f =>
@@ -554,4 +594,29 @@ it.each([
     expect(r.reply).toMatch(/ by codex$/);
     expect(r.prompt).not.toContain("dummy-probe-key");
   }
+});
+
+it("dispatches a ready delegation when the only diverted turn settles silently", async () => {
+  const { bot } = await heldWake();
+  const sender = await create();
+  const warm = ticket();
+  await post(sender, "messages", { text: warm });
+  await idle(sender, ack(warm, claude));
+  const tag = ticket();
+  const message = "Review the release checklist";
+  try {
+    await held(sender, tag);
+    const handoff = await api("POST", "internal/delegate-bot", { toBotId: bot.id, message }, senderToken());
+    expect(handoff).toMatchObject({ queued: true });
+    gate(tag);
+    const source = await idle(sender, ack(tag, claude));
+    expect(source.messages).toContainEqual(expect.objectContaining({
+      comm: expect.objectContaining({ taskId: handoff.taskId, state: "ready" }),
+    }));
+  } finally {
+    gate(tag);
+    writeFileSync(file("result"), "empty");
+  }
+  await vi.waitFor(() => expect(receipts().at(-1)?.prompt).toContain(message), { timeout: 3000 });
+  await idle(bot);
 });

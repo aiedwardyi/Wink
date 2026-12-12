@@ -3,13 +3,19 @@
 // continuation turn. An idle 1:1 bot adopts it like a user-sent turn, so the
 // composer locks, the watchdog runs, and queued sends wait for its settle.
 import type { ProviderAdapter, RuntimeEvent, RuntimeEventListener, SendTurnInput, TurnStartResult } from "./contracts.ts";
+import type { TurnWatchdog } from "./turn-watchdog.ts";
 
 interface EventSource {
   subscribe(listener: RuntimeEventListener): () => void;
 }
 
+type TurnTokens = { input: number; output: number; cachedInput?: number };
+export type ContinuationUsage = Partial<TurnTokens> & { costUsd: number | null };
+
 interface DivertedTurn {
   turnId: string;
+  watch?: ReturnType<TurnWatchdog["watchDiverted"]>;
+  usage?: TurnTokens;
   text: string[];
   delta: string;
   stopped: boolean;
@@ -27,9 +33,10 @@ export interface ContinuationBus extends EventSource {
 export function routeContinuations(source: EventSource, deps: {
   previousEngine(threadId: string, instanceId: string): boolean;
   started(threadId: string): void;
+  watch?(threadId: string, instanceId: string, turnId: string, markStopped: () => void): DivertedTurn["watch"];
   note(threadId: string, text: string): void;
   deny(threadId: string, instanceId: string, requestId: string): void;
-  settled(threadId: string): void;
+  settled(threadId: string, usage: ContinuationUsage): void;
 }): ContinuationBus {
   const diverted = new WeakSet<RuntimeEvent>();
   // Each adapter can own one turn per thread. None of these owns the
@@ -47,13 +54,21 @@ export function routeContinuations(source: EventSource, deps: {
         turns.set(threadId, owners);
         first = true;
       }
-      turn = { turnId, text: [], delta: "", stopped: false };
+      turn?.watch?.settle();
+      const next: DivertedTurn = { turnId, text: [], delta: "", stopped: false };
+      next.watch = deps.watch?.(threadId, providerInstanceId, turnId, () => { next.stopped = true; });
+      turn = next;
       owners.set(providerInstanceId, turn);
     }
     if (!owners || turn?.turnId !== turnId) return;
     diverted.add(event);
+    turn.watch?.activity(event);
     if (first) {
       deps.started(threadId);
+    } else if (event.type === "thread.token-usage.updated") {
+      // An interrupt may leave only the latest indicator. Never add the
+      // running samples or share them with the active model on this thread.
+      turn.usage = { input: event.input, output: event.output, cachedInput: event.cachedInput };
     } else if (event.type === "content.delta" && event.streamKind === "assistant_text") {
       turn.delta += event.delta;
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
@@ -62,13 +77,14 @@ export function routeContinuations(source: EventSource, deps: {
     } else if (event.type === "request.opened" && event.requestId) {
       deps.deny(threadId, providerInstanceId, event.requestId);
     } else if (event.type === "turn.completed") {
+      turn.watch?.settle();
       owners.delete(providerInstanceId);
       if (!owners.size) turns.delete(threadId);
       try {
         const text = [...turn.text, turn.delta].join("\n\n").trim();
         if (!turn.stopped && event.ok && text) deps.note(threadId, text);
       } finally {
-        deps.settled(threadId);
+        deps.settled(threadId, { ...(event.usage ?? turn.usage), costUsd: event.cost ?? null });
       }
     }
   });
