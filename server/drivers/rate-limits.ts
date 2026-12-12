@@ -79,6 +79,12 @@ export function codexRateLimitWindows(snapshot: unknown): RateLimitWindow[] {
   return out;
 }
 
+/** A missing or unreadable sibling is not evidence of a one-window plan. */
+export function codexSingleWindow(snapshot: { primary?: unknown; secondary?: unknown }, windows: readonly RateLimitWindow[]): boolean {
+  return isRecord(snapshot) && (snapshot.primary === null || snapshot.secondary === null)
+    && windows.length === 1 && ["five_hour", "seven_day"].includes(windows[0].id) && windows[0].usedPercent >= 0;
+}
+
 export function chatUsageLimit(
   provider: "claude" | "codex",
   failure: unknown,

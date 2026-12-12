@@ -7,7 +7,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 
-export type RateLimitsReport = { windows: RateLimitWindow[]; observedAt: string; noteLimit?: { resetsAt: number | null } };
+export type RateLimitsReport = { windows: RateLimitWindow[]; observedAt: string; singleWindow?: boolean; noteLimit?: { resetsAt: number | null } };
 export type RateLimitsMap = Map<string, RateLimitsReport>;
 
 export function observedRateLimits(report: RateLimitsReport | undefined): RateLimitsReport | undefined {
@@ -23,6 +23,7 @@ const windowSchema = z.object({
 });
 const reportSchema = z.object({
   windows: z.array(windowSchema),
+  singleWindow: z.boolean().optional(),
   observedAt: z.string().refine((value) => !Number.isNaN(Date.parse(value))),
   noteLimit: z.object({ resetsAt: z.number().finite().nullable() }).optional(),
 });

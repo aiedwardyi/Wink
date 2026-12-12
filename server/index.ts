@@ -162,6 +162,8 @@ import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./wo
 import { ComputerControl } from "./computer-control.ts";
 import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesForTurn, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, withoutTurnNotes, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
+import { codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
+import { exhaustedWindow } from "./drivers/rate-limits.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
@@ -1445,8 +1447,46 @@ const keepGoing = new KeepGoing({
   },
 });
 
+function waitControlKey(bot: BotRecord, instanceId: string, choice = bot.modelSelection) {
+  return createHash("sha256").update(JSON.stringify([
+    choice, bot.pendingModelSelection, instanceConfigs(cfg, accounts.snapshot)[instanceId],
+    ...(accounts.snapshot.length ? [accounts.defaultFor(choice.instanceId), bot.pendingModelSelection && accounts.defaultFor(bot.pendingModelSelection.instanceId)] : []),
+    store.findLastOnPath(bot.threadId, (message) => lastUserInstruction([message]) !== null)?.id,
+  ])).digest("hex");
+}
+
+function waitLoginKey(id: string) {
+  const config = instanceConfigs(cfg, accounts.snapshot)[id];
+  if (config?.driver !== "codex") return undefined;
+  if (registry.accountBlocked(id) || providerSnapshots.get(id)?.authenticated === false) return null;
+  if (config.account) return accounts.get(id)?.identity ?? null;
+  return codexLoginKey(codexTurnAuth({ ...process.env, ...config.environment })) ?? null;
+}
+
 const limitWaits = new LimitWaits({
   deviceId: () => profileSyncSettings.deviceId,
+  loginKey: waitLoginKey,
+  handoff: (row) => {
+    const bot = store.bot(row.botId);
+    if (!bot || bot.pendingModelSelection || hasQueuedSends(bot.id) || registry.get(row.selection.instanceId)?.driverKind !== "claudeAgent") return;
+    const required = automaticRequirements(bot);
+    for (const instance of registry.instances()) {
+      if (instance.driverKind !== "codex" || instance.account || !instance.enabled) continue;
+      const candidate = liveAutomaticCandidate(instance);
+      if (candidate.authenticated !== true || exhaustedWindow(candidate.rateLimits)) continue;
+      const choice = resolveAutomaticSelection({ candidates: [candidate], required });
+      if (!choice || decodeCodexSelection(choice.model).modelProvider !== OFFICIAL_CODEX_PROVIDER) continue;
+      let selection: ModelSelection;
+      try { selection = botAccounts.resolve({ modelSelection: choice }, required); }
+      catch { continue; }
+      const id = selection.instanceId;
+      if (!registry.accountAvailable(id, true) || codexPromoStatus(id, accounts.get(id)?.generation ?? 0)) continue;
+      const loginKey = waitLoginKey(id);
+      if (!loginKey) continue;
+      return { selection, loginKey, controlKey: waitControlKey(bot, id, choice),
+        activate: () => store.patchBot(bot.id, { modelSelection: choice }) };
+    }
+  },
   canRead: (selection) => {
     const instance = registry.get(selection.instanceId);
     const config = instanceConfigs(cfg, accounts.snapshot)[selection.instanceId];
@@ -1456,11 +1496,7 @@ const limitWaits = new LimitWaits({
   current: (botId, instanceId) => {
     const bot = store.bot(botId);
     if (!bot || !store.taskByThread(bot.id, bot.threadId) || bot.paneWakePaused) return null;
-    const controlKey = createHash("sha256").update(JSON.stringify([
-      bot.modelSelection, bot.pendingModelSelection, instanceConfigs(cfg, accounts.snapshot)[instanceId ?? bot.modelSelection.instanceId],
-      ...(accounts.snapshot.length ? [accounts.defaultFor(bot.modelSelection.instanceId), bot.pendingModelSelection && accounts.defaultFor(bot.pendingModelSelection.instanceId)] : []),
-      store.findLastOnPath(bot.threadId, (message) => lastUserInstruction([message]) !== null)?.id,
-    ])).digest("hex");
+    const controlKey = waitControlKey(bot, instanceId ?? bot.modelSelection.instanceId);
     return { threadId: bot.threadId, controlKey, busy: botHasActiveTurn(botId) || hasQueuedSends(botId) };
   },
   usage: async (row) => {
@@ -3647,7 +3683,7 @@ const usageBoard = createUsageBoard({
     get drains() { return accounts.drains; },
   },
   names: accountNames, rateLimits: rateLimitsByInstance, history: createUsageHistory(DATA_DIR),
-  accountChanged: (id, ready) => { checkMuseUsage.invalidate(id); void refreshSwappedUsage(id, ready); },
+  accountChanged: (id, ready) => { limitWaits.verifyLogins(id); checkMuseUsage.invalidate(id); void refreshSwappedUsage(id, ready); },
   runs: async (timeoutMs) => {
     const result = await liveWorkerRuns(terminalBridgeAccess, {}, timeoutMs);
     return result.known ? { known: true, runs: result.runs.map((run) => ({ ...run, label: run.label ?? "" })) } : result;
@@ -4239,7 +4275,7 @@ bus.subscribe((event: RuntimeEvent) => {
     const observedAt = event.observedAt ?? event.createdAt;
     const current = rateLimitsByInstance.get(event.providerInstanceId);
     if (!current || Date.parse(observedAt) >= Date.parse(current.observedAt)) {
-      const report = { windows: event.windows, observedAt };
+      const report = { windows: event.windows, observedAt, ...(event.singleWindow && { singleWindow: true }) };
       rateLimitsByInstance.set(event.providerInstanceId, report);
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(event.providerInstanceId, report);
@@ -4778,8 +4814,12 @@ bus.subscribe((event: RuntimeEvent) => {
         ? store.patchRow(event.threadId, previousId, { role: "bot", kind: "activity", tool })
         : pushMessage({ role: "bot", kind: "activity", tool });
       if (event.signedOut && event.providerInstanceId) void accountRuntime.signedOut(event.providerInstanceId).catch(() => console.error("Signed-out account could not be saved"));
-      if (event.usageLimit && row) limitWaits.failed(event.threadId, event.turnId, event.usageLimit, row.id,
-        [...new Set(["five_hour", "seven_day", ...(rateLimitsByInstance.get(event.providerInstanceId ?? "")?.windows.map((window) => window.id) ?? [])])]);
+      if (event.usageLimit && row) {
+        const report = rateLimitsByInstance.get(event.providerInstanceId ?? "");
+        const required = report?.singleWindow ? [] : ["five_hour", "seven_day"];
+        limitWaits.failed(event.threadId, event.turnId, event.usageLimit, row.id,
+          [...new Set([...required, ...(report?.windows.map((window) => window.id) ?? [])])], event.loginKey);
+      }
       // a setup error means the engine could not even start: the bot is
       // dead until something changes, not merely idle. The next successful
       // dispatch moves it to working; turn.completed (which follows a setup
@@ -4915,7 +4955,7 @@ bus.subscribe((event: RuntimeEvent) => {
             if (event.ok && !interrupted) fileTurnLeftovers(event.threadId, turnRows);
           }
           boardCalls.turnEnded(event.threadId, event.ok && !interrupted);
-          limitWaits.settled(event.threadId, event.turnId, event.ok);
+          limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted);
           // settled → idle; a setup failure already marked it dead, keep that
           if (store.bot(bot.id)?.activity !== "dead") store.setActivity(bot.id, "idle");
           clearSendRunning(bot.id);
@@ -4923,6 +4963,9 @@ bus.subscribe((event: RuntimeEvent) => {
           memoryPass.onSettled(bot.id, event.threadId, flushNotes);
           if (!store.groupByThread(event.threadId)) {
             const summaries = () => {
+              // Summary preparation resolves Auto from the last engine. Let
+              // the continuation settle first so it cannot undo a handoff.
+              if (event.stopReason === "usage_limit" && limitWaits.held(bot.id)) return;
               summaryBuild.onSettled(bot.id, event.threadId);
               summaryRepair.onSettled(bot.id, event.threadId);
             };
@@ -5751,7 +5794,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     store.titleTaskFromFirstMessage(bot.id, text, threadId);
   }
 
-  const selection = opts?.runOn === "cloud" ? bot.modelSelection : await resolvedBotSelection(bot, task);
+  // A claimed wait has already chosen its Main. Task continuity still points
+  // at the exhausted engine until this turn actually starts.
+  const selection = opts?.runOn === "cloud" ? bot.modelSelection : opts?.limitWaitId
+    ? botAccounts.resolve(bot, automaticRequirements(bot)) : await resolvedBotSelection(bot, task);
   // A nested turn's caller holds its instance until the reply lands, so
   // waiting here would deadlock a pending reload (ask_bot times out at 4m).
   if (opts?.runOn !== "cloud" && !commsDepth) await providerReload.wait(selection.instanceId);
@@ -6843,6 +6889,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         }
         pendingInterruptThreads.started(threadId, bot.id, epoch);
         const input = guestTurnInput({
+          ...(opts?.limitWaitId && { canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection) }),
           ...(trace ? { trace } : {}),
           threadId,
           text,
@@ -10589,6 +10636,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
 startupTiming.mark("boot.sync");
 startupTiming.measure("sync", syncAllThreads);
+limitWaits.verifyLogins();
 limitWaits.reconcile();
 setImmediate(() => void limitWaits.tick().catch((error) => console.error("limit-waits: startup failed", error)));
 setImmediate(drainQueuedSends);
