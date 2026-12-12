@@ -65,7 +65,7 @@ describe("joined.db", () => {
     } finally { database.close(); }
   });
 
-  it.skipIf(process.platform === "win32")("is created owner-only", () => {
+  it.skipIf(process.platform === "win32")("POSIX: is created owner-only", () => {
     saveJoined("r1", HOST, ME, KEY);
     expect(statSync(join(DATA_DIR, "joined.db")).mode & 0o777).toBe(0o600);
   });

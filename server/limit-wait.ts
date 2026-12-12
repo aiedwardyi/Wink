@@ -11,11 +11,15 @@ const MINUTE = 60_000;
 const PROBES = [5, 15, 30, 60, 120, 240];
 const MARGIN = 30_000;
 type Current = { threadId: string; controlKey: string; busy: boolean };
-type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; turnId?: string; failure?: { resetsAt: number | null; messageId: string; requiredWindows: string[] } };
+type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; turnId?: string; failure?: Pick<LimitWait, "resetsAt" | "messageId" | "requiredWindows" | "loginKey"> };
+type Handoff = { selection: ModelSelection; loginKey: string; controlKey: string; activate(): void };
 type Deps = {
   file?: string; store?: LimitWaitStore; now?(): number; deviceId(): string;
   current(botId: string, instanceId?: string): Current | null;
   canRead?(selection: ModelSelection): boolean;
+  /** undefined for engines without a binding, null for an unverified login. */
+  loginKey?(instanceId: string): string | null | undefined;
+  handoff?(row: LimitWait): Handoff | undefined;
   usage(row: LimitWait): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number; stored?: RateLimitsReport }>;
   dispatch(row: LimitWait, prompt: string): Promise<void>;
   changed?(row: LimitWait, view: UsageWaitView): void;
@@ -28,6 +32,7 @@ export class LimitWaits {
   private readonly now: () => number;
   private readonly wake = wakeClock(10_000);
   private readonly turns = new Map<string, Tracked>();
+  private readonly restoring = new Set<string>();
   private readonly faulted = new Map<string, string>();
   private readonly lastDispatch = new Map<string, number>();
   private pulse?: Promise<void>;
@@ -53,18 +58,19 @@ export class LimitWaits {
     return id ? this.store.get(id)?.messageId : undefined;
   }
 
-  failed(threadId: string, turnId: string | undefined, limit: { resetsAt: number | null; model?: boolean }, messageId: string, requiredWindows: string[]): void {
+  failed(threadId: string, turnId: string | undefined, limit: { resetsAt: number | null; model?: boolean }, messageId: string, requiredWindows: string[], loginKey?: string): void {
     const turn = this.turns.get(threadId);
     // A model cap leaves the account windows with room, so with no reset of its own nothing can tell when it lifts.
-    if (turn && turn.turnId === turnId && (!limit.model || limit.resetsAt !== null)) turn.failure = { resetsAt: limit.resetsAt, messageId, requiredWindows };
+    if (turn && turn.turnId === turnId && (!limit.model || limit.resetsAt !== null)) turn.failure = { resetsAt: limit.resetsAt, messageId, requiredWindows, loginKey };
   }
 
-  settled(threadId: string, turnId: string | undefined, ok: boolean): void {
+  settled(threadId: string, turnId: string | undefined, ok: boolean, interrupted = false): void {
     const turn = this.turns.get(threadId);
     if (!turn || turn.turnId !== turnId) return;
     this.turns.delete(threadId);
     const previous = turn.waitId ? this.store.get(turn.waitId) : undefined;
-    if (!turn.failure || ok) {
+    if (previous && previous.state !== "dispatching") return;
+    if (!turn.failure || ok || interrupted) {
       if (previous) this.save({ ...previous, state: "manual" }, ok);
       return;
     }
@@ -79,7 +85,27 @@ export class LimitWaits {
       state: (previous?.attempts ?? 0) >= 3 ? "manual" : "waiting",
       nextCheckAt: reset === null ? now + PROBES[0]! * MINUTE : reset + MARGIN,
     };
-    this.save(row);
+    const target = !previous && turn.selection.mode === "automatic" && this.deps.handoff?.(row);
+    if (!target) {
+      // Another cap cannot silently drop a previously observed window or
+      // rebind an in-flight continuation to a new login.
+      if (previous) row.requiredWindows = [...new Set([...previous.requiredWindows, ...row.requiredWindows])];
+      const verified = (!previous || previous.loginKey === row.loginKey) && this.sameLogin(row);
+      this.save(verified ? row : { ...row, state: "manual" });
+      return;
+    }
+    // Claim before changing the bot. A crash anywhere after this write is
+    // recovered as manual, just like a continuation after a reset.
+    const claimed: LimitWait = { ...row, selection: target.selection, controlKey: target.controlKey,
+      loginKey: target.loginKey, requiredWindows: [], state: "dispatching", attempts: 1 };
+    if (!this.save(claimed)) return;
+    try { target.activate(); }
+    catch { this.dispatchFailed(row.id); return; }
+    // Let the completing turn release its live process and busy flag.
+    queueMicrotask(() => {
+      if (this.deps.current(row.botId)?.busy) this.dispatchFailed(row.id);
+      else void this.dispatch(claimed);
+    });
   }
 
   held(botId: string): boolean { return this.store.all().some((row) => row.botId === botId && !this.faulted.has(row.id) && (row.state === "waiting" || row.state === "dispatching")); }
@@ -103,17 +129,58 @@ export class LimitWaits {
 
   reconcile(): void {
     for (const row of this.store.all()) {
-      if (row.ownerDeviceId !== this.deps.deviceId()) continue;
+      if (row.ownerDeviceId !== this.deps.deviceId() || this.restoring.has(row.id)) continue;
       if (!this.valid(row)) this.cancel(row.botId, row.id);
       else if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) this.save({ ...row, state: "manual" });
       else this.deps.changed?.(row, this.view(row));
     }
   }
 
+  invalidateAccount(instanceId: string): void {
+    for (const row of this.store.all()) {
+      if (row.selection.instanceId === instanceId && !this.restoring.has(row.id)) this.cancel(row.botId, row.id);
+    }
+  }
+
+  async restoreLogins(checking: (id: string) => boolean, restored: Promise<unknown>): Promise<void> {
+    // A startup check temporarily blocks an added account, even if its reset is already due.
+    for (const row of this.store.all()) {
+      if (row.ownerDeviceId === this.deps.deviceId() && row.state === "waiting" && checking(row.selection.instanceId)) this.restoring.add(row.id);
+    }
+    this.verifyLogins();
+    if (!this.restoring.size) return;
+    await restored;
+    for (const id of this.restoring) {
+      const row = this.store.get(id);
+      if (!row || row.ownerDeviceId !== this.deps.deviceId() || this.sameLogin(row)) continue;
+      // A changed sign-in also changes the account configuration. Keep the manual prompt
+      // through reconciliation, without ever rebinding an automatic continuation.
+      const current = this.deps.current(row.botId, row.selection.instanceId);
+      this.save({ ...row, state: "manual", controlKey: current?.controlKey ?? row.controlKey });
+    }
+    this.restoring.clear();
+    await this.tick();
+  }
+
+  verifyLogins(instanceId?: string): void {
+    for (const row of this.store.all()) {
+      if (row.ownerDeviceId !== this.deps.deviceId() || row.state === "manual" || (instanceId && row.selection.instanceId !== instanceId)) continue;
+      if (!this.restoring.has(row.id) && !this.sameLogin(row)) this.save({ ...row, state: "manual" });
+    }
+  }
+
+  private sameLogin(row: LimitWait): boolean {
+    return this.deps.loginKey?.(row.selection.instanceId) === row.loginKey;
+  }
+
   canDispatch(id: string, selection: ModelSelection): boolean {
     const row = this.store.get(id);
     if (!row || row.state !== "dispatching" || this.faulted.has(id)) return false;
-    if (this.valid(row) && sameModelSelection(row.selection, selection)) return true;
+    if (this.valid(row) && sameModelSelection(row.selection, selection)) {
+      if (this.sameLogin(row)) return true;
+      this.dispatchFailed(id);
+      return false;
+    }
     this.cancel(row.botId, id);
     return false;
   }
@@ -144,16 +211,25 @@ export class LimitWaits {
     return !this.faulted.has(row.id);
   }
 
+  private async dispatch(claimed: LimitWait): Promise<void> {
+    if (!this.canDispatch(claimed.id, claimed.selection)) return;
+    this.lastDispatch.set(claimed.selection.instanceId, this.now());
+    try { await this.deps.dispatch(claimed, TASK_RESUME_PROMPT); }
+    catch { if (this.store.get(claimed.id) === claimed) this.dispatchFailed(claimed.id); }
+  }
+
   private async check(): Promise<void> {
     for (const row of this.store.all()) {
-      if (row.ownerDeviceId !== this.deps.deviceId() || this.faulted.has(row.id)) continue;
+      if (row.ownerDeviceId !== this.deps.deviceId() || this.faulted.has(row.id) || this.restoring.has(row.id)) continue;
       if (!this.valid(row)) { this.cancel(row.botId, row.id); continue; }
       if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) { this.save({ ...row, state: "manual" }); continue; }
       if (row.state !== "waiting" || this.now() < row.nextCheckAt || this.deps.current(row.botId)?.busy) continue;
+      if (!this.sameLogin(row)) { this.save({ ...row, state: "manual" }); continue; }
       // A read this check joined, or a Claude CLI answer from its own save, counts once it postdates the reset.
       const since = Math.max(row.resetsAt ?? this.now(), (this.lastDispatch.get(row.selection.instanceId) ?? 0) + 1);
       const result = await this.deps.usage(row).catch(() => ({ retryAt: this.now() + MARGIN }));
       if (this.store.get(row.id) !== row || this.faulted.has(row.id) || !this.valid(row) || this.deps.current(row.botId, row.selection.instanceId)?.busy) continue;
+      if (!this.sameLogin(row)) { this.save({ ...row, state: "manual" }); continue; }
       const report = "report" in result ? result.report : undefined;
       const windows = report?.windows.filter((window) => applicable(window.id, row.selection.model)) ?? [];
       const observed = Date.parse(report?.observedAt ?? "");
@@ -163,15 +239,13 @@ export class LimitWaits {
       const vetoed = spent.length === 0 && Date.parse(stored?.observedAt ?? "") >= observed
         && Boolean(stored?.windows.some((window) => applicable(window.id, row.selection.model) && window.usedPercent >= 100));
       const fresh = !("error" in result && result.error) && !vetoed && observed >= since && observed <= this.now()
+        && (report?.singleWindow || ["five_hour", "seven_day"].every(id => windows.some(window => window.id === id)))
         && windows.length > 0 && row.requiredWindows.filter((id) => applicable(id, row.selection.model)).every((id) => windows.some((window) => window.id === id))
         && windows.every((window) => Number.isFinite(window.usedPercent) && window.usedPercent >= 0);
       const evidence = { ...row, requiredWindows: fresh ? [...new Set([...row.requiredWindows, ...windows.map((window) => window.id)])] : row.requiredWindows };
       if (fresh && spent.length === 0) {
         const claimed = { ...evidence, state: "dispatching" as const, attempts: row.attempts + 1 };
-        if (!this.save(claimed) || !this.canDispatch(row.id, row.selection)) continue;
-        this.lastDispatch.set(row.selection.instanceId, this.now());
-        try { await this.deps.dispatch(claimed, TASK_RESUME_PROMPT); }
-        catch { if (this.store.get(row.id) === claimed) this.save({ ...claimed, state: "manual" }); }
+        if (this.save(claimed)) await this.dispatch(claimed);
       } else if (fresh && spent.length && spent.every((window) => window.resetsAt !== null && window.resetsAt + MARGIN > this.now())) {
         const resetsAt = Math.max(...spent.map((window) => window.resetsAt!));
         this.save({ ...evidence, resetsAt, nextCheckAt: resetsAt + MARGIN, weekly: spent.some((window) => window.id.startsWith("seven_day") || (window.windowMinutes ?? 0) >= 10080) });

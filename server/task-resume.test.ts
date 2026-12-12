@@ -223,13 +223,24 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     TASK_RESUME_PROMPT: "resume",
   };
   const invoke = route('/^\\/api\\/bots\\/([\\w-]+)\\/tasks\\/([\\w-]+)\\/resume$/', { ...resumeDeps, botChatRoutes: { resumeTask: botChatRoute("resumeTask", resumeDeps) } });
+  const interruptRoutineTurn = load("interruptRoutineTurn", {
+    store, runningTurnIdByThread: new Map(), turnStartClaims: claims, turnDispatchedAt: new Map(),
+    bumpTurnEpoch: () => ++epoch, currentTurnEpoch: () => epoch, markThreadInterrupted: interrupts.mark,
+    botAccounts: { instance: () => undefined }, closeOpenApprovals: noop,
+    releaseInterruptedBot: () => { bot.busy = false; },
+  });
+  const cancelRoutine = async () => {
+    routineRun.status = "cancelled";
+    await interruptRoutineTurn(bot.id, routineRun.sourceThreadId, "maus");
+    return routineRun;
+  };
   const stopDeps = {
     store, taskResumes, botHasActiveTurn, cancelPeerUserReplies, cancelQueuedSends, cancelQuickAsks,
     broadcast: (frame: Record<string, unknown>) => frames.push(frame),
     readBody: async () => ({}),
     routines: {
       activeRunForBot: () => options.routine && routineRun.status === "running" ? routineRun : null,
-      cancelRun: async () => { routineRun.status = "cancelled"; },
+      cancelRun: cancelRoutine,
     },
     runThread: (run: typeof routineRun) => run.sourceThreadId,
     registry: { get: () => undefined },
@@ -241,14 +252,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   };
   const stop = route('/^\\/api\\/bots\\/([\\w-]+)\\/interrupt$/', { ...stopDeps, botChatRoutes: { interrupt: botChatRoute("interrupt", stopDeps) } });
   const cancelRun = route('/^\\/api\\/routine-runs\\/([\\w-]+)\\/(cancel|seen)$/', {
-    store, botHasActiveTurn,
-    routines: {
-      listRuns: () => [{ ...routineRun }],
-      cancelRun: async () => { routineRun.status = "cancelled"; return routineRun; },
-    },
-    runThread: (run: typeof routineRun) => run.sourceThreadId,
-    bumpTurnEpoch: () => ++epoch,
-    releaseInterruptedBot: () => { bot.busy = false; },
+    routines: { cancelRun: cancelRoutine },
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
   }, "const runMatch", "\n\n");
   const subscriber = source.slice(source.indexOf('bus.subscribe((event: RuntimeEvent) => {\n  if (event.type !== "turn.completed") return;\n  providerReload.settled'));
@@ -567,11 +571,31 @@ function routineOption(name: string, deps: Record<string, unknown>) {
 }
 
 describe("routine cancel", () => {
+  it("does not interrupt or release a replacement turn in the same chat", async () => {
+    const running = new Map([["thread", "first"]]);
+    const interruptTurn = vi.fn(async () => { running.set("thread", "next"); });
+    const release = vi.fn();
+    const close = vi.fn();
+    const cancel = load("interruptRoutineTurn", {
+      store: { bot: () => ({ activeThreadId: "thread" }) },
+      runningTurnIdByThread: running, turnStartClaims: new Map(), turnDispatchedAt: new Map(),
+      bumpTurnEpoch: () => 1, currentTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), releaseInterruptedBot: release,
+      botAccounts: { instance: () => ({ adapter: { interruptTurn } }) }, closeOpenApprovals: close,
+    });
+    await cancel("bot", "thread", "maus", "first");
+    await cancel("bot", "thread", "maus", "first");
+    expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("thread", "first");
+    expect(release).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("closes the provider cards a cancelled routine left open", async () => {
     const closed: string[] = [];
     const registry = { get: () => ({ adapter: { interruptTurn: async () => { throw new Error("no session"); } } }) };
-    const interruptTurn = routineOption("interruptTurn", {
-      store: { bot: () => ({ modelSelection: { instanceId: "fake" } }) },
+    const interruptTurn = load("interruptRoutineTurn", {
+      store: { bot: () => ({ activeThreadId: "thread-1" }) },
+      runningTurnIdByThread: new Map(), turnStartClaims: new Map(), turnDispatchedAt: new Map(),
+      bumpTurnEpoch: () => 1, currentTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), releaseInterruptedBot: vi.fn(),
       registry, botAccounts: { instance: registry.get },
       closeOpenApprovals: (threadId: string) => closed.push(threadId),
     });
@@ -593,7 +617,7 @@ describe("routine cancel", () => {
         isCancelled = args[7] as typeof isCancelled;
         return true;
       },
-      routines: { isCancelled: (id: string) => cancelled.has(id) },
+      routines: { checkCancelled: (id: string) => cancelled.has(id) },
     });
     await startChatTurn({ id: "run-1", triggerSource: "schedule" }, "[Routine] Standup", () => {});
     expect(isCancelled?.()).toBe(false);

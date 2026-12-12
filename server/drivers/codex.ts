@@ -36,6 +36,7 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import type { JsonValue } from "../schema.ts";
 import {
   awaitDyingAppServers,
   codexHome,
@@ -54,12 +55,12 @@ import { forkCodex } from "./codex-fork.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative, finishNative } from "./native.ts";
-import { chatUsageLimit, codexRateLimitWindows } from "./rate-limits.ts";
+import { chatUsageLimit, codexRateLimitWindows, codexSingleWindow } from "./rate-limits.ts";
 import { cachedSignIn } from "./auth-status.ts";
 import { isSignOut } from "./signout.ts";
 import { accountLaunch } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
-import { codexAccount, codexApiKeyAccount, readCodexAccount, type CodexAccount } from "./codex-account.ts";
+import { codexAccount, codexLoginKey, codexTurnAuth, parseCodexAccount, readCodexAccount, type CodexAccount } from "./codex-account.ts";
 import { CODEX_TEXT_TIMEOUT_MS, createCodexText } from "./codex-text.ts";
 import { CODEX_PROMO_MESSAGE, isCodexPromo, markCodexPromo, requireCodexPromoAccount } from "../../electron/codex-promo.mjs";
 import { warmPool, type Lease } from "./warm-pool.ts";
@@ -551,9 +552,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         return { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model };
       };
       const first = launchSpec();
+      const auth = input.account ? undefined : codexTurnAuth(first.env);
+      const account = engineAccount;
       // A stale warm app-server is dropped here, so the wait below covers it too.
       const taken = warmPool.take(warmKey(threadId), first.fingerprint, captured(threadId), astra ? cursorForModel(first.model) ?? undefined : turn.resumeCursor);
-      const firstWarm = typeof taken === "object" && "hit" in taken ? warmServers.get(taken.hit) : undefined;
+      // A parked process may still have the previous login in memory.
+      const firstWarm = !turn.canContinue && taken !== "miss" && taken !== "busy" && "hit" in taken ? warmServers.get(taken.hit) : undefined;
       if (typeof taken === "object" && !firstWarm) ("hit" in taken ? taken.hit : taken.pending).release("no app-server");
       // Reserve the thread across the retirement wait so Stop lands here.
       active.set(threadId, { stop: () => { stopRequested = true; }, steer: async () => false, turnId, asks: new Map() });
@@ -628,9 +632,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         signedOutReported = true;
         emit({ ...base(threadId, turnId), type: "runtime.error", message: "Codex is not signed in.", setup: true, signIn: true, signedOut: true });
       };
-      const apiKeyAccount = input.account ? engineAccount.type === "apiKey" : codexApiKeyAccount(env);
-      const usageFailure = (failure: unknown) => chatUsageLimit("codex", failure, usageWindows,
-        [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && !apiKeyAccount);
+      const apiKeyAccount = input.account ? account.type === "apiKey" : auth?.auth_mode === "apikey";
+      const usageFailure = (failure: JsonValue) => {
+        const limit = chatUsageLimit("codex", failure, usageWindows,
+          [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && !apiKeyAccount);
+        return limit && { ...limit, loginKey: input.account ? account.identity : codexLoginKey(auth) };
+      };
 
       const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
       let nativeThreadId: string | null = null;
@@ -985,7 +992,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             // never send this, and the Usage screen says so instead of guessing
             const windows = codexRateLimitWindows(p.rateLimits ?? p);
             usageWindows = windows;
-            if (windows.length > 0) emit({ ...base(threadId, turnId), type: "account.rate-limits.updated", windows });
+            if (windows.length > 0) emit({ ...base(threadId, turnId), type: "account.rate-limits.updated", windows,
+              ...(codexSingleWindow(p.rateLimits ?? p, windows) && { singleWindow: true }) });
             break;
           }
           case "turn/completed": {
@@ -1144,6 +1152,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           } catch {}
           if (state.settled || stopRequested) return;
         }
+        if (turn.canContinue && input.account) {
+          const current = parseCodexAccount(await request("account/read", { refreshToken: false }));
+          if (!current.identity || current.identity !== account.identity) return settle(false, "interrupted");
+        }
         const cursor = cursorForModel(model);
         // a warm app-server already holds this thread, loaded under the same policy
         let codexThreadId: string | null = warm ? cursor : null;
@@ -1166,6 +1178,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const sameAccess = (readOnlyThreads.get(cursor ?? "") ?? false) === (turn.readOnly === true);
         if (cursor && !warm && !sameAccess) resumeFailed = true;
         if (cursor && !warm && sameAccess) {
+          if (turn.canContinue && !turn.canContinue()) return settle(false, "interrupted");
           try {
             const resumed = await request("thread/resume", {
               threadId: cursor, approvalPolicy, approvalsReviewer, sandbox,
@@ -1180,6 +1193,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
         }
         if (!codexThreadId) {
+          if (turn.canContinue && !turn.canContinue()) return settle(false, "interrupted");
           const selection = usingPreviousAstra ? decodeSavedCodexSelection(model) : decodeCodexSelection(model);
           const started = await request("thread/start", {
             cwd: turn.cwd ?? homedir(),
@@ -1207,6 +1221,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         };
         if (!astra) announceSession();
         let prompt = resumeFailed ? (turn.resumeFallback?.text ?? turn.text) : turn.text;
+        if (turn.canContinue && (turn.nativeReplayPrefix || turn.systemUpdate) && !turn.canContinue()) return settle(false, "interrupted");
         const replay = turn.nativeReplayPrefix;
         if (!cursor && replay && prompt.startsWith(replay)) {
           try {
@@ -1235,6 +1250,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
         }
         nativeThreadId = codexThreadId;
+        if (turn.canContinue && !turn.canContinue()) return settle(false, "interrupted");
         nativeTurnId = null;
         state.turnRequested = true;
         trace?.delivered(resumeFailed ? "fallback-input" : "turn/start", () => ({ current_input: prompt }));

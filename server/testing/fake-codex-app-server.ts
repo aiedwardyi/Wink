@@ -194,6 +194,14 @@ process.stdin.on("data", (chunk) => {
           });
         }
         break;
+      case "account/rateLimits/read": {
+        const file = process.env.FAKE_CODEX_PLAN;
+        if (file) {
+          writeFileSync(file + ".reads", "1", { flag: "a" });
+          out({ jsonrpc: "2.0", id: msg.id, result: { rateLimits: JSON.parse(readFileSync(file, "utf8")) } });
+        } else out({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      }
       case "account/read": {
         let apiKey = false;
         if (process.env.CODEX_HOME) {
@@ -253,6 +261,19 @@ process.stdin.on("data", (chunk) => {
             const error = { message, codexErrorInfo: "badRequest" };
             notify("error", { error, willRetry: false, threadId: "codex-thread-1", turnId: "native-turn-1" });
             notify("turn/completed", { turn: { status: "failed", error } });
+            break;
+          }
+        }
+        const plan = process.env.FAKE_CODEX_PLAN;
+        if (plan) {
+          const rateLimits = JSON.parse(readFileSync(plan, "utf8"));
+          writeFileSync(plan + ".turns", JSON.stringify(msg.params.input) + "\n", { flag: "a" });
+          const spent = [rateLimits.primary, rateLimits.secondary].find(window => window?.usedPercent >= 100);
+          if (spent) {
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "limited" } } });
+            notify("turn/started", { turn: { id: "limited" } });
+            notify("account/rateLimits/updated", { rateLimits });
+            notify("turn/completed", { turn: { status: "failed", error: { codexErrorInfo: "usageLimitExceeded", message: "Plan spent", resets_at: spent.resetsAt } } });
             break;
           }
         }

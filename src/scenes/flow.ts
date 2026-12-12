@@ -16,6 +16,8 @@ export type FlowSpec = {
   backdrop?: (g: CanvasRenderingContext2D, w: number, h: number) => void;
   /** Built with the backdrop into uTex2 as raw RGBA, so all four channels carry data (a canvas would zero the colour wherever alpha is 0). */
   extra?: (w: number, h: number, dpr: number) => ImageData | null;
+  /** Seconds a reply's bloom lasts. The shader gets uBloom: where it rises (the reply's bubble, in layer px) and its age in s, negative when none. */
+  bloom?: number;
 };
 
 const VERT = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }";
@@ -37,6 +39,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
     let flowTarget = 0;
     let settleAt = -1;
     let capAt = Infinity;
+    let bloom = { x: 0, y: 0, age: -1 };
 
     const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
     const U: Record<string, WebGLUniformLocation | null> = {};
@@ -59,7 +62,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
         const loc = gl.getAttribLocation(prog, "a");
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-        for (const name of [...BASE, ...Object.keys(spec.colors)]) U[name] = gl.getUniformLocation(prog, name);
+        for (const name of [...BASE, ...(spec.bloom ? ["uBloom"] : []), ...Object.keys(spec.colors)]) U[name] = gl.getUniformLocation(prog, name);
         for (const [name, value] of Object.entries(spec.colors)) gl.uniform3fv(U[name], hex(value));
         if (spec.backdrop) {
           gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -91,6 +94,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
       const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
       gl.uniform1f(U.uLaneX, lane.cx);
       gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
+      if (spec.bloom) gl.uniform3f(U.uBloom, bloom.x, bloom.y, bloom.age);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
@@ -135,6 +139,13 @@ export function flowScene(spec: FlowSpec): SceneModule {
       settleAt = settle;
       api.wake();
     };
+    // The part of the reply in view; a reply out of view or gone blooms from the foot of the chat.
+    const bloomFrom = (at?: Element) => {
+      const r = at?.isConnected ? api.rectIn(at) : null;
+      const top = r ? Math.max(r.y, 0) : 0;
+      const bottom = r ? Math.min(r.y + r.h, height) : 0;
+      return r && r.w > 0 && bottom > top ? { x: r.cx, y: (top + bottom) / 2, age: 0 } : { x: width / 2, y: height - 120, age: 0 };
+    };
 
     live++;
     return {
@@ -148,8 +159,10 @@ export function flowScene(spec: FlowSpec): SceneModule {
         flow += (flowTarget - flow) * (1 - Math.exp(-k / (flowTarget > flow ? 0.35 : 0.9)));
         if (flowTarget === 0 && flow < 0.02) flow = 0;
         clock = (clock + k * flow) % spec.period;
+        // The bloom keeps its own time, so it plays out at the same pace however fast the flow runs, and never freezes half done.
+        if (bloom.age >= 0) bloom.age = bloom.age + k < (spec.bloom ?? 0) ? bloom.age + k : -1;
         render();
-        return flowTarget > 0 || flow > 0;
+        return flowTarget > 0 || flow > 0 || bloom.age >= 0;
       },
       event(event) {
         if (!ready) return;
@@ -165,7 +178,10 @@ export function flowScene(spec: FlowSpec): SceneModule {
           capAt = api.time() + ROLL_CAP_MS;
           roll(-1);
         }
-        if (event.name === "reply") roll(api.time() + 1400);
+        if (event.name === "reply") {
+          roll(api.time() + 1400);
+          if (spec.bloom) bloom = bloomFrom(event.at);
+        }
       },
       dispose() {
         sizes.disconnect();

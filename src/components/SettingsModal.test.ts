@@ -162,7 +162,7 @@ describe("SettingsModal friends chrome", () => {
     const html = markup("themes");
     expect(html).not.toContain(">Skin<");
     expect(html).not.toContain("Applies instantly and is remembered");
-    const featured = ["Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Precision Arcade", "Precision", "GitHub Dimmed", "Tokyo Night", "Terminal", "Inkwell", "Graphite", "Merlot", "Bronze", "Lagoon Night", "Snow Night", "Dim Sand", "Precision Arcade Light", "Lagoon", "Snow", "Wink Day", "Notebook", "Messenger"];
+    const featured = ["Glass Waves", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Precision Arcade", "Precision", "GitHub Dimmed", "Tokyo Night", "Terminal", "Inkwell", "Graphite", "Merlot", "Bronze", "Lagoon Night", "Snow Night", "Dim Sand", "Precision Arcade Light", "Lagoon", "Snow", "Wink Day", "Notebook", "Messenger"];
     for (const name of featured) {
       expect(html).toContain(`>${name}<`);
     }
@@ -427,10 +427,10 @@ describe("SettingsModal friends chrome", () => {
     expect(dark).toBeGreaterThan(animated);
     expect(light).toBeGreaterThan(dark);
     const ids = (part: string) => [...part.matchAll(/data-skin="([a-z-]+)"/g)].map(([, id]) => id);
-    expect(ids(html.slice(animated, dark))).toEqual(["samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"]);
+    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"]);
     expect(ids(html.slice(dark, light))).toEqual(["bronze", "precision-arcade", "precision", "github-dimmed", "tokyo-night", "terminal", "inkwell", "graphite", "merlot"]);
     expect(ids(html.slice(light))).toEqual(["dim-sand", "precision-arcade-light", "wink-day", "notebook", "messenger"]);
-    expect(ids(html)).toHaveLength(23);
+    expect(ids(html)).toHaveLength(24);
   });
 
 
