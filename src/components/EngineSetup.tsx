@@ -157,17 +157,19 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   const { t } = useI18n();
   const instance = state.instances.find((row) => row.instanceId === instanceId);
   const command = installCommandFor(instance?.install, instance?.installHost);
-  const [status, setStatus] = useState<"running" | "opened" | "copied" | null>(null);
+  const pasteId = useId();
+  const pasteOwner = useInstallPasteOwner();
+  const [lastStatus, setStatus] = useState<InstallStatus | null>(null);
   const busy = useRef(false);
   const ready = instance !== undefined && astraCliReady(instance);
-  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), status !== null, astraCliReady);
+  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), lastStatus !== null, astraCliReady);
 
   async function update() {
     if (!instance || !command || busy.current) return;
     busy.current = true;
     try {
       begin(instance.instanceId);
-      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true));
+      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true, pasteId));
     } catch {
       fail(instance.instanceId);
     } finally {
@@ -176,11 +178,15 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   }
 
   const failed = instance && attempts[instance.instanceId]?.failed;
+  const mac = window.ogb?.platform === "darwin";
+  const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
+  const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
+    ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-[13px] text-ink-secondary">
       <span>{t("chat.codexAstraUpdate")}</span>
-      {!ready && command && <button type="button" className="text-accent underline disabled:opacity-60" disabled={Boolean(status && !failed)} onClick={() => void update()}>
-          {status === "copied" && !failed ? t("engine.commandCopied") : status && !failed ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+      {!ready && command && <button type="button" className="text-accent underline disabled:opacity-60" title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
+        {status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
       </button>}
     </div>
   );
