@@ -125,8 +125,23 @@ const sizeMacTerminal = [
   "try", "set number of columns of terminalTab to 120", "set number of rows of terminalTab to 40", "end try",
 ];
 
+// Each dispatch opens a fresh Terminal session. Its leader (state flag "s")
+// keeps the same PID and start time as foreground installer processes change.
+const installSession = [
+  "on installSession(deviceName)",
+  `set sessionMarker to do shell script ("LC_ALL=C TZ=UTC0 /bin/ps -o pid= -o lstart= -o state= -t " & quoted form of deviceName & " | /usr/bin/awk '$NF ~ /s/ { NF--; print }'")`,
+  'if sessionMarker is "" then error "Could not identify the Terminal session"',
+  "return sessionMarker",
+  "end installSession",
+];
+
 export function createMacInstallLauncher(run = execFile) {
   const tabs = new Map();
+  const retire = (id, tab) => {
+    tabs.delete(id);
+    // Cleanup must not turn a successful replacement dispatch into a failure.
+    try { rmSync(tab.failureFile, { force: true }); } catch { /* best effort */ }
+  };
   const runScript = (lines) => new Promise((resolve) => {
     run("osascript", lines.flatMap((line) => ["-e", line]), undefined, (error, stdout) => {
       resolve(error ? null : stdout.trim());
@@ -135,12 +150,16 @@ export function createMacInstallLauncher(run = execFile) {
   return async (install, instanceId) => {
     const previous = tabs.get(instanceId);
     if (previous && !defaultExistsSync(previous.failureFile)) {
+      if (!previous.tty || !previous.session) throw new Error("Could not identify the install Terminal tab");
       const found = await runScript([
+        ...installSession,
         'if application "Terminal" is not running then return false',
         'tell application "Terminal"',
         "repeat with terminalWindow in windows",
         "repeat with terminalTab in tabs of terminalWindow",
-        `if tty of terminalTab is ${JSON.stringify(previous.tty)} then`,
+        "set installTTY to tty of terminalTab",
+        `if installTTY is ${JSON.stringify(previous.tty)} then`,
+        `if my installSession(installTTY) is not ${JSON.stringify(previous.session)} then return false`,
         "try", "set selected tab of terminalWindow to contents of terminalTab", "end try",
         "try", "set index of terminalWindow to 1", "activate", "end try",
         "return true",
@@ -152,27 +171,29 @@ export function createMacInstallLauncher(run = execFile) {
         if (found !== "false") throw new Error("Could not find the install Terminal tab");
       }
     }
-    if (previous) {
-      rmSync(previous.failureFile, { force: true });
-      tabs.delete(instanceId);
-    }
+    if (previous) retire(instanceId, previous);
     // A missing descriptor permits a tab check, never a new dispatch.
     if (!install) return false;
-    // A failed installer leaves its shell open. Only the command's failure
-    // marker or a closed tab permits another dispatch.
+    // A failed installer leaves its shell open even though the attempt ended.
     const failureFile = joinPath(tmpdir(), `wink-install-${randomUUID()}.failed`);
     const dispatched = await runScript([
+      ...installSession,
       'tell application "Terminal"',
       'set terminalTab to do script ""',
       "set installTTY to tty of terminalTab",
       'if installTTY is "" then error "Terminal tab has no tty"',
+      "set sessionMarker to my installSession(installTTY)",
       `do script ${JSON.stringify(buildInstallScript(install, "darwin", failureFile))} in terminalTab`,
       ...sizeMacTerminal,
-      "return installTTY",
+      'return installTTY & "|" & sessionMarker',
       "end tell",
     ]).catch(() => null);
     if (dispatched === null) return false;
-    tabs.set(instanceId, { tty: dispatched, failureFile });
+    const [tty, session] = dispatched.split("|");
+    for (const [id, tab] of tabs) {
+      if (tab.tty === tty) retire(id, tab);
+    }
+    tabs.set(instanceId, { tty, session, failureFile });
     return true;
   };
 }

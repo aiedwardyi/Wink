@@ -36,7 +36,12 @@ function bridge(code: number | "missing", blankCode = code) {
   const calls: string[] = [];
   const copied: string[] = [];
   const copy = vi.fn((text: string) => { copied.push(text); });
-  let exists = false;
+  // Terminal can assign the same device to a new login session after a tab closes.
+  const tty = "/dev/ttys001";
+  let pid = 100;
+  let session: string | undefined;
+  const newTab = () => { session = `${++pid} Sat Dec 12 00:00:00 2026`; };
+  const focused: string[] = [];
   let focusCode = 0;
   let resolveInstall = true;
   let dispatchScript = "";
@@ -61,10 +66,21 @@ function bridge(code: number | "missing", blankCode = code) {
       if (step === "activate" && pauseActivation) await pauseActivation;
       if (step === "dispatch" && result === 0) {
         dispatchScript = script;
-        exists = true;
+        newTab();
+      }
+      let output = tty;
+      if (step === "dispatch" && script.includes('return installTTY & "|" & sessionMarker')) {
+        output = `${tty}|${session}`;
+      }
+      if (step === "focus") {
+        const guard = script.split("set selected tab")[0];
+        const expected = guard.match(/if my installSession\(installTTY\) is not "([^"]+)" then return false/)?.[1];
+        const found = !!session && (!expected || expected === session);
+        if (result === 0 && found) focused.push(expected ?? "unchecked");
+        output = String(found);
       }
       proc.emit("exit", result, null);
-      done?.(result === 0 ? null : new Error("Automation denied"), step === "focus" ? String(exists) : "/dev/ttys001");
+      done?.(result === 0 ? null : new Error("Automation denied"), output);
     });
     return proc;
   }
@@ -86,7 +102,9 @@ function bridge(code: number | "missing", blankCode = code) {
       resolve: async () => ({ ...spec(id), command: spec(id).signInCommand! }),
       copy, blank, open: (signIn) => openSignInTerminal(signIn, "darwin", child),
     }),
-    closeTab: () => { exists = false; },
+    closeTab: () => { session = undefined; },
+    newTab, focused,
+    get session() { return session; },
     denyFocus: () => { focusCode = 1; },
     failResolution: () => { resolveInstall = false; },
     holdDispatch: (pause: () => Promise<void>) => { pauseDispatch = pause; },
@@ -155,6 +173,36 @@ function failInstaller(dispatchScript: string) {
 }
 
 describe("Mac first launch", () => {
+  describe.each(["en", "ko"] as const)("Terminal tab ownership in %s", (locale) => {
+    describe.each(["onboarding", "Settings"])("%s", (surface) => {
+      it.each([
+        ["Codex", ["dispatch", "dispatch", "dispatch"]],
+        ["an unrelated tab", ["dispatch", "focus", "dispatch"]],
+        ["live Claude", ["dispatch", "focus"]],
+      ] as const)("routes a Claude retry with %s on the device", async (owner, calls) => {
+        persistPreference(locale);
+        const b = bridge(0);
+        await (surface === "onboarding" ? onboard(b) : settings(b));
+        const engine = (id: string) => host.querySelector<HTMLElement>(`[data-engine-connect="${id}"], [data-engine-row="${id}"]`)!;
+        const click = (id: string) => act(async () => engine(id).querySelector("button")!.click());
+        await click("claude");
+        const original = b.session;
+        if (owner !== "live Claude") {
+          b.closeTab();
+          if (owner === "Codex") await click("codex");
+          else b.newTab();
+        }
+        await act(async () => vi.advanceTimersByTimeAsync(600001));
+        await click("claude");
+        expect(b.focused).toEqual(owner === "live Claude" ? [original] : []);
+        expect(b.calls).toEqual(calls);
+        expect(b.dispatchScript).toContain(spec("claude").command);
+        expect(engine("claude").textContent).toContain(locale === "en" ? "Setting up Claude" : "Claude 설정 중");
+        expect(b.copied).toEqual([]);
+      });
+    });
+  });
+
   it.each(["onboarding", "Settings"])("retires the previous paste instructions before activation finishes in %s", async (surface) => {
     const b = bridge(1);
     await (surface === "onboarding" ? onboard(b) : settings(b));
