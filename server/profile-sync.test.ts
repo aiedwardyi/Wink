@@ -856,6 +856,12 @@ describe("automatic bot sync", () => {
     expect(mergeSyncedModelSelection(current, { model: "unknown" }, (_instance, model) => model !== "unknown")).toBe(current);
   });
 
+  it.each(["ultra", "persistent"] as const)("imports saved Codex %s at Max", (effort) => {
+    const current = { instanceId: "codex", model: "gpt-6.3-astra" };
+    expect(mergeSyncedModelSelection(current, { effort }, () => true, () => "codex")).toEqual({ ...current, effort: "max" });
+    expect(mergeSyncedModelSelection({ ...current, effort }, {}, () => true, () => "codex")).toEqual({ ...current, effort: "max" });
+  });
+
   it("moves a synced openai:: pick to its replacement and keeps another provider's", () => {
     const current = { instanceId: "codex", model: "gpt-6.1-terra" };
     const offered = ["gpt-6.2-sol", "gpt-6.1-terra", "omlx::gpt-5.4"];

@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
+import { currentModelEffort } from "../shared/model-effort.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
@@ -831,6 +832,7 @@ export function mergeSyncedModelSelection(
     if (isEffortLevel(apply.effort)) merged.effort = apply.effort;
     else delete merged.effort;
   }
+  if (merged.effort) merged.effort = currentModelEffort(kind, merged.effort);
   if ("modelMode" in apply) {
     if (apply.modelMode === "automatic" || apply.modelMode === "pinned") merged.mode = apply.modelMode;
     else delete merged.mode;

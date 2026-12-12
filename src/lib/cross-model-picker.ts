@@ -1,5 +1,5 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
-import { defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
+import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 
@@ -124,9 +124,10 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 }
 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
-  if (!instance || selection.effort !== undefined) return selection;
-  const effort = defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
-  return effort ? { ...selection, effort } : selection;
+  if (!instance) return selection;
+  const effort = currentModelEffort(instance.driverKind, selection.effort)
+    ?? defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
+  return effort === selection.effort ? selection : { ...selection, effort };
 }
 
 export function selectPickerEffort(current: ModelSelection, option: PickerEffort): ModelSelection {

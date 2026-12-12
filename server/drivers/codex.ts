@@ -47,7 +47,7 @@ import {
 } from "./codex-catalog.ts";
 import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 import { codexNeedsAstraUpdate, codexRejectedAstra } from "../../shared/codex-astra.ts";
-import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
+import { CODEX_ASTRA_EFFORTS, currentModelEffort } from "../../shared/model-effort.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { forkCodex } from "./codex-fork.ts";
@@ -390,6 +390,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // this turn so activity elsewhere cannot cancel or revive its retry.
       let stopRequested = false;
       let stateRuntimeRetried = false;
+      const effort = currentModelEffort("codex", turn.effort);
       const requested = decodeCodexSelection(turn.model ?? models.default);
       const astra = requested.modelProvider === "openai" && requested.model === CODEX_ASTRA.id;
       let usingPreviousAstra = false;
@@ -444,7 +445,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const { approvalPolicy, sandbox } = codexPolicy(config.fullAuto, turn);
         // Everything fixed at spawn or thread/resume; the mounts' tokens live per boot, bot and thread.
         const fingerprint = createHash("sha256")
-          .update(JSON.stringify([config.cli, appServerArgs, cwd, Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)), approvalPolicy, sandbox, model ?? "", turn.effort ?? ""]))
+          .update(JSON.stringify([config.cli, appServerArgs, cwd, Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)), approvalPolicy, sandbox, model ?? "", effort ?? ""]))
           .digest("hex");
         return { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model };
       };
@@ -1144,7 +1145,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // all. So a thread keeps the last level it was sent until it is
           // sent another, and choosing Default lands on the bot's next new
           // thread rather than the current one.
-          ...(turn.effort ? { effort: usingPreviousAstra && turn.effort === "persistent" ? "max" : turn.effort } : {}),
+          ...(effort ? { effort } : {}),
         });
         nativeTurnId = startedTurn?.turn?.id ?? nativeTurnId;
         trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });

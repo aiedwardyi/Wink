@@ -12,7 +12,7 @@ import { catalogModelLabel } from "./model-chip";
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 
 describe("picker catalogs", () => {
-  it("puts GPT-6.3 Astra in the first Codex slot with its full effort list", () => {
+  it("offers exactly five effort levels for GPT-6.3 Astra", () => {
     const instance: InstanceInfo = {
       instanceId: "codex", driverKind: "codex", displayName: "Codex",
       snapshot: { state: "available", authenticated: true },
@@ -23,8 +23,11 @@ describe("picker catalogs", () => {
     const [row] = pickerRows([instance], selection);
     expect(row.cells[0].options).toEqual([{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }]);
     expect(pickerEfforts(row, row.cells[0]).map((option) => option.id))
-      .toEqual(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+      .toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(withPickerEffort(instance, selection).effort).toBe("low");
+    for (const effort of ["ultra", "persistent"] as const) {
+      expect(withPickerEffort(instance, { ...selection, effort }).effort).toBe("max");
+    }
     expect(pickerEfforts(row, row.cells[1]).map((option) => option.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(catalogModelLabel(instance, "gpt-6.2-astra")).toBe("GPT-6.2 Astra");
   });

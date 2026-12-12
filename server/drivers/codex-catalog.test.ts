@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CODEX_ASTRA_EFFORTS, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { CodexDriver } from "./codex.ts";
 import {
   awaitDyingAppServers,
@@ -88,6 +89,13 @@ describe("STATIC_CODEX_MODELS", () => {
   it("includes GPT-6.3 Astra in the suggested official rows", () => {
     expect(STATIC_CODEX_MODELS.options[0]).toEqual({ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" });
     expect(STATIC_CODEX_MODELS.default).toBe("gpt-6.2-sol");
+  });
+
+  it("filters retired efforts from every suggested Codex model", () => {
+    for (const { id } of STATIC_CODEX_MODELS.options) {
+      expect(offeredEffortLevels("codex", id, [...CODEX_ASTRA_EFFORTS, "ultra", "persistent"]))
+        .toEqual(["low", "medium", "high", "xhigh", "max"]);
+    }
   });
 
   it("prepends Astra when a live catalog omitted it", () => {

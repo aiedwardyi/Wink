@@ -1907,24 +1907,24 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(CodexDriver.install?.signInCommand).toBe("codex login");
   });
 
-  it("declares the effort levels the app-server accepts", async () => {
+  it("declares the five effort levels in the Codex picker", async () => {
     await create();
     expect(instance.adapter.capabilities.effortLevels).toEqual([
-      "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+      "low", "medium", "high", "xhigh", "max",
     ]);
   });
 
-  it("sends effort on turn/start, and omits the key when unset", async () => {
+  it.each([["xhigh", "xhigh"], ["ultra", "max"], ["persistent", "max"]] as const)("sends %s as %s on turn/start", async (saved, effort) => {
     await create();
     const dump = join(scratch, "effort.json");
     process.env.FAKE_CODEX_DUMP = dump;
 
-    await instance.adapter.sendTurn({ threadId: "t-effort", text: "hi", effort: "xhigh" });
-    await recorder.until((e) => e.type === "turn.completed");
+    await instance.adapter.sendTurn({ threadId: "t-effort", text: "hi", model: "gpt-6.3-astra", effort: saved });
+    await expect(recorder.until((e) => e.type === "turn.completed")).resolves.toMatchObject({ ok: true });
 
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const turnStart = seen.calls.find((c: any) => c.method === "turn/start");
-    expect(turnStart.params.effort).toBe("xhigh");
+    expect(turnStart.params.effort).toBe(effort);
   });
 
   it("sends no effort key when the turn has none", async () => {

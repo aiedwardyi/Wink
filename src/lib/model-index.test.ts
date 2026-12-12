@@ -92,7 +92,7 @@ describe("model index data", () => {
     expect(MODEL_INDEX_ENTRIES.some((entry) => entry.model === "gpt-6.2-astra")).toBe(false);
     const astra = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === "gpt-6.3-astra");
     expect(astra.filter((entry) => entry.index === "coding").map(({ effort, score }) => [effort, score])).toEqual([
-      ["low", 23.3], ["medium", 44.8], ["high", 45], ["xhigh", 44.6], ["max", 48.4], ["persistent", 48.1],
+      ["low", 23.3], ["medium", 44.8], ["high", 45], ["xhigh", 44.6], ["max", 48.4],
     ]);
     expect(astra.find((entry) => entry.index === "cost")?.price).toEqual({
       input: 8, cachedInput: 0.4, output: 40, upToTokens: 272000,
