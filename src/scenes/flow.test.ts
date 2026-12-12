@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import circuit from "./circuit";
 import { flowScene } from "./flow";
+import glassWaves from "./glass-waves";
 import nightRain from "./night-rain";
 import samuraiInk from "./samurai-ink";
 import warp from "./warp";
@@ -44,7 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe.each([["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["circuit", circuit]] as const)("%s", (_, module) => {
+describe.each([["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["circuit", circuit], ["glass waves", glassWaves]] as const)("%s", (_, module) => {
   beforeEach(() => void (scenes = module));
 
   it("rests the window in the background, like Snow", () => {
@@ -100,6 +101,90 @@ describe.each([["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", 
     for (const name of ["loop", "busy", "reply"] as const) scene.event({ name });
     scene.event({ name: "send", at: layer });
     expect(wake).not.toHaveBeenCalled();
+    scene.dispose();
+  });
+});
+
+describe("a reply's bloom", () => {
+  let blooms: number[][];
+  let looked: string[];
+  let rect: ReturnType<SceneApi["rectIn"]>;
+  const bubble = () => document.body.appendChild(document.createElement("div"));
+  const open = (module: SceneModule) =>
+    module.create({ layer, wake, time: () => now, reduced: () => reduced, skin: () => "", dark: () => true, rectIn: () => rect, after: () => undefined });
+
+  beforeEach(() => {
+    blooms = [];
+    looked = [];
+    rect = { x: 0, y: 0, w: 0, h: 0, cx: 0, cy: 0 };
+    const record = new Proxy(
+      {},
+      {
+        get: (_, key) =>
+          key === "getProgramParameter"
+            ? () => true
+            : key === "getUniformLocation"
+              ? (_p: WebGLProgram, name: string) => (looked.push(name), name)
+              : key === "uniform3f"
+                ? (loc: string, ...v: number[]) => void (loc === "uBloom" && blooms.push(v))
+                : () => null,
+      },
+    );
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => record });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+        }
+        observe() {
+          this.cb();
+        }
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(layer, "clientWidth", { configurable: true, value: 1200 });
+    Object.defineProperty(layer, "clientHeight", { configurable: true, value: 800 });
+  });
+
+  it("rises from the part of the reply in view and plays out in real seconds, past the flow's rest", () => {
+    rect = { x: 300, y: 700, w: 400, h: 300, cx: 500, cy: 850 };
+    const scene = open(glassWaves);
+    scene.event({ name: "reply", at: bubble() });
+    expect(run(scene, 1000)).toBe(true);
+    const [x, y, age] = blooms.at(-1)!;
+    expect([x, y]).toEqual([500, 750]);
+    expect(age).toBeCloseTo(1, 1);
+    expect(run(scene, 20_000)).toBe(false);
+    expect(blooms.at(-1)![2]).toBe(-1);
+    scene.dispose();
+  });
+
+  it("blooms from the foot of the chat when the reply has scrolled out of view", () => {
+    rect = { x: 300, y: -500, w: 400, h: 200, cx: 500, cy: -400 };
+    const scene = open(glassWaves);
+    scene.event({ name: "reply", at: bubble() });
+    run(scene, 100);
+    expect(blooms.at(-1)!.slice(0, 2)).toEqual([600, 680]);
+    scene.dispose();
+  });
+
+  it("stays out of a scene that has none", () => {
+    const scene = open(flowScene({ frag: "", colors: {}, period: 60 }));
+    scene.event({ name: "reply", at: bubble() });
+    expect(run(scene, 20_000)).toBe(false);
+    expect(looked).not.toContain("uBloom");
+    expect(blooms).toEqual([]);
+    scene.dispose();
+  });
+
+  it("does not bloom under reduced motion", () => {
+    reduced = true;
+    const scene = open(glassWaves);
+    scene.event({ name: "reply", at: bubble() });
+    expect(wake).not.toHaveBeenCalled();
+    expect(blooms.every(([, , age]) => age < 0)).toBe(true);
     scene.dispose();
   });
 });
