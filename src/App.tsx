@@ -355,7 +355,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     state.inspectorOpen ||
     state.appSettingsOpen ||
     state.pluginsOpen ||
-    state.createBotOpen;
+    Boolean(state.createBotOpen);
   const watch = useVerifyWatch();
   const show = useShowItem();
   const media = useMediaThread();
@@ -719,8 +719,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const board = usePresence(forum && !noEngines && !botsUnreadable);
   const boardShown = phoneMenuVisible ? forum && !noEngines && !botsUnreadable : board.mounted;
   const boardClosing = !phoneMenuVisible && board.closing;
-  const createBotRequired = !noEngines && state.bots.length === 0 && !botsUnreadable;
-  const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated && (state.createBotOpen || createBotRequired);
+  // The local form belongs to the user's choice, even if a cloud login finishes while it is open.
+  const localOnly = state.createBotOpen === "local";
+  const createBotRequired = !localOnly && !noEngines && state.bots.length === 0 && !botsUnreadable;
+  const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated &&
+    (localOnly || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
   const secondaryViewOpen =
     onboardingOpen ||
     terminalOpen ||
@@ -852,7 +855,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     add(state.inspectorOpen, "inspector", () => dispatch({ type: "toggleInspector", open: false }));
     add(state.appSettingsOpen, "app-settings", () => dispatch({ type: "toggleAppSettings", open: false }));
     add(state.pluginsOpen, "plugins", () => dispatch({ type: "togglePlugins", open: false }));
-    add(state.createBotOpen, "create-bot", () => dispatch({ type: "closeCreateBot" }));
+    add(Boolean(state.createBotOpen), "create-bot", () => dispatch({ type: "closeCreateBot" }));
     add(paletteOpen, "palette", () => window.dispatchEvent(new Event("orbit:close-palette")));
     add(modelPickerOpen, "model-picker", () => window.dispatchEvent(new Event("orbit:close-model-picker")));
     add(messageMenuOpen, "message-menu", () => window.dispatchEvent(new Event("orbit:close-message-menu")));
@@ -1048,7 +1051,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Presence open={createBotSheetOpen}>
         {(closing) => (
           <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
-            <CreateBotSheet required={createBotRequired} localOnly={firstWindowsSignIn} closing={closing} />
+            <CreateBotSheet required={createBotRequired} localOnly={localOnly} closing={closing} />
           </LazyView>
         )}
       </Presence>

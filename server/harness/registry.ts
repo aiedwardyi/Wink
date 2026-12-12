@@ -613,13 +613,19 @@ export class ProviderRegistry {
   async readSignInSnapshot(instanceId: InstanceId, fresh: boolean): Promise<ProviderSnapshot> {
     const live = this.get(instanceId);
     const previous = this.probed.get(instanceId)?.snapshot;
+    const signal = this.logins.verificationSignal(instanceId);
+    // The check may be renewing credentials. Leave it in the driver's line,
+    // but let cancellation finish this generation and restore its account block.
+    const cancelled = signal && new Promise<undefined>((resolve) => {
+      signal.addEventListener("abort", () => resolve(undefined), { once: true });
+    });
     try {
-      if (fresh && live?.afterSignInCheck) {
-        return await live.afterSignInCheck(async (auth) => ({
-          ...(previous?.state === "available" ? previous : undefined), state: "available", authChecked: true, ...auth,
-        }), { fresh: true });
-      }
-      const snapshot = await live?.snapshot({ refresh: true });
+      const check = fresh && live?.afterSignInCheck
+        ? live.afterSignInCheck(async (auth): Promise<ProviderSnapshot> => ({
+          ...(previous?.state === "available" ? previous : undefined), state: "available", ...auth,
+        }), { fresh: true, signal })
+        : live?.snapshot({ refresh: true });
+      const snapshot = await (cancelled ? Promise.race([check, cancelled]) : check);
       if (snapshot) return snapshot.state === "available" ? { ...snapshot, authChecked: true } : snapshot;
     } catch {}
     return { state: "unavailable", authChecked: true };

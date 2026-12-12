@@ -128,11 +128,67 @@ describe("a sign-in the install window already opened", () => {
     }
   });
 
-  it("lets a first Windows bot use an explicitly selected local model", async () => {
+  it("offers sign-in in a second bot's empty automatic chat until an engine is confirmed", async () => {
+    const { host, fetchMock, cleanup } = await installThenSignInPending([bot], "win32");
+    try {
+      const second: Bot = {
+        ...bot, id: "second", threadId: "thread-second", name: "Second",
+        modelSelection: { mode: "automatic", instanceId: "", model: "" },
+      };
+      fetchMock.mockImplementation((url, init) => url === "/api/bots" && init?.method === "POST"
+        ? Promise.resolve(Response.json({ bot: second })) : new Promise<Response>(() => {}));
+      await act(async () => store.dispatch!({ type: "newBot" }));
+      const submit = await vi.waitFor(() => {
+        const button = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[type="submit"]');
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      await act(async () => submit.click());
+      await vi.waitFor(() => expect(host.querySelector("[data-sign-in-card]")?.textContent).toContain("Second"));
+      expect(host.querySelectorAll("[data-sign-in-card] [data-sign-in]")).toHaveLength(1);
+      await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
+      await vi.waitFor(() => expect(host.querySelector("[data-sign-in-card]")).toBeNull());
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("routes sidebar New Bot to Connect when no local model is available", async () => {
+    const { host, cleanup } = await installThenSignInPending([], "win32");
+    try {
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="New or share"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-new-menu] button")!.click());
+      const signIn = host.querySelector('[data-engine-connect="claude"] [data-sign-in]');
+      expect(signIn).not.toBeNull();
+      expect(document.activeElement === signIn).toBe(true);
+      expect(host.querySelector("#create-bot-title")).toBeNull();
+      await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
+      await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("does not offer a remote Codex custom model as local on Connect", async () => {
+    const { host, cleanup } = await installThenSignInPending([], "win32");
+    try {
+      const remote = {
+        ...claude({ state: "available", authenticated: false }), instanceId: "codex", driverKind: "codex", displayName: "Codex",
+        models: { default: "openai::test-remote", options: [{ id: "openai::test-remote", label: "Remote", custom: true }] },
+      };
+      await act(async () => store.dispatch!({ type: "instances", instances: [remote] }));
+      expect(host.textContent).not.toContain("Use a local model");
+      expect(host.querySelector('[data-engine-connect="codex"] [data-sign-in]')).not.toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it.each(["unchanged", "signed in elsewhere", "model removed"])("keeps a first Windows bot's local choice with the fleet %s", async (change) => {
     const { host, fetchMock, cleanup } = await installThenSignInPending([], "win32");
     try {
       const available = claude({ state: "available", authenticated: false });
-      available.models.options = [{ id: "local-model", label: "Local Model", custom: true }];
+      available.models.options = [{ id: "ollama::qwen", label: "Local Model", custom: true }];
       await act(async () => store.dispatch!({ type: "instances", instances: [available] }));
       const local = [...host.querySelectorAll("button")].find((button) => button.textContent === "Use a local model (1 available)")!;
       await act(async () => local.click());
@@ -147,9 +203,26 @@ describe("a sign-in the install window already opened", () => {
         select.value = select.options[1]!.value;
         select.dispatchEvent(new Event("change", { bubbles: true }));
       });
+      if (change !== "unchanged") {
+        const codex = {
+          ...claude({ state: "available", authenticated: true }), instanceId: "codex", driverKind: "codex", displayName: "Codex",
+          models: { default: "gpt-fake-default", options: [] },
+        };
+        const instances = change === "model removed" ? [codex] : [available, codex];
+        await act(async () => store.dispatch!({ type: "instances", instances }));
+        if (change === "model removed") {
+          expect(submit.disabled).toBe(true);
+          await act(async () => { submit.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+          expect(fetchMock.mock.calls.some(([path]) => path === "/api/bots")).toBe(false);
+          await act(async () => store.dispatch!({ type: "instances", instances: [available, codex] }));
+          expect(host.querySelector<HTMLSelectElement>("#create-bot-local-model")?.value).toBe("");
+          expect(submit.disabled).toBe(true);
+          return;
+        }
+      }
       await act(async () => submit.click());
       const request = fetchMock.mock.calls.find(([path, init]) => path === "/api/bots" && init?.method === "POST");
-      expect(JSON.parse(String(request?.[1]?.body)).modelSelection).toEqual({ mode: "pinned", instanceId: "claude", model: "local-model" });
+      expect(JSON.parse(String(request?.[1]?.body)).modelSelection).toEqual({ mode: "pinned", instanceId: "claude", model: "ollama::qwen" });
     } finally {
       await cleanup();
     }

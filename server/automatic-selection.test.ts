@@ -100,6 +100,17 @@ describe("automatic usage ranking", () => {
 });
 
 describe("resolveAutomaticSelection", () => {
+  it("exempts only the selected local model from the subscription check", () => {
+    const instanceId = "codex";
+    const candidates = [candidate(instanceId, { driverKind: "codex", authenticated: false })];
+    const current = { instanceId, model: "ollama::qwen" };
+    const input = { candidates, current, requireAccess: true };
+    expect(resolveAutomaticSelection(input)).toMatchObject(current);
+    expect(resolveAutomaticSelection({ ...input, current: undefined })).toBeNull();
+    expect(resolveAutomaticSelection({ ...input, continuity: { instanceId, model: "openai::test-remote" } })).toBeNull();
+    expect(resolveAutomaticSelection({ ...input, required: ["browserMcp"] })).toBeNull();
+  });
+
   it("never introduces an added account to a fresh exhausted Auto pick", () => {
     expect(resolveAutomaticSelection({ candidates: [
       candidate("claude", { rateLimits: [{ id: "seven_day", usedPercent: 100, resetsAt: null }] }),

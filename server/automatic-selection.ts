@@ -1,5 +1,6 @@
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { isLocalModel } from "../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../shared/model-selection.ts";
 
 export type AutomaticCapability =
@@ -36,13 +37,21 @@ export function resolveAutomaticSelection(input: {
   requireAccess?: boolean;
 }): ModelSelection | null {
   const required = input.required ?? [];
+  // A saved local route uses the CLI without its cloud account. Only the
+  // selected model gets this exception, never a cloud default on that CLI.
+  const savedModel = (id: string) =>
+    (input.continuity?.instanceId === id && input.continuity.model) ||
+    (input.current?.instanceId === id && input.current.model) || "";
+  const hasAccess = (candidate: AutomaticCandidate) =>
+    isLocalModel(candidate.driverKind, savedModel(candidate.instanceId)) ||
+    (!candidate.pendingSignIn && hasEngineAccess(candidate));
   const eligible = input.candidates.filter(
     (candidate) =>
       candidate.available &&
       !candidate.accountOf &&
       candidate.defaultModel &&
       !isRetiredEngineKind(candidate.driverKind) &&
-      (!input.requireAccess || (!candidate.pendingSignIn && hasEngineAccess(candidate))) &&
+      (!input.requireAccess || hasAccess(candidate)) &&
       required.every((capability) => candidate.capabilities[capability] === true),
   );
   const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];
@@ -63,14 +72,12 @@ export function resolveAutomaticSelection(input: {
     pool[0];
   if (!candidate) return null;
 
-  const continuityModel =
-    input.continuity?.instanceId === candidate.instanceId ? input.continuity.model : undefined;
-  const currentModel = input.current?.instanceId === candidate.instanceId ? input.current.model : undefined;
-  const autoFirst = candidate.driverKind === AUTO_FIRST.driverKind && !continuityModel && !currentModel;
+  const saved = savedModel(candidate.instanceId);
+  const autoFirst = candidate.driverKind === AUTO_FIRST.driverKind && !saved;
   const selection: ModelSelection = {
     mode: "automatic",
     instanceId: candidate.instanceId,
-    model: continuityModel || currentModel || (autoFirst ? AUTO_FIRST.model : candidate.defaultModel),
+    model: saved || (autoFirst ? AUTO_FIRST.model : candidate.defaultModel),
   };
   if (autoFirst && candidate.effortLevels?.includes(AUTO_FIRST.effort)) selection.effort = AUTO_FIRST.effort;
   // Model-aware carry-over: a 4.6 xhigh resolving onto 4.5 is dropped,

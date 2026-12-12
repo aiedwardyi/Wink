@@ -83,7 +83,7 @@ interface LoginJob {
   done: Promise<void>;
   finish: (state: LoginState) => void;
   changed: Set<() => void>;
-  verifying?: boolean;
+  verification?: AbortController;
   verifyAfterExit?: boolean;
   pasteBack: boolean;
   openLink: boolean;
@@ -113,7 +113,12 @@ export class EngineLogin {
   }
 
   verifying(engine: string): boolean {
-    return this.jobs.get(engine)?.verifying === true;
+    return !!this.verificationSignal(engine);
+  }
+
+  /** Cancellation releases the waiter, never the CLI's credential renewal. */
+  verificationSignal(engine: string): AbortSignal | undefined {
+    return this.jobs.get(engine)?.verification?.signal;
   }
 
   commandSucceeded(engine: string): boolean {
@@ -238,7 +243,7 @@ export class EngineLogin {
 
   acknowledge(engine: string, authenticated: boolean): void {
     const job = this.jobs.get(engine);
-    if (job?.verifying) job.finish(authenticated ? "complete" : "failed");
+    if (job?.verification) job.finish(authenticated ? "complete" : "failed");
     else if (job?.state === "complete" && !authenticated) job.state = "failed";
   }
 
@@ -269,15 +274,16 @@ export class EngineLogin {
       done: new Promise<void>((resolve) => { closed = resolve; }),
       finish: (state) => {
         if (job.state !== "pending") return;
-        if (state === "complete" && job.verifyAfterExit && !job.verifying) {
-          job.verifying = true;
+        if (state === "complete" && job.verifyAfterExit && !job.verification) {
+          job.verification = new AbortController();
           job.capture = {};
           clearTimeout(timer);
           closed();
           for (const notify of job.changed) notify();
           return;
         }
-        job.verifying = false;
+        if (state === "cancelled") job.verification?.abort();
+        job.verification = undefined;
         job.state = state;
         job.capture = job.capture.error ? { error: job.capture.error } : {};
         clearTimeout(timer);
@@ -373,7 +379,7 @@ export class EngineLogin {
       };
       const check = () => {
         // A browser sign-in has nothing more to show once its link is out; a code sign-in waits for its code or paste prompt.
-        if (job.state !== "pending" || job.verifying || (job.capture.url && (job.capture.code || job.capture.inputGeneration || (job.mode === "browser" && !job.pasteBack)))) finish();
+        if (job.state !== "pending" || job.verification || (job.capture.url && (job.capture.code || job.capture.inputGeneration || (job.mode === "browser" && !job.pasteBack)))) finish();
       };
       const timer = setTimeout(finish, this.captureMs);
       job.changed.add(check);
