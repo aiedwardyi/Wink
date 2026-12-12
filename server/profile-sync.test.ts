@@ -28,6 +28,7 @@ import {
   mergeSyncedModelSelection,
   ownOpSyncChanges,
   planProfileImport,
+  portableSyncModel,
   publishableSyncChanges,
   profileImportDue,
   syncedDeleteChoice,
@@ -863,6 +864,23 @@ describe("automatic bot sync", () => {
     const driverKind = () => "codex";
     expect(mergeSyncedModelSelection(current, { model: "openai::gpt-5.4" }, offers, driverKind)).toEqual({ ...current, model: "gpt-6.2-sol" });
     expect(mergeSyncedModelSelection(current, { model: "omlx::gpt-5.4" }, offers, driverKind)).toEqual({ ...current, model: "omlx::gpt-5.4" });
+  });
+
+  it.each([
+    { instanceId: "", model: "" },
+    { instanceId: "codex", model: "gpt-6.2-sol", mode: "automatic" as const },
+  ])("imports the portable pinned Astra pick over $model on a capable peer", (current) => {
+    const apply = { instanceId: "codex", model: "gpt-6.2-astra", effort: "high", modelMode: "pinned" };
+    const offers = (_id: string, model: string) => ["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-sol"].includes(model);
+    expect(mergeSyncedModelSelection(current, apply, offers, () => "codex"))
+      .toEqual({ instanceId: "codex", model: "gpt-6.3-astra", effort: "high", mode: "pinned" });
+  });
+
+  it("keeps the Astra sync ID stable across the upgrade and leaves custom models alone", () => {
+    expect(portableSyncModel("codex", "gpt-6.2-astra")).toBe("gpt-6.2-astra");
+    expect(portableSyncModel("codex", "openai::gpt-6.3-astra")).toBe("gpt-6.2-astra");
+    expect(portableSyncModel("codex", "omlx::gpt-6.3-astra")).toBe("omlx::gpt-6.3-astra");
+    expect(portableSyncModel("boxAgent", "gpt-6.3-astra")).toBe("gpt-6.3-astra");
   });
 
   it("imports retired Codex picks when the configured OpenAI replacement is the only offer", async () => {

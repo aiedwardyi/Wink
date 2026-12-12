@@ -9,7 +9,7 @@ import type { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
-import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine } from "../shared/replaced-models.ts";
+import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
@@ -51,7 +51,7 @@ function fixture(useDefault = true) {
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
     providerSnapshots: { get: (id: string) => signedOut.has(id) ? { state: "available", authenticated: false } : undefined },
-    store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
+    store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, savedModel, sameModelSelection, rememberAutomaticAvailability: () => {},
     describeInstances: async () => instances.map((instance) => ({ ...instance, accountOf: instance.account?.of,
       snapshot: { state: availability.get(instance.instanceId) === false ? "unavailable" : "available", ...(signedOut.has(instance.instanceId) ? { authenticated: false } : {}) },
       capabilities: instance.adapter.capabilities })),
@@ -130,17 +130,29 @@ describe("server account selection paths", () => {
     await expect(f.resolvedBotSelection(f.bot)).rejects.toThrow(/engine|account/i);
   });
 
-  it.each([
-    ["gpt-6.1-sol", "gpt-6.2-sol", "GPT-6.1 Sol was replaced by GPT-6.2 Sol"],
-    ["gpt-6-astra", "gpt-6.2-astra", "GPT-6 Astra was replaced by GPT-6.2 Astra"],
-  ])("sends a bot saved on %s as %s, with one plain line", async (saved, current, line) => {
+  it("sends a bot saved on GPT-6.1 Sol as GPT-6.2 Sol, with one plain line", async () => {
     const f = fixture(false);
-    f.bot.modelSelection = { instanceId: "codex", model: saved, mode: "pinned", effort: "high" };
-    expect(await f.resolvedBotSelection(f.bot)).toEqual({ instanceId: "codex", model: current, mode: "pinned", effort: "high" });
-    expect(f.patch).toHaveBeenCalledWith("bot", { modelSelection: { instanceId: "codex", model: current, mode: "pinned", effort: "high" } });
+    f.bot.modelSelection = { instanceId: "codex", model: "gpt-6.1-sol", mode: "pinned", effort: "high" };
+    const updated = { ...f.bot.modelSelection, model: "gpt-6.2-sol" };
+    expect(await f.resolvedBotSelection(f.bot)).toEqual(updated);
+    expect(f.patch).toHaveBeenCalledWith("bot", { modelSelection: updated });
     expect(f.append).toHaveBeenCalledTimes(1);
-    expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
+    expect(f.append.mock.calls[0]![1]).toMatchObject({
+      role: "bot", kind: "activity", tool: { name: "GPT-6.1 Sol was replaced by GPT-6.2 Sol" },
+    });
   });
+
+  it.each(["gpt-6-astra", "gpt-6.2-astra", "openai::gpt-6.2-astra"])(
+    "keeps the saved %s pick while requesting GPT-6.3 Astra",
+    async (model) => {
+      const f = fixture(false);
+      const saved = { instanceId: "codex", model, mode: "pinned", effort: "high" } as const;
+      f.bot.modelSelection = saved;
+      expect(await f.resolvedBotSelection(f.bot)).toEqual({ ...saved, model: "gpt-6.3-astra" });
+      expect(f.patch).not.toHaveBeenCalled();
+      expect(f.append).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["pinned", "automatic"] as const)("sends a bot saved on a non-Gemini model on a Gemini key as the key-mode default in %s mode", async (mode) => {
     const f = fixture(false);
@@ -245,13 +257,13 @@ describe("server account selection paths", () => {
 
   it.each(["pinned", "automatic"] as const)("writes one replacement notice for two first sends in %s mode", async (mode) => {
     const f = fixture(false);
-    f.bot.modelSelection = { instanceId: "codex", model: "gpt-6-astra", mode, effort: "medium" };
+    f.bot.modelSelection = { instanceId: "codex", model: "gpt-6.1-sol", mode, effort: "medium" };
     const results = await Promise.all(["first", "second"].map((threadId) => f.resolvedBotSelection({ ...f.bot }, {
-      threadId, lastInstanceId: "codex", lastModel: "gpt-6.2-astra",
+      threadId, lastInstanceId: "codex", lastModel: "gpt-6.2-sol",
     })));
     expect(results).toEqual([f.bot.modelSelection, f.bot.modelSelection]);
     expect(f.append).toHaveBeenCalledExactlyOnceWith("first", {
-      role: "bot", kind: "activity", tool: { name: "GPT-6 Astra was replaced by GPT-6.2 Astra", ok: true },
+      role: "bot", kind: "activity", tool: { name: "GPT-6.1 Sol was replaced by GPT-6.2 Sol", ok: true },
     });
     expect(f.patch).toHaveBeenCalledTimes(1);
   });

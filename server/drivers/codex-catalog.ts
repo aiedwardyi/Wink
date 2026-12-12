@@ -8,6 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parse } from "smol-toml";
+import { z } from "zod";
 import { CODEX_ASTRA, currentModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
 import { parseCodexAccount, type CodexAccount } from "./codex-account.ts";
@@ -95,6 +96,12 @@ interface CodexAppServerModel {
   isDefault?: unknown;
 }
 
+interface CodexCatalogPolicy {
+  account?: AccountContext;
+  onAccount?: (value: CodexAccount) => void;
+  onCatalog?: (catalog: ModelCatalog | null, userAgent: string | undefined) => void;
+}
+
 /** Ask the installed Codex CLI for the ChatGPT model catalog it can actually
  * use. This is the authoritative subscription catalog and changes more often
  * than OpenMausBot releases, so consume every page instead of hard-coding the
@@ -103,7 +110,7 @@ export function readCodexAppServerModelCatalog(
   cli: string,
   env: Record<string, string | undefined>,
   timeoutMs = 8_000,
-  policy?: { account?: AccountContext; onAccount?: (value: CodexAccount) => void },
+  policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog | null> {
   return awaitDyingAppServers(2_000, policy?.account?.home ?? codexHome(env)).then(() => new Promise<ModelCatalog | null>((resolve) => {
     const child = spawnCli(cli, ["app-server"], {
@@ -121,11 +128,13 @@ export function readCodexAppServerModelCatalog(
     const pending = new Map<number, "initialize" | "models" | "account">();
     let accountReady = !policy?.onAccount;
     let catalogReady: ModelCatalog | null = null;
+    let userAgent: string | undefined;
 
     const finish = (catalog: ModelCatalog | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      policy?.onCatalog?.(catalog, userAgent);
       retireAppServer(child, policy?.account?.home ?? codexHome(env));
       void awaitDyingAppServers(2_000, policy?.account?.home ?? codexHome(env)).then(() => resolve(catalog));
     };
@@ -172,6 +181,7 @@ export function readCodexAppServerModelCatalog(
           return;
         }
         if (kind === "initialize") {
+          userAgent = z.string().safeParse(message.result?.userAgent).data;
           try {
             child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} })}\n`);
           } catch {
@@ -403,7 +413,7 @@ export async function readCodexModelCatalog(
   env: Record<string, string | undefined> = process.env,
   fetchImpl: typeof fetch = fetch,
   cli?: string,
-  policy?: { account?: AccountContext; onAccount?: (value: CodexAccount) => void },
+  policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
   const official = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;

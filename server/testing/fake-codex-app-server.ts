@@ -26,7 +26,7 @@
 //   thread/fork answers a new thread id and echoes `ephemeral`; the params land in the dump's calls
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
-import { readFileSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.env.FAKE_CODEX_MODE ?? "happy";
@@ -204,6 +204,7 @@ process.stdin.on("data", (chunk) => {
       }
       case "thread/resume":
         if (mode === "resume") {
+          selectedModel = msg.params?.model;
           out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params?.threadId } } });
           if (process.env.FAKE_CODEX_USAGE_REPLAY) {
             notify("thread/tokenUsage/updated", {
@@ -242,6 +243,9 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "turn/start": {
+        if (process.env.FAKE_CODEX_TURN_LOG) {
+          appendFileSync(process.env.FAKE_CODEX_TURN_LOG, JSON.stringify({ model: selectedModel, text: msg.params?.input?.[0]?.text }) + "\n");
+        }
         if (selectedModel === "gpt-6.3-astra" && astraRejection) {
           const message = readFileSync(astraRejection, "utf8");
           if (message) {

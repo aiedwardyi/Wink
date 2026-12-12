@@ -446,6 +446,7 @@ import {
   mergeCreatedSections,
   mergeSyncedModelSelection,
   planProfileImport,
+  portableSyncModel,
   profileImportDue,
   syncedDeleteChoice,
   syncedInFolder,
@@ -1647,6 +1648,8 @@ function importSyncAvatar(folder: string, avatarAsset: unknown): string | null {
 
 function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unknown> {
   const avatarAsset = syncAvatarAssetForBot(bot, folder);
+  const selection = bot.modelSelection;
+  const kind = registry.get(selection.instanceId)?.driverKind ?? cfg.instances?.[selection.instanceId]?.driver;
   return {
     name: bot.name,
     title: bot.title,
@@ -1659,10 +1662,10 @@ function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unk
     sectionId: syncSectionId(bot.section),
     pinned: Boolean(bot.pinned),
     chiefOfStaff: Boolean(bot.chiefOfStaff),
-    instanceId: bot.modelSelection.instanceId,
-    model: bot.modelSelection.model,
-    effort: bot.modelSelection.effort ?? null,
-    modelMode: bot.modelSelection.mode ?? null,
+    instanceId: selection.instanceId,
+    model: portableSyncModel(kind, selection.model),
+    effort: selection.effort ?? null,
+    modelMode: selection.mode ?? null,
     approvePeerComms: Boolean(bot.approvePeerComms),
     memoryNotes: bot.memoryNotes ?? null,
     projectNotes: bot.projectNotes ?? null,
@@ -5789,7 +5792,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   }
   const instanceId = instance.instanceId;
   startingHolds.set(bot.id, accountRuntime.holdStarting(instanceId, instance.account?.generation ?? 0));
-  const model = opts?.runOn === "cloud" ? instance.models.default : selection.model;
+  const requestedModel = opts?.runOn === "cloud" ? instance.models.default : selection.model;
+  const model = instance.modelForTurn?.(requestedModel) ?? requestedModel;
+  const codexModel = instance.driverKind === "codex" ? decodeCodexSelection(requestedModel) : undefined;
+  const astra = codexModel?.modelProvider === OFFICIAL_CODEX_PROVIDER && codexModel.model === CODEX_ASTRA.id;
   // a cloud routine borrows the instance default model, so it borrows no
   // per-bot effort either
   const effort = opts?.runOn === "cloud" ? undefined : selection.effort;
@@ -5797,7 +5803,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // A selection can be persisted while its engine is offline. Re-check when
   // the engine returns so an old or unsupported value never reaches a CLI.
   // Model-aware like the save path: a 4.6 xhigh carried onto 4.5 stops here.
-  if (effort && !isEffortOffered(instance.driverKind, model, effort, instance.adapter.capabilities.effortLevels ?? [])) {
+  if (effort && !isEffortOffered(instance.driverKind, requestedModel, effort, instance.adapter.capabilities.effortLevels ?? [])) {
     throw Object.assign(
       new Error(`effort "${effort}" is not offered by this bot's engine — choose another level in settings`),
       { status: 409 },
@@ -5915,8 +5921,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const requestText = composeUserTurnPrompt(text, {
     replyTo: opts?.replyTo, messages: messagesBeforeSummary, userName: cfg.profile?.name?.trim() || "User", ...reactions,
   });
-  const codexReplayEligible = instance.driverKind === "codex" && !rewound && !recovering &&
-    decodeCodexSelection(model).modelProvider === OFFICIAL_CODEX_PROVIDER;
+  const codexReplayEligible = !rewound && !recovering && codexModel?.modelProvider === OFFICIAL_CODEX_PROVIDER;
   const replayRoom = codexReplayEligible ? codexResumeReplayRoom(task, instanceId, model) : 0;
   const requestTokens = codexReplayEligible
     ? estimateContextTokens([{ text: requestText }, { text: durableTaskRecordText }]) + (notesBeforeSummary?.tokens ?? 0)
@@ -6865,10 +6870,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           ...(trace ? { trace } : {}),
           threadId,
           text,
-          model,
+          model: requestedModel,
           effort,
           leanStartup,
           resumeCursor,
+          resumeModel: astra ? task.lastModel : undefined,
           resumeFallback: resumeCursor !== undefined ? { text: withLate(resumeFallback) } : undefined,
           ...(nativeReplayPrefix ? { nativeReplayPrefix } : {}),
           transcript: transcript.map((message) => ({ role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text })),
@@ -6917,7 +6923,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (rewound) store.patchBot(bot.id, { rewound: false });
       // Astra records the model that actually answered after rollout handling settles.
       // Keep the last model paired with the resume cursor until a new reply lands.
-      if (instance.driverKind !== "codex" || model !== CODEX_ASTRA.id) {
+      if (!astra) {
         store.markTaskDispatched(bot.id, threadId, instanceId, model);
       }
       // a turn can settle before dispatch returns, and a poller started

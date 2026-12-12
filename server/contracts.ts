@@ -213,6 +213,8 @@ export interface SendTurnInput {
   /** Claude only: launch with --setting-sources project. */
   leanStartup?: boolean;
   resumeCursor?: unknown;
+  /** Model that opened the cursor, for a provider that can fall back before dispatch. */
+  resumeModel?: string;
   /** Portable prompt used only when a remembered provider session cannot load. */
   resumeFallback?: { text: string };
   /** Prefix also carried in text for Codex app-servers without native injection. */
@@ -516,6 +518,8 @@ export interface ProviderInstance {
   accountBusy?(): boolean;
   /** Whether this loaded account has completed a turn with a staged replacement. */
   confirmedModel?(model: string): boolean;
+  /** The expected dispatch model for context planning when a replacement is temporarily unavailable. */
+  modelForTurn?(requested: string): string;
   setAccountBlocked?(blocked: boolean): void;
   invalidateAccount?(): void;
   readonly instanceId: InstanceId;
