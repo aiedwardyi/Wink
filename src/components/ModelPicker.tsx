@@ -61,11 +61,14 @@ function EngineBadge({ instances, instance, model, custom }: {
   instances: InstanceInfo[]; instance: InstanceInfo; model: string; custom?: boolean;
 }) {
   const { t } = useI18n();
-  const { board } = useSyncExternalStore(observeUsageBoard, usageBoardState, usageBoardState);
+  const { board, status } = useSyncExternalStore(observeUsageBoard, usageBoardState, usageBoardState);
   // Tick with the usage bar, but also honor a reset earlier in the minute we open.
   useVisibleClock();
-  const windows = meterTarget(board, instances, instance.instanceId)?.account.windows
-    ?? usageAccount(instances, instance.instanceId)?.rateLimits?.windows;
+  const main = usageAccount(instances, instance.instanceId);
+  const account = meterTarget(board, instances, instance.instanceId)?.account;
+  // A saved board can still name the previous Main until the first live read.
+  const windows = account && (status === "ready" || account.id === main?.instanceId)
+    ? account.windows : main?.rateLimits?.windows;
   const kind = engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in"
     : !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : "ready";
   const color = kind === "checking" ? "bg-control text-ink-secondary" : kind === "limit" ? "bg-danger/10 text-danger"

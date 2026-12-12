@@ -77,6 +77,52 @@ afterEach(async () => {
 });
 
 describe("ModelPicker cross navigation", () => {
+  it.each(["board", "instance"])("keeps Gemini Ready when only the other pool is spent on the %s", async (source) => {
+    const model = "gemini-4-hydrogen-low";
+    const gemini = engine("gemini", "antigravityAgent", [model]);
+    const week = { id: "seven_day", usedPercent: 100, resetsAt: Date.now() + 86_400_000, windowMinutes: 10080, otherPoolLeft: true };
+    const board = structuredClone(usageBoardFixture);
+    board.engines.find((row) => row.base === "gemini")!.accounts[0]!.windows = [{ ...week, kind: "week" }];
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board: source === "board" ? board : null });
+    try {
+      if (source === "instance") gemini.rateLimits = { observedAt: new Date().toISOString(), windows: [week] };
+      mock.instances = [gemini];
+      await mount({ instanceId: "gemini", model });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+
+  it("keeps Astra Ready when only the Spark bucket is spent before the board arrives", async () => {
+    const codex = engine("codex", "codex", ["gpt-6.3-astra"]);
+    const resetsAt = Date.now() + 86_400_000;
+    codex.rateLimits = { observedAt: new Date().toISOString(), windows: [
+      { id: "five_hour", usedPercent: 12, resetsAt }, { id: "seven_day", usedPercent: 30, resetsAt },
+      { id: "spark:five_hour", usedPercent: 100, resetsAt },
+    ] };
+    mock.instances = [codex];
+    await mount({ instanceId: "codex", model: codex.models.default });
+    expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+  });
+
+  it.each([25, undefined])("ignores a cached former Main while the current Main reports %s", async (usedPercent) => {
+    const board = structuredClone(usageBoardFixture);
+    const claude = board.engines.find((row) => row.base === "claude")!;
+    const resetsAt = Date.now() + 86_400_000;
+    claude.accounts[0]!.windows = [{ id: "seven_day", kind: "week", usedPercent: 100, resetsAt, windowMinutes: 10080 }];
+    const base = engine("claude", "claudeAgent", ["claude-opus-5-5"]);
+    mock.instances = [base, { ...base, instanceId: claude.accounts[1]!.id, accountOf: "claude", accountMain: true,
+      rateLimits: usedPercent === undefined ? undefined : { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt }] } }];
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "loading" });
+    try {
+      await mount({ instanceId: "claude", model: base.models.default });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+
   it.each(["en", "ko"] as const)("shows the highlighted engine's Main limit in %s until reset", async (locale) => {
     vi.stubGlobal("localStorage", window.localStorage);
     persistPreference(locale);
@@ -86,7 +132,7 @@ describe("ModelPicker cross navigation", () => {
     const spent = claude.accounts[1]!;
     claude.mainId = spent.id;
     spent.windows[0]!.resetsAt = Date.now() + 60_000;
-    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board });
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "ready" });
     mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"]), engine("codex", "codex", ["gpt-6.3-astra"])];
     const status = () => document.querySelector(".model-cross-options .rounded-full");
     const ready = locale === "en" ? "Ready" : "준비됨";
