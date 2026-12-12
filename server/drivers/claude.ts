@@ -355,7 +355,7 @@ const chromeDefaultSchema = z.object({ claudeInChromeDefaultEnabled: z.boolean()
 
 function readSetting<T>(file: string, schema: z.ZodType<T>): T | undefined {
   try {
-    const parsed = schema.safeParse(JSON.parse(readFileSync(file, "utf8")));
+    const parsed = schema.safeParse(JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")));
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;

@@ -4236,12 +4236,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
   });
 
-  it("lets explicit project settings take precedence over the skill cap", async () => {
+  it.each([
+    { source: "project", bom: false, explicit: 512, fallback: 128 },
+    { source: "project", bom: true, explicit: 256, fallback: 128 },
+    { source: "project", bom: true, explicit: 128, fallback: 256 },
+    { source: "local", bom: true, explicit: 256, fallback: 128 },
+    { source: "user", bom: true, explicit: 256, fallback: 128 },
+  ])("honors the $source skill cap of $explicit over $fallback (BOM $bom)", async ({ source, bom, explicit, fallback }) => {
     const dump = join(scratch, "cap.json");
-    mkdirSync(join(scratch, ".claude"));
-    writeFileSync(join(scratch, ".claude", "settings.json"), JSON.stringify({ skillListingMaxDescChars: 512 }));
-    await create(undefined, { FAKE_CLAUDE_DUMP: dump }, { skillListingMaxDescChars: 128 });
-    await instance.adapter.sendTurn({ threadId: "t-skill-cap-override", text: "hi", cwd: scratch, leanStartup: true });
+    const configDir = join(scratch, "user");
+    const dir = source === "user" ? configDir : join(scratch, ".claude");
+    const file = source === "local" ? "settings.local.json" : "settings.json";
+    mkdirSync(dir);
+    writeFileSync(join(dir, file), (bom ? "\uFEFF" : "") + JSON.stringify({ skillListingMaxDescChars: explicit }));
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump, CLAUDE_CONFIG_DIR: configDir }, { skillListingMaxDescChars: fallback });
+    await instance.adapter.sendTurn({ threadId: "t-skill-cap-override", text: "hi", cwd: scratch, leanStartup: source === "project" });
     await recorder.until((e) => e.type === "turn.completed");
     expect(JSON.parse(readFileSync(dump, "utf8")).argv).not.toContain("--settings");
   });
