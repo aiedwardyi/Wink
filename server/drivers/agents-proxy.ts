@@ -598,13 +598,13 @@ const TOOLS = [
   },
   {
     name: "pc_load",
-    description: "Owner chats only. Read live CPU and memory load for each PC, refreshed every 30 s, with its terminal_spawn host. Call before a fan-out or heavy run to pick the PC with the most room, or when asked which PC is busy.",
+    description: "Owner chats only. Live CPU, memory and terminal_spawn host per PC. Check before a fan-out or heavy run.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "list_routines",
     description:
-      "List routines owned by this bot, one row each: id, name, schedule, status, and next run. Pass routine_id for one routine's record, with up to 2,000 characters of its instructions and its latest run. The result includes the computer's authoritative current time and timezone; use those when interpreting relative dates. Only call this when the user asks about routines or wants to change one.",
+      "List this bot's routines on request (ID, name, schedule, status, next run). With routine_id, get the latest run and up to 2,000 characters of its instructions. Use returned time and timezone for relative dates.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
