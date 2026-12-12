@@ -522,6 +522,11 @@ export class AccountLifecycle {
     const finished = logins.wait(account.id).then(async () => {
       const queued = this.queue;
       await queued;
+      if (this.jobs.get(account.id) !== token || !this.accounts.get(account.id)) return;
+      // A credential check can wait behind a renewal. Keep cancellation and
+      // other accounts free to proceed, then commit only the same job's answer.
+      const checked = await this.registry.readSignInSnapshot(account.id, logins.commandSucceeded(account.id));
+      if (this.jobs.get(account.id) !== token) return;
       const probes = logins.commandSucceeded(account.id)
         ? await this.duplicateProbes(account) : undefined;
       const snapshots = this.queue === queued ? probes : undefined;
@@ -530,7 +535,7 @@ export class AccountLifecycle {
         const state = logins.state(account.id);
         const error = logins.capture(account.id).error;
         const succeeded = logins.commandSucceeded(account.id);
-        const snapshot = await this.registry.readSignInSnapshot(account.id, succeeded);
+        const snapshot: ProviderSnapshot = state === "cancelled" ? { state: "unavailable" } : checked;
         this.jobs.delete(account.id);
         if (this.accounts.drains[account.id]) {
           logins.acknowledge(account.id, false);

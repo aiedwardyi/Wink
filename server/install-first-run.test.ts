@@ -12,7 +12,7 @@ import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const server = fileURLToPath(new URL(".", import.meta.url));
 
-function provider(home: string, name: "claude" | "codex", status: "held" | "slow" | "unknown" = "unknown") {
+function provider(home: string, name: "claude" | "codex", status: "held" | "slow" | "unknown" | "normal" = "unknown") {
   const cli = join(home, `${name}.mjs`);
   const marker = join(home, `${name}.signed`);
   const transport = new URL(name === "claude" ? "./testing/fake-claude-cli.ts" : "./testing/fake-codex-app-server.ts", import.meta.url);
@@ -48,7 +48,7 @@ await import(${JSON.stringify(transport.href)});
 interface BotReceipt { id: string; threadId: string; modelSelection: ModelSelection }
 type InstanceInfo = NonNullable<Parameters<typeof defaultModelSelection>[0]>[number];
 
-async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel", run: (fixture: {
+async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "local", run: (fixture: {
   request: <T>(path: string, method?: string, payload?: unknown) => Promise<T>;
   instances: () => Promise<InstanceInfo[]>;
   marker: string;
@@ -57,8 +57,14 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel",
   const home = createFixtureHome("install-first-run-");
   const base = `http://127.0.0.1:${port}`;
   const marker = join(home, "claude.signed");
-  const instances = scenario === "routing" ? { first: provider(home, "claude"), chosen: provider(home, "codex") }
-    : { chosen: provider(home, "claude", scenario === "cancel" ? "held" : scenario) };
+  const instances = scenario === "routing" || scenario === "local"
+    ? { first: provider(home, "claude", scenario === "local" ? "normal" : "unknown"), chosen: provider(home, "codex") }
+    : scenario === "cancel" ? { chosen: provider(home, "claude", "held"), other: provider(home, "codex") }
+    : { chosen: provider(home, "claude", scenario) };
+  if (scenario === "local") {
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "config.toml"), 'model_provider = "ollama"\nmodel = "qwen"\n');
+  }
   mkdirSync(join(home, ".orbit"), { recursive: true });
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances }));
   const offline = join(home, "offline.cjs");
@@ -90,7 +96,7 @@ globalThis.fetch = (url, ...args) => {
     await vi.waitFor(async () => expect((await harnessFetch(`${base}/api/health`)).ok).toBe(true), { timeout: 16000, interval: 100 });
     const before = await request<{ instances: InstanceInfo[] }>("instances?refresh=1");
     expect(before.instances.find((row) => row.instanceId === "chosen")?.snapshot.state).toBe("available");
-    await request("instances/chosen/sign-in", "POST", { device: false });
+    if (scenario !== "local") await request("instances/chosen/sign-in", "POST", { device: false });
     await run({ request, marker, instances: async () => (await request<{ instances: InstanceInfo[] }>("instances")).instances });
   } finally {
     writeFileSync(marker + ".release", "");
@@ -130,6 +136,51 @@ it("ignores a verification answer after the user cancels the sign-in", { timeout
     await vi.waitFor(() => expect(existsSync(marker + ".answered")).toBe(true), { timeout: 7000, interval: 50 });
     expect((await instances()).find((row) => row.instanceId === "chosen"))
       .toMatchObject({ loginState: "cancelled", snapshot: { authenticated: false } });
+  });
+});
+
+it("allows retry and another engine's login while a cancelled verification is still running", { timeout: 45000 }, async () => {
+  await withFreshServer("cancel", async ({ request, instances, marker }) => {
+    await vi.waitFor(() => expect(existsSync(marker + ".reading")).toBe(true), { timeout: 12000 });
+    await request("instances/chosen/sign-in", "DELETE");
+    await Promise.all(["chosen", "other"].map((id) => request(`instances/${id}/sign-in`, "POST", { device: false })));
+    await vi.waitFor(async () => {
+      const rows = await instances();
+      expect(rows.find((row) => row.instanceId === "other")?.snapshot.authenticated).toBe(true);
+    }, { timeout: 10000 });
+    expect(existsSync(marker + ".answered")).toBe(false);
+    expect((await instances()).find((row) => row.instanceId === "chosen")).toMatchObject({ loginState: "pending" });
+    writeFileSync(marker + ".release", "");
+    await vi.waitFor(async () => {
+      expect((await instances()).find((row) => row.instanceId === "chosen"))
+        .toMatchObject({ loginState: "complete", snapshot: { authenticated: true } });
+    }, { timeout: 7000 });
+  });
+});
+
+it("keeps automatic local Codex at creation and on the first question after Claude signs in", { timeout: 45000 }, async () => {
+  await withFreshServer("local", async ({ request, instances }) => {
+    const saved = { mode: "automatic", instanceId: "chosen", model: "ollama::qwen" };
+    expect((await instances()).find((row) => row.instanceId === "chosen"))
+      .toMatchObject({ models: { default: saved.model }, snapshot: { authenticated: false } });
+    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Local", modelSelection: saved });
+    expect.soft(bot.modelSelection).toMatchObject(saved);
+    // Also exercise a selection saved by an earlier build.
+    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+    await request("instances/first/sign-in", "POST", { device: false });
+    await vi.waitFor(async () => {
+      expect((await instances()).find((row) => row.instanceId === "first")?.snapshot.authenticated).toBe(true);
+    }, { timeout: 10000 });
+    await request(`bots/${bot.id}/messages`, "POST", { text: "local question", threadId: bot.threadId, actedAt: Date.now() });
+    const reply = await vi.waitFor(async () => {
+      const { messages } = await request<{ messages: Array<{ role: string; text?: string }> }>(`threads/${bot.threadId}/messages`);
+      const answer = messages.find((message) => message.role === "bot" && message.text?.includes("fake"));
+      expect(answer).toBeDefined();
+      return answer;
+    }, { timeout: 16000, interval: 100 });
+    expect(reply?.text).toBe("done from fake codex");
+    const { bots } = await request<{ bots: BotReceipt[] }>("bots?messages=0");
+    expect(bots.find((row) => row.id === bot.id)?.modelSelection).toMatchObject(saved);
   });
 });
 

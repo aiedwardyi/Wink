@@ -268,6 +268,26 @@ describe("account lifecycle", () => {
     expect(f.controller.signInResult(added.id, "pc:")).toEqual({ state: "duplicate", existingId: "claude" });
   });
 
+  it("lets another engine sign in during an added account's verification", async () => {
+    const f = await fixture();
+    const account = await f.add();
+    let release!: () => void;
+    const check = new Promise<ProviderSnapshot>((resolve) => {
+      release = () => resolve({ state: "available", authenticated: true, accountIdentity: account.identity });
+    });
+    const read = vi.spyOn(f.registry, "readSignInSnapshot").mockReturnValueOnce(check);
+    await f.controller.signIn(account.id, false, "pc:");
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(account.id, true));
+    const other = f.controller.signIn("codex", false, "pc:");
+    try {
+      await vi.waitFor(() => expect(f.start.mock.calls.at(-1)?.[0]).toBe("codex"));
+    } finally {
+      release();
+      await other;
+      await Promise.all([f.controller.settled(account.id), f.controller.settled("codex")]);
+    }
+  });
+
   it("rechecks account changes without blocking them on duplicate probes", async () => {
     const f = await fixture();
     const existing = await f.add();

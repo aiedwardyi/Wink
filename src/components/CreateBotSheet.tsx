@@ -44,6 +44,9 @@ export function CreateBotSheet({
   const localChoices = localOnly ? localModelChoices(state.instances) : [];
   const localKey = (choice: (typeof localChoices)[number]) => JSON.stringify([choice.selection.instanceId, choice.selection.model]);
   const localSelection = localChoices.find((choice) => localKey(choice) === localModel)?.selection;
+  useEffect(() => {
+    if (!localSelection) setLocalModel("");
+  }, [localSelection]);
 
   const refreshTrash = () => {
     void api("/api/bot-trash")
@@ -118,6 +121,7 @@ export function CreateBotSheet({
         cwd: trimmedFolder || undefined,
         section: initialSection?.trim() || undefined,
         modelSelection: selection ?? undefined,
+        requireAvailableModel: localOnly || undefined,
       };
       const result: { bot: Bot } = await api("/api/bots", {
         method: "POST",
@@ -197,7 +201,9 @@ export function CreateBotSheet({
               placeholder={t("createBot.namePlaceholder")}
               className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[15px] text-ink placeholder:text-ink-secondary focus:border-accent/70 focus:outline-none"
             />
-            {localOnly && <div className="mt-4">
+            {localOnly && (localChoices.length === 0 ? (
+              <p role="alert" className="mt-4 text-[13px] text-ink-secondary">{t("createBot.localUnavailable")}</p>
+            ) : <div className="mt-4">
               <label htmlFor="create-bot-local-model" className="mb-1.5 block text-[13px] text-ink-secondary">
                 {t("model.useLocalCount", { count: localChoices.length })}
               </label>
@@ -206,7 +212,7 @@ export function CreateBotSheet({
                 <option value="">{t("model.choose")}</option>
                 {localChoices.map((choice) => <option key={localKey(choice)} value={localKey(choice)}>{choice.label}</option>)}
               </select>
-            </div>}
+            </div>)}
             <div className="mt-4">
               <label htmlFor="create-bot-folder" className="mb-1.5 block text-[13px] text-ink-secondary">
                 {t("bot.workingFolder")}

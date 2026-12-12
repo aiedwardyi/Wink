@@ -563,7 +563,7 @@ export interface AppState {
   workspaceOpen: boolean;
   routines: Routine[];
   routineRuns: RoutineRun[];
-  createBotOpen: boolean;
+  createBotOpen: boolean | "local";
   /** Bumps when a tapped notification asks for its chat, so whatever is open over the chat closes. */
   revealed: number;
   composerFocusBotId: string | null;
@@ -769,7 +769,7 @@ export type Action =
       updatedAt: number;
       flushReason: TaskResumePacket["flushReason"];
     }
-  | { type: "newBot" }
+  | { type: "newBot"; local?: boolean }
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }

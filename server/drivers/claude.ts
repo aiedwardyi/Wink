@@ -2344,8 +2344,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       (status) => status.signedIn === true,
     );
     // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
-    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean }) =>
+    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
+        opts?.signal?.throwIfAborted();
         authStatus.keep(status);
         if (input.account) admitted = status.signedIn === true;
         return work({ authenticated: status.signedIn, account: status.account, ...(input.account ? { accountIdentity: status.identity, accountAuthenticated: status.engineSignedIn } : {}) });
