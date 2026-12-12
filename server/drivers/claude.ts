@@ -16,10 +16,10 @@
 //   - the bot's cloud computer (box.ascii.dev) via server/computer-proxy.ts
 //     — screenshot/exec/open_url, the CUA-on-the-box bridge
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import os, { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 
 import { ATTACHMENTS_DIR, sniffImageMime } from "../attachments.ts";
@@ -71,7 +71,7 @@ import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { accountLabel, cachedSignIn } from "./auth-status.ts";
 import { isPaymentDue, isSignOut } from "./signout.ts";
-import { accountLaunch, claudeAccountAdmission, type AccountContext } from "../account-policy.ts";
+import { accountLaunch, claudeAccountAdmission, claudeSkillDescriptionCap, type AccountContext } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
 import { FREE_ACCESS, guestText, type AccessTurn, type TurnAccess } from "./turn-access.ts";
 
@@ -198,6 +198,8 @@ export interface ClaudeConfig {
   tools?: string[];
   /** Claude tool patterns to deny after the available set is selected. */
   disallowedTools?: string[];
+  /** Optional fallback cap for the Claude Code skill listing. */
+  skillListingMaxDescChars?: number;
 }
 
 // model catalog ported from upstream packages/contracts/src/model.ts
@@ -318,7 +320,7 @@ type AskResolutionSource = "user" | "timeout" | "system";
 const WRITE_TOOLS = ["Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 // The CLI's default mode runs these on the turn's own folder unasked.
 const READ_TOOLS = ["Read", "Glob", "Grep", "LSP"];
-const askSettings = (builtinAsks: string[], deny: string[] = []) => JSON.stringify({
+const askSettings = (builtinAsks: string[], deny: string[] = []) => ({
   permissions: { ask: [...WRITE_TOOLS, ...builtinAsks], ...(deny.length ? { deny } : {}) },
   sandbox: { autoAllowBashIfSandboxed: false },
 });
@@ -345,6 +347,7 @@ function readOnlyReadDeny(cwd: string, env: Record<string, string | undefined>, 
 }
 
 const ownDefaultModeSchema = z.object({ permissions: z.object({ defaultMode: z.string() }) });
+const skillDescriptionSettings = z.object({ skillListingMaxDescChars: claudeSkillDescriptionCap });
 
 const enabledPluginsSchema = z.object({ enabledPlugins: z.record(z.string(), z.unknown()) });
 const installedPluginsSchema = z.object({ plugins: z.record(z.string(), z.array(z.object({ scope: z.string().optional(), installPath: z.string() }))) });
@@ -352,7 +355,7 @@ const chromeDefaultSchema = z.object({ claudeInChromeDefaultEnabled: z.boolean()
 
 function readSetting<T>(file: string, schema: z.ZodType<T>): T | undefined {
   try {
-    const parsed = schema.safeParse(JSON.parse(readFileSync(file, "utf8")));
+    const parsed = schema.safeParse(JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")));
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
@@ -381,6 +384,16 @@ function hasOwnDefaultMode(configDir: string, cwd: string): boolean {
       return false;
     }
   });
+}
+
+function hasOwnSkillDescriptionCap(cwd: string, configDir: string, user: boolean, local: boolean): boolean {
+  if (user && readSetting(join(configDir, "settings.json"), skillDescriptionSettings)) return true;
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (readSetting(join(dir, ".claude", "settings.json"), skillDescriptionSettings)
+      || (local && readSetting(join(dir, ".claude", "settings.local.json"), skillDescriptionSettings))) return true;
+    // Claude stores project settings at the checkout root even when launched in a subfolder.
+    if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
+  }
 }
 
 /** The grants of the launch flags in sendTurn; server/turn-access.test.ts checks them against the real argv. */
@@ -616,11 +629,14 @@ function decodeConfig(raw: unknown): ClaudeConfig {
   }
   const tools = decodeToolList(o.tools, "tools");
   const disallowedTools = decodeToolList(o.disallowedTools, "disallowedTools");
+  const cap = claudeSkillDescriptionCap.optional().safeParse(o.skillListingMaxDescChars);
+  if (!cap.success) throw new Error("claude: skillListingMaxDescChars must be a positive integer");
   return {
     cli: typeof o.cli === "string" ? o.cli : "claude",
     permissionMode: (mode as ClaudeConfig["permissionMode"]) ?? "acceptEdits",
     ...(tools !== undefined ? { tools } : {}),
     ...(disallowedTools !== undefined ? { disallowedTools } : {}),
+    ...(cap.data !== undefined ? { skillListingMaxDescChars: cap.data } : {}),
   };
 }
 
@@ -684,6 +700,20 @@ function addUsage(a: TurnUsage, b?: TurnUsage): TurnUsage {
   if (!b) return a;
   const cached = a.cachedInput !== undefined || b.cachedInput !== undefined ? { cachedInput: (a.cachedInput ?? 0) + (b.cachedInput ?? 0) } : {};
   return { input: a.input + b.input, output: a.output + b.output, ...cached };
+}
+
+function resultModelCost(models: unknown): number | null {
+  if (!models || typeof models !== "object") return null;
+  let cost: number | null = null;
+  for (const model of Object.values(models)) {
+    const usd = model?.costUSD;
+    if (typeof usd === "number" && Number.isFinite(usd) && usd >= 0) cost = (cost ?? 0) + usd;
+  }
+  return Number.isFinite(cost) ? cost : null;
+}
+
+function addResultCost(previous: number | null | undefined, next: number | null): number | null {
+  return previous == null ? next : previous + (next ?? 0);
 }
 
 const SUMMARY_MAX = 120;
@@ -921,7 +951,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         /** a notice went out since the user's last message */
         narrationNoticeSent?: boolean;
         /** accounting of a `result` held open for those steers */
-        carried?: { cost: number; usage?: TurnUsage };
+        carried?: { cost: number | null; usage?: TurnUsage };
         /** the main agent's first and latest call prompts, and its model */
         prompt?: { first: number; last: number };
         model?: string;
@@ -1199,8 +1229,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ];
       // Ask preallows a built-in's read and chat ops by name; its side effects reach the Ask card
       const builtinOps = asks && !turn.readOnly;
-      if (asks) args.push("--settings", askSettings(builtinOps ? BUILTIN_SERVERS.filter((server) => turn.integrations?.[server]).flatMap(claudeAskRules) : [],
-        turn.readOnly ? readOnlyReadDeny(turn.cwd ?? homedir(), turnEnvironment, input.account) : []));
+      const settings = asks ? askSettings(builtinOps ? BUILTIN_SERVERS.filter((server) => turn.integrations?.[server]).flatMap(claudeAskRules) : [],
+        turn.readOnly ? readOnlyReadDeny(turn.cwd ?? homedir(), turnEnvironment, input.account) : []) : undefined;
+      let skillListingMaxDescChars = config.skillListingMaxDescChars;
+      if (skillListingMaxDescChars !== undefined && !turn.readOnly && hasOwnSkillDescriptionCap(
+        turn.cwd ?? homedir(), input.account?.home ?? claudeConfigDir(turnEnvironment),
+        !turn.leanStartup, !turn.leanStartup || Boolean(input.account),
+      )) skillListingMaxDescChars = undefined;
+      if (settings || skillListingMaxDescChars !== undefined) {
+        args.push("--settings", JSON.stringify({ ...settings, skillListingMaxDescChars }));
+      }
       if (config.tools !== undefined) args.push("--tools", config.tools.join(","));
       // Wink asks through the agents proxy's ask_user; nothing answers the CLI's own question tool.
       // `--tools ""` already removes it, so no deny entry there.
@@ -1574,6 +1612,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         replies: new Map(),
       };
       sessions.set(threadId, session);
+      // Legacy CLI totals may include earlier processes on resume. First observe
+      // that process's baseline before using a delta.
+      let previousTotalCost: number | null = sessionId ? null : 0;
 
       // settles the TURN, not the process: the CLI stays for the next
       // message until it has been quiet for SESSION_IDLE_MS
@@ -1597,7 +1638,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // a held `result` already spent; keep it even when this turn ends
         // without one (interrupt, exit)
         if (t.carried) {
-          cost = t.carried.cost + (cost ?? 0);
+          cost = addResultCost(t.carried.cost, cost);
           usage = t.carried.usage ? addUsage(t.carried.usage, usage) : usage;
         }
         // Resolve any ask still open for this turn, but keep the broker
@@ -2030,6 +2071,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             session.replies.get(o.response?.request_id)?.(o.response?.subtype === "success");
             break;
           case "result": {
+            const total = typeof o.total_cost_usd === "number" && Number.isFinite(o.total_cost_usd) && o.total_cost_usd >= 0
+              ? o.total_cost_usd : null;
+            const cost = resultModelCost(o.model_usage_since_last_result) ??
+              (total !== null && previousTotalCost !== null && total >= previousTotalCost ? total - previousTotalCost : null);
+            previousTotalCost = total;
+            const usage = claudeUsage(o.usage);
             session.turn?.trace?.mark("native_completion");
             if (o.is_error === true && session.turn && (!session.turn.usageFailure || chatUsageLimit("claude", o, session.turn.usageWindows, !injected.injected))) session.turn.usageFailure = o;
             const interrupted = Boolean(session.turn?.merging);
@@ -2040,9 +2087,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               if (o.is_error === true && t.unsentSteers) {
                 // the interrupt landed; the CLI answers the steer next, the first message still in its history
                 t.requested = false;
-                const usage = claudeUsage(o.usage);
                 t.carried = {
-                  cost: (t.carried?.cost ?? 0) + (o.total_cost_usd ?? 0),
+                  cost: addResultCost(t.carried?.cost, cost),
                   usage: t.carried?.usage ? addUsage(t.carried.usage, usage) : usage,
                 };
                 break;
@@ -2053,15 +2099,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             if (session.turn?.quietEnd && o.is_error === true) {
               const t = session.turn;
-              const usage = claudeUsage(o.usage);
               t.quietEnd = undefined;
               if (!t.unsentSteers) {
-                settle(true, "end_turn", o.total_cost_usd ?? null, usage);
+                settle(true, "end_turn", cost, usage);
                 break;
               }
               // a steer raced the interrupt; the CLI answers it next
               t.requested = false;
-              t.carried = { cost: (t.carried?.cost ?? 0) + (o.total_cost_usd ?? 0), usage: t.carried?.usage ? addUsage(t.carried.usage, usage) : usage };
+              t.carried = { cost: addResultCost(t.carried?.cost, cost), usage: t.carried?.usage ? addUsage(t.carried.usage, usage) : usage };
               break;
             }
             if (session.turn) session.turn.narrationNotice = undefined;
@@ -2078,15 +2123,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               t.unsentSteers = 0;
               // the reply overtook them; the next request reports that
               for (const pending of session.steerAcks) pending.afterReply = true;
-              const usage = claudeUsage(o.usage);
               t.carried = {
-                cost: (t.carried?.cost ?? 0) + (o.total_cost_usd ?? 0),
+                cost: addResultCost(t.carried?.cost, cost),
                 usage: t.carried?.usage ? addUsage(t.carried.usage, usage) : usage,
               };
               break;
             }
-            // result.usage is this invocation's total — one process per turn,
-            // so it is the turn's figure (settle adds any held result).
+            // result.usage is for this result. Settle adds any held result.
             if (o.is_error === true) {
               const errors = Array.isArray(o.errors) ? o.errors.filter((error: unknown) => typeof error === "string") : [];
               const text = [typeof o.result === "string" ? o.result : "", ...errors].join("\n");
@@ -2118,8 +2161,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: text.trim(), ...(!injected.injected && isPaymentDue(text) ? { paymentDue: true } : {}) });
               }
             }
-            session.turn?.trace?.reconcile(claudeUsage(o.usage));
-            settle(o.is_error !== true, o.stop_reason ?? o.terminal_reason ?? null, o.total_cost_usd ?? null, claudeUsage(o.usage));
+            session.turn?.trace?.reconcile(usage);
+            settle(o.is_error !== true, o.stop_reason ?? o.terminal_reason ?? null, cost, usage);
             break;
           }
         }

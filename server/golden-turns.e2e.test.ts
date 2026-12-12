@@ -159,8 +159,12 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
         claudeTask: instance({ FAKE_CLAUDE_MODE: "background-task", FAKE_CLAUDE_TASK_GATE: gate }),
       },
     }));
+    // The fixture records PATH augmentation even on hosts with no extra CLI directories.
+    const cliDir = join(home, "fixture-bin");
+    mkdirSync(cliDir, { recursive: true });
     child = spawn(process.execPath, ["--import", pathToFileURL(HOOK).href, join(SERVER_DIR, "index.ts")], {
       cwd: ROOT,
+      windowsHide: true,
       env: {
         ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
           .flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
@@ -169,6 +173,7 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
         APPDATA: join(home, "AppData", "Roaming"),
         LOCALAPPDATA: join(home, "AppData", "Local"),
         OMB_PORT: String(PORT),
+        OMB_EXTRA_PATH: cliDir,
         GOLDEN_LOG: log,
         ...(world === "no team room" ? { GOLDEN_PLAYBOOK: RECORDED_PICKS } : {}),
       },

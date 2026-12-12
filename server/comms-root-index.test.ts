@@ -6,6 +6,7 @@ import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, type Ro
 import { PANE_WAKE_PROMPT, paneWakeStart } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
+import { turnStartedByUser } from "./turn-context.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
 const source = ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -23,10 +24,9 @@ const nodes = <T extends ts.Node>(guard: (node: ts.Node) => node is T): T[] => {
 /** startClaimedTurn's own rootId expression, run outside index.ts. */
 function acceptedRoot() {
   const root = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "rootId" && node.initializer?.getText(source).includes("turnStartedByUser(opts)"))!;
-  const predicate = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "turnStartedByUser")!;
   const unnamed = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "unnamedRootStart")!;
-  const script = ts.transpileModule(`${predicate.getText(source)}\n${unnamed.getText(source)}\nreturn ${root.initializer!.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("rootForStart", "threadId", "opts", "commsDepth", "userMessage", script);
+  const script = ts.transpileModule(`${unnamed.getText(source)}\nreturn ${root.initializer!.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("turnStartedByUser", "rootForStart", "threadId", "opts", "commsDepth", "userMessage", script).bind(null, turnStartedByUser);
 }
 
 afterEach(() => {

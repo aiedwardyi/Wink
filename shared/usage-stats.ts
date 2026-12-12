@@ -7,6 +7,7 @@ import { ERROR_CODES, ERROR_SITES } from "./error-report.mjs";
 export const STATS_MAX_EVENTS = 2000;
 export const STATS_MAX_BYTES = 256 * 1024;
 export const STATS_MAX_INFLATED = 2 * 1024 * 1024;
+export const STATS_COST_SCALE = 100_000_000;
 
 export const RAM_STEPS = [4, 8, 16, 32, 64, 128] as const;
 export const SCALE_STEPS = [100, 125, 150, 175, 200, 250, 300] as const;
@@ -134,7 +135,8 @@ export const statsEventSchema = z.discriminatedUnion("e", [
     retries: count(9).optional(), spawnMs: ms.optional(), readyMs: ms.optional(), ttftMs: ms.optional(), doneMs: ms.optional(),
     reused: flag.optional(), tools: count(999).optional(), toolFails: count(999).optional(), asks: count(999).optional(),
     asksAuto: count(999).optional(), denied: count(999).optional(), tokIn: tokens.optional(), tokOut: tokens.optional(),
-    tokCached: tokens.optional(), costUsd: z.number().min(0).max(100_000).refine((usd) => Math.round(usd * 100) / 100 === usd).optional(),
+    tokCached: tokens.optional(),
+    costUsd: z.number().min(0).max(100_000).refine((usd) => Math.round(usd * STATS_COST_SCALE) / STATS_COST_SCALE === usd).optional(),
     ctxPct: count(100).optional(), images: count(20).optional(), files: count(20).optional(), len: count(4).optional(),
     queued: flag.optional(), resumed: flag.optional(), compacted: flag.optional(),
   }),

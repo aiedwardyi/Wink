@@ -78,6 +78,15 @@ describe("account launch boundary", () => {
     }
   });
 
+  it("allows only a positive integer Claude skill cap alongside Ask settings", () => {
+    const args = ["-p", "--settings", '{"permissions":{"ask":["Write"]},"skillListingMaxDescChars":128}'];
+    expect(policy!.accountLaunch(account, "claudeAgent", args, {}).args).toEqual([...args, "--setting-sources", "project,local"]);
+    for (const cap of [0, -1, 1.5, "128", null]) {
+      const settings = JSON.stringify({ skillListingMaxDescChars: cap });
+      expect(() => policy!.accountLaunch(account, "claudeAgent", ["-p", "--settings", settings], {})).toThrow("Conflicting");
+    }
+  });
+
   it.each(["keep-going", "limit waits", "spawn-usage", "HTTP"])("returns before every token path for %s", async () => {
     const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("token HTTP"));
     const claude = vi.fn(async () => { throw new Error("old CLI"); });

@@ -1,8 +1,7 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
+import { turnStartedByUser } from "./turn-context.ts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createInternalRoutes, PLAN_HINT } from "./internal-routes.ts";
@@ -126,11 +125,7 @@ describe("plan-save helper hint wiring", () => {
 
   it("marks only typed user turns with the terminal mounted", () => {
     expect(source).toContain("rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen });");
-    const start = source.indexOf("function turnStartedByUser");
-    const end = source.indexOf("const SHOW_IMAGE_GUIDANCE", start);
-    if (start < 0 || end < start) throw new Error("index.ts no longer has turnStartedByUser before SHOW_IMAGE_GUIDANCE; update this slice");
-    // SAFETY: the code is index.ts's own turnStartedByUser, only stripped of types.
-    const typed = runInNewContext(`${ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}turnStartedByUser`) as (opts: StartOpts) => boolean;
+    const typed: (opts: StartOpts) => boolean = turnStartedByUser;
     expect(typed({})).toBe(true);
     for (const opts of [{ automationSource: "schedule" }, { cardContinuation: true, paneNoteWake: true }, { cardContinuation: true, keepGoingWake: true }, { commsDepth: 1 }]) expect(typed(opts)).toBe(false);
     expect(source.slice(source.indexOf('owner: "room"') - 200, source.indexOf('owner: "room"') + 300)).not.toContain("helperHint");
