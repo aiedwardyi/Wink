@@ -77,6 +77,41 @@ afterEach(async () => {
 });
 
 describe("ModelPicker cross navigation", () => {
+  it.each(["loading", "error"] as const)("keeps Gemini Ready after a v1 cache upgrade while the board is %s", async (status) => {
+    const model = "gemini-4-hydrogen-low";
+    const gemini = engine("antigravity", "antigravityAgent", [model]);
+    const now = Date.now();
+    const week = { id: "seven_day", usedPercent: 100, resetsAt: now + 86_400_000, windowMinutes: 10080 };
+    gemini.rateLimits = { observedAt: new Date(now).toISOString(), windows: [{ ...week, otherPoolLeft: true }] };
+    mock.instances = [gemini];
+    // The old board saved the same report without the pool flag.
+    const board = structuredClone(usageBoardFixture);
+    const row = board.engines.find((engine) => engine.engine === "gemini")!;
+    row.base = row.mainId = row.accounts[0]!.id = gemini.instanceId;
+    row.accounts[0]!.observedAt = now;
+    row.accounts[0]!.windows = [{ ...week, kind: "week" }];
+    vi.stubGlobal("localStorage", window.localStorage);
+    localStorage.setItem("omb-usage-board-v1", JSON.stringify(board));
+    vi.resetModules();
+    const client = await import("@/lib/usage-board-client");
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockImplementation(client.usageBoardState);
+    let fail!: () => void;
+    client.connectUsageBoard(() => new Promise((_, reject) => { fail = () => reject(new Error("offline")); }));
+    const stop = client.subscribeUsageBoard(() => {});
+    try {
+      if (status === "error") await act(async () => fail());
+      expect(client.usageBoardState().status).toBe(status);
+      await mount({ instanceId: gemini.instanceId, model });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      fail();
+      stop();
+      snapshot.mockRestore();
+      localStorage.removeItem("omb-usage-board-v1");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["board", "instance"])("keeps Gemini Ready when only the other pool is spent on the %s", async (source) => {
     const model = "gemini-4-hydrogen-low";
     const gemini = engine("gemini", "antigravityAgent", [model]);

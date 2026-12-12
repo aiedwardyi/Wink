@@ -30,7 +30,7 @@ const CODEX_2 = "acct_00000000-0000-4000-8000-000000000012";
 const UNUSED = { id: "five_hour", kind: "session", usedPercent: 0, resetsAt: null, windowMinutes: 300 } as const;
 const GLYPHS = /[\u2580-\u25FF]/u;
 const FOLDS = "openmausbot.usageFolds.v1";
-const BOARD = "omb-usage-board-v1";
+const BOARD = "omb-usage-board-v2";
 const BOX = ["h-[22px]", "min-w-12", "shrink-0", "border", "px-2", "text-[11px]", "rounded-md"];
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void };

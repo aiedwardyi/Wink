@@ -200,7 +200,8 @@ export function createUsageBoardClient(
   };
 }
 
-const BOARD_CACHE_KEY = "omb-usage-board-v1";
+// v1 dropped otherPoolLeft, so a spent pool could look like a limit on every model.
+const BOARD_CACHE_KEY = "omb-usage-board-v2";
 
 /** A private window or blocked site data throws on access; the board then just waits for its read. */
 const localBoardCache: UsageBoardCache = {
