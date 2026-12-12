@@ -5,7 +5,8 @@ import { nextWinkAvatar } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 import { api, useStore, type Bot } from "@/state/store";
 import { defaultModelSelection } from "@/lib/default-engine";
-import { localModelChoices } from "@/lib/custom-models";
+import { providerModelChoices } from "@/lib/custom-models";
+import type { ProviderKind } from "../../shared/local-models";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { BotAvatar } from "./Avatar";
 import { useI18n } from "@/lib/i18n";
@@ -16,14 +17,14 @@ import { RecentlyDeletedPanel, type TrashedBot } from "./SidebarConversations";
 export function CreateBotSheet({
   required,
   closing = false,
-  localOnly = false,
+  providerKind,
   initialSection,
   onCreated,
   onClose,
 }: {
   required: boolean;
   closing?: boolean;
-  localOnly?: boolean;
+  providerKind?: ProviderKind;
   initialSection?: string;
   onCreated?: (bot: Bot) => void;
   onClose?: () => void;
@@ -31,7 +32,7 @@ export function CreateBotSheet({
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [name, setName] = useState("");
-  const [localModel, setLocalModel] = useState("");
+  const [providerModel, setProviderModel] = useState("");
   const [folder, setFolder] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,12 +42,13 @@ export function CreateBotSheet({
   const inputRef = useRef<HTMLInputElement>(null);
   const canPick = Boolean(window.ogb?.pickFolder);
   const noEngines = isEmptyEngineLaunch(state.instances);
-  const localChoices = localOnly ? localModelChoices(state.instances) : [];
-  const localKey = (choice: (typeof localChoices)[number]) => JSON.stringify([choice.selection.instanceId, choice.selection.model]);
-  const localSelection = localChoices.find((choice) => localKey(choice) === localModel)?.selection;
+  const choices = providerKind ? providerModelChoices(state.instances).filter((choice) => choice.kind === providerKind) : [];
+  const choiceKey = (choice: (typeof choices)[number]) => JSON.stringify([choice.selection.instanceId, choice.selection.model]);
+  const providerSelection = choices.find((choice) => choiceKey(choice) === providerModel)?.selection;
+  const needsChoice = !!providerKind && !providerSelection;
   useEffect(() => {
-    if (!localSelection) setLocalModel("");
-  }, [localSelection]);
+    if (!providerSelection) setProviderModel("");
+  }, [providerSelection]);
 
   const refreshTrash = () => {
     void api("/api/bot-trash")
@@ -106,7 +108,7 @@ export function CreateBotSheet({
 
   const submit = async () => {
     const normalized = name.trim() || t("createBot.namePlaceholder");
-    if (saving || (localOnly && !localSelection)) return;
+    if (saving || needsChoice) return;
     setSaving(true);
     setError(null);
     try {
@@ -115,13 +117,13 @@ export function CreateBotSheet({
       // default explicitly so the server skips full provider discovery
       // (checkedModelSelection does no catalog/health I/O). With no usable
       // engine the field stays out and the server path is unchanged.
-      const selection = localOnly ? localSelection : defaultModelSelection(state.instances);
+      const selection = providerKind ? providerSelection : defaultModelSelection(state.instances);
       const payload = {
         name: normalized,
         cwd: trimmedFolder || undefined,
         section: initialSection?.trim() || undefined,
         modelSelection: selection ?? undefined,
-        requireAvailableModel: localOnly || undefined,
+        requireAvailableModel: providerKind ? true : undefined,
       };
       const result: { bot: Bot } = await api("/api/bots", {
         method: "POST",
@@ -201,16 +203,16 @@ export function CreateBotSheet({
               placeholder={t("createBot.namePlaceholder")}
               className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[15px] text-ink placeholder:text-ink-secondary focus:border-accent/70 focus:outline-none"
             />
-            {localOnly && (localChoices.length === 0 ? (
-              <p role="alert" className="mt-4 text-[13px] text-ink-secondary">{t("createBot.localUnavailable")}</p>
+            {providerKind && (choices.length === 0 ? (
+              <p role="alert" className="mt-4 text-[13px] text-ink-secondary">{t(providerKind === "local" ? "createBot.localUnavailable" : "createBot.providerUnavailable")}</p>
             ) : <div className="mt-4">
               <label htmlFor="create-bot-local-model" className="mb-1.5 block text-[13px] text-ink-secondary">
-                {t("model.useLocalCount", { count: localChoices.length })}
+                {providerKind === "local" ? t("model.useLocalCount", { count: choices.length }) : t("model.useConfiguredCodex")}
               </label>
-              <select id="create-bot-local-model" value={localModel} onChange={(event) => setLocalModel(event.target.value)}
+              <select id="create-bot-local-model" value={providerModel} onChange={(event) => setProviderModel(event.target.value)}
                 className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[13px] text-ink">
                 <option value="">{t("model.choose")}</option>
-                {localChoices.map((choice) => <option key={localKey(choice)} value={localKey(choice)}>{choice.label}</option>)}
+                {choices.map((choice) => <option key={choiceKey(choice)} value={choiceKey(choice)}>{choice.label}</option>)}
               </select>
             </div>)}
             <div className="mt-4">
@@ -261,7 +263,7 @@ export function CreateBotSheet({
               )}
               <button
                 type="submit"
-                disabled={saving || (localOnly && !localSelection)}
+                disabled={saving || needsChoice}
                 className="flex min-w-[140px] items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-[14px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-w-0 max-sm:flex-1"
               >
                 {saving && <Loader2 size={15} className="animate-spin" />}

@@ -1,15 +1,22 @@
 // Custom picker: search the live inject list.
 import type { InstanceInfo } from "@/state/store";
-import { isLocalModel } from "../../shared/local-models.ts";
+import { independentProvider } from "../../shared/local-models.ts";
 import { pickerInstances, withPickerEffort } from "./cross-model-picker";
 
-export function localModelChoices(instances: InstanceInfo[]) {
-  return pickerInstances(instances).flatMap((instance) => instance.snapshot.state === "available"
-    ? instance.models.options.filter((option) => option.custom && isLocalModel(instance.driverKind, option.id, instance.models.providerLoopback)).map((option) => ({
-      label: `${option.label} · ${instance.displayName}`,
-      selection: withPickerEffort(instance, { instanceId: instance.instanceId, model: option.id, mode: "pinned" }),
-    }))
-    : []);
+export function providerModelChoices(instances: InstanceInfo[]) {
+  return pickerInstances(instances).flatMap((instance) => {
+    if (instance.snapshot.state !== "available") return [];
+    return instance.models.options.flatMap((option) => {
+      const provider = option.custom && independentProvider(instance.driverKind, option.id, instance.models.providerLoopback);
+      if (!provider) return [];
+      const label = provider.kind === "configured" ? `${provider.host} · ${option.label}` : option.label;
+      return [{
+        kind: provider.kind,
+        label: `${label} · ${instance.displayName}`,
+        selection: withPickerEffort(instance, { instanceId: instance.instanceId, model: option.id, mode: "pinned" }),
+      }];
+    });
+  });
 }
 
 export function filterCustomModels<T extends { id: string; label: string }>(

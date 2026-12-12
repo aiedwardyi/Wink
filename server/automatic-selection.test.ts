@@ -115,9 +115,11 @@ describe("resolveAutomaticSelection", () => {
     const current = { instanceId: "codex", model: "llamacpp::qwen" };
     const claude = candidate("claude", { driverKind: "claudeAgent", authenticated: true });
     const codex = candidate("codex", { driverKind: "codex", authenticated: false });
-    for (const candidates of [[claude], [claude, codex], [claude, { ...codex, providerLoopback: { llamacpp: false } }]]) {
+    for (const candidates of [[claude], [claude, codex], [claude, { ...codex, providerLoopback: { other: false } }]]) {
       expect(resolveAutomaticSelection({ current, candidates, requireAccess: true })).toBeNull();
     }
+    const lan = { ...codex, providerLoopback: { llamacpp: false } };
+    expect(resolveAutomaticSelection({ current, candidates: [claude, lan], requireAccess: true })).toMatchObject(current);
   });
 
   it("exempts only the selected local model from the subscription check", () => {

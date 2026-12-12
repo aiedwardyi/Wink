@@ -1,7 +1,7 @@
 // Default engine for new-bot creation, resolved from the available-engine
 // snapshot the client already holds (GET /api/instances).
 import type { ModelCatalog, ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
-import { isLocalModel } from "../../shared/local-models.ts";
+import { independentProvider } from "../../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../../shared/model-selection.ts";
 
 type EngineStatus = { state: string; authenticated?: boolean };
@@ -45,7 +45,7 @@ export function defaultModelSelection(
   });
   const pool = connected.length || connectedOnly ? connected : eligible.filter((instance) => {
     const catalog = instance.pickerModels ?? instance.models;
-    return isLocalModel(instance.driverKind, catalog.default, catalog.providerLoopback);
+    return independentProvider(instance.driverKind, catalog.default, catalog.providerLoopback);
   });
   const pick = pool.find((instance) => !exhausted(instance)) ?? pool[0];
   if (!pick) return null;

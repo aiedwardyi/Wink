@@ -52,7 +52,7 @@ await import(${JSON.stringify(transport.href)});
 interface BotReceipt { id: string; threadId: string; modelSelection: ModelSelection }
 type InstanceInfo = NonNullable<Parameters<typeof defaultModelSelection>[0]>[number];
 
-type LocalConfig = { providerId: string; configured: boolean };
+type LocalConfig = { providerId: string; configured: boolean; lan?: boolean };
 async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "unknown" | LocalConfig, run: (fixture: {
   request: <T>(path: string, method?: string, payload?: unknown) => Promise<T>;
   instances: () => Promise<InstanceInfo[]>;
@@ -64,14 +64,16 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
   const base = `http://127.0.0.1:${port}`;
   const marker = join(home, "claude.signed");
   const local = typeof scenario === "object";
-  const instances = scenario === "routing" || local
+  const instances = local && scenario.lan ? { chosen: provider(home, "codex") }
+    : scenario === "routing" || local
     ? { first: provider(home, "claude", local ? "normal" : "unknown"), chosen: provider(home, "codex") }
     : scenario === "cancel" ? { chosen: provider(home, "claude", "held"), other: provider(home, "codex") }
     : { chosen: provider(home, "claude", scenario) };
   if (local) {
     mkdirSync(join(home, ".codex"), { recursive: true });
     const id = scenario.providerId;
-    const table = scenario.configured ? `[model_providers.${id}]\nname = "Local"\nbase_url = "http://127.0.0.1:9188/v1"` : "";
+    const host = scenario.lan ? "192.168.1.24" : "127.0.0.1";
+    const table = scenario.configured ? `[model_providers.${id}]\nname = "Local Llama"\nbase_url = "http://${host}:9188/v1"` : "";
     writeFileSync(join(home, ".codex", "config.toml"), `model_provider = "${id}"\nmodel = "qwen"\n${table}`);
   }
   mkdirSync(join(home, ".orbit"), { recursive: true });
@@ -81,7 +83,9 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
 process.on("message", message => { if (message === "fixture-stop") process.emit("SIGTERM"); });
 const network = fetch;
 globalThis.fetch = (url, ...args) => {
-  if (String(url) === "http://127.0.0.1:9188/v1/models") return Response.json({ data: [{ id: "qwen" }] });
+  if (String(url) === "http://127.0.0.1:9188/v1/models" || String(url) === "http://192.168.1.24:9188/v1/models") {
+    return Response.json({ data: [{ id: "qwen" }] });
+  }
   if (new URL(url?.url ?? url).hostname !== "127.0.0.1") throw new Error("Offline fixture");
   return network(url, ...args);
 };`);
@@ -204,6 +208,31 @@ it.each([
     expect(calls).toContainEqual(expect.objectContaining({
       method: "thread/start", params: expect.objectContaining({ modelProvider: providerId, model: "qwen" }),
     }));
+  });
+});
+
+it("sends a saved automatic bot's first question through the configured LAN provider without ChatGPT", { timeout: 45000 }, async () => {
+  await withFreshServer({ providerId: "llamacpp", configured: true, lan: true }, async ({ request, instances, home }) => {
+    const saved = { mode: "automatic", instanceId: "chosen", model: "llamacpp::qwen" };
+    const rows = await instances();
+    expect(rows.find((row) => row.instanceId === "chosen")).toMatchObject({
+      models: { default: saved.model, providerLoopback: { llamacpp: false } }, snapshot: { authenticated: false },
+    });
+    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", {
+      name: "Saved", modelSelection: { ...saved, mode: "pinned" }, requireAvailableModel: true,
+    });
+    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+    await request(`bots/${bot.id}/messages`, "POST", { text: "안녕하세요", threadId: bot.threadId, actedAt: Date.now() });
+    await vi.waitFor(async () => {
+      const { messages } = await request<{ messages: Array<{ role: string; text?: string }> }>(`threads/${bot.threadId}/messages`);
+      expect(messages).toContainEqual(expect.objectContaining({ role: "bot", text: "done from fake codex" }));
+    }, { timeout: 16000, interval: 100 });
+    const { calls } = JSON.parse(readFileSync(join(home, "codex-turn.json"), "utf8"));
+    expect(calls).toContainEqual(expect.objectContaining({
+      method: "thread/start", params: expect.objectContaining({ modelProvider: "llamacpp", model: "qwen" }),
+    }));
+    expect(defaultModelSelection(rows)).toMatchObject(saved);
+    expect(await request("bots", "POST", { name: "Second", modelSelection: saved })).toMatchObject({ bot: { modelSelection: saved } });
   });
 });
 
