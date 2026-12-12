@@ -950,9 +950,8 @@ export class ProviderRegistry {
       driverKind: inst.driverKind,
       displayName: inst.displayName ?? inst.driverKind,
       snapshot,
-      // Codex reads its provider destinations on creation. A disk probe can
-      // predate a change to config.toml, including a move off loopback.
-      models: inst.driverKind === "codex" ? inst.models : probe.models ?? inst.models,
+      // A disk probe can predate a change of destination, including a move off loopback.
+      models: inst.driverKind === "codex" || inst.driverKind === "claudeAgent" ? inst.models : probe.models ?? inst.models,
       capabilities: {
         computerMcp: inst.adapter.capabilities.computerMcp === true,
         agentsMcp: inst.adapter.capabilities.agentsMcp === true,

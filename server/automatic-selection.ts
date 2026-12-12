@@ -1,6 +1,6 @@
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
-import { decodeProviderModel, independentProvider } from "../shared/local-models.ts";
+import { providerDestination, type ModelDestinations } from "../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../shared/model-selection.ts";
 
 export type AutomaticCapability =
@@ -11,12 +11,11 @@ export type AutomaticCapability =
   | "computerMcp"
   | "localComputerMcp";
 
-export interface AutomaticCandidate {
+export interface AutomaticCandidate extends ModelDestinations {
   instanceId: string;
   driverKind?: string;
   accountOf?: string;
   defaultModel: string;
-  providerLoopback?: Record<string, boolean>;
   available: boolean;
   authenticated?: boolean;
   access?: string;
@@ -32,10 +31,9 @@ const AUTO_FIRST = { driverKind: "claudeAgent", model: "claude-opus-5-5", effort
 
 /** A provider-qualified choice may be local even if its config has gone
  * missing. Don't send its first question to a different engine. */
-export function hasExplicitProvider(selection: ModelSelection, localModel?: string): boolean {
-  if (selection.model === localModel) return true;
-  const route = decodeProviderModel(selection.model);
-  return !!route && route.host !== "openai";
+export function hasExplicitProvider(selection: ModelSelection, candidates: readonly AutomaticCandidate[]): boolean {
+  const entry = candidates.find((candidate) => candidate.instanceId === selection.instanceId);
+  return !!providerDestination(entry?.driverKind, selection.model, entry);
 }
 
 export function supportsAutomaticBot(candidate: AutomaticCandidate, required: readonly AutomaticCapability[]): boolean {
@@ -47,7 +45,6 @@ export function supportsAutomaticBot(candidate: AutomaticCandidate, required: re
 export function resolveAutomaticSelection(input: {
   candidates: readonly AutomaticCandidate[];
   current?: ModelSelection;
-  localModel?: string;
   continuity?: { instanceId?: string; model?: string };
   required?: readonly AutomaticCapability[];
   requireAccess?: boolean;
@@ -61,14 +58,13 @@ export function resolveAutomaticSelection(input: {
   const model = (entry: AutomaticCandidate) => savedModel(entry.instanceId) ||
     (entry.driverKind === AUTO_FIRST.driverKind ? AUTO_FIRST.model : entry.defaultModel);
   const connected = (entry: AutomaticCandidate) => !entry.pendingSignIn && hasEngineAccess(entry);
-  const providerInstance = input.requireAccess && input.current && hasExplicitProvider(input.current, input.localModel)
+  const providerInstance = input.current && hasExplicitProvider(input.current, input.candidates)
     ? input.current.instanceId : undefined;
   const eligible = input.candidates.filter(
     (candidate) =>
       (!providerInstance || candidate.instanceId === providerInstance) &&
       supportsAutomaticBot(candidate, required) &&
-      (!input.requireAccess || connected(candidate) || (candidate.instanceId === providerInstance && input.localModel === model(candidate)) ||
-        independentProvider(candidate.driverKind, model(candidate), candidate.providerLoopback)),
+      (!input.requireAccess || connected(candidate) || providerDestination(candidate.driverKind, model(candidate), candidate)?.kind),
   );
   const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];
   const signedIn = eligible.filter((candidate) => input.requireAccess ? connected(candidate) : candidate.authenticated !== false);

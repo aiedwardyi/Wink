@@ -5,6 +5,7 @@
 // Stream. The shapes and names are kept so the two codebases stay mutually
 // readable.
 
+import type { ModelDestinations } from "../shared/local-models.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import type { TurnTrace, UsageObserver } from "./turn-timing.ts";
 
@@ -467,10 +468,8 @@ export interface EngineInstall {
 // `create` owns ALL per-instance state; two create calls share nothing.
 // Failures must reject, never throw synchronously — the registry downgrades
 // a rejection to an unavailable shadow snapshot.
-export interface ModelCatalog {
+export interface ModelCatalog extends ModelDestinations {
   default: string;
-  /** Explicit Codex provider destinations, without exposing their URLs or keys. */
-  providerLoopback?: Record<string, boolean>;
   options: Array<{
     id: string;
     label: string;
@@ -537,7 +536,7 @@ export interface ProviderInstance {
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
-  /** Resolve a bare local model. Undefined leaves access checks intact, null means a known local route was lost. */
+  /** Qualify a legacy bare slug with its live host. Null means a known host was lost. */
   resolveLocalModel?(model: string): Promise<string | null | undefined>;
   loginConfig?(): { cli: string; env: Record<string, string | undefined> };
   /** When CLI logout fails, returns whether the fallback finished signing out. */
