@@ -10,6 +10,8 @@ import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 import { EngineRow, EnginesSettings } from "./EnginesSettings";
 import { Onboarding } from "./Onboarding";
+import { RoomToolChip } from "./GroupView";
+import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { BUILT_IN_DRIVERS } from "../../server/drivers/builtIn.ts";
 import { registerEngineInstall, type InstallHandler } from "../../electron/engine-install.mjs";
 import { openEngineSignIn } from "../../electron/engine-signin.mjs";
@@ -97,7 +99,8 @@ function bridge(code: number | "missing", blankCode = code) {
   });
   return {
     calls, copied, copy, blank,
-    install: (id: string) => handle({}, id),
+    install: vi.fn((id: string, installOnly?: boolean) => handle({}, id, installOnly)),
+    allowDispatch: () => { code = 0; },
     openManual: async (command: string) => { copy(command); return blank(); },
     signIn: (id: string) => openEngineSignIn(id, {
       resolve: async () => ({ ...spec(id), command: spec(id).signInCommand! }),
@@ -117,10 +120,11 @@ function bridge(code: number | "missing", blankCode = code) {
 let host: HTMLDivElement;
 let root: Root;
 let fleet: InstanceInfo[];
+const bots = providers.map(([id]) => ({ id, modelSelection: { instanceId: id } }));
 const refreshInstances = vi.fn(async () => {});
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { instances: fleet }, refreshInstances }),
+  useStore: () => ({ state: { instances: fleet, bots }, refreshInstances }),
 }));
 
 const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => new Response(JSON.stringify({ instances: fleet })));
@@ -178,6 +182,46 @@ function failInstaller(dispatchScript: string) {
 }
 
 describe("Mac first launch", () => {
+  it.each(["opened", "copied", "running"])("keeps room paste help with the clipboard after Astra Update (%s)", async (status) => {
+    const b = bridge(1, status === "opened" ? 0 : 1);
+    useBridge(b);
+    fleet.find((row) => row.instanceId === "codex")!.snapshot = { state: "available", version: "0.177.0", authenticated: true };
+    await act(async () => root.render(createElement(I18nProvider, null,
+      createElement(RoomToolChip, { message: {
+        id: "grok", at: 1, role: "bot", kind: "activity", from: { botId: "grok", name: "Grok", color: "blue" },
+        tool: { name: "error: cli missing", ok: false, setup: true },
+      } }),
+      createElement(RoomToolChip, { message: {
+        id: "codex", at: 2, role: "bot", kind: "activity", from: { botId: "codex", name: "Codex", color: "blue" },
+        tool: { name: CODEX_ASTRA_UPDATE, updateInstanceId: "codex" },
+      } }),
+    )));
+    const grok = host.firstElementChild!;
+    const update = host.lastElementChild!.querySelector("button")!;
+    await act(async () => grok.querySelector("button")!.click());
+    expect(b.copied).toEqual([spec("grok").command]);
+    expect(grok.textContent).toContain("Command copied");
+    if (status === "running") b.allowDispatch();
+    await act(async () => update.click());
+    expect(b.install).toHaveBeenLastCalledWith("codex", true);
+    expect(update.disabled).toBe(true);
+    if (status === "running") {
+      expect(b.copied).toEqual([spec("grok").command]);
+      expect(grok.textContent).toContain("Command copied");
+      expect(update.title).toBe("");
+      return;
+    }
+    expect(b.copied.at(-1)).toBe(spec("codex").command);
+    expect(grok.textContent).not.toMatch(/Command copied|paste/i);
+    expect(update.textContent).toBe(status === "opened" ? "Terminal opened" : "Command copied");
+    expect(update.title).toContain(status === "opened" ? "Paste the command in Terminal" : "Open Terminal, paste");
+    await act(async () => grok.querySelector("button")!.click());
+    expect(b.copied.at(-1)).toBe(spec("grok").command);
+    expect(update.title).toBe("");
+    expect(update.textContent).toBe("Update");
+    expect(update.disabled).toBe(false);
+  });
+
   describe.each(["en", "ko"] as const)("Terminal tab ownership in %s", (locale) => {
     describe.each(["onboarding", "Settings"])("%s", (surface) => {
       it.each([
@@ -489,8 +533,8 @@ describe("Mac first launch", () => {
   });
 
   it.each([
-    ["en", "black Terminal window", "Allow", "usually takes a minute or two"],
-    ["ko", "검은색 터미널 창", "허용", "보통 1~2분"],
+    ["en", "black Terminal window", "Follow any prompts", "usually takes a minute or two"],
+    ["ko", "검은색 터미널 창", "안내가 나오면", "보통 1~2분"],
   ] as const)("explains Terminal before setup and shows progress in %s", async (locale, terminal, allow, timing) => {
     persistPreference(locale);
     const b = bridge(0);

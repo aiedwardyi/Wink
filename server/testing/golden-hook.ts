@@ -6,6 +6,10 @@ import { syncBuiltinESMExports } from "node:module";
 
 import type { ProviderInstance } from "../contracts.ts";
 import { ClaudeDriver } from "../drivers/claude.ts";
+import { PACKAGED_FILES } from "../proxy-paths.ts";
+
+// Replay the recorded playbook input before the server loads its default rules.
+if (process.env.GOLDEN_PLAYBOOK) Object.assign(PACKAGED_FILES, { harnessPlaybook: process.env.GOLDEN_PLAYBOOK });
 
 const log = process.env.GOLDEN_LOG!;
 const bootEnv = { ...process.env };

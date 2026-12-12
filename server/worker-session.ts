@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { codexConfigArg } from "../electron/codex-pane-env.mjs";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export const CODEX_EFFORT_CONFIG = /^(\s*(?:model_reasoning_effort|"model_reasoning_effort"|'model_reasoning_effort')\s*=\s*["']?)([\w-]+)(["']?\s*)$/;
 
 export function workerSession(engine: string, args: string[], env: NodeJS.ProcessEnv, template?: { executable: string; args: string[] }) {
   engine = engine.toLowerCase();
@@ -23,9 +25,12 @@ export function workerSession(engine: string, args: string[], env: NodeJS.Proces
   }
   let effort = option("--effort");
   for (let i = 0; engine === "codex" && i < args.length; i++) {
-    const value = /^(?:--config|-c)$/.test(args[i]) ? args[++i] : /^(?:--config=|-c=?)(.+)$/.exec(args[i])?.[1];
-    const match = /^model_reasoning_effort\s*=\s*["']?([\w-]+)["']?$/.exec(value ?? "");
-    if (match) effort = match[1];
+    const config = codexConfigArg(args[i], args[i + 1]);
+    if (!config) continue;
+    i += config.count - 1;
+    const { value } = config;
+    const match = CODEX_EFFORT_CONFIG.exec(value ?? "");
+    if (match) effort = match[2];
     if (/^(?:hooks|"hooks"|'hooks')(?:[.\s=]|$)/.test(value?.trim() ?? "")) throw new Error("Conflicting worker hook configuration");
   }
   if (engine === "codex" && args.includes("--dangerously-bypass-hook-trust")) throw new Error("Conflicting worker hook trust");

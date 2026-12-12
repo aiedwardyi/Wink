@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { currentModel, earlierModels, REPLACED_MODELS, replacedModelLine, replacedModelMoves, type ReplacedModel } from "../shared/replaced-models.ts";
+import { currentModel, earlierModels, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel, type ReplacedModel } from "../shared/replaced-models.ts";
 import { workerCommand } from "./worker-launch.ts";
 
 describe("replaced models", () => {
   it.each([
     ["gpt-6-sol", "gpt-6.2-sol"],
     ["gpt-6.1-sol", "gpt-6.2-sol"],
-    ["gpt-6-astra", "gpt-6.2-astra"],
+    ["gpt-6-astra", "gpt-6.3-astra"],
+    ["gpt-6.2-astra", "gpt-6.3-astra"],
     ["gpt-5.6-terra", "gpt-6.1-terra"],
     ["gpt-6.2-sol", "gpt-6.2-sol"],
     ["gpt-6-luna", "gpt-6-luna"],
@@ -23,13 +24,23 @@ describe("replaced models", () => {
     expect(currentModel("grokAgent", "gpt-6.1-sol")).toBe("gpt-6.1-sol");
   });
 
+  it("keeps an existing Astra selection and worker on the old model until the account accepts the new one", () => {
+    expect(savedModel("codex", "gpt-6-astra")).toBe("gpt-6.2-astra");
+    expect(savedModel("codex", "gpt-6.2-astra")).toBe("gpt-6.2-astra");
+    expect(replacedModelMoves("codex").some((row) => row.to === "gpt-6.3-astra")).toBe(false);
+    expect(currentModel("codex", "openai::gpt-6.2-astra")).toBe("gpt-6.3-astra");
+    expect(currentModel("codex", "local::gpt-6.2-astra")).toBe("local::gpt-6.2-astra");
+    const launch = workerCommand("codex -m gpt-6.2-astra", false, { environment: {}, confirmedModel: () => true });
+    expect(launch.kind === "managed" && launch.args).toEqual(["-m", "gpt-6.3-astra"]);
+  });
+
   it("names the old ids of a model, nearest first", () => {
     expect(earlierModels("codex", "gpt-6.2-sol")).toEqual(["gpt-6.1-sol", "gpt-6-sol", "gpt-5.5", "gpt-5.3-codex-spark", "gpt-5.4"]);
   });
 
   it("says plainly what replaced what", () => {
     expect(replacedModelLine("codex", "gpt-6.1-sol")).toBe("GPT-6.1 Sol was replaced by GPT-6.2 Sol");
-    expect(replacedModelLine("codex", "gpt-6-astra")).toBe("GPT-6 Astra was replaced by GPT-6.2 Astra");
+    expect(replacedModelLine("codex", "gpt-6-astra")).toBe("GPT-6 Astra was replaced by GPT-6.3 Astra");
     expect(replacedModelLine("codex", "gpt-6-sol")).toBe("GPT-6 Sol was replaced by GPT-6.2 Sol");
     expect(replacedModelLine("codex", "gpt-5.5")).toBe("GPT-5.5 was replaced by GPT-6.2 Sol");
     expect(replacedModelLine("codex", "gpt-5.4-mini")).toBe("GPT-5.4 Mini was replaced by GPT-6 Luna");

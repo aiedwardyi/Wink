@@ -12,6 +12,8 @@ import * as context from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import type { ProviderInstance, SendTurnInput } from "./contracts.ts";
 import { GrokAgentDriver } from "./drivers/acp/grok.ts";
+import { CodexDriver } from "./drivers/codex.ts";
+import { awaitDyingAppServers } from "./drivers/codex-catalog.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import * as mail from "./mail.ts";
@@ -116,6 +118,60 @@ afterEach(async () => {
   await removeTempDir(scratch);
 });
 
+it.each(["streams and fails", "stops before showing work"])("replays the conversation on returning to the previous engine after Astra %s", async (scenario) => {
+  const stop = scenario === "stops before showing work";
+  const previous = { instanceId: "claude", model: "claude-opus-5-5" };
+  const store = new Store(() => previous);
+  const bot = store.createBot({}, { seedMessages: false });
+  const { threadId } = bot;
+  store.setResumeCursor(bot.id, previous.instanceId, "older", threadId);
+  store.markTaskDispatched(bot.id, threadId, previous.instanceId, previous.model);
+  const rejection = join(scratch, "rejection");
+  writeFileSync(rejection, "");
+  const instance = await CodexDriver.create({
+    instanceId: "codex", displayName: "Codex", enabled: true,
+    config: { cli: fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url)), fullAuto: true },
+    environment: {
+      CODEX_HOME: scratch, FAKE_CODEX_ASTRA_REJECTION: rejection,
+      ...(stop ? { FAKE_CODEX_MODE: "accepted" } : {
+        FAKE_CODEX_TRANSIENTS: "1", FAKE_CODEX_PARTIAL_FAILS: "1", FAKE_CODEX_STATE: join(scratch, "state"),
+      }),
+    },
+  });
+  live.push(instance);
+  const recorder = recordEvents(instance.adapter);
+  const turnSeeds = new turns.TurnSeeds<turns.ResumeSeed & { astra: boolean }>();
+  const seed = turnSeeds.set(threadId, { instanceId: "codex", astra: true, cursor: undefined, compactionId: null });
+  instance.adapter.onEvent((event) => {
+    if (event.type === "session.started") onSessionStarted({
+      event: { ...event, providerInstanceId: instance.instanceId }, store, bot, staleTurnEvent: () => false, turnSeeds, systemSeeds: new Map(),
+    });
+  });
+  const started = await instance.adapter.sendTurn({ threadId, model: "gpt-6.2-astra", text: "continue", cwd: scratch });
+  seed.turnId = started.turnId;
+  if (stop) {
+    await recorder.until((event) => event.type === "thread.token-usage.updated");
+    await instance.adapter.interruptTurn(threadId);
+  }
+  const done = await recorder.until((event) => event.type === "turn.completed");
+  expect(done).toMatchObject(stop ? { ok: false, promptAccepted: true, stopReason: "interrupted" } : { ok: false });
+  await awaitDyingAppServers(undefined, scratch);
+  expect(recorder.events.some((event) => event.type === "content.delta")).toBe(!stop);
+  const completion = section("          const seed = turnSeeds.take(", "          let flushNotes = false;");
+  new Function("scope", `with (scope) { ${completion} }`)({
+    event: { ...done, providerInstanceId: instance.instanceId }, store, bot, turnSeeds, systemSeeds: new turns.TurnSeeds(),
+    interrupted: stop, turnSeedsSession: turns.turnSeedsSession,
+  });
+  const task = store.taskByThread(bot.id, threadId)!;
+  expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
+  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1" });
+  expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
+  expect(turns.engineIsFresh({
+    ...previous, lastInstanceId: task.lastInstanceId, lastModel: task.lastModel, resumeCursors: task.resumeCursors,
+    sessionModelSwitch: "in-session", transcript: [{ role: "user", text: "continue" }],
+  })).toBe(true);
+});
+
 // A joined room stores the typed words as the task's user row (index.ts startTurn transcriptText), with no author
 const rig = async (engine: "grok" | "muse" = "grok") => {
   const project = join(scratch, "proj");
@@ -184,6 +240,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     await runDispatch({
       ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
+      requestedModel: model, astra: false,
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
       compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
       currentTurnEpoch: () => 1, epoch: 1, claimMark: queueMark(), isSendCancelled: () => false,

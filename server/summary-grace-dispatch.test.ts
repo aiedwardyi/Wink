@@ -192,6 +192,7 @@ describe("summary grace dispatch", () => {
         expect(planSummaryGrace({ ...graceInputs, grace: { ...summaryGrace, recycle: plannedRecycle } })).toEqual({ safe: false, reason: "session-recycle" });
       }
       const seed = { cursor: "session" as unknown, compactionId: null as string | null };
+      const model = "claude-opus-5-5";
       const scope = {
         currentTurnEpoch: () => 1, epoch: 1, tracePart, trace: currentTurnTrace(),
         accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
@@ -224,7 +225,7 @@ describe("summary grace dispatch", () => {
         inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
-        pendingInterruptThreads: { started: () => {} }, model: "claude-opus-5-5", effort: undefined,
+        pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
         leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
       };
       const dispatched = runDispatch(scope);
@@ -344,6 +345,7 @@ describe("summary grace dispatch", () => {
     const sendTurn = vi.fn(async (_turn: { text: string; nativeReplayPrefix?: string }) => ({ turnId: "turn" }));
     const live = { adapter: { capabilities: { pinnedSystem: false }, sendTurn, access: () => ({}), hasBackgroundWork: () => false } };
     const instance = { driverKind: "codex", adapter: live.adapter };
+    const model = "gpt-6.2-sol";
     const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
       currentTurnEpoch: () => 1, epoch: 1, tracePart, trace: currentTurnTrace(),
@@ -377,7 +379,7 @@ describe("summary grace dispatch", () => {
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: () => false,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
-      pendingInterruptThreads: { started: () => {} }, model: "gpt-6.2-sol", effort: undefined,
+      pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
       leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     };
     await runDispatch(scope);
