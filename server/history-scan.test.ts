@@ -2,7 +2,7 @@ import fs, { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync 
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { sessionKey } from "./history-readers.ts";
+import * as readers from "./history-readers.ts";
 import { scanHistory, type ScanInput } from "./history-scan.ts";
 import { createReplyHistory, historyBoundary } from "./reply-history.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
@@ -69,7 +69,7 @@ it("requires a matching Codex start, final item and nonempty completion and igno
 
 it("vetoes owned sessions, SDK runs, pane sessions, forks, children and managed homes", () => {
   save(claude, user, answer("owned"));
-  input.owned = [sessionKey(user.sessionId)];
+  input.owned = [readers.sessionKey(user.sessionId)];
   save(join(dirname(claude), "sdk.jsonl"), { ...user, entrypoint: "sdk-cli", sessionId: "sdk" }, { ...answer("sdk"), sessionId: "sdk" });
   save(join(dirname(claude), "subagents", "nested.jsonl"), user, answer("nested"));
   save(codex, meta({ originator: "openmausbot" }), ...turn("driven"));
@@ -94,19 +94,21 @@ it("keeps deleted days, collapses archive copies and copied prefixes, and applie
   input.codexHome = join(input.home, "other-home");
   save(join(input.codexHome, "archived_sessions", "rollout-copy.jsonl"), meta(), ...turn("first"));
   expect(scan()[0]?.count).toBe(2);
-  input.owned = [sessionKey("native-thread")];
+  input.owned = [readers.sessionKey("native-thread")];
   expect(scan()).toEqual([]);
   input.owned = [];
   expect(scan()).toEqual([]);
 });
 
-it("skips unchanged files, replays an incomplete tail, and replaces rewritten or truncated contributions", () => {
+it("skips parsing unchanged files, replays an incomplete tail, and replaces rewritten or truncated contributions", () => {
   save(claude, user, answer("a"), user);
   appendFileSync(claude, lines(answer("b")).slice(0, -1));
   expect(scan()[0]?.count).toBe(1);
   const read = vi.spyOn(fs, "readSync");
+  const decode = vi.spyOn(readers, "decode");
   expect(scan()[0]?.count).toBe(1);
-  expect(read).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(decode).not.toHaveBeenCalled();
   appendFileSync(claude, "\n");
   expect(scan()[0]?.count).toBe(2);
   expect(read).toHaveBeenCalledWith(expect.any(Number), expect.any(Buffer), 0, expect.any(Number), Buffer.byteLength(lines(user)));
@@ -140,6 +142,29 @@ it("rechecks middle ownership metadata when both ends of a growing transcript ma
   expect(scan()[0]?.count).toBe(2);
   rewrite("openmausbot", ...turn("third"));
   expect(scan()).toEqual([]);
+});
+
+it.each([
+  { change: "middle ownership", count: 0 },
+  { change: "completion time", count: 1 },
+  { change: "trailing ownership", count: 0 },
+])("rechecks $change after a same-size overwrite with preserved mtime", ({ change, count }) => {
+  const rewrite = (edit: string) => {
+    const owner = (where: string) => meta({ originator: edit === where ? "openmausbot" : "externalcli" });
+    save(codex, meta(), ...turn("first", edit === "completion time" ? cutoff + 1 : cutoff - 1),
+      owner("middle ownership"), ...turn("second"), owner("trailing ownership"));
+    fs.utimesSync(codex, cutoff / 1000, cutoff / 1000);
+    const { size, mtimeNs, ino, birthtimeNs } = fs.statSync(codex, { bigint: true });
+    return { size, mtimeNs, ino, birthtimeNs };
+  };
+  const before = rewrite("");
+  expect(scan()[0]?.count).toBe(2);
+  expect(rewrite(change)).toEqual(before);
+  const warm = scan();
+  unlinkSync(join(input.dataDir, "history-cache.json"));
+  const fresh = scan();
+  expect(fresh[0]?.count ?? 0).toBe(count);
+  expect(warm).toEqual(fresh);
 });
 
 it("splits a deleted UTC day at the restored local midnight", () => {

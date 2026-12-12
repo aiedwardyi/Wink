@@ -21,7 +21,7 @@ export interface ScanInput {
 }
 
 type Stamp = { identity: string; size: number; mtime: string };
-type Entry = Transcript & Stamp & { engine: Engine; checkpoint: number; prefix: string };
+type Entry = Transcript & Stamp & { engine: Engine; checkpoint: number; prefix: string; digest?: string };
 type Cache = { version: number; cutoff: number; files: Record<string, Entry> };
 const VERSION = 2;
 
@@ -134,7 +134,17 @@ function lines(fd: number, state: Entry, cutoff: number, hash: Hash) {
     offset += bytes.length;
     if (pos < bytes.length && offset - start <= MAX_LINE) pieces.push(Buffer.from(bytes.subarray(pos)));
   }
-  // A partial last line will be retried on the next change.
+  // Ownership metadata can follow the last closed turn.
+  state.digest = hash.digest("base64url");
+}
+
+function unchanged(fd: number, prior: Entry, info: Stamp) {
+  if (!sameFile(prior, info)) return false;
+  const expected = prior.digest ?? (prior.offset === info.size ? prior.prefix : undefined);
+  if (!expected) return false;
+  const hash = createHash("sha256");
+  for (const bytes of chunks(fd, 0, info.size)) hash.update(bytes);
+  return hash.digest("base64url") === expected;
 }
 
 function appended(fd: number, prior: Entry, info: Stamp) {
@@ -153,7 +163,6 @@ function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: nu
   const stat = lstatSync(path, { bigint: true });
   if (!plain(stat)) return prior;
   const info = stamp(stat);
-  if (prior && sameFile(prior, info)) return prior;
   const fd = fs.openSync(path, "r");
   try {
     const stable = () => {
@@ -161,6 +170,7 @@ function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: nu
       return plain(current) && sameFile(info, stamp(current));
     };
     if (!stable()) return prior;
+    if (prior && unchanged(fd, prior, info)) return prior;
     const hash = prior && appended(fd, prior, info);
     const state: Entry = prior && hash
       ? { ...prior, ...info, replies: [...prior.replies] }
