@@ -2076,8 +2076,17 @@ async function stopBotWork(bot: BotRecord): Promise<void> {
   limitWaits.cancel(bot.id);
   // a running turn dies with its bot, including one on a room's thread
   const instance = botAccounts.instance(bot);
+  const diverted = [];
+  for (const threadId of bus.divertedThreads()) {
+    if (threadId !== bot.threadId && !bot.tasks?.some(task => task.threadId === threadId)) continue;
+    for (const id of bus.stopDiverted(threadId)) {
+      if (threadId === bot.threadId && id === instance?.instanceId) continue;
+      diverted.push(registry.get(id)?.adapter.interruptTurn(threadId).catch(() => {}));
+    }
+  }
   for (const group of store.groups.filter((g) => g.busyBotId === bot.id)) await botAccounts.instance(bot, group.threadId)?.adapter.interruptTurn(group.threadId).catch(() => {});
   await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
+  await Promise.all(diverted);
   // a warm child from an engine the bot has left is not the current engine's to stop
   warmPool.retire({ threadId: bot.threadId }, "bot deleted");
   stopScreenPoller(bot.id);

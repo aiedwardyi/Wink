@@ -516,6 +516,32 @@ it("Stop releases a previous engine's running continuation before its result", a
   expect(done.messages.filter(m => m.kind === "note")).toEqual([]);
 });
 
+it.each(["restore", "leave in Trash"])("Delete stops the previous engine before its result (%s)", async action => {
+  const { bot, pid } = await heldWake();
+  expect([...engines.values()]).toContain(pid + " job");
+  const before = receipts().length;
+  const tag = ticket();
+  try {
+    await api("DELETE", "bots/" + bot.id);
+    expect(await read(bot)).toBeUndefined();
+    await vi.waitFor(() => expect([...engines.values()]).not.toContain(pid + " job"), { timeout: 4000 });
+    if (action === "restore") {
+      await api("POST", "bot-trash/" + bot.id + "/restore");
+      expect((await read(bot)).busy).toBe(false);
+      expect((await post(bot, "messages", { text: tag, deliver: "after" })).queued).not.toBe(true);
+      await idle(bot, ack(tag, codex));
+    }
+  } finally {
+    writeFileSync(file("result"), "ok");
+  }
+  if (action === "restore") {
+    expect(receipts().slice(before).map(r => r.reply)).toEqual([ack(tag, codex)]);
+    expect((await read(bot)).messages.filter(m => m.kind === "note")).toEqual([]);
+  } else {
+    expect(await read(bot)).toBeUndefined();
+  }
+});
+
 it.each(["Stop", "release"])("keeps queued sends through Take notes home until %s", async action => {
   const other = await create();
   const peer = await create();
