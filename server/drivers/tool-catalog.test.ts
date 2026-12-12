@@ -69,6 +69,21 @@ describe("tool catalog", () => {
     expect(catalog.resolve({ name, arguments: args })).toEqual({ name, arguments: args });
   });
 
+  it.each(["audio", "transcribe", "transcription", "speech to text"])("finds the eligible upload tool for %s", (query) => {
+    const catalog = createToolCatalog(tools);
+    expect(JSON.parse(catalog.find({ query }).text).tools).toContainEqual(tools.find((tool) => tool.name === "call_api"));
+  });
+
+  it("describes only eligible tools on a restricted turn without affecting later lookups", () => {
+    const restricted = createToolCatalog(tools.filter((tool) => tool.name === "usage_status"));
+    const description = restricted.tools.find((tool) => tool.name === "find_wink_tool")!.description;
+    expect(description).toContain("usage_status");
+    for (const hidden of ["call_api", "request_credential", "generate_image"]) expect(description).not.toContain(hidden);
+    expect(JSON.parse(restricted.find({ query: "transcribe" }).text).tools).toEqual([]);
+    expect(restricted.resolve({ name: "call_api", arguments: {} })).toHaveProperty("error");
+    expect(createToolCatalog(tools).tools.find((tool) => tool.name === "find_wink_tool")!.description).toContain("call_api");
+  });
+
   it("does not expose or unlock tools outside the eligible optional set", () => {
     const catalog = createToolCatalog(tools.filter((tool) => tool.name === "call_api" || core.includes(tool.name)));
     expect(JSON.parse(catalog.find({ query: "create_bot" }).text).tools).toEqual([]);
