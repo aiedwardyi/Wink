@@ -1,4 +1,5 @@
 import "./ProfileFields.test-dom.ts";
+import { queryObjects } from "node:v8";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -177,6 +178,18 @@ describe("the dial's idle warm", () => {
     await paint();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
     expect(document.querySelectorAll("[data-model-picker-content] .dial-card")).toHaveLength(5);
+  });
+
+  it("releases the silk image after decoding even if the picker never opens", async () => {
+    desktop();
+    localStorage.setItem("omb-skin", "precision-arcade-light");
+    const render = await picker();
+    await render(false);
+    await wait(2000);
+    await runIdle();
+    expect(decode).toHaveBeenCalledOnce();
+    decode.mockClear(); // Drop the spy's reference to the receiver before V8 collects and counts instances.
+    expect(queryObjects(Image)).toBe(0);
   });
 
   it("skips the warm once a picker has opened", async () => {

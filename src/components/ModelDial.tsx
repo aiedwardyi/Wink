@@ -124,7 +124,7 @@ export function useDialFontWarm(enabled: boolean, open: boolean) {
   }, [desktop, open]);
 }
 
-const faceWarm: { done: boolean; silk?: HTMLImageElement } = { done: false };
+const faceWarm = { done: false };
 
 // A face's first open pays its first style, layout and code warm-up (about twice a later open); desktop pays it once per page at idle,
 // on a hidden face the picker mounts for one frame. True while that face should be mounted.
@@ -139,11 +139,11 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
       idle = window.requestIdleCallback(() => {
         if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
         faceWarm.done = true;
-        // Hidden CSS backgrounds fetch without decoding. Keep the decoded silk for the first visible frame.
+        // Hidden CSS backgrounds fetch without decoding. Warm the cache without retaining the image.
         if (light) {
-          faceWarm.silk = new Image();
-          faceWarm.silk.src = dialSilk;
-          faceWarm.silk.decode().catch(() => undefined);
+          const silk = new Image();
+          silk.src = dialSilk;
+          silk.decode().catch(() => undefined);
         }
         setWarm(true);
       }, { timeout: 3000 });
