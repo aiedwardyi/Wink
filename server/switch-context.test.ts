@@ -22,7 +22,7 @@ const saved = (last: Message, summary = "Retain the older decision.\n[summary tr
 function input(rows: Message[], window = 128_000, request = current.text!) {
   const messages = [...rows, current];
   const excludeIds = new Set([current.id, "pending", "excluded"]);
-  const plan = planCompaction({ messages, contextWindow: window, retainUnits: true, excludeIds, referenceMessages: handoffReferences(messages, excludeIds) });
+  const plan = planCompaction({ messages, contextWindow: window, retainUnits: true, ownerHandoff: true, excludeIds, referenceMessages: handoffReferences(messages, excludeIds) });
   return { messages, current, excludeIds, plan, userName: "User", window, now, driverKind: "codex", model: "test", request, liveTokens: 0, system: "Instructions" };
 }
 
@@ -90,6 +90,19 @@ it("bounds a giant UTF-8 row around its omitted byte range and keeps a short cor
   expect(excerpt.replace(marker[0], Buffer.from(raw).toString("utf8", Number(marker[1]), Number(marker[2])))).toBe(raw);
   expect(transcript.at(-1)?.text).toBe(correction);
   expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }]) + overhead).toBeLessThan(nativeReplayBudget(data.window));
+});
+
+it("defers extracting values from fitting rows until a late send forces a cut", () => {
+  const rows = [user("decision", "Keep release number 7254.", { at: boundary - 2 }),
+    ...Array.from({ length: 65 }, (_, i) => user(String(i), "Please check the placement on this example.", { at: boundary - 1 }))];
+  const data = input(rows, 6_000);
+  expect(planCompaction({ messages: data.messages, contextWindow: data.window, excludeIds: data.excludeIds }).needed).toBe(true);
+  expect(data.plan.needed).toBe(false);
+  const replay = (request: string) => packHandoff({ ...data, request }).transcript.map((row) => row.text).join("\n");
+  expect(replay(current.text!).split("7254")).toHaveLength(2);
+  const late = replay("Late input. ".repeat(800));
+  expect(late).toContain("[Wink omitted");
+  expect(late).toContain("7254");
 });
 
 it.each([900, 3_000])("prioritizes the latest reply and marks real cuts under pressure (%i lines)", (lines) => {

@@ -8,7 +8,7 @@ import { attachmentLabels, inertMentions, typedByHost } from "./replies.ts";
 import type { Message } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { replayEngineTag, type ReplayMessage } from "./turn-context.ts";
-import { typedValuesBlock } from "./typed-values.ts";
+import { typedValueLines, typedValuesBlock } from "./typed-values.ts";
 
 const RECENT_MS = 2 * 60 * 60_000;
 const REPORT_TOKENS = 2_000;
@@ -244,7 +244,8 @@ export function packHandoff(input: PackInput) {
   const latest = history.findLast((row) => row.message.role === "assistant" && messages[row.index]!.kind === "text");
   if (latest) keep(latest, left);
   const historyCost = history.reduce((sum, row) => row === latest ? sum : sum + row.cost, 0);
-  const reserved = historyCost <= left ? historyCost : 0;
+  const overflow = historyCost > left;
+  const reserved = overflow ? 0 : historyCost;
   let compactionId: string | null = null;
   if (plan.previous) {
     const spare = left - reserved;
@@ -264,11 +265,12 @@ export function packHandoff(input: PackInput) {
   for (const row of newest) reportRoom -= keep(row, reportRoom, true);
   // Replaying the full rows already carries their typed values. A previous
   // summary may still be missing values from the rows it covered.
-  if (plan.needed && (plan.previous || historyCost > left) && left - reserved > 32) {
-    const values = typedValuesBlock(plan.typedLines.filter(({ index, line }) => {
+  if ((overflow || (plan.needed && plan.previous)) && left - reserved > 32) {
+    const lines = plan.needed ? plan.typedLines : typedValueLines(messages, excludeIds);
+    const values = typedValuesBlock(lines.filter(({ index, line }) => {
       const row = messages[index]!;
       return !protectedIds.has(row.id) && !duplicates.has(row.id) && !row.guest && typedByHost(row) &&
-        (index > covered ? historyCost > left : !plan.previous?.value.summary.includes(line));
+        (index > covered ? overflow : !plan.previous?.value.summary.includes(line));
     }), Math.min(12_000, (left - reserved - 16) * 3));
     if (values) {
       transcript.push({ role: "assistant", text: redactSecretsInText(values) });

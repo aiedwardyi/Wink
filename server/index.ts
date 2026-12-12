@@ -6078,6 +6078,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     resumeNativeReplay,
     userName: cfg.profile?.name?.trim() || "User",
     retainUnits: ownerHandoff || handoffFallback,
+    ownerHandoff,
     referenceMessages: taskRows(ownerHandoff || handoffFallback ? handoffReferences(messagesBeforeSummary, notesBeforeSummary.excludeIds) : store.messagesFor(threadId)),
   });
   const summaryGrace: SummaryGrace = {

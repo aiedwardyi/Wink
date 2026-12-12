@@ -1134,6 +1134,7 @@ export function planCompaction(input: {
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
   retainUnits?: boolean;
+  ownerHandoff?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
@@ -1177,6 +1178,9 @@ export function planCompaction(input: {
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
   const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens, ...(input.retainUnits && { units: dated }) };
   if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
+  // With no saved summary to enrich, a switch replays these rows directly.
+  // Defer value extraction until dispatch knows whether late input forces cuts.
+  if (input.ownerHandoff && !previous && currentTokens <= budgetTokens) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
