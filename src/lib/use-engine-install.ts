@@ -3,6 +3,7 @@ import type { InstanceInfo } from "@/state/store";
 
 type Attempt = { until: number; failed?: boolean };
 
+export const INSTALL_TIMEOUT_MS = 600000;
 const SIGN_IN_MS = 600000;
 // The install window goes on to sign in, which shows here only as the engine turning signed in.
 const signIns = new Map<string, { until: number; installed?: boolean }>();
@@ -93,7 +94,7 @@ export function useEngineInstall(instances: InstanceInfo[], refresh: () => void 
     return () => clearTimeout(deadline);
   }, [attempts]);
 
-  const begin = (id: string) => setAttempts((current) => ({ ...current, [id]: { until: Date.now() + 600000 } }));
+  const begin = (id: string) => setAttempts((current) => ({ ...current, [id]: { until: Date.now() + INSTALL_TIMEOUT_MS } }));
   const fail = (id: string) => setAttempts((current) => ({ ...current, [id]: { until: 0, failed: true } }));
   return { attempts, begin, fail };
 }

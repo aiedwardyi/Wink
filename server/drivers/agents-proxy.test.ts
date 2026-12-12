@@ -41,6 +41,7 @@ const DEFAULT_TOOL_NAMES = [
   "call_api",
   "request_credential",
   "usage_status",
+  "pc_load",
   "list_routines",
   "propose_routine",
   "propose_routine_action",
@@ -75,6 +76,7 @@ let lastCallApiBody: any = null;
 let lastReactBody: any = null;
 let lastRoutineQuery = "";
 let lastUsageUrl = "";
+let lastPcLoadUrl = "";
 let routinesResponse: unknown = {
   now: "2026-08-28T10:30:00.000Z",
   timeZone: "Asia/Kolkata",
@@ -305,6 +307,11 @@ beforeAll(async () => {
       lastUsageUrl = req.url;
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ text: "Claude:\n- Claude 1 (Main): 5h 34% left" }));
+    }
+    if (req.method === "GET" && req.url?.startsWith("/api/internal/pc-load?")) {
+      lastPcLoadUrl = req.url;
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ text: "- Home (this PC): CPU 12%, memory 31% (9.8 of 31.9 GB), sampled 4s ago" }));
     }
     if (req.method === "GET" && req.url?.startsWith("/api/internal/routines?")) {
       lastRoutineQuery = req.url;
@@ -1180,6 +1187,17 @@ describe("agents-proxy MCP surface", () => {
     expect(lastAuth).toBe(`Bearer ${TOKEN}`);
   });
 
+  it("reads every PC's load through pc_load without arguments", async () => {
+    const tool = (await rpc("tools/list")).result.tools.find((t: { name: string }) => t.name === "pc_load");
+    expect(tool.inputSchema).toEqual({ type: "object", properties: {} });
+    expect(tool.description).toContain("before a fan-out or heavy run");
+    const res = await callTool("pc_load", {});
+    expect(res.result.isError).toBe(false);
+    expect(res.result.content[0].text).toBe("- Home (this PC): CPU 12%, memory 31% (9.8 of 31.9 GB), sampled 4s ago");
+    expect(new URL(lastPcLoadUrl, "http://localhost").searchParams.get("self")).toBe("bot-asker");
+    expect(lastAuth).toBe(`Bearer ${TOKEN}`);
+  });
+
   it("lists only the current bot's routines with authoritative time context", async () => {
     routinesResponse = {
       now: "2026-08-28T10:30:00.000Z",
@@ -1537,6 +1555,14 @@ describe("agents-proxy read-only room turn", () => {
     ]);
   });
 
+  it("refuses to read PC load in a guest's read-only turn", async () => {
+    lastPcLoadUrl = "";
+    const { call } = await probeWithIdentity({ ...identity, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` }, "pc_load");
+    expect(call.result.isError).toBe(true);
+    expect(call.result.content[0].text).toContain('the host has to turn on "Can make bots work"');
+    expect(lastPcLoadUrl).toBe("");
+  });
+
   it.each(["ask_bot", "delegate_bot", "call_api", "request_credential", "create_bot", "create_channel", "set_keep_going", "generate_image", "propose_routine", "board_post", "post_to_group", "update_task_state"])("refuses %s before calling the harness", async (name) => {
     const { call } = await probeWithIdentity(identity, name);
     expect(call.result.isError).toBe(true);
@@ -1592,6 +1618,7 @@ describe("agents-proxy catalog", () => {
     ["call_api", "call an api with a saved key", { credential_id: "ttsKey", method: "POST", url: "https://api.example.com/audio" }],
     ["request_credential", "ask the user for an api key credential", { credential_id: "geminiApiKey", reason: "Task needs it" }],
     ["usage_status", "usage limits left", {}],
+    ["pc_load", "which pc has the most free cpu and memory", {}],
     ["link_room_fix", "link_room_fix", { sessionId: "pane-1", title: "Login bug" }],
     ["post_to_group", "post the research in a group", { group: "Launch Planning", text: "Research links" }],
     ["board_search", "search the board for fixes", { query: "EADDRINUSE" }],

@@ -2582,14 +2582,14 @@ export class Store {
     return true;
   }
 
-  switchTask(botId: string, threadId: string): BotRecord | null {
+  switchTask(botId: string, threadId: string, emit = true): BotRecord | null {
     const bot = this.bot(botId);
     const task = bot?.tasks?.find((t) => t.threadId === threadId);
     if (!bot || !task) return null;
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
     this.saveBots();
-    this.emit({ type: "bot", botId });
+    if (emit) this.emit({ type: "bot", botId });
     return bot;
   }
 

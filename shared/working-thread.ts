@@ -16,13 +16,6 @@ export function activeRunForRoutine<T extends { routineId: string; status: strin
   return runs.find((run) => run.routineId === routineId && isActiveRunStatus(run.status));
 }
 
-export function activeRunForBot<T extends { botId: string; status: string }>(
-  runs: readonly T[],
-  botId: string,
-): T | undefined {
-  return runs.find((run) => run.botId === botId && isActiveRunStatus(run.status));
-}
-
 export function workingThreadId(input: {
   busy: boolean;
   viewedThreadId: string;
@@ -43,16 +36,6 @@ export function canDeleteWhileWorking(targetThreadId: string, working: string | 
 /** Where a run's turn lives: its detached task, else the chat it fires in. */
 export function runThread(run: { threadId?: string; sourceThreadId?: string }): string | undefined {
   return run.threadId ?? run.sourceThreadId;
-}
-
-export function routineWorkingElsewhere(
-  viewedThreadId: string,
-  run: { routineName: string; status: string; threadId?: string; sourceThreadId?: string } | null | undefined,
-): { name: string; threadId?: string; status: ActiveRunStatus } | null {
-  if (!run || !isActiveRunStatus(run.status)) return null;
-  const threadId = runThread(run);
-  if (threadId && threadId === viewedThreadId) return null;
-  return { name: run.routineName, threadId, status: run.status };
 }
 
 /** On a routine's execution thread, where "Back to chat" lands: the

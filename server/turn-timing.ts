@@ -63,6 +63,8 @@ export function startTurnTrace(identity: Identity | (() => Identity), options: {
   if (existing) return existing;
   const now = options.now ?? (() => performance.now());
   const start = now();
+  // Share the host monotonic clock with an eval reader in another process.
+  const hrtimeStartMs = options.now ? undefined : Number(process.hrtime.bigint()) / 1e6 - (now() - start);
   const utc = new Date().toISOString();
   const traceId = `${process.pid}:${++sequence}`;
   const spans: Span[] = [];
@@ -182,7 +184,7 @@ export function startTurnTrace(identity: Identity | (() => Identity), options: {
       if (info.threadId && info.turnId) live.delete(`${info.threadId}:${info.turnId}`);
       const required: Phase[] = ["prompt_build", "memory_read", "hooks", "spawn", "retirement_wait", "initialize", "resume", "start", "dispatch", "first_event", "completion", "note_wait"];
       for (const phase of required) if (!spans.some((span) => span.phase === phase)) spans.push({ phase, start: null, end: null, reason: phase === "hooks" ? "CLI-owned/unobservable" : phase === "note_wait" ? "runner-owned/unobservable" : "unobserved" });
-      const row = { version: 2, ts: utc, pid: process.pid, monotonicOrigin: performance.timeOrigin, startMs: start, traceId, ...info, reason, units: "UTF-16", spans, marks, endpoints: { nativeTerminal: marks.native_completion ?? null, driverCompletion: marks.driver_completion ?? null, harnessPublished: marks.harness_persisted_published ?? null, runnerReceipt: null, runnerCoverage: "runner-owned/unobservable" }, assembled: assembled ?? null, deliveries, requests: [...requests.values()], reconciliation: { result: result ?? null, baseline: baseline ?? null, latest: latest ?? null, delta: baseline && latest ? { input: latest.input - baseline.input, output: latest.output - baseline.output } : null }, nativeInstructions: { chars: null, coverage: "native-owned" } };
+      const row = { version: 2, ts: utc, pid: process.pid, monotonicOrigin: performance.timeOrigin, startMs: start, hrtimeStartMs, traceId, ...info, reason, units: "UTF-16", spans, marks, endpoints: { nativeTerminal: marks.native_completion ?? null, driverCompletion: marks.driver_completion ?? null, harnessPublished: marks.harness_persisted_published ?? null, runnerReceipt: null, runnerCoverage: "runner-owned/unobservable" }, assembled: assembled ?? null, deliveries, requests: [...requests.values()], reconciliation: { result: result ?? null, baseline: baseline ?? null, latest: latest ?? null, delta: baseline && latest ? { input: latest.input - baseline.input, output: latest.output - baseline.output } : null }, nativeInstructions: { chars: null, coverage: "native-owned" } };
       try {
         if (options.write) options.write(row);
         else {

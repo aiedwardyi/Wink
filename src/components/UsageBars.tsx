@@ -104,7 +104,7 @@ function useDeviceBox() {
   return [ref, box] as const;
 }
 
-function Cells({ percent, used, mini = false }: { percent: number; used: number; mini?: boolean }) {
+export function Cells({ percent, used, mini = false }: { percent: number; used: number; mini?: boolean }) {
   const filled = litCells(percent);
   const [ref, { width, height, ratio }] = useDeviceBox();
   // One CSS pixel, but two device pixels at least so neighbours' antialiased slants never touch.

@@ -25,7 +25,7 @@ import { isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
 import { canAnswerCard } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
-import { ringingRuns, routineChatOnScreen } from "@/lib/routine-ring";
+import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
 import { queueCancelled } from "@/lib/live-call/active";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
@@ -459,7 +459,8 @@ export function reducer(state: AppState, action: Action): AppState {
         };
       }
       const selected = withMascotMotion({ ...state, selectedId: action.id }, action.id, "switch");
-      return covered ? selected : updateBot(selected, action.id, (b) => ({ ...b, unread: false }));
+      return covered ? selected : updateBot(selected, action.id, (b) =>
+        unseenWakeChat(state.routineRuns, b) ? b : { ...b, unread: false });
     }
     // optimistic card settle; the server's message.patch confirms it later
     case "answerCard": {
@@ -751,6 +752,8 @@ export function reducer(state: AppState, action: Action): AppState {
           threadId: action.threadId,
           messageId: action.messageId,
           query: action.query,
+          ...(action.scrollAnchor ? { scrollAnchor: action.scrollAnchor } : {}),
+          ...(action.quiet ? { quiet: action.quiet } : {}),
           nonce: (state.focusMessage?.nonce ?? 0) + 1,
           consumed: false,
         },
@@ -766,7 +769,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (action.open) return next;
       return {
         ...next,
-        bots: next.bots.map((b) => (b.id === next.selectedId ? { ...b, unread: false } : b)),
+        bots: next.bots.map((b) => (b.id === next.selectedId && !unseenWakeChat(next.routineRuns, b) ? { ...b, unread: false } : b)),
         groups: next.groups.map((g) => (g.id === next.selectedId ? { ...g, unread: false } : g)),
       };
     }
@@ -777,12 +780,12 @@ export function reducer(state: AppState, action: Action): AppState {
       // Runs inside focus/visibilitychange, which React renders synchronously
       // before the restored window's first frame.
       const selectedUnread =
-        state.bots.some((b) => b.id === state.selectedId && b.unread) ||
+        state.bots.some((b) => b.id === state.selectedId && b.unread && !unseenWakeChat(state.routineRuns, b)) ||
         state.groups.some((g) => g.id === state.selectedId && g.unread);
       if (!selectedUnread) return state;
       return {
         ...state,
-        bots: state.bots.map((b) => (b.id === state.selectedId ? { ...b, unread: false } : b)),
+        bots: state.bots.map((b) => (b.id === state.selectedId && !unseenWakeChat(state.routineRuns, b) ? { ...b, unread: false } : b)),
         groups: state.groups.map((g) => (g.id === state.selectedId ? { ...g, unread: false } : g)),
       };
     }
@@ -1592,6 +1595,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .then((body) => {
               const seenAt = body?.run?.seenAt;
               if (typeof seenAt === "number") rawDispatch({ type: "routineRunSeen", runId: action.runId, seenAt });
+              const current = stateRef.current;
+              const bot = current.bots.find((candidate) => candidate.id === current.selectedId && candidate.id === body?.run?.botId);
+              if (body?.run?.wakeChat && bot?.threadId === body.run.sourceThreadId && bot?.unread &&
+                  !unseenWakeChat(current.routineRuns.filter((run) => run.id !== action.runId), bot)) {
+                api(`/api/bots/${bot.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
+              }
             })
             .catch(showError)
             .finally(() => seenPostsRef.current.delete(action.runId));
@@ -1965,7 +1974,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const selected = stateRef.current.selectedId;
           const shown = stateRef.current.bots.find((b) => b.id === selected);
           const shownGroup = stateRef.current.groups.find((g) => g.id === selected);
-          if (shown?.unread) {
+          if (shown?.unread && !unseenWakeChat(stateRef.current.routineRuns, shown)) {
             api(`/api/bots/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
           } else if (shownGroup?.unread) {
             api(`/api/groups/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
@@ -1977,7 +1986,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const selected = stateRef.current.selectedId;
           const shown = stateRef.current.bots.find((b) => b.id === selected);
           const shownGroup = stateRef.current.groups.find((g) => g.id === selected);
-          if (shown?.unread) {
+          if (shown?.unread && !unseenWakeChat(stateRef.current.routineRuns, shown)) {
             api(`/api/bots/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
           } else if (shownGroup?.unread) {
             api(`/api/groups/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
@@ -1992,10 +2001,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           closeGroupArchive();
           // a chat picked before hydrate drops a pending notification target
           pendingNotificationSwitch.current = null;
-          if (stateRef.current.workspaceOpen && stateRef.current.selectedId === action.id) break;
           const bot = stateRef.current.bots.find((b) => b.id === action.id);
           const group = stateRef.current.groups.find((g) => g.id === action.id);
-          if (bot?.unread) {
+          const wake = bot && unseenWakeChat(stateRef.current.routineRuns, bot);
+          const openWake = Boolean(bot && wake?.sourceThreadId && action.openWake);
+          if (!openWake && stateRef.current.workspaceOpen && stateRef.current.selectedId === action.id) break;
+          if (bot && wake?.sourceThreadId && openWake) {
+            if (wake.sourceThreadId !== bot.threadId) {
+              dispatch({ type: "switchTask", botId: action.id, threadId: wake.sourceThreadId, wakeRunId: wake.id });
+            } else {
+              const messageId = wakeReplyId(wake, visibleMessages(bot));
+              if (messageId) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId, quiet: true });
+            }
+          } else if (bot?.unread && !wake) {
             api(`/api/bots/${action.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
           } else if (group?.unread) {
             api(`/api/groups/${action.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
@@ -2256,12 +2274,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         // tasks: the server answers with the bot AND the live transcript,
         // because switching changes which conversation is on screen
-        case "switchTask":
+        case "switchTask": {
           cancelSearchForTaskSwitch(action.botId, action.threadId);
-          api(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "POST" })
+          const path = action.wakeRunId
+            ? `/api/routine-runs/${action.wakeRunId}/open`
+            : `/api/bots/${action.botId}/tasks/${action.threadId}`;
+          api(path, { method: "POST" })
             .then((r: any) => r?.bot && dispatch({ type: "taskSwitched", bot: r.bot, generation: action.generation }))
             .catch(showError);
           break;
+        }
         case "notificationSwitchPending":
           pendingNotificationSwitch.current = action.target;
           break;
@@ -2988,7 +3010,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const shownChat = routineChatOnScreen(state)
     ? (state.bots.find((b) => b.id === state.selectedId) ?? state.groups.find((g) => g.id === state.selectedId))
     : undefined;
-  const ringKey = shownChat ? ringingRuns(state.routineRuns, shownChat.threadId).map((run) => run.id).join(",") : "";
+  // a wake with a visible reply is settled by the transcript, once that reply is in view
+  const ringKey = shownChat ? unseenRunsInChat(state.routineRuns, shownChat.threadId)
+    .filter((run) => !run.wakeChat || (run.status === "completed" && !wakeReplyId(run, visibleMessages(shownChat))))
+    .map((run) => run.id).join(",") : "";
   // A /seen that never answers must not block the next open or refocus; runs before the settle below.
   useEffect(() => seenPostsRef.current.clear(), [shownChat?.threadId]);
   useEffect(() => {

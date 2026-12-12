@@ -19,7 +19,7 @@ import { type SidebarDensity } from "@/lib/sidebar-preferences";
 import { sidebarPriorityFor } from "@/lib/sidebar-order";
 import { sidebarConversationRowTone } from "@/lib/sidebar-row";
 import { chatNeedsYou } from "@/lib/open-question";
-import { routineRinging } from "@/lib/routine-ring";
+import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
 import { formatCollapsedUnreadBadge, unreadReplyCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
@@ -333,7 +333,8 @@ function BotListItem({
   );
   const question = chatNeedsYou(bot);
   const asking = question || routineRinging(state.routineRuns, bot.threadId, bot.tasks);
-  const unreadCount = useMemo(() => unreadReplyCount(bot.unread, bot.readAt, visible), [bot.unread, bot.readAt, visible]);
+  const unseenWake = unseenWakeChat(state.routineRuns, bot);
+  const unreadCount = Math.max(unseenWake?.status === "completed" ? 1 : 0, unreadReplyCount(bot.unread, bot.readAt, visible));
   const keepGoing = keepGoingMarkState(bot);
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMark" : "bot.keepGoingPausedMark") : undefined;
   const rowClass = cn(
@@ -487,7 +488,7 @@ function BotListItem({
   };
   const select = () => {
     if (selected) onReselect?.();
-    dispatch({ type: "select", id: bot.id });
+    dispatch({ type: "select", id: bot.id, openWake: true });
   };
 
   // Keep the rename <input> out of role="button" - a button's descendants
@@ -541,7 +542,7 @@ function BotListItem({
       data-sidebar-row-kind="bot"
       data-sidebar-row-id={bot.id}
       data-sidebar-needs-you={asking || undefined}
-      data-sidebar-chat-unread={bot.unread || undefined}
+      data-sidebar-chat-unread={bot.unread || unseenWake?.status === "completed" || undefined}
       data-tooltip={iconOnly ? iconLabel : hotkey ? bot.name : undefined}
       data-tip-key={hotkey ? shortcutLabel("jump", hotkey) : undefined}
       {...dragProps}
