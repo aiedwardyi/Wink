@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
@@ -17,6 +17,9 @@ function provider(home: string, name: "claude" | "codex", status: "held" | "slow
   const marker = join(home, `${name}.signed`);
   const transport = new URL(name === "claude" ? "./testing/fake-claude-cli.ts" : "./testing/fake-codex-app-server.ts", import.meta.url);
   writeFileSync(cli, `import { existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+// A persistent fake CLI must not hold the bot workspace open during Windows teardown.
+if (process.platform === "win32") process.chdir(tmpdir());
 const args = process.argv.slice(2).join(" ");
 const marker = ${JSON.stringify(marker)};
 if (args === "login" || args === "auth login") {
@@ -26,7 +29,7 @@ if (args === "login" || args === "auth login") {
 const signedIn = existsSync(marker);
 const status = ${JSON.stringify(status)};
 if (${name === "claude"}) {
-  process.env.FAKE_CLAUDE_AUTH = status === "unknown" ? "malformed" : signedIn ? "in" : "out";
+  process.env.FAKE_CLAUDE_AUTH = signedIn ? "in" : status === "unknown" ? "malformed" : "out";
   process.env.FAKE_CLAUDE_MODE = "bench-quiet";
   if (signedIn && args === "auth status --json" && !existsSync(marker + ".reading")) {
     writeFileSync(marker + ".reading", "");
@@ -39,6 +42,7 @@ if (${name === "claude"}) {
   }
 } else if (!signedIn) {
   process.env.FAKE_CODEX_MODE = "logged-out";
+  process.env.FAKE_CODEX_DUMP = ${JSON.stringify(join(home, "codex-turn.json"))};
 }
 await import(${JSON.stringify(transport.href)});
 `);
@@ -48,22 +52,27 @@ await import(${JSON.stringify(transport.href)});
 interface BotReceipt { id: string; threadId: string; modelSelection: ModelSelection }
 type InstanceInfo = NonNullable<Parameters<typeof defaultModelSelection>[0]>[number];
 
-async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "local", run: (fixture: {
+type LocalConfig = { providerId: string; configured: boolean };
+async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "unknown" | LocalConfig, run: (fixture: {
   request: <T>(path: string, method?: string, payload?: unknown) => Promise<T>;
   instances: () => Promise<InstanceInfo[]>;
   marker: string;
+  home: string;
 }) => Promise<void>) {
   const port = await freePortBlock([0, 1]);
   const home = createFixtureHome("install-first-run-");
   const base = `http://127.0.0.1:${port}`;
   const marker = join(home, "claude.signed");
-  const instances = scenario === "routing" || scenario === "local"
-    ? { first: provider(home, "claude", scenario === "local" ? "normal" : "unknown"), chosen: provider(home, "codex") }
+  const local = typeof scenario === "object";
+  const instances = scenario === "routing" || local
+    ? { first: provider(home, "claude", local ? "normal" : "unknown"), chosen: provider(home, "codex") }
     : scenario === "cancel" ? { chosen: provider(home, "claude", "held"), other: provider(home, "codex") }
     : { chosen: provider(home, "claude", scenario) };
-  if (scenario === "local") {
+  if (local) {
     mkdirSync(join(home, ".codex"), { recursive: true });
-    writeFileSync(join(home, ".codex", "config.toml"), 'model_provider = "ollama"\nmodel = "qwen"\n');
+    const id = scenario.providerId;
+    const table = scenario.configured ? `[model_providers.${id}]\nname = "Local"\nbase_url = "http://127.0.0.1:9188/v1"` : "";
+    writeFileSync(join(home, ".codex", "config.toml"), `model_provider = "${id}"\nmodel = "qwen"\n${table}`);
   }
   mkdirSync(join(home, ".orbit"), { recursive: true });
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances }));
@@ -72,6 +81,7 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
 process.on("message", message => { if (message === "fixture-stop") process.emit("SIGTERM"); });
 const network = fetch;
 globalThis.fetch = (url, ...args) => {
+  if (String(url) === "http://127.0.0.1:9188/v1/models") return Response.json({ data: [{ id: "qwen" }] });
   if (new URL(url?.url ?? url).hostname !== "127.0.0.1") throw new Error("Offline fixture");
   return network(url, ...args);
 };`);
@@ -96,8 +106,8 @@ globalThis.fetch = (url, ...args) => {
     await vi.waitFor(async () => expect((await harnessFetch(`${base}/api/health`)).ok).toBe(true), { timeout: 16000, interval: 100 });
     const before = await request<{ instances: InstanceInfo[] }>("instances?refresh=1");
     expect(before.instances.find((row) => row.instanceId === "chosen")?.snapshot.state).toBe("available");
-    if (scenario !== "local") await request("instances/chosen/sign-in", "POST", { device: false });
-    await run({ request, marker, instances: async () => (await request<{ instances: InstanceInfo[] }>("instances")).instances });
+    if (!local && scenario !== "unknown") await request("instances/chosen/sign-in", "POST", { device: false });
+    await run({ request, marker, home, instances: async () => (await request<{ instances: InstanceInfo[] }>("instances")).instances });
   } finally {
     writeFileSync(marker + ".release", "");
     if (child.connected) child.send("fixture-stop", () => {});
@@ -158,19 +168,28 @@ it("allows retry and another engine's login while a cancelled verification is st
   });
 });
 
-it("keeps automatic local Codex at creation and on the first question after Claude signs in", { timeout: 45000 }, async () => {
-  await withFreshServer("local", async ({ request, instances }) => {
-    const saved = { mode: "automatic", instanceId: "chosen", model: "ollama::qwen" };
+it.each([
+  { providerId: "ollama", configured: false, second: false },
+  { providerId: "llamacpp", configured: true, second: false },
+  { providerId: "ollama", configured: true, second: true },
+])("keeps automatic local Codex at creation and on the first question ($providerId, second bot $second)", { timeout: 45000 }, async (scenario) => {
+  await withFreshServer(scenario, async ({ request, instances, home }) => {
+    const { providerId, second } = scenario;
+    const saved = { mode: "automatic", instanceId: "chosen", model: `${providerId}::qwen` };
     expect((await instances()).find((row) => row.instanceId === "chosen"))
       .toMatchObject({ models: { default: saved.model }, snapshot: { authenticated: false } });
-    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Local", modelSelection: saved });
+    if (second) await request("bots", "POST", { name: "First", modelSelection: { ...saved, mode: "pinned" } });
+    const modelSelection = second ? defaultModelSelection(await instances()) ?? undefined : saved;
+    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Local", modelSelection });
     expect.soft(bot.modelSelection).toMatchObject(saved);
-    // Also exercise a selection saved by an earlier build.
-    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
-    await request("instances/first/sign-in", "POST", { device: false });
-    await vi.waitFor(async () => {
-      expect((await instances()).find((row) => row.instanceId === "first")?.snapshot.authenticated).toBe(true);
-    }, { timeout: 10000 });
+    if (!second) {
+      // Also exercise a selection saved by an earlier build.
+      await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+      await request("instances/first/sign-in", "POST", { device: false });
+      await vi.waitFor(async () => {
+        expect((await instances()).find((row) => row.instanceId === "first")?.snapshot.authenticated).toBe(true);
+      }, { timeout: 10000 });
+    }
     await request(`bots/${bot.id}/messages`, "POST", { text: "local question", threadId: bot.threadId, actedAt: Date.now() });
     const reply = await vi.waitFor(async () => {
       const { messages } = await request<{ messages: Array<{ role: string; text?: string }> }>(`threads/${bot.threadId}/messages`);
@@ -179,6 +198,32 @@ it("keeps automatic local Codex at creation and on the first question after Clau
       return answer;
     }, { timeout: 16000, interval: 100 });
     expect(reply?.text).toBe("done from fake codex");
+    const { bots } = await request<{ bots: BotReceipt[] }>("bots?messages=0");
+    expect(bots.find((row) => row.id === bot.id)?.modelSelection).toMatchObject(saved);
+    const { calls } = JSON.parse(readFileSync(join(home, "codex-turn.json"), "utf8"));
+    expect(calls).toContainEqual(expect.objectContaining({
+      method: "thread/start", params: expect.objectContaining({ modelProvider: providerId, model: "qwen" }),
+    }));
+  });
+});
+
+it("requires verification for a saved automatic subscription and keeps its model after login", { timeout: 45000 }, async () => {
+  await withFreshServer("unknown", async ({ request, instances }) => {
+    const saved = { mode: "automatic", instanceId: "chosen", model: "claude-sonnet-5-5" };
+    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Saved" });
+    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+    const send = () => request(`bots/${bot.id}/messages`, "POST", { text: "first question", threadId: bot.threadId, actedAt: Date.now() });
+    await expect(send()).rejects.toThrow("409: This account's sign-in isn't confirmed yet.");
+    await request("instances/chosen/sign-in", "POST", { device: false });
+    await vi.waitFor(async () => {
+      expect((await instances()).find((row) => row.instanceId === "chosen")?.snapshot.authenticated).toBe(true);
+    }, { timeout: 10000 });
+    await send();
+    await vi.waitFor(async () => {
+      const { messages } = await request<{ messages: Array<{ role: string; text?: string }> }>(`threads/${bot.threadId}/messages`);
+      expect(messages.some((message) => message.text === "hello from fake claude")).toBe(true);
+      expect(messages.filter((message) => message.role === "user")).toHaveLength(1);
+    }, { timeout: 16000, interval: 100 });
     const { bots } = await request<{ bots: BotReceipt[] }>("bots?messages=0");
     expect(bots.find((row) => row.id === bot.id)?.modelSelection).toMatchObject(saved);
   });

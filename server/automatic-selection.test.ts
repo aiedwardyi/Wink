@@ -100,6 +100,26 @@ describe("automatic usage ranking", () => {
 });
 
 describe("resolveAutomaticSelection", () => {
+  it("uses the configured local default without granting access to a cloud model on that CLI", () => {
+    const local = candidate("codex", {
+      driverKind: "codex", authenticated: false, defaultModel: "llamacpp::qwen", providerLoopback: { llamacpp: true },
+    });
+    const input = { requireAccess: true, candidates: [local] };
+    expect(resolveAutomaticSelection(input)).toMatchObject({ instanceId: "codex", model: "llamacpp::qwen" });
+    expect(resolveAutomaticSelection({ ...input, current: { instanceId: "codex", model: "gpt-6.2-sol" } })).toBeNull();
+    const claude = candidate("claude", { driverKind: "claudeAgent", authenticated: true });
+    expect(resolveAutomaticSelection({ ...input, candidates: [local, claude] })?.instanceId).toBe("claude");
+  });
+
+  it("never switches a lost provider to a signed-in subscription on the first send", () => {
+    const current = { instanceId: "codex", model: "llamacpp::qwen" };
+    const claude = candidate("claude", { driverKind: "claudeAgent", authenticated: true });
+    const codex = candidate("codex", { driverKind: "codex", authenticated: false });
+    for (const candidates of [[claude], [claude, codex], [claude, { ...codex, providerLoopback: { llamacpp: false } }]]) {
+      expect(resolveAutomaticSelection({ current, candidates, requireAccess: true })).toBeNull();
+    }
+  });
+
   it("exempts only the selected local model from the subscription check", () => {
     const instanceId = "codex";
     const candidates = [candidate(instanceId, { driverKind: "codex", authenticated: false })];

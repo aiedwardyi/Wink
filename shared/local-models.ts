@@ -1,7 +1,13 @@
 // Only drivers that route a host-qualified model to its local endpoint can
 // use it independently of the subscription on the same CLI.
-export function isLocalModel(driverKind: string | undefined, id: string): boolean {
-  return (driverKind === "claudeAgent" || driverKind === "codex" || driverKind === "grokAgent") && !!decodeInjectId(id);
+export function isLocalModel(driverKind: string | undefined, id: string, providerLoopback?: Record<string, boolean>): boolean {
+  if (driverKind !== "claudeAgent" && driverKind !== "codex" && driverKind !== "grokAgent") return false;
+  const route = decodeProviderModel(id);
+  if (!route || route.host === "openai") return false;
+  if (driverKind === "codex" && providerLoopback && Object.hasOwn(providerLoopback, route.host)) {
+    return providerLoopback[route.host] === true;
+  }
+  return HOST_BY_ID.has(route.host);
 }
 
 export interface LocalHost {
@@ -27,14 +33,19 @@ export const INJECT_SEP = "::";
 const HOST_BY_ID = new Map(LOCAL_HOSTS.map((host) => [host.id, host]));
 export const LOCAL_MODEL_ID = /^[\w][\w./:+-]*$/;
 
-export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
+export function decodeProviderModel(id: string | null | undefined): { host: string; model: string } | null {
   if (!id) return null;
   const sep = id.indexOf(INJECT_SEP);
   if (sep <= 0) return null;
   const host = id.slice(0, sep);
   const model = id.slice(sep + INJECT_SEP.length);
-  if (!HOST_BY_ID.has(host) || !LOCAL_MODEL_ID.test(model)) return null;
+  if (!LOCAL_MODEL_ID.test(model)) return null;
   return { host, model };
+}
+
+export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
+  const route = decodeProviderModel(id);
+  return route && HOST_BY_ID.has(route.host) ? route : null;
 }
 
 export function localHost(id: string): LocalHost | undefined {

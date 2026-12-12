@@ -11,7 +11,7 @@ import { summaryInstance } from "./summary-instance.ts";
 import { ENGINE_NAMES } from "./turn-context.ts";
 
 const SIGNED_OUT = "This account is signed out. Sign in again, then send your message.";
-const SIGN_IN_UNCONFIRMED = "This account's sign-in isn't confirmed yet.";
+export const SIGN_IN_UNCONFIRMED = "This account's sign-in isn't confirmed yet.";
 const cliMissing = (engine: string) => `${engine} isn't installed or isn't answering on this PC.`;
 
 export class BotAccounts {

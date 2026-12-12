@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { CodexDriver } from "./codex.ts";
+import { isLocalModel } from "../../shared/local-models.ts";
 import {
   awaitDyingAppServers,
   decodeCodexSelection,
@@ -196,6 +197,28 @@ describe("readCodexModelCatalog", () => {
         { id: "gpt-5.5", label: "GPT-5.5" },
       ],
     });
+  });
+
+  it("uses the active provider's HTTP destination for local access without publishing URLs", async () => {
+    const home = scratchHome({
+      "config.toml": `
+[model_providers.llamacpp]
+base_url = "http://localhost:9188/v1"
+[model_providers.other]
+base_url = "http://[::1]:8080/v1"
+[model_providers.ollama]
+base_url = "https://127.0.0.1.example.org/v1"
+[model_providers.openai]
+base_url = "http://127.0.0.1:9000/v1"
+[model_providers.invalid]
+base_url = "file:///tmp"
+`,
+      "spare.config.toml": '[model_providers.spare]\nbase_url = "http://127.0.0.1:9188/v1"',
+    });
+    const catalog = await readCodexModelCatalog({ HOME: home }, async () => Response.json({ data: [{ id: "qwen" }] }));
+    expect(JSON.stringify(catalog)).not.toContain("://");
+    expect(catalog.options.filter((row) => isLocalModel("codex", row.id, catalog.providerLoopback)).map((row) => row.id))
+      .toEqual(["llamacpp::qwen", "other::qwen"]);
   });
 
   it("appends the configured local model and cached catalog slugs as custom", async () => {

@@ -4,9 +4,9 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-import { resolveAutomaticSelection } from "./automatic-selection.ts";
+import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import type { AccountService } from "./accounts.ts";
-import { BotAccounts } from "./bot-accounts.ts";
+import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine } from "../shared/replaced-models.ts";
@@ -51,6 +51,7 @@ function fixture(useDefault = true) {
   const cfg: { gemini?: { chatAuth?: "login" | "key" } } = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
+    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
     describeInstances: async () => instances.map((instance) => ({ ...instance, accountOf: instance.account?.of,

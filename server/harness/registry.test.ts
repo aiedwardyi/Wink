@@ -711,6 +711,27 @@ describe("ProviderRegistry", () => {
     expect(await registry.signOut("missing")).toBeNull();
     await registry.disposeAll();
   });
+  it("uses the current Codex provider destination even with a saved boot probe", async () => {
+    const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
+    const configs = { a: { driver: "codex" } };
+    try {
+      for (const local of [true, false]) {
+        const registry = new ProviderRegistry([makeFakeDriver({ kind: "codex" }).driver], { cacheDir });
+        try {
+          await registry.load(configs);
+          const instance = registry.get("a")!;
+          instance.models.providerLoopback = { llamacpp: local };
+          const [row] = await registry.describeCached();
+          expect(row.models.providerLoopback).toEqual({ llamacpp: local });
+        } finally {
+          await registry.disposeAll();
+        }
+      }
+    } finally {
+      removeTestData(cacheDir);
+    }
+  });
+
   it("answers from the persisted boot probe while its replacement is pending", async () => {
     const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
     const configs = { a: { driver: "fake" } };

@@ -129,6 +129,7 @@ import { usageAccount } from "@/lib/accounts";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { isLocalModel } from "../../shared/local-models";
+import { hasEngineAccess } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
@@ -1054,8 +1055,11 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
     (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
   const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
-  const showSignIn = signInEngine && !isLocalModel(signInEngine.driverKind, bot.modelSelection.model) &&
-    (needsConnection || signInEngine.snapshot.authenticated === false);
+  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
+    signInEngine.snapshot.state === "available" &&
+    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
+  const showSignIn = signInEngine && !isLocalModel(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models.providerLoopback) &&
+    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
