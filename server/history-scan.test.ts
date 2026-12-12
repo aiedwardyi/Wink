@@ -6,6 +6,7 @@ import * as readers from "./history-readers.ts";
 import { scanHistory, type ScanInput } from "./history-scan.ts";
 import { createReplyHistory, historyBoundary } from "./reply-history.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
+import { openWhatsNew } from "./whats-new.ts";
 
 let input: ScanInput;
 let claude: string;
@@ -106,6 +107,32 @@ it("keeps deleted days, collapses archive copies and copied prefixes, and applie
   expect(scan()).toEqual([]);
   input.owned = [];
   expect(scan()).toEqual([]);
+});
+
+it("retains deleted replies through a clock rollback without displaying future replies", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(cutoff + 1);
+  save(codex, meta(), ...turn("early", cutoff - 5000), ...turn("late"));
+  expect(scan()[0]?.count).toBe(2);
+  unlinkSync(codex);
+  clock.mockReturnValue(cutoff - 1000);
+  expect(scan()[0]?.count).toBe(1);
+  clock.mockReturnValue(cutoff + 1);
+  expect(scan()[0]?.count).toBe(2);
+});
+
+it("keeps an owned session excluded when its log grows after the pane record disappears", () => {
+  input.userData = input.home;
+  const panes = join(input.home, "pane-runs.json");
+  writeFileSync(panes, JSON.stringify([{ session: { nativeId: "native-thread" } }]));
+  save(codex, meta(), ...turn("owned"));
+  expect(scan()).toEqual([]);
+  unlinkSync(panes);
+  appendFileSync(codex, lines(...turn("also-owned")));
+  expect(scan()).toEqual([]);
+  save(codex, meta({ id: "independent" }), ...turn("independent"));
+  expect(scan()[0]?.count).toBe(1);
+  save(join(dirname(codex), "rollout-copy.jsonl"), meta(), ...turn("owned"));
+  expect(scan()[0]?.count).toBe(1);
 });
 
 it("reads zero transcript bytes on a warm restart with an unchanged file", ({ skip }) => {
@@ -248,6 +275,32 @@ it("never crosses a malformed line or opens history indexes, nested agents or ha
   const open = vi.spyOn(fs, "openSync");
   expect(scan()).toEqual([]);
   expect(open.mock.calls.filter(([file]) => String(file).endsWith(".jsonl")).map(([file]) => file)).toEqual([claude]);
+});
+
+it("recovers an interrupted first launch before any history scan or graceful close", () => {
+  openWhatsNew(input.dataDir, "1.0.0", cutoff);
+  const restart = openWhatsNew(input.dataDir, "1.0.1", cutoff + 1000);
+  expect(restart.fresh).toBe(false);
+  input.cutoff = historyBoundary(input.dataDir, restart.firstStart, () => false)(null);
+  save(codex, meta(), ...turn("before"), ...turn("after", cutoff + 1));
+  expect(scan()[0]?.count).toBe(1);
+  expect(input.cutoff).toBe(cutoff);
+  restart.markTheme("snow");
+  expect(openWhatsNew(input.dataDir, "1.0.1", cutoff + 2000).firstStart).toBe(cutoff);
+  writeFileSync(join(input.home, "messages.db"), "");
+  expect(openWhatsNew(input.home, "1.0.0", cutoff).firstStart).toBeNull();
+});
+
+it("remembers the earliest reply across repeated restores on one day and a zone change", () => {
+  vi.stubEnv("TZ", "UTC");
+  const midnight = Date.UTC(2025, 5, 1);
+  const open = () => historyBoundary(input.dataDir, cutoff, () => false);
+  expect(open()(Date.UTC(2025, 5, 1, 23))).toBe(midnight);
+  expect(open()(Date.UTC(2025, 5, 1, 1))).toBe(midnight);
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  expect(open()(null)).toBe(Date.UTC(2025, 4, 31, 7));
+  vi.stubEnv("TZ", "UTC");
+  expect(open()(null)).toBe(Date.UTC(2025, 4, 31, 7));
 });
 
 it("never advances a frozen boundary, including after restore, zone change or clearing messages", () => {

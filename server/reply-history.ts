@@ -27,7 +27,7 @@ export function historyBoundary(dir: string, firstStart: number | null, joined: 
     next ??= { cutoff: firstStart && !joined() ? firstStart : 0 };
     // Remember the evidence as well as the minimum so a timezone switch
     // cannot make part of the restored day eligible again.
-    if (first !== null && first < next.cutoff) next = { ...next, restored: first };
+    if (first !== null && first < (next.restored ?? next.cutoff)) next = { ...next, restored: first };
     if (next.restored !== undefined) {
       const midnight = new Date(next.restored).setHours(0, 0, 0, 0);
       if (midnight < next.cutoff) next = { ...next, cutoff: Math.max(0, midnight) };

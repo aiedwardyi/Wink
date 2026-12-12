@@ -561,7 +561,7 @@ const MIME = EARLY_MIME;
 
 const serverStart = Math.floor(performance.timeOrigin);
 ensureDirs();
-const whatsNew = openWhatsNew(DATA_DIR, process.env.OMB_APP_VERSION ?? "");
+const whatsNew = openWhatsNew(DATA_DIR, process.env.OMB_APP_VERSION ?? "", serverStart);
 // Set once the store loads; updater offers before that are covered by the boot check.
 let roomFixes: RoomFixes | undefined;
 const updateOfferSchema = z.object({ status: z.enum(["available", "downloaded"]), version: z.string() });
@@ -1182,7 +1182,7 @@ function checkedMemberIds(value: unknown, roster: readonly string[] = []): { ok:
 let bootSelection = { instanceId: "", model: "" };
 const store = startupTiming.measure("store", () => new Store(() => bootSelection, { coalesceSaves: true }));
 const replyHistory = createReplyHistory({
-  dataDir: DATA_DIR, firstStart: whatsNew.fresh ? serverStart : null,
+  dataDir: DATA_DIR, firstStart: whatsNew.firstStart,
   joined: () => hasJoinedSync(profileSyncSettings), firstReply: firstBotReplyAt, busy: warmGates.busy,
   cursors: () => store.bots.flatMap(bot => [bot, ...(bot.tasks ?? [])].flatMap(task => Object.values(task.resumeCursors))),
   changed: () => {

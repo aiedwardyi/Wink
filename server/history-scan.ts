@@ -22,7 +22,7 @@ export interface ScanInput {
 
 type Stamp = { identity: string; size: number; mtime: string; ctime?: string };
 type Entry = Transcript & Stamp & { engine: Engine; checkpoint: number; prefix: string; digest?: string };
-type Cache = { version: number; cutoff: number; files: Record<string, Entry> };
+type Cache = { version: number; cutoff: number; files: Record<string, Entry>; vetoed?: string[] };
 const VERSION = 2;
 
 function load(path: string, cutoff: number): Cache {
@@ -204,9 +204,13 @@ function paneKeys(userData?: string): string[] {
 
 export function scanHistory(input: ScanInput): EarlierReplies[] {
   const path = join(input.dataDir, "history-cache.json");
-  const cutoff = Math.min(input.cutoff, Date.now());
+  // Only a real boundary change may prune the cache. A temporary clock
+  // rollback affects which replies we show, even if the source is now gone.
+  const { cutoff } = input;
+  const now = Date.now();
   const cache = load(path, cutoff);
   const owned = new Set([...input.owned, ...paneKeys(input.userData)]);
+  const vetoed = new Set(cache.vetoed);
   let changed = cache.cutoff !== cutoff;
   // Absent files stay in the inventory. Replace each changed file as a unit.
   for (const [engine, file] of discover(input)) {
@@ -215,6 +219,9 @@ export function scanHistory(input: ScanInput): EarlierReplies[] {
     try {
       const next = read(file, engine, prior, cutoff);
       if (next && prior !== next) {
+        // A rebuild can replace the last copy of an excluded session. Keep
+        // its hashed key independently of the file that used to contain it.
+        if (prior?.veto && prior.session) vetoed.add(prior.session);
         cache.files[key] = next;
         changed = true;
       }
@@ -227,7 +234,7 @@ export function scanHistory(input: ScanInput): EarlierReplies[] {
   for (const entry of entries) {
     const { engine, session } = entry;
     if (!session || !(engine === "claudeAgent" || engine === "codex")) continue;
-    if (owned.has(session) && !entry.veto) {
+    if ((owned.has(session) || vetoed.has(session)) && !entry.veto) {
       entry.veto = true;
       entry.replies = [];
       changed = true;
@@ -236,7 +243,7 @@ export function scanHistory(input: ScanInput): EarlierReplies[] {
     if (entry.veto) continue;
     if (cutoff < cache.cutoff) entry.replies = entry.replies.filter(([, at]) => at < cutoff);
     for (const [id, at] of entry.replies) {
-      if (seen.has(id)) continue;
+      if (at >= now || seen.has(id)) continue;
       seen.add(id);
       const day = dayOf(at);
       const key = engine + day;
@@ -246,6 +253,9 @@ export function scanHistory(input: ScanInput): EarlierReplies[] {
     }
   }
   cache.cutoff = cutoff;
-  if (changed) writeFileAtomic(path, JSON.stringify(cache), { mode: 0o600 });
+  if (changed) {
+    if (vetoed.size) cache.vetoed = [...vetoed];
+    writeFileAtomic(path, JSON.stringify(cache), { mode: 0o600 });
+  }
   return [...sums.values()];
 }
