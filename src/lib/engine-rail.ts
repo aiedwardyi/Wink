@@ -66,12 +66,21 @@ export function splitFriendsEngines<T>(instances: readonly T[]): {
 // this screen before /api/instances returns.
 const STARTER_CONNECT_DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"] as const;
 
+export function claudeNeedsNewerMac(): boolean {
+  const host = globalThis.window?.ogb;
+  return host?.platform === "darwin" && Number.parseInt(host.systemVersion ?? "", 10) < 13;
+}
+
+export function supportedForSetup(instance: { driverKind?: string }): boolean {
+  return instance.driverKind !== "claudeAgent" || !claudeNeedsNewerMac();
+}
+
 export function isEmptyEngineLaunch(
   instances: readonly { driverKind?: string; snapshot?: { state?: string } }[],
 ): boolean {
   return instances.length > 0
-    && !instances.some((instance) => instance.snapshot?.state === "checking"
-      || instance.snapshot?.state === "available" && !isRetiredEngineKind(instance.driverKind));
+    && !instances.some((instance) => supportedForSetup(instance) && (instance.snapshot?.state === "checking"
+      || instance.snapshot?.state === "available" && !isRetiredEngineKind(instance.driverKind)));
 }
 
 export function starterConnectEngines<T>(instances: readonly T[]): T[] {
