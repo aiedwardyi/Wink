@@ -502,7 +502,7 @@ describe("a closing turn in index.ts", () => {
   function prepareContextIn(scope: Record<string, unknown>) {
     const source = index();
     const start = source.indexOf("  const prepareContext = (");
-    const end = source.indexOf("\n  const prepared = nativeReplay ??", start);
+    const end = source.indexOf("\n  const prepared = ", start);
     if (start < 0 || end < start) throw new Error("Missing prepareContext");
     const javascript = ts.transpileModule(`function run(scope) { with (scope) {\n${source.slice(start, end)}\n  return prepareContext;\n} }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
     return (new Function(`${javascript}\nreturn run;`)() as (scope: Record<string, unknown>) => (messages: unknown[], waitedMs: number) => Promise<unknown>)(scope);
@@ -514,6 +514,7 @@ describe("a closing turn in index.ts", () => {
     const shown = (record: typeof stored | null) => record && { ...record, asks: withClosed?.(record.asks, ["A1035"], 2) ?? record.asks };
     const scope: Record<string, unknown> = {
       threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, statusTurn: false,
+      ownerHandoff: false, deferSummary: false,
       task: { usage: { turns: 1 }, resumeCursors: {}, reactionsDelivered: undefined }, instanceId: "claude", model: "m", instance: {}, cfg: {}, reactions: {},
       skipTranscript: new Set(), inlineNotes: null, nativeAt: null, planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
       storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", sessionPrompt: undefined,

@@ -12,6 +12,7 @@ import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys } from "./replies.ts";
@@ -89,12 +90,14 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     const userMessage = store.appendMessage(threadId, { role: "user", kind: "text", text });
     const activeMessages = store.activePath(threadId);
     const skipTranscript = new Set([userMessage.id]);
-    const prepared = await context.prepareModelContext({ messages: activeMessages, contextWindow: 200_000, taskRecordText: "", excludeIds: skipTranscript });
+    const inlineNotes = planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(sender.id, threadId)!, 200_000);
+    const prepared = await context.prepareModelContext({ messages: activeMessages, contextWindow: 200_000, taskRecordText: "", excludeIds: inlineNotes.excludeIds });
     if (prepared.status !== "ready") throw new Error(prepared.status);
     expect(prepared.compacted).toBe(false);
     const task = store.taskByThread(sender.id, threadId)!;
     const result = await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      inlineNotes, holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       store, bot: sender, threadId, task, instanceId, model, instance,
       requestedModel: model, astra: false,
       text, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,

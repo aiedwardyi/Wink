@@ -56,7 +56,7 @@ describe("native compaction wiring", () => {
       event: { contextWindow: window, providerInstanceId: "claude" }, bot: { id: "bot" }, threadId: "thread",
       store: { taskByThread: () => task }, cfg: {}, accounts: { snapshot: [] }, process: { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" } },
       instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" } } }),
-      contextWindowFor, reportedWindow, nativeCompactAt: nativeAt, NATIVE_SUMMARY_WINDOW,
+      contextWindowFor, reportedWindow, nativeCompactAt: nativeAt, NATIVE_SUMMARY_WINDOW, paneDeliveries: { replace: vi.fn() },
     };
     const code = path === "dispatch" ? `${dispatch}\nreturn modelContextWindow;`
       : path === "room" ? `${room}\nreturn modelContextWindow;`

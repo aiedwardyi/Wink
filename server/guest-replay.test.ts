@@ -17,6 +17,7 @@ import { awaitDyingAppServers } from "./drivers/codex-catalog.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import * as mail from "./mail.ts";
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { closeMessageDb } from "./message-db.ts";
 import * as procs from "./procs.ts";
@@ -140,7 +141,9 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   live.push(instance);
   const recorder = recordEvents(instance.adapter);
   const turnSeeds = new turns.TurnSeeds<turns.ResumeSeed & { astra: boolean }>();
-  const seed = turnSeeds.set(threadId, { instanceId: "codex", astra: true, cursor: undefined, compactionId: null });
+  // A fresh fallback may omit a summary that the previous cursor held.
+  const seed = turnSeeds.set(threadId, { instanceId: "codex", astra: true, cursor: "previous", compactionId: "previous-summary" });
+  seed.fallbackCompactionId = null;
   instance.adapter.onEvent((event) => {
     if (event.type === "session.started") onSessionStarted({
       event: { ...event, providerInstanceId: instance.instanceId }, store, bot, staleTurnEvent: () => false, turnSeeds, systemSeeds: new Map(),
@@ -163,7 +166,7 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   });
   const task = store.taskByThread(bot.id, threadId)!;
   expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
-  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1" });
+  if (stop) expect(task.resumeSeed).toMatchObject({ instanceId: "codex", cursor: "codex-thread-1", compactionId: null });
   expect(instance.confirmedModel?.("gpt-6.3-astra")).toBe(false);
   expect(turns.engineIsFresh({
     ...previous, lastInstanceId: task.lastInstanceId, lastModel: task.lastModel, resumeCursors: task.resumeCursors,
@@ -237,7 +240,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     rmSync(out, { force: true });
     const recorder = recordEvents(instance.adapter);
     await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       requestedModel: model, astra: false,
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
@@ -250,6 +253,8 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
+      holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+      inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       persona: "You are Pete.", cwd: project, projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
       commsDepth: 0, MAX_COMMS_DEPTH: 1,

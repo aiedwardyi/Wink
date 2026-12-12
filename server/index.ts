@@ -162,7 +162,9 @@ import { createWorkerLaunch } from "./worker-launch.ts";
 import { createResumeAccount } from "./worker-resume.ts";
 import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./worker-panes.ts";
 import { ComputerControl } from "./computer-control.ts";
-import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesForTurn, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, withoutTurnNotes, type SummaryGrace } from "./context-compaction.ts";
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
+import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
@@ -412,7 +414,7 @@ import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googlePro
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
 import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndStamp, type GroupTurn } from "./stopped-reply.ts";
-import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, type SearchGrant, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
 import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
@@ -1400,6 +1402,7 @@ const wireTask = ({
   providerSessionBoundId: _providerSessionBoundId,
   resumeSeed: _resumeSeed,
   paneNotesDeliveredId: _paneNotesDeliveredId,
+  paneNotesPendingIds: _paneNotesPendingIds,
   reactionsDelivered: _reactionsDelivered,
   paneNotesSkippedId: _paneNotesSkippedId,
   ...task
@@ -2335,7 +2338,7 @@ const notesHomeRooms: RoomReads = {
 const notOwnerChats = () => new Set([...routineThreadIds(), ...roomTaskThreads()]);
 
 // per bot and chat, the search_my_chats grant of the turn dispatched there last: one token serves all of a chat's turns
-const searchGrants = new Map<string, { before?: string }>();
+const searchGrants = new Map<string, SearchGrant>();
 function grantSearch(botId: string, threadId: string, open: boolean, before?: string): void {
   if (open) searchGrants.set(`${botId} ${threadId}`, { before });
   else searchGrants.delete(`${botId} ${threadId}`);
@@ -3379,10 +3382,12 @@ const settledTurnIdByThread = new Map<string, string>();
 // Thread → what its running 1:1 turn certifies on completion: the summary id
 // (null: none) it was dispatched with, for the session it resumed or started.
 const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean }>();
+const paneDeliveries = new PaneDeliveries(store);
 // Thread → the system text its running 1:1 turn leaves its session holding.
 const systemSeeds = new TurnSeeds<{ instanceId: string; cursor: unknown; system: string }>();
 const summaryRepair = createSummaryRepair({
   store,
+  excludeIds: (botId, threadId) => new Set(store.taskByThread(botId, threadId)?.paneNotesPendingIds),
   instanceFor: async (botId, threadId) => {
     const bot = store.bot(botId);
     if (!bot) return undefined;
@@ -3410,17 +3415,14 @@ const summaryBuild = createSummaryBuild({
     if (instance.driverKind === "codex" && codexResumeReplayRoom(task, selection.instanceId, selection.model) > 0) return null;
     const contextWindow = contextWindowFor(instance.models, selection.model, instance.driverKind === "claudeAgent" ? reportedWindow(task, selection.model) : null);
     const record = taskPacketForWrite(threadId);
-    // The send's inline-note rule, so the plan's budget and history match its prepareModelContext.
-    const inlineNotes = instance.adapter.capabilities.transcriptReplay !== true
-      ? paneNotesForTurn(messages, new Set(), task.paneNotesDeliveredId ?? undefined, true, true, contextWindow)
-      : null;
+    const inlineNotes = planPaneDelivery(messages, new Set(), task, contextWindow);
     return {
       instance: summaryInstance(instance, selection.model),
       contextWindow,
       taskRecordText: (record ? taskRecordBlock(record, Math.max(512, Math.floor(contextWindow * 0.15) * 3)) : "") ||
         "No durable task record is available.",
-      excludeIds: inlineNotes?.ids?.length ? new Set(inlineNotes.ids) : undefined,
-      reserveTokens: inlineNotes?.tokens,
+      excludeIds: inlineNotes.excludeIds,
+      reserveTokens: inlineNotes.reserveTokens,
       nativeAt: nativeCompactAt(instance.driverKind, selection.model, contextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }),
       cursor: task.resumeCursors[selection.instanceId],
     };
@@ -4473,6 +4475,7 @@ bus.subscribe((event: RuntimeEvent) => {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
         if (seed?.instanceId === event.providerInstanceId) {
+          if (seed.cursor !== event.sessionId && seed.fallbackCompactionId !== undefined) seed.compactionId = seed.fallbackCompactionId;
           seed.cursor = event.sessionId;
           // Astra announces the attempt that showed work, even if it later stops.
           if (seed.astra && event.model) store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, event.model);
@@ -4503,9 +4506,12 @@ bus.subscribe((event: RuntimeEvent) => {
         const anchor = event.summarized ? undefined : store.findLast(event.threadId, (m) => !isVoiceLine(m) && (m.role === "user" || (m.role === "bot" && m.kind === "text")));
         const steerReply = anchor?.role === "user" && anchor.steered && !anchor.queueId;
         const message = pushMessage(
-          event.summarized
-            ? { role: "bot", kind: "text", text: event.text, summarized: true, engine: event.provider }
-            : { role: "bot", kind: "text", text: event.text, engine: event.provider, ...(stamp ? { comm: stamp } : {}) },
+          {
+            role: "bot", kind: "text", text: event.text, engine: event.provider,
+            replySource: event.summarized ? "summary" : event.phase ?? "answer",
+            replyTurnId: event.turnId,
+            ...(event.summarized ? { summarized: true } : stamp ? { comm: stamp } : {}),
+          },
         );
         markChatLatency({ threadId: event.threadId, turnId: event.turnId }, "assistant.persisted", {
           turnId: event.turnId,
@@ -5051,6 +5057,7 @@ bus.subscribe((event: RuntimeEvent) => {
           liveTurnIdByThread.delete(event.threadId);
         }
         const disowned = Boolean(event.turnId && disownedTurnIds.delete(event.turnId));
+        paneDeliveries.complete(event.threadId, event.turnId, !superseded && !disowned && (event.promptAccepted || event.ok && !interrupted));
         saveLandedCloses(event.threadId, event.turnId, !superseded && !disowned && (event.promptAccepted || event.ok && !interrupted));
         // a held question rides until an engine accepted the next prompt; a failed start, even a late one, keeps it for a switch
         if (!superseded && !disowned && (event.promptAccepted || event.ok && !interrupted)) heldQuestions.delete(event.threadId);
@@ -5060,6 +5067,7 @@ bus.subscribe((event: RuntimeEvent) => {
           // Stop can land after Codex accepted the prompt but before its first output.
           if (seed?.astra && seed.instanceId === event.providerInstanceId && event.promptAccepted && event.acceptedSession) {
             const { sessionId, model } = event.acceptedSession;
+            if (seed.cursor !== sessionId && seed.fallbackCompactionId !== undefined) seed.compactionId = seed.fallbackCompactionId;
             seed.cursor = sessionId;
             if (systemSeed?.instanceId === seed.instanceId) systemSeed.cursor = sessionId;
             store.setResumeCursor(bot.id, seed.instanceId, sessionId, event.threadId);
@@ -5078,6 +5086,7 @@ bus.subscribe((event: RuntimeEvent) => {
               cursor: seed.cursor,
               compactionId: seed.compactionId,
               ...(seed.nativeReplay ? { nativeReplay: true } : {}),
+              handoff: seed.handoff,
             });
           }
           if (systemSeed && turnSeedsSession({
@@ -5401,8 +5410,8 @@ bus.subscribe((event: RuntimeEvent) => {
 
 function paneNotesPending(threadId: string): boolean {
   const bot = store.botByThread(threadId);
-  const deliveredId = bot ? store.taskByThread(bot.id, threadId)?.paneNotesDeliveredId : undefined;
-  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), deliveredId ?? undefined, true).length > 0;
+  const task = bot && store.taskByThread(bot.id, threadId);
+  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;
 }
 
 startupTiming.mark("boot.panes");
@@ -5460,6 +5469,7 @@ const noteSteer = new NoteSteerer({
     return steerUntilTaken(adapter, threadId, text, () => peerInputJoined(threadId));
   },
   messages: (threadId) => store.activePath(threadId),
+  pendingIds: (botId, threadId) => store.taskByThread(botId, threadId)?.paneNotesPendingIds,
   deliveredId: (botId, threadId) => store.taskByThread(botId, threadId)?.paneNotesDeliveredId ?? undefined,
   markDelivered: (botId, threadId, noteId) => {
     markSteeredMail(store, threadId, noteId, liveTurnIdByThread.get(threadId) ?? "");
@@ -6071,9 +6081,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // the guest stamp came later: a room task's older rows may be anyone's
   const taskRows = (rows: Message[]) => (roomTaskThreads().has(threadId) ? unstampedAsGuest(rows) : rows);
   // a teammate's turn leaves worker notes pending, for this whole dispatch
-  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined) : undefined;
+  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds) : undefined;
   const modelContextWindow = contextWindowFor(instance.models, model, instance.driverKind === "claudeAgent" ? reportedWindow(task, model) : null);
   const nativeAt = nativeCompactAt(instance.driverKind, model, modelContextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[instanceId]?.environment });
+  paneDeliveries.replace(threadId);
   const messagesBeforeSummary = taskRows(store.activePath(threadId));
   holdNotes?.(messagesBeforeSummary);
   let rewound = threadId === bot.threadId && Boolean(bot.rewound);
@@ -6105,9 +6116,13 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   let sessionPrompt = sessionPromptFor({ report: task.nativePrompt, cursor: task.resumeCursors[instanceId], model, catalogWindow });
   const nativePrompt = nativeAt && task.nativePrompt?.cursor === task.resumeCursors[instanceId] ? task.nativePrompt : undefined;
   const nativeCycle = { nativePrompt, nativeCycleBuilt: summaryBuild.nativeCycleBuilt(threadId, nativePrompt, nativeAt) };
-  const notesBeforeSummary = instance.adapter.capabilities.transcriptReplay !== true
-    ? paneNotesForTurn(messagesBeforeSummary, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, true, modelContextWindow)
-    : null;
+  const pendingAtStart = task.paneNotesPendingIds;
+  const planNotes = (messages: Message[]) => {
+    const plan = planPaneDelivery(messages, skipTranscript, task, modelContextWindow, pendingAtStart ?? []);
+    store.holdPaneNotes(bot.id, threadId, plan.pendingIds);
+    return plan;
+  };
+  const notesBeforeSummary = planNotes(messagesBeforeSummary);
   const reactions = { delivered: task.reactionsDelivered, keepMessageId: opts?.reactionTrigger };
   const requestText = composeUserTurnPrompt(text, {
     replyTo: opts?.replyTo, messages: messagesBeforeSummary, userName: cfg.profile?.name?.trim() || "User", ...reactions,
@@ -6122,16 +6137,23 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     !shouldRecycleProviderSession({ compacted: false, sessionPrompt }) && !instance.adapter.hasBackgroundWork?.(threadId)
     ? { compactionId: task.resumeSeed.compactionId, budgetTokens: nativeReplayBudget(modelContextWindow) - requestTokens }
     : undefined;
+  const eligibleOwner = () => !opts?.guest && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), Boolean(opts?.readOnly || opts?.webReader));
+  const ownerHandoff = selectionChanged && (task.lastInstanceId !== instanceId || instance.adapter.capabilities.sessionModelSwitch === "unsupported") &&
+    messagesBeforeSummary.some((row) => row.role === "user" && row.kind === "text" && row.text?.trim() && !skipTranscript.has(row.id)) && eligibleOwner();
+  const handoffFallback = !ownerHandoff && !rewound && task.resumeSeed?.handoff && task.resumeSeed.instanceId === instanceId &&
+    task.resumeSeed.cursor === task.resumeCursors[instanceId] && eligibleOwner();
   const planBeforeSummary = planCompaction({
     messages: messagesBeforeSummary,
     contextWindow: modelContextWindow,
-    excludeIds: notesBeforeSummary?.ids?.length ? new Set([...skipTranscript, ...notesBeforeSummary.ids]) : skipTranscript,
-    reserveTokens: notesBeforeSummary?.tokens,
+    excludeIds: notesBeforeSummary.excludeIds,
+    reserveTokens: notesBeforeSummary.reserveTokens,
     nativeAt,
     ...nativeCycle,
     resumeNativeReplay,
     userName: cfg.profile?.name?.trim() || "User",
-    referenceMessages: taskRows(store.messagesFor(threadId)),
+    retainUnits: ownerHandoff || handoffFallback,
+    ownerHandoff,
+    referenceMessages: taskRows(ownerHandoff || handoffFallback ? handoffReferences(messagesBeforeSummary, notesBeforeSummary.excludeIds) : store.messagesFor(threadId)),
   });
   const summaryGrace: SummaryGrace = {
     knownWindow: catalogWindow === null ? null : Math.min(catalogWindow, modelContextWindow),
@@ -6179,13 +6201,22 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     if (summaryWait) console.info(`[summary-wait] ${JSON.stringify(summaryWait)}`);
     summaryWait = undefined;
   };
-  const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
-  const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
+  // The receiving cursor already holds the delivered batch. Draining the rest
+  // must not summarize and recycle it just because the archived batch grew.
+  const drainHandoff = handoffFallback && pendingAtStart?.length && planBeforeSummary.needed &&
+    !summaryGrace.recycle && !summaryGrace.fresh && !resumeSessionUnseeded({
+      instanceId, cursor: task.resumeCursors[instanceId], seed: task.resumeSeed,
+      latestCompactionId: planBeforeSummary.previous?.messageId ?? null,
+      supersededIds: supersededCompactionIds(messagesBeforeSummary, planBeforeSummary.previous?.messageId ?? null),
+    });
+  const deferSummary = ownerHandoff || drainHandoff;
+  if (deferSummary) summaryBuild.allowAppend(threadId);
+  const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
+  const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
   holdNotes?.(activeMessages);
-  // Inline replay carries this turn's notes after the reply marker, so they leave history and claim their room first.
-  let inlineNotes = usePlannedContext ? notesBeforeSummary : instance.adapter.capabilities.transcriptReplay !== true
-    ? paneNotesForTurn(activeMessages, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, true, modelContextWindow)
-    : null;
+  // Keep the planned delivery unless the path changed during the summary wait.
+  let inlineNotes = activeMessages.length === messagesBeforeSummary.length && activeMessages.at(-1)?.id === messagesBeforeSummary.at(-1)?.id
+    ? notesBeforeSummary : planNotes(activeMessages);
   const prepareContext = (messages: Message[], waitedMs: number, grace?: SummaryGrace, native?: typeof nativeCycle) => {
     if (!grace) {
       rewound = threadId === bot.threadId && Boolean(bot.rewound);
@@ -6199,19 +6230,20 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       taskRecord = closes.shown(storedTaskRecord);
       recoveryLatestUserText = (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : lastUserInstruction(messages, skipTranscript)?.text) || "";
       durableTaskRecordText = taskRecord
-        ? taskRecordBlock(taskRecord, Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
-            { recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn })
+        ? taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord, Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
+            { recovering, latestUserText: ownerHandoff ? "" : recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn })
         : "";
       sessionPrompt = sessionPromptFor({ report: task.nativePrompt, cursor: task.resumeCursors[instanceId], model, catalogWindow });
       reactions.delivered = task.reactionsDelivered;
     }
+    if (deferSummary) return handoffContext(planBeforeSummary);
     const taskRecordToFlush = storedTaskRecord;
     return prepareModelContext({
       messages: taskRows(messages),
       contextWindow: modelContextWindow,
       taskRecordText: durableTaskRecordText || "No durable task record is available.",
-      excludeIds: inlineNotes?.ids?.length ? new Set([...skipTranscript, ...inlineNotes.ids]) : skipTranscript,
-      reserveTokens: inlineNotes?.tokens,
+      excludeIds: inlineNotes?.excludeIds ?? skipTranscript,
+      reserveTokens: inlineNotes?.reserveTokens,
       nativeAt,
       ...native,
       summaryGrace: grace,
@@ -6240,7 +6272,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       } : undefined,
     });
   };
-  const prepared = nativeReplay ?? await prepareContext(activeMessages, summaryWaitMs, usePlannedContext ? summaryGrace : undefined, sessionResumes ? nativeCycle : undefined);
+  const prepared = !deferSummary && nativeReplay ? nativeReplay : await prepareContext(
+    activeMessages, summaryWaitMs, !deferSummary && usePlannedContext ? summaryGrace : undefined, sessionResumes ? nativeCycle : undefined,
+  );
   if (prepared.status !== "ready") {
     const detail = prepared.status === "unsupported"
       ? `This conversation uses context summary version ${String(prepared.version)}. Update Wink before continuing.`
@@ -6403,7 +6437,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     resumePaneWakes(bot.id);
   }
   const turnOpts = {
-    replyTo: opts?.replyTo,
+    replyTo: ownerHandoff && opts?.replyTo
+      ? handoffReply(activeMessages, inlineNotes.excludeIds, opts.replyTo.id)
+      : opts?.replyTo,
     messages: store.activePath(threadId),
     userName: cfg.profile?.name?.trim() || "User",
     replayedTranscript: replaysTranscript ? transcript : undefined,
@@ -6416,14 +6452,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const importOpen = importEligible && turnStartedByUser(opts) && importMemoryTool(activeMessages);
   let importMemory = importEligible && importPins.forTurn(threadId, instanceId, !rewound && !fresh && !recycled ? task.resumeCursors[instanceId] : undefined, importOpen);
   const currentPrompt = [composeUserTurnPrompt(text, turnOpts), ...folded, ...(opts?.groupReply && !detailedRepliesEnabled(cfg) ? [GROUP_REPLY_LINE] : [])].join("\n\n");
-  let { notes: paneNotes, newestId: newestPaneNoteId, ids: paneNoteIds, tokens: paneTokens } = paneNotesForTurn(
-    activeMessages,
-    skipTranscript,
-    task.paneNotesDeliveredId ?? undefined,
-    replaysTranscript,
-    !replaysNatively,
-    modelContextWindow,
-  );
+  let paneNotes = inlineNotes.notes;
+  let paneNoteIds = inlineNotes.ids;
+  const paneTokens = inlineNotes.tokens;
   // a replayed transcript already carries them
   const routineCards = replaysTranscript
     ? []
@@ -6437,24 +6468,25 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     : [];
   const closedAsk = closedAskNotes(activeMessages, text, userMessage.id);
   const syncNotes = threadSyncV2?.notes(threadId) ?? [];
-  const mailParts = mailForTurn(store, threadId, paneNoteIds, modelContextWindow, paneTokens);
+  let mailParts = mailForTurn(store, threadId, paneNoteIds, modelContextWindow, paneTokens);
   const accountNote = accountNotices.forTurn(bot.id);
   const accountNotes = accountNote.text ? [accountNote.text] : [];
   const turnNotes = [...accountNotes, ...paneNotes, ...mailParts.map((part) => part.text), ...routineCards, ...quickAnswers, ...roomEchoes, ...callLines, ...stoppedNotes, ...closedAsk, ...askNotes, ...syncNotes, ...recallNotes];
   let turnPrompt = turnNotes.length ? [...turnNotes, "Current message:", currentPrompt].join("\n\n") : currentPrompt;
-  let turnTranscript = withoutTurnNotes(transcript, paneNotes);
+  let turnTranscript = transcript;
   // a room turn answers everyone there, so the owner's saved paths stay out
   const memoryText = commsDepth === 0 && !notOwnerChats().has(threadId) ? freshSessionMemory(bot.id, threadId, taskRecord, activeMessages) : "";
   const elsewhereAsks = commsDepth === 0 ? store.otherChatAsks(bot.id, threadId, notOwnerChats()) : [];
   // the durable record holds only this chat's asks
   const recordText = [durableTaskRecordText, asksNudge(undefined, Date.now(), text, elsewhereAsks)].filter(Boolean).join("\n") || undefined;
-  const { turnText, resume, nativeReplayPrefix } = buildTurnContext({
+  const contextInput = {
     driverKind: instance.driverKind,
     model,
     text: turnPrompt,
     transcript: turnTranscript,
     rewound,
     fresh,
+    handoff: task.lastInstanceId !== undefined && task.lastInstanceId !== instanceId,
     recycled,
     recycleReason,
     replaysNatively,
@@ -6466,21 +6498,26 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     currentRequestText: recoveryLatestUserText,
     asksText: commsDepth === 0 ? asksNudge(taskRecord?.asks, Date.now(), text, elsewhereAsks, turnStartedByUser(opts)) : "",
     memoryText,
-  });
-  const resumeFallback = buildResumeFallback({
+  } as const;
+  // Price the actual replay framing now. Fill its history only after system setup and late sends.
+  const placeholder = [{ role: "user" as const, text: "" }];
+  let { turnText, resume, nativeReplayPrefix } = buildTurnContext(ownerHandoff ? { ...contextInput, transcript: placeholder } : contextInput);
+  const fallbackInput = {
     driverKind: instance.driverKind,
     model,
     text: turnPrompt,
     transcript: turnTranscript,
     taskRecord: taskRecord ?? undefined,
     taskRecordText: [recordText, memoryText].filter(Boolean).join("\n") || undefined,
-  });
+  };
+  let resumeFallback = buildResumeFallback(handoffFallback || ownerHandoff ? { ...fallbackInput, transcript: placeholder } : fallbackInput);
   const systemRecycleText = (compaction = false) => buildTurnContext({
     driverKind: instance.driverKind,
     model,
     text: turnPrompt,
     transcript: turnTranscript,
-    rewound: false,
+    rewound,
+    handoff: task.lastInstanceId !== undefined && task.lastInstanceId !== instanceId,
     fresh: false,
     recycled: true,
     recycleReason: compaction ? "compaction" : "system",
@@ -6558,6 +6595,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     cursor: resume ? task.resumeCursors[instanceId] : undefined,
     ...(codexHistory ? { nativeReplay: true } : {}),
   });
+  if (ownerHandoff || (handoffFallback && resume)) seed.handoff = true;
 
   const settleTrace = holdTurnTrace(trace);
   const reservation = opts?.reservation;
@@ -6999,7 +7037,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const finalGrace = summarySkipped ? planSummaryGrace(finalGraceInputs) : null;
         // Native history was sized before late sends folded in; past its room the turn summarizes like base.
         const replayOverflow = codexHistory && estimateContextTokens([{ text: systemUpdate + text }]) > (replaysTranscript ? nativeReplayBudget(modelContextWindow) : replayRoom);
-        if (systemRecycle || replayOverflow || (finalGrace && !finalGrace.safe)) {
+        if (!ownerHandoff && (systemRecycle || replayOverflow || (finalGrace && !finalGrace.safe))) {
           const lateCount = late.length;
           if (summarySkipped || replayOverflow) {
             onSummaryWait({ threadId, sendId: latencySendId, mode: "waited", waitedMs: 0, reason: finalGrace && !finalGrace.safe ? finalGrace.reason : replayOverflow ? "headroom" : "session-recycle" });
@@ -7014,20 +7052,23 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             const replayedIds = new Set(activeMessages.map((message) => message.id));
             for (const message of messages) if (message.steered && !replayedIds.has(message.id)) skipTranscript.add(message.id);
             holdNotes?.(messages);
-            const refreshedNotes = paneNotesForTurn(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, !replaysNatively, modelContextWindow);
-            if (!replaysNatively) inlineNotes = refreshedNotes;
+            const refreshedNotes = planNotes(messages);
+            const originalNotes = inlineNotes;
+            inlineNotes = refreshedNotes;
             const compacted = await prepareContext(messages, waitedMs);
             foldLate();
             if (compacted.status !== "ready") throw new Error(compacted.status === "failed" ? compacted.error : "Unsupported context summary version");
             latestCompactionId = compacted.compaction ? store.appendCompaction(threadId, compacted.compaction).id : compacted.compactionId ?? null;
             transcript = compacted.transcript;
-            if (live.adapter.hasBackgroundWork?.(threadId) !== true) {
+            if (live.adapter.hasBackgroundWork?.(threadId) === true) inlineNotes = originalNotes;
+            else {
               paneNotes = refreshedNotes.notes;
-              newestPaneNoteId = refreshedNotes.newestId;
+              paneNoteIds = refreshedNotes.ids;
+              mailParts = mailForTurn(store, threadId, paneNoteIds, modelContextWindow, refreshedNotes.tokens);
               const notes = [...accountNotes, ...paneNotes, ...mailParts.map((part) => part.text), ...routineCardsSinceLastUserTurn(messages, skipTranscript, task.providerSessionBoundId), ...(replaysTranscript ? [] : quickAnswersSinceLastUserTurn(messages, skipTranscript, task.providerSessionBoundId, threadId)), ...roomEchoesSinceLastUserTurn(messages, skipTranscript, turnOpts.userName, threadId, instance.driverKind, model), ...callLines, ...stoppedNotes, ...closedAsk, ...closes.notes(true), ...syncNotes, ...recallNotes];
               turnPrompt = notes.length ? [...notes, "Current message:", currentPrompt].join("\n\n") : currentPrompt;
             }
-            turnTranscript = withoutTurnNotes(transcript, paneNotes);
+            turnTranscript = transcript;
             seed.compactionId = compacted.expanded ? null : latestCompactionId;
             delete seed.nativeReplay;
             if (currentTurnEpoch(bot.id) !== epoch || (opts?.sendId && isSendCancelled(opts.sendId))) {
@@ -7062,19 +7103,50 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
         }
         pendingInterruptThreads.started(threadId, bot.id, epoch);
+        let overhead = 0;
+        if (ownerHandoff || (handoffFallback && resumeCursor !== undefined)) {
+          if (!eligibleOwner()) throw new Error("The chat changed during handoff");
+          const packed = packHandoff({
+            plan: planBeforeSummary, messages: messagesBeforeSummary, activePath: store.activePath(threadId), excludeIds: inlineNotes.excludeIds,
+            current: userMessage, userName: turnOpts.userName, driverKind: instance.driverKind, model,
+            window: modelContextWindow, system: system + systemUpdate, request: ownerHandoff ? text : withLate(resumeFallback),
+            now: Date.now(),
+          });
+          overhead = packed.overhead;
+          if (packed.workerNotes.length) {
+            const grant = searchGrants.get(`${bot.id} ${threadId}`);
+            if (grant?.before === userMessage.id) grant.workerNotes = packed.workerNotes;
+          }
+          if (ownerHandoff) {
+            transcript = packed.transcript;
+            seed.compactionId = packed.compactionId;
+            ({ turnText, nativeReplayPrefix } = buildTurnContext({ ...contextInput, transcript }));
+            text = withLate(turnText);
+          } else {
+            seed.fallbackCompactionId = packed.compactionId;
+            resumeFallback = buildResumeFallback({ ...fallbackInput, transcript: packed.transcript });
+          }
+        }
+        const providerTranscript = transcript.map((message) => ({ role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text }));
+        const delivery = finalPaneDelivery(inlineNotes, {
+          window: modelContextWindow, text, system, systemUpdate, prompt: turnPrompt, overhead,
+          fallback: resumeCursor !== undefined ? withLate(resumeFallback) : undefined,
+          transcript: replaysNatively ? providerTranscript : undefined,
+        });
+        paneNoteIds = delivery.ids;
         const input = guestTurnInput({
           ...(opts?.limitWaitId && { canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection) }),
           ...(trace ? { trace } : {}),
           threadId,
-          text,
+          text: delivery.text,
           model: requestedModel,
           effort,
           leanStartup,
           resumeCursor,
           resumeModel: astra ? task.lastModel : undefined,
-          resumeFallback: resumeCursor !== undefined ? { text: withLate(resumeFallback) } : undefined,
+          resumeFallback: delivery.fallback !== undefined ? { text: delivery.fallback } : undefined,
           ...(nativeReplayPrefix ? { nativeReplayPrefix } : {}),
-          transcript: transcript.map((message) => ({ role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text })),
+          transcript: providerTranscript,
           system,
           systemUpdate,
           approval,
@@ -7083,24 +7155,28 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           integrations,
           cwd,
         });
+        const deliveryIds = holdNotes ? [] : paneNoteIds;
         const joined = await joinRunningTurn(live.adapter, input, runningTurnIdByThread.get(threadId));
         if (joined) {
+          if (currentTurnEpoch(bot.id) === epoch) store.markPaneNotesDelivered(bot.id, threadId, deliveryIds.at(-1), deliveryIds);
           disownedTurnIds.delete(joined.turnId);
           turnRegistry.started(joined.turnId, threadId);
           limitWaits.bind(threadId, joined.turnId);
           return joined;
         }
+        if (currentTurnEpoch(bot.id) !== epoch) throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
         trace?.input(currentPrompt, [...turnNotes, notesNotice, memoryNotice], durableTaskRecordText, systemUpdate);
         trace?.assembled(system, input.text);
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
         wordlessReply.dispatched(threadId, turnStartedByUser(opts) || folded.length > 0 || late.length > 0);
-        return live.adapter.sendTurn(input);
+        return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {
+          return live.adapter.sendTurn(input);
+        });
       });
       bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);
       if (reservation) commit(reservation);
       askPrs.closing(threadId, started.turnId ?? "", closes.ids);
-      if (holdNotes) newestPaneNoteId = undefined;
       // a deferred recycle's live session never took this turn's summary, so
       // it certifies nothing and the next turn still sees it as unseeded
       if (started.turnId && !recycleDeferred) seed.turnId = started.turnId;
@@ -7109,7 +7185,6 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       accountNote.commit();
       markPaneMailRead(store, threadId, paneNoteIds ?? [], started.turnId ?? "", "fold");
       if (recallNotes.length) memoryLookup.accepted(bot.id, threadId);
-      store.markPaneNotesDelivered(bot.id, threadId, newestPaneNoteId);
       store.markReactionsDelivered(bot.id, threadId, reactionsSeen);
       // a leftover counts as shown once an engine took the prompt; a setup failure leaves it for the retry
       stampShownAsks(threadId, turnText, started.turnId);

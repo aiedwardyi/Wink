@@ -207,11 +207,16 @@ describe("buildTurnContext", () => {
     expect(out.turnText).not.toContain("Wink compacted this conversation");
   });
 
-  it("says startup reads already ran after a bounded recycle, not after new instructions, a switch or a rewind", () => {
+  it("gives rewind priority over handoff and handoff over recycle without assuming prior reads", () => {
     const ran = "Session-start reads already ran in this chat";
     const base = { text: "hi", transcript, rewound: false, fresh: false, replaysNatively: false };
     for (const recycleReason of ["compaction", "session-fat"] as const) {
-      expect(buildTurnContext({ ...base, recycled: true, recycleReason }).turnText).toContain(ran);
+      expect(buildTurnContext({ ...base, recycled: true, recycleReason }).turnText).not.toContain(ran);
+      for (const replaysNatively of [true, false]) {
+        const input = { ...base, fresh: true, handoff: true, recycled: true, recycleReason, replaysNatively };
+        expect(buildTurnContext(input).turnText).toContain("engine switch");
+        expect(buildTurnContext({ ...input, rewound: true }).turnText).toContain("rewound this conversation");
+      }
     }
     for (const flags of [{ recycled: true, recycleReason: "system" as const }, { fresh: true }, { rewound: true }]) {
       expect(buildTurnContext({ ...base, ...flags }).turnText).not.toContain(ran);

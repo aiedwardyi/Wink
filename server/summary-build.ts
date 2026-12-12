@@ -51,6 +51,7 @@ export interface SummaryBuild {
   /** Call when a 1:1 turn settles; a path under budget returns without a provider call. */
   onSettled(botId: string, threadId: string): void;
   inflight(threadId: string): boolean;
+  allowAppend(threadId: string): void;
   /** This native cycle has its summary; a real prompt that moved starts a new cycle. */
   nativeCycleBuilt(threadId: string, nativePrompt: NativePromptSize | undefined, nativeAt: number | null | undefined): boolean;
   markNativeBuilt(threadId: string, last: number): void;
@@ -330,6 +331,9 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
 
   return {
     onSettled,
+    allowAppend(threadId) {
+      if (active?.threadId === threadId || held.has(threadId) || queue.some((item) => item.threadId === threadId)) graceThreads.add(threadId);
+    },
     inflight: (threadId) => active?.threadId === threadId || queue.some((item) => item.threadId === threadId),
     nativeCycleBuilt,
     markNativeBuilt: (threadId, last) => { nativeBuiltAt.set(threadId, last); },

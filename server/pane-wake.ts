@@ -32,6 +32,23 @@ export function isWakeNote(message: Message): boolean {
   return (!message.quiet || isReportNote(message)) && !message.comm?.read && (message.kind === "note" || (message.kind === "activity" && message.comm?.peer === "reply" && message.comm.wake === true));
 }
 
+/** Walk the current branch. Past a send or watermark only explicitly held rows qualify. */
+export function* paneNoteWindow(newestFirst: Iterable<Message>, deliveredId?: string, pendingIds?: readonly string[], skip?: ReadonlySet<string>, skippedId?: string) {
+  const pending = new Set(pendingIds);
+  let past = false;
+  for (const row of newestFirst) {
+    if (row.id === skippedId) break;
+    if (row.id === deliveredId || (!skip?.has(row.id) && endsNoteWindow(row))) past = true;
+    const held = pending.delete(row.id);
+    if ((!past || held) && !skip?.has(row.id)) yield row;
+    if (past && !pending.size) break;
+  }
+}
+
+export function* backwards(rows: readonly Message[]) {
+  for (let i = rows.length - 1; i >= 0; i--) yield rows[i]!;
+}
+
 /** A pane-note wake's own root, keyed to the newest note so a retry of the same burst reuses it. */
 export function paneWakeStart(messages: Message[]): Extract<RootStart, { kind: "scheduled" }> {
   return { kind: "scheduled", fireKey: `pane:${messages.findLast(isWakeNote)?.id ?? randomUUID()}` };
@@ -39,12 +56,8 @@ export function paneWakeStart(messages: Message[]): Extract<RootStart, { kind: "
 
 export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {
   const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
-  const deliveredId = store.taskByThread(botId, threadId)?.paneNotesDeliveredId;
-  const messages = store.activePath(threadId);
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.id === deliveredId) break;
-    if (endsNoteWindow(message)) break;
+  const task = store.taskByThread(botId, threadId);
+  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
     if (message.kind === "note" && (sharing || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
@@ -55,11 +68,7 @@ export function paneWakeEnabled(store: Store, botId: string, threadId: string): 
   if (!bot) return false;
   if (bot.shareTerminalWithChat !== false) return true;
   const task = store.taskByThread(botId, threadId);
-  const messages = store.activePath(threadId);
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.id === task?.paneNotesDeliveredId || message.id === task?.paneNotesSkippedId) break;
-    if (endsNoteWindow(message)) break;
+  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
     if ((message.kind === "activity" || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
@@ -69,28 +78,26 @@ export function hasLocalUndeliveredPaneNote(messages: Message[], deliveredId: st
   return localNoteBack(messages.toReversed(), deliveredId, deviceId, skippedId);
 }
 
-function localNoteBack(newestFirst: Iterable<Message>, deliveredId: string | undefined, deviceId: string, skippedId?: string): boolean {
-  for (const message of newestFirst) {
-    if (message.id === deliveredId || message.id === skippedId) break;
-    if (endsNoteWindow(message)) break;
+function localNoteBack(newestFirst: Iterable<Message>, deliveredId: string | undefined, deviceId: string, skippedId?: string, pendingIds?: string[]): boolean {
+  for (const message of paneNoteWindow(newestFirst, deliveredId, pendingIds, undefined, skippedId)) {
     if (!message.quiet && isWakeNote(message) && message.text?.trim() && message.origin === deviceId) return true;
   }
   return false;
 }
 
-export interface PaneWakeChat { botId: string; threadId: string; deliveredId: string | null; skippedId?: string }
+export interface PaneWakeChat { botId: string; threadId: string; deliveredId: string | null; skippedId?: string; pendingIds?: string[] }
 
 /** Open chats that track pane note delivery, in bot order. */
 export function paneWakeChats(store: Pick<Store, "bots" | "taskByThread">): PaneWakeChat[] {
   return store.bots.flatMap((bot) => {
     const task = store.taskByThread(bot.id, bot.threadId);
-    return task?.paneNotesDeliveredId === undefined ? [] : [{ botId: bot.id, threadId: bot.threadId, deliveredId: task.paneNotesDeliveredId, skippedId: task.paneNotesSkippedId }];
+    return task?.paneNotesDeliveredId === undefined ? [] : [{ botId: bot.id, threadId: bot.threadId, deliveredId: task.paneNotesDeliveredId, skippedId: task.paneNotesSkippedId, pendingIds: task.paneNotesPendingIds }];
   });
 }
 
 /** The chats whose stored local pane notes were never delivered; reads only each chat's tail. */
 export function bootPaneWakes(chats: PaneWakeChat[], back: (threadId: string) => Iterable<Message>, deviceId: string): Array<{ botId: string; threadId: string }> {
-  return chats.flatMap(({ botId, threadId, deliveredId, skippedId }) => (localNoteBack(back(threadId), deliveredId ?? undefined, deviceId, skippedId) ? [{ botId, threadId }] : []));
+  return chats.flatMap(({ botId, threadId, deliveredId, skippedId, pendingIds }) => (localNoteBack(back(threadId), deliveredId ?? undefined, deviceId, skippedId, pendingIds) ? [{ botId, threadId }] : []));
 }
 
 interface Pending {

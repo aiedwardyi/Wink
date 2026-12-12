@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as compaction from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
+import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { Store, type Message } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryBuild } from "./summary-build.ts";
@@ -45,6 +46,8 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
   const appended: Message[] = [];
   const generateText = vi.fn(async (_prompt: string): Promise<string> => "SUMMARY\nthe harbor decisions");
   const store = {
+    holdPaneNotes: vi.fn(),
+    markPaneNotesDelivered: vi.fn(),
     taskByThread: () => task as never,
     activePath: () => [...rows],
     activeLeaf: () => rows.at(-1)?.id ?? null,
@@ -93,13 +96,14 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
   });
   builds.push(build);
   const bot = { id: "bot", threadId: THREAD, rewound: false };
+  const paneDeliveries = new PaneDeliveries(store);
   const send = async () => {
     const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text: "next request" });
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
-      store, task, instance, model, instanceId: "claude", threadId: THREAD, bot, summaryBuild: build,
+      store, paneDeliveries, planPaneDelivery, task, instance, model, instanceId: "claude", threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ claude: { environment: env } }),
       text: "next request", userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering: false, priorTaskPacket: undefined, commsDepth: 0,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite: () => undefined, closeMergedAsks: () => ({ ids: [], shown: (record: unknown) => record, notes: () => [] }), persistTaskPacket: () => undefined, stampTaskResumePacket: () => undefined,

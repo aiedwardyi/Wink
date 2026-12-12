@@ -1,10 +1,10 @@
 import type { ModelCatalog } from "./contracts.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
-import { endsNoteWindow, isWakeNote } from "./pane-wake.ts";
+import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, ENGINE_SUMMARY_PREFIX, inertMentions, lineWords, replyExcerpt, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, duplicateReplies, inertMentions, lineWords, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
@@ -68,7 +68,7 @@ const CARD_TEXT_CHARS = 200;
 const CARD_CHOICE_CHARS = 40;
 const CARD_CHOICES = 6;
 
-interface ReplayUnit extends ReplayMessage {
+export interface ReplayUnit extends ReplayMessage {
   id: string;
   pathIndex: number;
   /** summarizer line prefix; a room line's text already names its speaker */
@@ -380,17 +380,14 @@ function wakeNoteText(message: Message): string {
 /** Notes since the last user turn; a resumed provider session has not seen them.
  * A wake turn persists no user message, so `deliveredId` marks the newest note one already carried.
  * A steered line joined a running turn without notes, so it delivers none. */
-export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false): string[] {
-  return pendingPaneNotes(messages, excludeIds, deliveredId, wakeOnly).map((note) => note.text);
+export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): string[] {
+  return pendingPaneNotes(messages, excludeIds, deliveredId, wakeOnly, pendingIds).map((note) => note.text);
 }
 
-function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false): Array<{ id: string; text: string; mail?: boolean }> {
+function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): Array<{ id: string; text: string; mail?: boolean }> {
   const notes: Array<{ id: string; text: string; mail?: boolean }> = [];
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.id === deliveredId) break;
-    if (excludeIds.has(message.id) || message.verify) continue;
-    if (endsNoteWindow(message)) break;
+  for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, excludeIds)) {
+    if (message.verify) continue;
     if ((wakeOnly ? isWakeNote(message) : isContextNote(message)) && message.text?.trim()) notes.unshift({ id: message.id, text: wakeNoteText(message), ...(message.comm?.mailKey && message.comm.peer === "reply" ? { mail: true } : {}) });
   }
   return notes;
@@ -398,12 +395,8 @@ function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, 
 
 /** A teammate's turn leaves pending worker notes for the next wake or user turn, so their ids join `skip`.
  * Waking peer replies are mail and still fold. */
-export function holdWorkerNotes(messages: Message[], skip: Set<string>, deliveredId: string | undefined): void {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.id === deliveredId) break;
-    if (skip.has(message.id)) continue;
-    if (endsNoteWindow(message)) break;
+export function holdWorkerNotes(messages: Message[], skip: Set<string>, deliveredId: string | undefined, pendingIds?: string[]): void {
+  for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, skip)) {
     if (message.kind === "note" && !message.verify) skip.add(message.id);
   }
 }
@@ -454,21 +447,31 @@ function routineCardLanded(card: RoutineRunCardData): boolean {
 }
 
 /** Oldest first, up to what leaves history room for a summary; a lone oversized note is clipped. */
-function fitPaneNotes(notes: Array<{ id: string; text: string; mail?: boolean }>, contextWindow: number): Array<{ id: string; text: string }> {
-  const budget = contextBudget(contextWindow);
-  const cap = budget - Math.floor(budget * SUMMARY_BUDGET_SHARE);
+export function fitPaneNotes(notes: Array<{ id: string; text: string; mail?: boolean }>, cap: number): Array<{ id: string; text: string }> {
   const sent: Array<{ id: string; text: string }> = [];
   let used = 0;
   for (const note of notes) {
     const tokens = messageTokens(note);
     if (used + tokens > cap) {
-      if (!sent.length && !note.mail) sent.push({ ...note, text: clipText(note.text, Math.max(1, cap - 6)) });
+      if (!sent.length && !note.mail) {
+        const ref = `\n[Full worker note in chat row ${note.id}]`;
+        const room = cap - messageTokens({ text: ref });
+        if (room > 0) sent.push({ ...note, text: clipText(note.text, room) + ref });
+      }
       break;
     }
     used += tokens;
     sent.push(note);
   }
   return sent;
+}
+
+interface PaneNoteBatch {
+  notes: string[];
+  newestId?: string;
+  ids?: string[];
+  tokens?: number;
+  pendingIds?: string[];
 }
 
 /** A native transcript replay already carries every note, so it delivers them without a prefix.
@@ -480,9 +483,11 @@ export function paneNotesForTurn(
   replaysTranscript: boolean,
   inlineReplay = false,
   contextWindow?: number,
-): { notes: string[]; newestId?: string; ids?: string[]; tokens?: number } {
-  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId);
-  const sent = contextWindow ? fitPaneNotes(pending, contextWindow) : pending;
+  pendingIds?: string[],
+): PaneNoteBatch {
+  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId, false, pendingIds);
+  const budget = contextWindow ? contextBudget(contextWindow) : 0;
+  const sent = budget ? fitPaneNotes(pending, budget - Math.floor(budget * SUMMARY_BUDGET_SHARE)) : pending;
   // held mail replies still reach this turn through mailForTurn
   const held = pending.slice(sent.length).filter((note) => !note.mail).length;
   const notes = [...sent.map((note) => note.text), ...(held ? [`[+${held} worker note${held === 1 ? "" : "s"} waiting, next turn]`] : [])];
@@ -493,7 +498,10 @@ export function paneNotesForTurn(
       ? messages.findLast((message) => isContextNote(message) && message.text?.trim() && !excludeIds.has(message.id))?.id
       : undefined;
   if (!contextWindow) return { notes, newestId };
-  return { notes, newestId, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent) };
+  return {
+    notes, newestId, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent),
+    pendingIds: pending.filter((note) => !note.mail).map((note) => note.id),
+  };
 }
 
 /** History without this turn's notes, which the turn text carries instead. */
@@ -515,7 +523,7 @@ function cardAnswer(card: OptionCardData): string | null {
   return card.answerText ? replyExcerpt(card.answerText, CARD_TEXT_CHARS) : "";
 }
 
-function cardQuestion(card: OptionCardData): string {
+export function cardQuestion(card: OptionCardData): string {
   // Wink's quiz asks in its title; its subtitle is a generic hint.
   if (!card.requestId && !card.askUser) return card.title;
   if (card.tool === "ask_bot" || card.tool === "delegate_bot") return `${card.title}: ${card.subtitle}`;
@@ -555,7 +563,7 @@ function routineRunText(card: RoutineRunCardData): string | null {
   return `[Routine card] ${replyExcerpt(redactSecretsInText(line), CARD_TEXT_CHARS)}${result}${failed}`;
 }
 
-function replayUnits(
+export function replayUnits(
   messages: Message[],
   excludeIds: ReadonlySet<string>,
   userName: string,
@@ -565,7 +573,8 @@ function replayUnits(
   deferredMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
   throughMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
 ): ReplayUnit[] {
-  const messagesById = new Map(startIndex === undefined ? referenceMessages.map((message) => [message.id, message]) : []);
+  const quotable = (row: Message) => row.kind !== "note" || !excludeIds.has(row.id);
+  const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(quotable).map((message) => [message.id, message]) : []);
   // A lazy stand-in for the full map: get() finds rows on demand, values() yields only speakers (all reactorName reads).
   if (startIndex !== undefined) {
     const get = messagesById.get.bind(messagesById);
@@ -575,7 +584,7 @@ function replayUnits(
       if (!lookedUp.has(id)) {
         lookedUp.add(id);
         const target = referenceMessages.findLast((message) => message.id === id);
-        if (target) messagesById.set(id, target);
+        if (target && quotable(target)) messagesById.set(id, target);
       }
       return get(id);
     };
@@ -598,10 +607,12 @@ function replayUnits(
   const through = new Map(throughMail.map((row) => [row.id, row.upto]));
   const from = pending.size ? 0 : offset;
   const delegations = delegationContext(messages.slice(from).filter((row) => !excludeIds.has(row.id)), referenceMessages);
-  const units = messages.slice(from).flatMap((message, index): ReplayUnit[] => {
+  const rows = messages.slice(from);
+  const duplicates = duplicateReplies(rows, excludeIds);
+  const units = rows.flatMap((message, index): ReplayUnit[] => {
     const pathIndex = from + index;
     if (pathIndex < offset && !pending.has(message.id)) return [];
-    if (excludeIds.has(message.id) || message.restated) return [];
+    if (excludeIds.has(message.id) || duplicates.has(message.id)) return [];
     const mail = mailReplayText(message, pending.get(message.id) ?? 0, through.get(message.id));
     if (mail !== undefined) return mail ? [{ id: message.id, pathIndex, role: "user", text: mail, label: "", mailUpto: through.get(message.id) ?? message.comm?.read?.upto ?? message.text?.length ?? 0 }] : [];
     // a queued handoff's drained line carries the same words
@@ -610,7 +621,8 @@ function replayUnits(
     if (message.call?.notice) return [];
     if (message.kind === "text" && message.text?.trim()) {
       const body = transcriptText(message, messagesById, userName, includeSpeakers);
-      const text = message.summarized ? `${ENGINE_SUMMARY_PREFIX}${body}` : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
+      const label = summaryLabel(message);
+      const text = label ? label + body : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
       const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
       const unit: ReplayUnit = {
         id: message.id,
@@ -1097,6 +1109,7 @@ export type CompactionPlan =
       transcript: ModelContextMessage[];
       budgetTokens: number;
       estimatedTokens: number;
+      units?: ReplayUnit[];
       nativeReplay?: true;
       replaySummary?: ReplaySummaryPatch;
     }
@@ -1120,6 +1133,8 @@ export function planCompaction(input: {
   nativePrompt?: NativePromptSize;
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
+  retainUnits?: boolean;
+  ownerHandoff?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
@@ -1161,8 +1176,11 @@ export function planCompaction(input: {
   const currentTurns = units.filter((unit) => unit.turn).length;
   const real = input.nativeAt ? input.nativePrompt : undefined;
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
-  const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens };
+  const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens, ...(input.retainUnits && { units: dated }) };
   if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
+  // With no saved summary to enrich, a switch replays these rows directly.
+  // Defer value extraction until dispatch knows whether late input forces cuts.
+  if (input.ownerHandoff && !previous && currentTokens <= budgetTokens) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {

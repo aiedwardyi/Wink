@@ -20,6 +20,8 @@
 //                     thread/resume, stamped with an earlier turn's id
 //   FAKE_CODEX_MESSAGES  JSON array of {text, phase?}: the turn's agentMessage
 //                     items, in place of the one default reply
+//   FAKE_CODEX_SUMMARY_FILE  JSON fixture with a body and quotes for the summary helper.
+//   FAKE_CODEX_QUESTION_FILE  JSON fixture with a trigger and requestUserInput questions.
 //   FAKE_CODEX_COMMENTARY  steer modes: JSON array of {text, phase?} agentMessage items
 //                     the turn completes before it waits for the steer
 //   FAKE_CODEX_NO_INJECT  thread/inject_items fails, like a CLI without it
@@ -331,6 +333,26 @@ process.stdin.on("data", (chunk) => {
         if (mode === "accepted") {
           notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 7, outputTokens: 0 } } });
           break;
+        }
+        const prompt = msg.params.input?.[0]?.text ?? "";
+        const summaryFile = process.env.FAKE_CODEX_SUMMARY_FILE;
+        if (summaryFile && prompt.startsWith("Create a provider-neutral durable summary")) {
+          const { body, quotes }: { body: string; quotes: string[] } = JSON.parse(readFileSync(summaryFile, "utf8"));
+          // Background summaries must not overwrite the chat turn's dump.
+          const batch = String(process.pid).padStart(8, "0");
+          const text = ["SUMMARY", `Review batch ${batch}`, body, ...quotes.filter((line) => prompt.includes(line))].join("\n");
+          writeFileSync(`${summaryFile}.${batch}`, text);
+          notify("item/completed", { item: { id: "m1", type: "agentMessage", text, phase: "final_answer" } });
+          notify("turn/completed", { turn: { status: "completed" } });
+          break;
+        }
+        const questionFixture = process.env.FAKE_CODEX_QUESTION_FILE;
+        if (questionFixture) {
+          const { trigger, questions } = JSON.parse(readFileSync(questionFixture, "utf8"));
+          if (prompt.endsWith(trigger)) {
+            out({ jsonrpc: "2.0", id: 101, method: "item/tool/requestUserInput", params: { questions } });
+            break;
+          }
         }
         if (mode.startsWith("steer")) {
           notify("item/agentMessage/delta", { delta: "working" });
