@@ -27,12 +27,12 @@ import { traceClaimedTurn } from "./turn-timing.ts";
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8").replace(/\r\n/g, "\n");
 const parsed = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
 
-function load(name: string, deps: Record<string, unknown>) {
-  const node = parsed.statements.find((statement) =>
+function load(name: string, deps: Record<string, unknown>, file = parsed) {
+  const node = file.statements.find((statement) =>
     (ts.isFunctionDeclaration(statement) && statement.name?.text === name)
-    || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(parsed) === name)));
+    || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(file) === name)));
   if (!node) return undefined;
-  const javascript = ts.transpileModule(node.getText(parsed), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const javascript = ts.transpileModule(node.getText(file), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   return new Function(...Object.keys(deps), `${javascript}\nreturn ${name};`)(...Object.values(deps));
 }
 
@@ -80,7 +80,7 @@ function botChatRoute(name: string, deps: Record<string, unknown>) {
   const javascript = ts.transpileModule(`async function ${name}(${params}) ${handler!.body.getText(botChatParsed)}`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
-  const scope = { ...deps, instanceForBot: (bot: BotRecord) => (deps.registry as { get(id: string): unknown }).get(bot.modelSelection.instanceId) };
+  const scope = { ...deps, deps, instanceForBot: (bot: BotRecord) => (deps.registry as { get(id: string): unknown }).get(bot.modelSelection.instanceId) };
   return new Function(...Object.keys(scope), `${javascript}\nreturn ${name};`)(...Object.values(scope));
 }
 
@@ -225,6 +225,8 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   const invoke = route('/^\\/api\\/bots\\/([\\w-]+)\\/tasks\\/([\\w-]+)\\/resume$/', { ...resumeDeps, botChatRoutes: { resumeTask: botChatRoute("resumeTask", resumeDeps) } });
   const stopDeps = {
     store, taskResumes, botHasActiveTurn, cancelPeerUserReplies, cancelQueuedSends, cancelQuickAsks,
+    beginStop: load("beginStop", { latestStop: new WeakMap() }, botChatParsed),
+    turnStartClaims: claims,
     broadcast: (frame: Record<string, unknown>) => frames.push(frame),
     readBody: async () => ({}),
     routines: {
