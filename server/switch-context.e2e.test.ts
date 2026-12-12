@@ -201,11 +201,14 @@ describe("provider switch replay", () => {
   };
   const bot = async (chat: Chat) =>
     (await api<{ bots: BotFrame[] }>("GET", "/api/bots")).body.bots.find((row) => row.id === botId(chat))!;
+  const pickerMs: number[] = [];
   const pick = async (chat: Chat, engine: Engine) => {
+    const start = performance.now();
     const result = await api<{ bot: BotFrame }>("PATCH", path(chat), {
       modelSelection: { mode: "pinned", instanceId: engine, model: engineModels[engine] },
     });
     expect(result.status).toBe(200);
+    pickerMs.push(performance.now() - start);
     return result.body.bot;
   };
   const send = async (chat: Chat, text: string, fields: SendFields = {}) => {
@@ -383,6 +386,7 @@ describe("provider switch replay", () => {
     events?.close();
     if (child) await waitForExit(child, { signal: "SIGTERM" });
     if (home) removeTestData(home);
+    console.log(JSON.stringify({ pickerMs: pickerMs.map((ms) => Number(ms.toFixed(2))) }));
   });
 
   it("keeps the same decisions when the helper response fits", async () => {
@@ -405,7 +409,9 @@ describe("provider switch replay", () => {
     expect(first.trimmed).toContain("[summary trimmed to fit]");
     expect(first.tailUserTurns).toBe(24);
     expect(first.tail.includes(displaced)).toBe(true);
-    expect(first.wire.includes("Session-start reads already ran")).toBe(true);
+    expect.soft(first.wire.includes("Session-start reads already ran"), "startup claim").toBe(false);
+    expect.soft(first.wire.includes("joining this conversation"), "handoff during compaction").toBe(true);
+    expect.soft(first.wire.includes("Wink memory supplies file references.")).toBe(true);
     expect(first.wire.includes("Bot memory marker. Before release reviews read memory/layout.md.")).toBe(true);
     expect(first.wire.includes("Layout side-file marker")).toBe(false);
     expect(first.wire.includes("release-notes.md")).toBe(true);
@@ -416,8 +422,8 @@ describe("provider switch replay", () => {
       expect(first.wire.includes(line), line).toBe(false);
     }
     const stored = (await bot("idle")).messages.findLast((row) => row.text === commentary);
-    expect(stored).toMatchObject({ text: commentary, summarized: true });
-    expect((await bot("idle")).messages.findLast((row) => row.text === earlierReply)).toMatchObject({ restated: true });
+    expect.soft(stored).toMatchObject({ text: commentary, summarized: true, replySource: "commentary" });
+    expect.soft((await bot("idle")).messages.findLast((row) => row.text === earlierReply)).toMatchObject({ restated: true, replySource: "partial_answer" });
     const decisions: string[] = [clarification];
     for (const [index, engine] of (["claude", "codex", "claude", "codex"] as const).entries()) {
       await pick("idle", engine);
@@ -427,8 +433,9 @@ describe("provider switch replay", () => {
       expect(decisions.every((line) => result.wire.includes(line))).toBe(true);
       expect(result.summary).toBe(first.summary);
       if (index === 0) {
-        expect(result.wire.includes(ENGINE_SUMMARY_PREFIX + commentary)).toBe(true);
-        expect(result.wire.includes(earlierReply)).toBe(false);
+        expect.soft(result.wire.includes(ENGINE_SUMMARY_PREFIX + commentary), "raw commentary").toBe(false);
+        expect(result.wire.includes(commentary)).toBe(true);
+        expect.soft(result.wire.includes(earlierReply), "changed partial reply").toBe(true);
         expect(result.wire.includes(finalAnswer)).toBe(true);
         expect(result.wire.includes("Session-start reads already ran")).toBe(false);
       }
@@ -501,7 +508,12 @@ describe("provider switch replay", () => {
       expect(followup.fresh).toBe(false);
       const delivered = held.filter((line) => [followup.history, followup.prompt, followup.system].some((part) => part.includes(line)));
       console.log(JSON.stringify({ waiting: held.length, nextTurn: delivered.length, fresh: followup.fresh }));
-      expect(delivered).toHaveLength(0);
+      expect(result.liveReports).toBe(18);
+      expect(delivered.length).toBe(6);
+      // Failed resume may replay previously accepted rows as history. Only the six belong in the live batch.
+      const live = followup.prompt.split(REPLY_MARKER).at(-1)!;
+      for (const line of liveReports) expect([result.wire, live].join("\n").split(line)).toHaveLength(2);
+      for (const line of held) expect([followup.history, followup.prompt, followup.system].join("\n").split(line)).toHaveLength(2);
       await idle(chat);
     } finally {
       writeFileSync(join(holds, gate), "");

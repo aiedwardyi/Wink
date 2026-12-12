@@ -15,6 +15,7 @@ import { GrokAgentDriver } from "./drivers/acp/grok.ts";
 import { MspMuseAgentDriver } from "./drivers/msp/muse.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import * as mail from "./mail.ts";
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { closeMessageDb } from "./message-db.ts";
 import * as procs from "./procs.ts";
@@ -193,6 +194,8 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
+      holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+      inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       persona: "You are Pete.", cwd: project, projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
       commsDepth: 0, MAX_COMMS_DEPTH: 1,

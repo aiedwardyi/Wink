@@ -52,6 +52,7 @@ export function logSummaryCall(context: SummaryCallContext, record: SummaryCallR
 }
 
 export interface SummaryRepairDeps {
+  excludeIds?(botId: string, threadId: string): ReadonlySet<string>;
   store: Pick<Store, "activePath" | "messagesFor" | "appendCompaction">;
   instanceFor(botId: string, threadId: string): Promise<RepairInstance | null | undefined>;
   busy(botId: string, threadId: string): boolean;
@@ -137,6 +138,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     const result = await repairModelContext({
       messages,
       target: found,
+      excludeIds: deps.excludeIds?.(botId, threadId),
       taskRecordText: deps.taskRecordText(threadId, found.target.value.contextWindow),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),

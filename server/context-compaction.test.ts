@@ -21,6 +21,7 @@ import {
 } from "./context-compaction.ts";
 import { postCommsNotice } from "./comms-notice.ts";
 import { probeLocalInjects } from "./drivers/local-inject.ts";
+import { planPaneDelivery } from "./pane-delivery.ts";
 import { PANE_WAKE_PROMPT } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { lastUserInstruction } from "./task-recovery-flush.ts";
@@ -240,7 +241,7 @@ describe("provider-neutral context compaction", () => {
     const ready = await prepareModelContext({
       messages: [
         message("u1", "check the logs"),
-        message("b1", "Checking the logs.", { role: "bot", summarized: true }),
+        message("b1", "Checking the logs.", { role: "bot", replySource: "summary", summarized: true }),
         message("b2", "All clear.", { role: "bot" }),
       ],
       contextWindow: 8_192,
@@ -257,7 +258,7 @@ describe("provider-neutral context compaction", () => {
 
     const summarize = vi.fn(async (_prompt: string) => "SUMMARY\nsummary");
     await prepareModelContext({
-      messages: [message("s0", "Checking the logs.", { role: "bot", summarized: true }), ...longHistory(205, 10)],
+      messages: [message("s0", "Checking the logs.", { role: "bot", replySource: "summary", summarized: true }), ...longHistory(205, 10)],
       contextWindow: 2_048,
       taskRecordText: "Goal: logs",
       summarize,
@@ -267,7 +268,7 @@ describe("provider-neutral context compaction", () => {
     );
   });
 
-  it("leaves a restated row out of the replay", async () => {
+  it("preserves ambiguous legacy hidden text in replay", async () => {
     const ready = await prepareModelContext({
       messages: [
         message("u1", "morning summary"),
@@ -281,9 +282,30 @@ describe("provider-neutral context compaction", () => {
       status: "ready",
       transcript: [
         { role: "user", text: "morning summary" },
+        { role: "assistant", text: "[Hidden assistant note] Cleanup is live." },
         { role: "assistant", text: "Cleanup is live. Your question is in your box." },
       ],
     });
+  });
+
+  it("keeps changed partials in replay and summary input and deduplicates only within a turn", async () => {
+    const raw = { role: "bot", replyTurnId: "one", replySource: "partial_answer", summarized: true, restated: true } as const;
+    const rows = [
+      message("start", "Review"),
+      message("partial", "Keep it.", raw),
+      message("copy", "Update it.", raw),
+      message("final", "Update it.", { role: "bot", replyTurnId: "one", replySource: "final_answer" }),
+      message("again", "Update it.", { role: "bot", replyTurnId: "two", replySource: "final_answer" }),
+    ];
+    const opts = { contextWindow: 2_048, taskRecordText: "Goal: review" };
+    const ready = await prepareModelContext({ ...opts, messages: rows });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    expect(ready.transcript.slice(1).map((row) => row.text)).toEqual(["[Hidden partial reply] Keep it.", "Update it.", "Update it."]);
+    const summarize = vi.fn(async (_prompt: string) => "SUMMARY\nsummary");
+    await prepareModelContext({ ...opts, messages: [...rows, ...longHistory(205, 10)], summarize });
+    const input = summarize.mock.calls.map(([text]) => text).join("\n");
+    expect(input).toContain("[Hidden partial reply] Keep it.");
+    expect(input.split("Update it.")).toHaveLength(3);
   });
 
   it("prefixes a summarized note in the room replay and compaction prompt", async () => {
@@ -291,7 +313,7 @@ describe("provider-neutral context compaction", () => {
     const ready = await prepareModelContext({
       messages: [
         message("u1", "check the logs"),
-        message("b1", "Checking the logs.", { role: "bot", from: scout, summarized: true }),
+        message("b1", "Checking the logs.", { role: "bot", from: scout, replySource: "summary", summarized: true }),
       ],
       contextWindow: 8_192,
       taskRecordText: "Room: logs",
@@ -309,7 +331,7 @@ describe("provider-neutral context compaction", () => {
     const summarize = vi.fn(async (_prompt: string) => "SUMMARY\nsummary");
     await prepareModelContext({
       messages: [
-        message("s0", "Checking the logs.", { role: "bot", from: scout, summarized: true }),
+        message("s0", "Checking the logs.", { role: "bot", from: scout, replySource: "summary", summarized: true }),
         ...longHistory(205, 10),
       ],
       contextWindow: 2_048,
@@ -1507,6 +1529,29 @@ describe("provider-neutral context compaction", () => {
     expect(delivered.map((sent) => sent.split("\n")[1]!.slice(0, 6))).toEqual(notes.map((_, i) => `DONE ${i}`));
   });
 
+  it("drains 18 of 24 then six after an intervening send and keeps pending reports out of summary and replay", async () => {
+    const reports = Array.from({ length: 24 }, (_, i) => message(`n${i}`, `[pane worker] output-${i} ${"x".repeat(6_600)}`, { role: "bot", kind: "note" }));
+    const path = [message("start", "Review"), ...reports, message("send", "Check results")];
+    const first = planPaneDelivery(path, new Set(["send"]), {}, 128_000);
+    expect(first.ids).toEqual(reports.slice(0, 18).map((row) => row.id));
+    expect(first.notes.at(-1)).toBe("[+6 worker notes waiting, next turn]");
+    expect(first.pendingIds).toHaveLength(24);
+    const state = { paneNotesDeliveredId: first.ids.at(-1), paneNotesPendingIds: first.pendingIds.slice(18) };
+    const next = planPaneDelivery([...path, message("next", "Continue")], new Set(["next"]), state, 128_000);
+    expect(next.ids).toEqual(reports.slice(18).map((row) => row.id));
+    expect(next.notes).toHaveLength(6);
+    const settled = planPaneDelivery(path, new Set(), state, 128_000);
+    const summarize = vi.fn(async (_text: string) => "SUMMARY\nreview");
+    const prepared = await prepareModelContext({
+      messages: [...path, ...longHistory(205, 10)], excludeIds: settled.excludeIds,
+      contextWindow: 16_384, taskRecordText: "Review", summarize,
+    });
+    if (prepared.status !== "ready") throw new Error(prepared.status);
+    const all = [...summarize.mock.calls.map(([text]) => text), ...prepared.transcript.map((row) => row.text)].join("\n");
+    expect(all).toContain("output-0 ");
+    for (let i = 18; i < 24; i++) expect(all).not.toContain(`output-${i} `);
+  });
+
   it("names the worker notes it holds for the next turn", () => {
     const note = (id: string, text: string) => message(id, `[pane 0f3c9a1e] ${text}`, { role: "bot", kind: "note" });
     const path = [message("m1", "Run the workers"), ...Array.from({ length: 4 }, (_, i) => note(`m${i + 2}`, `DONE ${i} ${"x".repeat(3_000)}`))];
@@ -1541,6 +1586,10 @@ describe("provider-neutral context compaction", () => {
     expect(batch.ids).toEqual(["m2"]);
     expect(batch.newestId).toBe("m2");
     expect(batch.tokens).toBeLessThanOrEqual(2_048);
+    expect(batch.notes[0]).toContain("[Full worker note in chat row m2]");
+    const later = message("m3", "Next report", { role: "bot", kind: "note" });
+    const next = planPaneDelivery([...path, later], new Set(), { paneNotesDeliveredId: batch.newestId }, 4_096);
+    expect(next.ids).toEqual(["m3"]);
   });
 
   it("redacts credential-like values before returning persisted state", async () => {

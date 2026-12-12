@@ -76,13 +76,22 @@ describe("flat replies", () => {
   });
 
   it("keeps the engine-summary label on a quoted summary", () => {
-    const target = message({ text: "Checking the logs.", summarized: true });
+    const target = message({ text: "Checking the logs.", summarized: true, replySource: "summary" });
     const reply = message({ id: "m2", role: "user", text: "Why?", replyToId: target.id });
     const label = "[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] ";
     expect(transcriptText(reply, new Map([[target.id, target]]), "Milind")).toBe(
       `[replying to Assistant: “${label}Checking the logs.”]\nWhy?`,
     );
     expect(promptWithReply("Why?", target, "Milind")).toContain(`--- quoted excerpt ---\n${label}Checking the logs.\n`);
+  });
+
+  it("distinguishes hidden raw and legacy notes in both quotes", () => {
+    for (const [replySource, label] of [[undefined, "Hidden assistant note"], ["commentary", "Hidden commentary"], ["partial_answer", "Hidden partial reply"]] as const) {
+      const target = message({ text: "Keep it.", summarized: true, replySource });
+      const reply = message({ id: "m2", role: "user", text: "Why?", replyToId: target.id });
+      expect(transcriptText(reply, new Map([[target.id, target]]))).toContain(`[${label}] Keep it.`);
+      expect(promptWithReply("Why?", target)).toContain(`[${label}] Keep it.`);
+    }
   });
 
   it("appends reaction tone so replayed history carries the feedback", () => {

@@ -267,12 +267,11 @@ describe("worker notes while a bot answers a bot", () => {
     for (const line of [
       "  holds: hasPeerWatch,",
       "    return steerUntilTaken(adapter, threadId, text, () => peerInputJoined(threadId));",
-      "  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined) : undefined;",
+      "  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds) : undefined;",
       "  const messagesBeforeSummary = taskRows(store.activePath(threadId));\n  holdNotes?.(messagesBeforeSummary);\n",
       "  const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);\n  holdNotes?.(activeMessages);\n",
-      "skipTranscript.add(message.id);\n            holdNotes?.(messages);\n            const refreshedNotes = paneNotesForTurn(messages, skipTranscript,",
-      "      if (holdNotes) newestPaneNoteId = undefined;\n      // a deferred recycle's live session",
-      "      store.markPaneNotesDelivered(bot.id, threadId, newestPaneNoteId);",
+      "skipTranscript.add(message.id);\n            holdNotes?.(messages);\n            const refreshedNotes = planNotes(messages);",
+      "        return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {",
       "  watched.reply.release();\n  settlePeerUserReplies(threadId);\n  return finishDelegatedTurn(commsBus, { ...watched, engine: watched.reply.engine }, ok, reply, failureName);",
       "  watched.endPeerWatch = watchPeerTurn(targetThreadId, () => {",
       "    watched.answer ??= watched.reply.text() ?? \"\";",
@@ -280,7 +279,7 @@ describe("worker notes while a bot answers a bot", () => {
       "  const collected = peer ? peerReplies.start(threadId) : undefined;\n  return waitForPeerReply({",
       "sourceBotId: peer.sender.id, ask: true, reply: collected! });",
       "    if (!reply.taskId) {\n      peerTurnSource.delete(threadId);\n      collected?.release();\n    }",
-      "  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), deliveredId ?? undefined, true).length > 0;",
+      "  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;",
     ]) expect(index, line).toContain(line);
     expect(index).not.toContain("lastReply.get(targetThreadId)");
   });

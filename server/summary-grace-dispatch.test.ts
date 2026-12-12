@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { closedAskNotes } from "./ask-user.ts";
 import { estimateContextTokens, holdWorkerNotes, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
@@ -29,11 +30,12 @@ const preparation = source.slice(source.indexOf("  const folded = currentTurnEpo
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const start = source.indexOf(marker) + marker.length;
 const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start));
-const delivery = source.slice(source.indexOf("      if (holdNotes) newestPaneNoteId = undefined;"), source.indexOf("      store.markReactionsDelivered", start));
+const delivery = source.slice(source.indexOf("      // a deferred recycle", start), source.indexOf("      store.markReactionsDelivered", start));
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
   ${messaging}
   ${preparation}
   const started = await (async () => {${dispatch}})();
+  paneDeliveries.complete(threadId, started.turnId, true);
   ${delivery}
   return started;
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
@@ -168,7 +170,7 @@ describe("summary grace dispatch", () => {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
           queueSteeredMessage("bot", "thread", "sent while preparing");
         }
-        return prepareModelContext({ ...input, messages: rows, summarize });
+        return prepareModelContext({ ...input, messages: rows, excludeIds: planPaneDelivery(rows, skipTranscript, {}, 200_000).excludeIds, summarize });
       });
       const settle = vi.spyOn(build, "settle");
       const claimMark = queueMark();
@@ -216,7 +218,9 @@ describe("summary grace dispatch", () => {
         recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
         seedInputs: { instanceId: "claude", cursor: "session", seed: summaryGrace.native.seed, latestCompactionId: null },
         summarySkipped: true, codexHistory: false, summaryGrace, graceInputs, planBeforeSummary, summaryBuild: build, prepareContext,
-        inlineNotes: null, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
+        finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+        planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
+        inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
         pendingInterruptThreads: { started: () => {} }, model: "claude-opus-5-5", effort: undefined,
@@ -252,7 +256,7 @@ describe("summary grace dispatch", () => {
       }
       if (note && held) {
         const body = note.text!.split("] ")[1]!;
-        expect(store.markPaneNotesDelivered).toHaveBeenCalledWith("bot", "thread", undefined);
+        expect(store.markPaneNotesDelivered).toHaveBeenCalledWith("bot", "thread", undefined, []);
         expect(turn.text).not.toContain(body);
         expect(turn.transcript.some((row) => row.text.includes(body))).toBe(false);
         for (const [rows] of prepareContext.mock.calls) expect(rows.filter((row) => !skipTranscript.has(row.id)).some((row) => row.text?.includes(body))).toBe(false);
@@ -264,7 +268,7 @@ describe("summary grace dispatch", () => {
         expect(scope.markPaneMailRead).toHaveBeenCalledWith(store, "thread", ["reply-a", "reply-b"], "turn", "fold");
       }
       if (note && !held) {
-        expect(store.markPaneNotesDelivered).toHaveBeenCalledWith("bot", "thread", note.id);
+        expect(store.markPaneNotesDelivered).toHaveBeenCalledWith("bot", "thread", note.id, [note.id]);
         expect(turn.text.split(note.text!.split("] ")[1]!)).toHaveLength(2);
         expect(paneNotesForTurn(store.activePath(), skipTranscript, note.id, false).notes).toEqual([]);
       }
@@ -367,7 +371,9 @@ describe("summary grace dispatch", () => {
       recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
       seedInputs: { instanceId: "codex", cursor: undefined, seed: undefined, latestCompactionId: null },
       summarySkipped: false, codexHistory: true, summaryGrace, graceInputs, planBeforeSummary, summaryBuild, prepareContext,
-      inlineNotes: null, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
+      finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
+      planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
+      inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: () => false,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model: "gpt-6.2-sol", effort: undefined,
