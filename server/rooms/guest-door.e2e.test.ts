@@ -951,7 +951,7 @@ describe("bots in two homes hand work to each other", () => {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   /** Edward hosts Rando; JJ's PC joins and runs 스타줌. Both engines answer from a script. */
-  async function homes(rando: (ask: RoomAsk) => string, starzoom: (prompt: string) => string, during?: (threadId: string) => Promise<unknown>) {
+  async function homes(rando: (ask: RoomAsk) => string, starzoom: (prompt: string) => string, during?: (threadId: string) => Promise<unknown>, hostReady?: Promise<void>) {
     const bot = store.patchBot(store.createBot().id, { name: "Rando" })!;
     const group = store.createGroup("Dinner", [bot.id], false, undefined, undefined, { roomId: createRoom("Dinner").id }) as HostedGroup;
     const roomId = group.hosted.roomId;
@@ -964,7 +964,7 @@ describe("bots in two homes hand work to each other", () => {
       store,
       hostName: () => "Edward",
       instance: () => null,
-      dispatch: (ask) => void wait(20).then(() => startAsk(ask.id) && answer(rando(ask), ask.id)),
+      dispatch: (ask) => void (hostReady ?? wait(20)).then(() => startAsk(ask.id) && answer(rando(ask), ask.id)),
       stopTurn: vi.fn(async () => {}),
       endSession: vi.fn(async () => {}),
     });
@@ -1229,11 +1229,14 @@ describe("bots in two homes hand work to each other", () => {
   });
 
   it("answers the host's @ on the teammate's PC, and runs a teammate's two asks in a row", async () => {
-    const { roomId, log, joinedLog } = await homes((ask) => `done: ${roomEntry(ask.roomId, ask.entryId)!.text}`, () => "Chart's up.");
+    let releaseHost!: () => void;
+    const bothSent = new Promise<void>((resolve) => (releaseHost = resolve));
+    const { roomId, log, joinedLog } = await homes((ask) => `done: ${roomEntry(ask.roomId, ask.entryId)!.text}`, () => "Chart's up.", undefined, bothSent);
     hostSays(store.groups.find((group) => group.name === "Dinner") as HostedGroup, "@스타줌 chart Q3");
     await until(() => log().length === 2);
     expect((await client!.send(roomId, "@Rando book Mapo")).ok).toBe(true);
     expect((await client!.send(roomId, "@Rando and a cab")).ok).toBe(true);
+    releaseHost();
     await until(() => log().length === 6 && joinedLog().length === 6);
     expect(log()).toEqual([
       "Edward: @스타줌 chart Q3",
@@ -1243,6 +1246,7 @@ describe("bots in two homes hand work to each other", () => {
       "Rando: done: @Rando book Mapo",
       "Rando: done: @Rando and a cab",
     ]);
+    expect(joinedLog()).toEqual(log());
   });
 
   it("skips a host bot's handoff to a joined bot that already answered the same line", async () => {
