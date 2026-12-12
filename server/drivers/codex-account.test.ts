@@ -50,7 +50,8 @@ vi.mock("./codex-catalog.ts", async (original) => ({
 
 import { readUsageRpc } from "../usage-refresh.ts";
 import { CodexDriver } from "./codex.ts";
-import { codexAccount } from "./codex-account.ts";
+import { codexAccount, codexLoginKey, codexTurnAuth } from "./codex-account.ts";
+import { recordEvents } from "../testing/events.ts";
 
 afterEach(() => {
   for (const child of children.splice(0)) child.emit("close", 0);
@@ -58,6 +59,36 @@ afterEach(() => {
   vi.clearAllMocks();
   probe.failure = "";
   probe.account = { type: "chatgpt", email: "stub@example.com" };
+});
+
+it("binds a wait to the original user and workspace without relying on the display name", () => {
+  const home = join(testHome(), "wait-auth");
+  mkdirSync(home, { recursive: true });
+  const auth = (sub: string, account_id: string, iat: number) => {
+    const claims = Buffer.from(JSON.stringify({ sub, iat, name: "Shared label" })).toString("base64url");
+    writeFileSync(join(home, "auth.json"), JSON.stringify({ tokens: { id_token: "x." + claims + ".x", account_id } }));
+    return codexTurnAuth({ CODEX_HOME: home });
+  };
+  const original = auth("one", "team", 1);
+  const replacement = auth("two", "team", 2);
+  const key = codexLoginKey(original);
+  expect(key).toMatch(/^[a-f0-9]{64}$/);
+  expect(codexLoginKey(replacement)).not.toBe(key);
+  expect(codexLoginKey(auth("one", "personal", 2))).not.toBe(key);
+  expect(codexLoginKey(auth("one", "team", 2))).toBe(key);
+  expect(codexLoginKey({ tokens: { id_token: "invalid" } })).toBeUndefined();
+  expect(codexLoginKey(undefined)).toBeUndefined();
+});
+
+it("checks a continuation after the handshake before giving the CLI any history", async () => {
+  const instance = await CodexDriver.create({ instanceId: "codex", displayName: "Codex", enabled: true, config: { cli: "stub-codex", fullAuto: false }, environment: {} });
+  try {
+    const events = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ threadId: "paused", text: "saved instruction", resumeCursor: "previous",
+      canContinue: () => !calls.some(call => call.method === "initialize") });
+    expect(await events.until(e => e.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "interrupted" });
+    expect(calls.some(call => /^(thread|turn)\//.test(call.method))).toBe(false);
+  } finally { await instance.dispose(); }
 });
 
 it("keeps base catalog, snapshots and turns free of account RPCs and extra spawns", async () => {
