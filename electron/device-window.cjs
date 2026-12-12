@@ -236,9 +236,12 @@ function handOffPage({ lang = "en", heading = "", help = "" }) {
 </body></html>`;
 }
 
+function deviceWindowName(rawName) {
+  return Object.prototype.toString.call(rawName) === "[object String]" ? rawName.trim().slice(0, 64) : "";
+}
+
 function deviceWindowTitle(rawName, host) {
-  const name = Object.prototype.toString.call(rawName) === "[object String]" ? rawName.trim().slice(0, 64) : "";
-  return `Wink - ${name || host}`;
+  return `Wink - ${deviceWindowName(rawName) || host}`;
 }
 
 /** Focuses the open window for `key`, or creates and tracks one until it closes. */
@@ -365,7 +368,8 @@ const DEVICE_COMMIT_MS = 8_000;
 const ERR_ABORTED = -3;
 
 /** Swaps a failed, crashed, hung or refusing PC page for `failurePage` and retries `url` until a load commits. */
-function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval: every = setInterval, clearInterval: stop = clearInterval, setTimeout: after = setTimeout, clearTimeout: forget = clearTimeout, defer = (fn) => setTimeout(fn, 0) }) {
+function watchDeviceLoad(webContents, options) {
+  const { host, url, log, setInterval: every = setInterval, clearInterval: stop = clearInterval, setTimeout: after = setTimeout, clearTimeout: forget = clearTimeout, defer = (fn) => setTimeout(fn, 0) } = options;
   let retry = null;
   let retries = 0;
   let failed = false;
@@ -379,7 +383,7 @@ function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval
   const showFailure = () => {
     if (webContents.isDestroyed()) return;
     showingFailure = true;
-    void webContents.loadURL(failurePage).catch(() => {});
+    void webContents.loadURL(options.failurePage).catch(() => {});
   };
   const fail = (detail, { crashed = false } = {}) => {
     if (!retry && retries === 0) log(`device window ${host}: ${detail}`);
@@ -470,4 +474,4 @@ function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval
   };
 }
 
-module.exports = { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };
+module.exports = { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };
