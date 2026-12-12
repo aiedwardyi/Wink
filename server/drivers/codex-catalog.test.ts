@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CODEX_ASTRA_EFFORTS, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { CodexDriver } from "./codex.ts";
+import { mergeLocalInject } from "./local-inject.ts";
 import { independentProvider } from "../../shared/local-models.ts";
 import {
   awaitDyingAppServers,
@@ -228,6 +229,14 @@ describe("readCodexModelCatalog", () => {
         { id: "gpt-5.5", label: "GPT-5.5" },
       ],
     });
+
+    const merged = await mergeLocalInject(
+      { ...catalog!, providerLoopback: { llamacpp: true } },
+      { OPENMAUSBOT_PROBE_LOCAL_INJECT: "1" },
+      async (url) => Response.json({ data: String(url).endsWith(":11434/v1/models") ? [{ id: "qwen" }] : [] }),
+    );
+    expect(merged.providerLoopback).toEqual({ llamacpp: true });
+    expect(merged.options).toEqual([...catalog!.options, expect.objectContaining({ id: "ollama::qwen", custom: true })]);
   });
 
   it("uses the active provider's HTTP destination for local access without publishing URLs", async () => {
