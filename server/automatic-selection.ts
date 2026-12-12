@@ -1,6 +1,6 @@
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
-import { isLocalModel } from "../shared/local-models.ts";
+import { decodeProviderModel, isLocalModel } from "../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../shared/model-selection.ts";
 
 export type AutomaticCapability =
@@ -16,6 +16,7 @@ export interface AutomaticCandidate {
   driverKind?: string;
   accountOf?: string;
   defaultModel: string;
+  providerLoopback?: Record<string, boolean>;
   available: boolean;
   authenticated?: boolean;
   access?: string;
@@ -29,6 +30,19 @@ export interface AutomaticCandidate {
 // another engine stay put.
 const AUTO_FIRST = { driverKind: "claudeAgent", model: "claude-opus-5-5", effort: "medium" } as const;
 
+/** A provider-qualified choice may be local even if its config has gone
+ * missing. Don't send its first question to a different engine. */
+export function hasExplicitProvider(selection: ModelSelection): boolean {
+  const route = decodeProviderModel(selection.model);
+  return !!route && route.host !== "openai";
+}
+
+export function supportsAutomaticBot(candidate: AutomaticCandidate, required: readonly AutomaticCapability[]): boolean {
+  return candidate.available && !candidate.accountOf && !!candidate.defaultModel &&
+    !isRetiredEngineKind(candidate.driverKind) &&
+    required.every((capability) => candidate.capabilities[capability] === true);
+}
+
 export function resolveAutomaticSelection(input: {
   candidates: readonly AutomaticCandidate[];
   current?: ModelSelection;
@@ -37,28 +51,26 @@ export function resolveAutomaticSelection(input: {
   requireAccess?: boolean;
 }): ModelSelection | null {
   const required = input.required ?? [];
-  // A saved local route uses the CLI without its cloud account. Only the
-  // selected model gets this exception, never a cloud default on that CLI.
   const savedModel = (id: string) =>
     (input.continuity?.instanceId === id && input.continuity.model) ||
     (input.current?.instanceId === id && input.current.model) || "";
-  const hasAccess = (candidate: AutomaticCandidate) =>
-    isLocalModel(candidate.driverKind, savedModel(candidate.instanceId)) ||
-    (!candidate.pendingSignIn && hasEngineAccess(candidate));
+  // Check the exact model that would run. A local default must never
+  // authorize a saved cloud model (or vice versa).
+  const model = (entry: AutomaticCandidate) => savedModel(entry.instanceId) ||
+    (entry.driverKind === AUTO_FIRST.driverKind ? AUTO_FIRST.model : entry.defaultModel);
+  const connected = (entry: AutomaticCandidate) => !entry.pendingSignIn && hasEngineAccess(entry);
+  const providerInstance = input.requireAccess && input.current && hasExplicitProvider(input.current)
+    ? input.current.instanceId : undefined;
   const eligible = input.candidates.filter(
     (candidate) =>
-      candidate.available &&
-      !candidate.accountOf &&
-      candidate.defaultModel &&
-      !isRetiredEngineKind(candidate.driverKind) &&
-      (!input.requireAccess || hasAccess(candidate)) &&
-      required.every((capability) => candidate.capabilities[capability] === true),
+      (!providerInstance || candidate.instanceId === providerInstance) &&
+      supportsAutomaticBot(candidate, required) &&
+      (!input.requireAccess || connected(candidate) || isLocalModel(candidate.driverKind, model(candidate), candidate.providerLoopback)),
   );
   const preferredIds = [input.continuity?.instanceId, input.current?.instanceId];
-  const signedIn = eligible.filter((candidate) => candidate.authenticated !== false);
+  const signedIn = eligible.filter((candidate) => input.requireAccess ? connected(candidate) : candidate.authenticated !== false);
   const pool = signedIn.length ? signedIn : eligible;
   const now = Date.now();
-  const model = (entry: AutomaticCandidate) => entry.driverKind === AUTO_FIRST.driverKind ? AUTO_FIRST.model : entry.defaultModel;
   const exhausted = (entry: AutomaticCandidate) => entry.rateLimits?.some(
     // A model-only window (seven_day_opus) counts only for that model
     (window) => (!window.id.startsWith("seven_day_") || model(entry).includes(window.id.slice(10))) &&
@@ -77,7 +89,7 @@ export function resolveAutomaticSelection(input: {
   const selection: ModelSelection = {
     mode: "automatic",
     instanceId: candidate.instanceId,
-    model: saved || (autoFirst ? AUTO_FIRST.model : candidate.defaultModel),
+    model: model(candidate),
   };
   if (autoFirst && candidate.effortLevels?.includes(AUTO_FIRST.effort)) selection.effort = AUTO_FIRST.effort;
   // Model-aware carry-over: a 4.6 xhigh resolving onto 4.5 is dropped,

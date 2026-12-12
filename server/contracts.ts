@@ -469,6 +469,8 @@ export interface EngineInstall {
 // a rejection to an unavailable shadow snapshot.
 export interface ModelCatalog {
   default: string;
+  /** Explicit Codex provider destinations, without exposing their URLs or keys. */
+  providerLoopback?: Record<string, boolean>;
   options: Array<{
     id: string;
     label: string;

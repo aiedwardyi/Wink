@@ -29,7 +29,9 @@ import { credentialSaveResponse } from "./credential-save.ts";
 import { approvalKey, autoVerdict, AWAY_DESKTOP_DENY_NOTE, BACKGROUND_DENY_NOTE, UNATTENDED_DENY_NOTE, UNCHECKED_DESKTOP_DENY_NOTE } from "./auto-approve.ts";
 import { requestReview, resolveAutoReviewMode, shouldReview } from "./auto-review.ts";
 import {
+  hasExplicitProvider,
   resolveAutomaticSelection,
+  supportsAutomaticBot,
   type AutomaticCandidate,
   type AutomaticCapability,
 } from "./automatic-selection.ts";
@@ -135,7 +137,7 @@ import { AccountService, isInstanceId } from "./accounts.ts";
 import { codexCredit, codexCreditRows } from "./codex-credit.ts";
 import { createCodexPromoStatus, refreshCodexPromo } from "./codex-promo.ts";
 import { clearCodexPromo } from "../electron/codex-promo.mjs";
-import { BotAccounts } from "./bot-accounts.ts";
+import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { createBotCalls } from "./bot-call.ts";
 import { BOARD_DIR, createBoard, projectIdOf } from "./board.ts";
 import { createBoardCalls, FORUM_HOLDS_FILE } from "./board-calls.ts";
@@ -921,6 +923,7 @@ const automaticCandidate = (entry: Awaited<ReturnType<typeof registry.describe>>
   accountOf: "accountOf" in entry ? entry.accountOf : undefined,
   driverKind: entry.driverKind,
   defaultModel: entry.models.default,
+  providerLoopback: entry.models.providerLoopback,
   available: entry.snapshot.state === "available",
   authenticated: entry.snapshot.authenticated,
   access: entry.access,
@@ -959,6 +962,7 @@ function liveAutomaticCandidate(instance: ProviderInstance): AutomaticCandidate 
     accountOf: instance.account?.of,
     driverKind: instance.driverKind,
     defaultModel: instance.models.default,
+    providerLoopback: instance.models.providerLoopback,
     available: automaticAvailability.get(instance.instanceId) !== false,
     authenticated: providerSnapshots.get(instance.instanceId)?.authenticated,
     access: registry.engineAccess(instance.driverKind),
@@ -1011,7 +1015,12 @@ async function resolvedBotSelection(
     });
     if (canSave?.() === false) return saved;
     if (purpose === "send") rememberAutomaticAvailability(described);
-    chosen = resolveAutomaticSelection({ candidates: described.map(automaticCandidate), ...preferred.input });
+    const candidates = described.map(automaticCandidate);
+    chosen = resolveAutomaticSelection({ candidates, ...preferred.input });
+    if (!chosen && preferred.input.requireAccess && !hasExplicitProvider(preferred.input.current) &&
+        candidates.some((entry) => supportsAutomaticBot(entry, preferred.input.required))) {
+      throw Object.assign(new Error(SIGN_IN_UNCONFIRMED), { status: 409 });
+    }
   }
   if (!chosen) throw Object.assign(new Error("no working engine supports this bot's current tools"), { status: 409 });
   const resolved = botAccounts.resolve({ modelSelection: chosen }, automatic ? undefined : automaticRequirements(bot));
@@ -1099,7 +1108,11 @@ async function defaultSelection(current?: ModelSelection) {
   // spawn ENOENT — the single worst first-run experience, and the one every
   // user with no CLIs used to get. An empty selection is honest: the UI shows
   // the setup path instead of a bot that cannot answer.
-  return resolveAutomaticSelection({ candidates: described.map(automaticCandidate), current, requireAccess: true }) ?? {
+  const selection = resolveAutomaticSelection({ candidates: described.map(automaticCandidate), current, requireAccess: true });
+  if (!selection && current && hasExplicitProvider(current)) {
+    throw Object.assign(new Error("model is unavailable"), { status: 409 });
+  }
+  return selection ?? {
     mode: "automatic",
     instanceId: "",
     model: "",

@@ -1,6 +1,7 @@
 // Default engine for new-bot creation, resolved from the available-engine
 // snapshot the client already holds (GET /api/instances).
-import type { ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
+import type { ModelCatalog, ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
+import { isLocalModel } from "../../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { modelLimitReached } from "./usage";
 
@@ -13,27 +14,32 @@ type DefaultEngineCandidate = {
   access?: string;
   snapshot: EngineStatus;
   pickerSnapshot?: EngineStatus;
-  models: { default: string };
-  pickerModels?: { default: string };
+  models: Pick<ModelCatalog, "default" | "providerLoopback">;
+  pickerModels?: Pick<ModelCatalog, "default" | "providerLoopback">;
   rateLimits?: { windows: readonly RateLimitWindow[] };
 };
 
 export function defaultModelSelection(
   instances: readonly DefaultEngineCandidate[] | undefined,
+  { connectedOnly = false } = {},
 ): ModelSelection | null {
   if (!instances) return null;
   const now = Date.now();
   const eligible = instances.filter(
     (instance) => (!instance.accountOf || instance.accountOf === instance.instanceId) &&
-      instance.loginState !== "pending" && !isRetiredEngineKind(instance.driverKind) &&
+      !isRetiredEngineKind(instance.driverKind) &&
       Boolean((instance.pickerModels ?? instance.models).default) &&
       (instance.pickerSnapshot ?? instance.snapshot).state === "available",
   );
   const exhausted = (instance: DefaultEngineCandidate): boolean =>
     modelLimitReached(instance.rateLimits?.windows, (instance.pickerModels ?? instance.models).default, now);
-  const pool = eligible.filter((instance) => {
+  const connected = eligible.filter((instance) => {
     const snapshot = instance.pickerSnapshot ?? instance.snapshot;
-    return hasEngineAccess({ ...instance, authenticated: snapshot.authenticated });
+    return instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated: snapshot.authenticated });
+  });
+  const pool = connected.length || connectedOnly ? connected : eligible.filter((instance) => {
+    const catalog = instance.pickerModels ?? instance.models;
+    return isLocalModel(instance.driverKind, catalog.default, catalog.providerLoopback);
   });
   const pick = pool.find((instance) => !exhausted(instance)) ?? pool[0];
   if (!pick) return null;

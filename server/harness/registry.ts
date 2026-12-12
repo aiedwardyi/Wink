@@ -908,6 +908,7 @@ export class ProviderRegistry {
     const confirmed = probe === this.probed.get(entry.instanceId) ? this.probed.signedIn(entry.instanceId) : undefined;
     if (snapshot.authenticated === undefined && confirmed !== undefined) snapshot.authenticated = confirmed;
     if (entry.shadow) {
+      const models: ModelCatalog = { default: "", options: [] };
       return {
         instanceId: entry.instanceId,
         loginState: undefined,
@@ -916,7 +917,7 @@ export class ProviderRegistry {
         driverKind: entry.shadow.driverKind,
         displayName: entry.shadow.displayName ?? retiredEngineLabel(entry.shadow.driverKind) ?? entry.shadow.driverKind,
         snapshot,
-        models: { default: "", options: [] },
+        models,
         capabilities: { computerMcp: false, agentsMcp: false, localComputerMcp: false },
         // an unknown driver has no driver record, hence no install path
         access: driver?.metadata.access ?? "subscription",
@@ -937,7 +938,9 @@ export class ProviderRegistry {
       driverKind: inst.driverKind,
       displayName: inst.displayName ?? inst.driverKind,
       snapshot,
-      models: probe.models ?? inst.models,
+      // Codex reads its provider destinations on creation. A disk probe can
+      // predate a change to config.toml, including a move off loopback.
+      models: inst.driverKind === "codex" ? inst.models : probe.models ?? inst.models,
       capabilities: {
         computerMcp: inst.adapter.capabilities.computerMcp === true,
         agentsMcp: inst.adapter.capabilities.agentsMcp === true,
