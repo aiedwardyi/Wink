@@ -1,0 +1,163 @@
+import fs, { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { sessionKey } from "./history-readers.ts";
+import { scanHistory, type ScanInput } from "./history-scan.ts";
+import { historyBoundary } from "./reply-history.ts";
+import { createFixtureHome } from "./testing/test-home.ts";
+
+let input: ScanInput;
+let claude: string;
+let codex: string;
+const cutoff = Date.UTC(2025, 10, 2, 20);
+const stamp = (at = cutoff - 1) => new Date(at).toISOString();
+const user = { type: "user", sessionId: "native-session", entrypoint: "cli", message: { role: "user", content: "private-question" } };
+const answer = (id: string, at = cutoff - 1, stop: string | null = "end_turn") => ({
+  ...user, type: "assistant", timestamp: stamp(at), message: { role: "assistant", id, stop_reason: stop, content: [{ type: "text", text: "private-answer" }] },
+});
+const meta = (more = {}) => ({ type: "session_meta", payload: { id: "native-thread", originator: "codex-tui", source: "cli", ...more } });
+const turn = (turn_id: string, at = cutoff - 1) => [
+  { type: "event_msg", payload: { type: "task_started", turn_id } },
+  { type: "event_msg", payload: { type: "item_completed", turn_id, item: { type: "AgentMessage", phase: "final_answer" } } },
+  { type: "event_msg", timestamp: stamp(at), payload: { type: "task_complete", turn_id, last_agent_message: "private-answer" } },
+] as const;
+const lines = (...rows: unknown[]) => rows.map(row => JSON.stringify(row) + "\n").join("");
+function save(path: string, ...rows: unknown[]) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, lines(...rows));
+}
+const scan = () => scanHistory(input);
+const cache = () => readFileSync(join(input.dataDir, "history-cache.json"), "utf8");
+
+beforeEach(() => {
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  const home = createFixtureHome("history-scan-");
+  input = { home, dataDir: join(home, ".orbit"), cutoff, owned: [] };
+  mkdirSync(input.dataDir);
+  claude = join(home, ".claude", "projects", "private-project", "native-session.jsonl");
+  codex = join(home, ".codex", "sessions", "2025", "11", "02", "rollout-private.jsonl");
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+it("joins split text only to its terminal message, dates the stop locally, and rejects ambiguous replies", () => {
+  const split = answer("private-split", cutoff - 86400000, null);
+  const end = answer("private-split");
+  end.message.content = [];
+  save(claude, answer("unprompted"), user, split, end, end, user, answer("private-split"),
+    user, answer("tool", cutoff - 1, "tool_use"), user, answer("thinking", cutoff - 1, null), { ...end, message: { ...end.message, id: "other" } },
+    user, { ...answer("error"), isApiErrorMessage: true }, user, { ...answer("child"), isSidechain: true },
+    user, { ...answer("bad"), timestamp: "bad" }, user, answer("equal", cutoff), user, answer("late", cutoff + 1));
+  expect(scan()).toEqual([{ engine: "claudeAgent", day: "2025-11-02", count: 1 }]);
+  expect(cache()).not.toMatch(/native-|private-|jsonl|assistant|message|content/);
+});
+
+it("requires a matching Codex start, final item and nonempty completion and ignores parallel records", () => {
+  const [start, final, end] = turn("private-turn");
+  const [other, , complete] = turn("other");
+  save(codex, meta(), start, final, final, { ...final, type: "response_item" }, end, end, ...turn("private-turn"),
+    other, final, complete, other, { ...final, payload: { ...final.payload, turn_id: "other", item: { type: "AgentMessage", phase: "commentary" } } }, complete,
+    ...turn("late", cutoff), ...turn("after", cutoff + 1), other, ...turn("empty").slice(0, 2),
+    { ...complete, payload: { ...complete.payload, turn_id: "empty", last_agent_message: "" } },
+    ...turn("cancel").slice(0, 2), { type: "event_msg", payload: { type: "turn_aborted" } }, turn("cancel")[2]);
+  expect(scan()).toEqual([{ engine: "codex", day: "2025-11-02", count: 1 }]);
+  expect(cache()).not.toMatch(/private-|native-|rollout|jsonl|last_agent_message/);
+});
+
+it("vetoes owned sessions, SDK runs, pane sessions, forks, children and managed homes", () => {
+  save(claude, user, answer("owned"));
+  input.owned = [sessionKey(user.sessionId)];
+  save(join(dirname(claude), "sdk.jsonl"), { ...user, entrypoint: "sdk-cli", sessionId: "sdk" }, { ...answer("sdk"), sessionId: "sdk" });
+  save(join(dirname(claude), "subagents", "nested.jsonl"), user, answer("nested"));
+  save(codex, meta({ originator: "openmausbot" }), ...turn("driven"));
+  const other = (id: string, extra = {}) => save(join(dirname(codex), "rollout-" + id + ".jsonl"), meta({ id, ...extra }), ...turn(id));
+  other("fork", { forked_from_id: "a" });
+  other("child", { source: { subagent: {} } });
+  other("pane");
+  input.userData = input.home;
+  writeFileSync(join(input.home, "pane-runs.json"), JSON.stringify([{ session: { nativeId: "pane" } }]));
+  input.codexHome = join(input.dataDir, "accounts", "managed");
+  save(join(input.codexHome, "archived_sessions", "rollout-managed.jsonl"), meta({ id: "managed" }), ...turn("managed"));
+  expect(scan()).toEqual([]);
+});
+
+it("keeps deleted days, collapses archive copies and copied prefixes, and applies a later veto", () => {
+  const archived = join(input.home, ".codex", "archived_sessions", "rollout-copy.jsonl");
+  save(codex, meta(), ...turn("first"));
+  expect(scan()[0]?.count).toBe(1);
+  unlinkSync(codex);
+  expect(scan()[0]?.count).toBe(1);
+  save(archived, meta(), ...turn("first"), ...turn("second"));
+  input.codexHome = join(input.home, "other-home");
+  save(join(input.codexHome, "archived_sessions", "rollout-copy.jsonl"), meta(), ...turn("first"));
+  expect(scan()[0]?.count).toBe(2);
+  input.owned = [sessionKey("native-thread")];
+  expect(scan()).toEqual([]);
+  input.owned = [];
+  expect(scan()).toEqual([]);
+});
+
+it("skips unchanged files, replays an incomplete tail, and replaces rewritten or truncated contributions", () => {
+  save(claude, user, answer("a"), user);
+  appendFileSync(claude, lines(answer("b")).slice(0, -1));
+  expect(scan()[0]?.count).toBe(1);
+  const read = vi.spyOn(fs, "readSync");
+  expect(scan()[0]?.count).toBe(1);
+  expect(read).not.toHaveBeenCalled();
+  appendFileSync(claude, "\n");
+  expect(scan()[0]?.count).toBe(2);
+  expect(read).toHaveBeenCalledWith(expect.any(Number), expect.any(Buffer), 0, expect.any(Number), Buffer.byteLength(lines(user)));
+  save(claude, user, answer("replaced"), user, answer("new"), user, answer("third"));
+  expect(scan()[0]?.count).toBe(3);
+  save(claude, user, answer("last"));
+  expect(scan()[0]?.count).toBe(1);
+});
+
+it("regroups across a DST midnight and discards overlapping days even after deletion", () => {
+  save(codex, meta(), ...turn("before", Date.UTC(2025, 10, 2, 6, 59)), ...turn("midnight", Date.UTC(2025, 10, 2, 7)));
+  expect(scan().map(row => row.day)).toEqual(["2025-11-01", "2025-11-02"]);
+  vi.stubEnv("TZ", "Asia/Seoul");
+  expect(scan()).toEqual([{ engine: "codex", day: "2025-11-02", count: 2 }]);
+  unlinkSync(codex);
+  input.cutoff = new Date(2025, 10, 2).getTime();
+  expect(scan()).toEqual([]);
+});
+
+it("rechecks session ownership on a growing rewrite even when the last completion is unchanged", () => {
+  save(codex, meta({ originator: "externalcli" }), ...turn("same"));
+  expect(scan()[0]?.count).toBe(1);
+  save(codex, meta({ originator: "openmausbot" }), ...turn("same"), ...turn("later"));
+  expect(scan()).toEqual([]);
+});
+
+it("never crosses a malformed line or opens history indexes, nested agents or hard links", () => {
+  save(claude, user);
+  appendFileSync(claude, "{bad\n" + lines(answer("orphan")));
+  save(join(dirname(claude), "history.jsonl"), user, answer("index"));
+  save(join(dirname(claude), "subagents", "agent.jsonl"), user, answer("agent"));
+  const outside = join(input.home, "outside.jsonl");
+  save(outside, user, answer("linked"));
+  fs.linkSync(outside, join(dirname(claude), "linked.jsonl"));
+  const open = vi.spyOn(fs, "openSync");
+  expect(scan()).toEqual([]);
+  expect(open.mock.calls.filter(([file]) => String(file).endsWith(".jsonl")).map(([file]) => file)).toEqual([claude]);
+});
+
+it("never advances a frozen boundary, including after restore, zone change or clearing messages", () => {
+  const open = (start: number | null) => historyBoundary(input.dataDir, start, () => false);
+  expect(open(cutoff)(null)).toBe(cutoff);
+  expect(open(cutoff + 1000)(null)).toBe(cutoff);
+  expect(open(null)(cutoff - 1)).toBe(Date.UTC(2025, 10, 2, 7));
+  vi.stubEnv("TZ", "UTC");
+  expect(open(null)(null)).toBe(Date.UTC(2025, 10, 2));
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  expect(open(null)(null)).toBe(Date.UTC(2025, 10, 2));
+});
+
+it("refuses to infer a first launch from a cleared profile or prior sync", () => {
+  expect(historyBoundary(input.dataDir, null, () => false)(null)).toBe(0);
+  expect(historyBoundary(input.home, cutoff, () => true)(null)).toBe(0);
+});

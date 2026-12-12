@@ -2612,6 +2612,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "board":
           window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
           break;
+        case "activity.changed":
+          window.dispatchEvent(new Event("orbit:activity-changed"));
+          break;
         case "turn.dispatch":
           if (frame.threadId) {
             liveTurns.current = liveTurnIdAfterDispatch(liveTurns.current, frame.threadId, frame.createdAt);

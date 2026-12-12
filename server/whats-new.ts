@@ -39,11 +39,15 @@ function writeSaved(dataDir: string, saved: Saved): void {
 export function openWhatsNew(dataDir: string, version: string) {
   const release = releaseOf(version);
   let { seen, anchor, themes } = readSaved(dataDir);
-  if (release && seen === undefined && !existsSync(join(dataDir, "bots.json"))) writeSaved(dataDir, { seen: (seen = release), themes });
+  const noBots = seen === undefined && !existsSync(join(dataDir, "bots.json"));
+  // Capture before either store creates files. A restored database or an unreadable release record is not a new profile.
+  const fresh = noBots && ![FILE, "messages.db", "profile-sync.json"].some(name => existsSync(join(dataDir, name)));
+  if (release && noBots) writeSaved(dataDir, { seen: (seen = release), themes });
   // The client holds the notes and names the one it showed, so a stale client's older card can't use up a newer one.
   const showable = (shown: unknown): shown is string =>
     Boolean(release) && typeof shown === "string" && releaseOf(shown) === shown && !newerRelease(shown, release!) && (seen === undefined || newerRelease(shown, seen));
   return {
+    fresh,
     // No record on an install that already has bots means it ran a build from before this file.
     pending: () => (release && (seen === undefined || newerRelease(release, seen)) ? { release, seen: seen ?? null, anchor } : null),
     markSeen: (shown: unknown) => {

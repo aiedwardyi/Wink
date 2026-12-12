@@ -208,10 +208,11 @@ import { BUSY_RESUME_DELAYS_MS, isRetryLine, retryLine } from "./drivers/retry.t
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import "./comms-visibility.ts";
 import type { CommsBus } from "./comms-visibility.ts";
-import { lastMessageAt } from "./message-db.ts";
+import { firstBotReplyAt, lastMessageAt } from "./message-db.ts";
 import "./turn-index.ts";
 import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { replyActivity } from "./reply-activity.ts";
+import { createReplyHistory } from "./reply-history.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { createHeldSpawns } from "./held-spawns.ts";
 import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
@@ -550,6 +551,7 @@ const PORT = Number(process.env.OMB_PORT || process.env.OGB_PORT || 8799);
 const STATIC_DIR = process.env.OMB_STATIC_DIR || null;
 const MIME = EARLY_MIME;
 
+const serverStart = Math.floor(performance.timeOrigin);
 ensureDirs();
 const whatsNew = openWhatsNew(DATA_DIR, process.env.OMB_APP_VERSION ?? "");
 // Set once the store loads; updater offers before that are covered by the boot check.
@@ -733,6 +735,9 @@ const importPins = importMemoryPins();
 const importGate = importTurnGate(turnRegistry);
 function authorizedComms(header: string | string[] | undefined, path: string): boolean {
   return commsCallers.allows(header, path, bootToken);
+}
+function desktopRequest(req: IncomingMessage, relay: boolean) {
+  return !relay && isLoopbackHost(req.headers.host) && bootToken(req.headers.authorization);
 }
 function bootToken(header: string | string[] | undefined): boolean {
   const expected = Buffer.from(`Bearer ${COMMS_TOKEN}`);
@@ -1165,6 +1170,15 @@ function checkedMemberIds(value: unknown, roster: readonly string[] = []): { ok:
 }
 let bootSelection = { instanceId: "", model: "" };
 const store = startupTiming.measure("store", () => new Store(() => bootSelection, { coalesceSaves: true }));
+const replyHistory = createReplyHistory({
+  dataDir: DATA_DIR, firstStart: whatsNew.fresh ? serverStart : null,
+  joined: () => hasJoinedSync(profileSyncSettings), firstReply: firstBotReplyAt, busy: warmGates.busy,
+  cursors: () => store.bots.flatMap(bot => [bot, ...(bot.tasks ?? [])].flatMap(task => Object.values(task.resumeCursors))),
+  changed: () => {
+    // Desktop-only invalidation. No counts on the stream or in its replay buffer.
+    for (const client of sseClients) if (client.desktop) client.res.write('data: {"kind":"activity.changed"}\n\n');
+  },
+});
 const linkedMessages = linkedRows(store);
 const syncPainted = new Promise<void>((resolve) => startupTiming.afterPaint("syncPoll", async () => resolve()));
 const mailboxReceipts = createMailboxReceipts(bootReads().then((rows) => rows.receipts));
@@ -2326,6 +2340,7 @@ function threadSyncHost(folder: string): ThreadSyncHost {
     adopt: (botId, file) => {
       const follow = !botHasActiveTurn(botId, store.bot(botId)?.threadId);
       store.adoptSyncedTask(botId, file.task, file.messages, file.activeLeafId, follow);
+      replyHistory.refresh();
       if (!follow) pendingSyncFollows.add(botId);
     },
     remove: (botId, threadId) => void store.removeSyncedTask(botId, threadId),
@@ -2444,6 +2459,7 @@ function initializeThreadSyncV2() {
     openThread: () => threadRoutes.openThread(),
     project: clientMessage,
     imported: (botId) => {
+      replyHistory.refresh();
       if (botHasActiveTurn(botId)) pendingSyncFollows.add(botId);
       else store.followNewestTask(botId, sideThreadIds());
     },
@@ -2845,6 +2861,7 @@ function messageWindow(threadId: string, messageId: string, limit: number) {
 /** One connected client, and what it asked to be sent. */
 interface SseClient {
   res: ServerResponse;
+  desktop: boolean;
   /** Live screen frames carry a base64 desktop capture every few seconds
    * while a bot works. A client that isn't showing the computer panel —
    * a phone on cellular, most of all — should not pay for them. */
@@ -4303,6 +4320,7 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       break;
     case "session.started":
+      replyHistory.driven(event.sessionId);
       if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId)) {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
@@ -9227,7 +9245,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         await startupTiming.waitFor("accounts");
         const launch = await readBody(req);
         const result = await workerLaunchResponse(terminalBridgeAccess, req.headers["x-orbit-terminal-host"], launch, workerLaunch);
-        if ("launch" in result.body) usageStats.workerStarted(launch?.environment?.ORBIT_PANE, result.body.launch);
+        if ("launch" in result.body) {
+          usageStats.workerStarted(launch?.environment?.ORBIT_PANE, result.body.launch);
+          const worker = result.body.launch;
+          if (worker && "session" in worker) replyHistory.driven(worker.session?.nativeId);
+        }
         return json(res, result.status, result.body);
       }
       // The show_image tool: a copy of a local image lands as a settled
@@ -9357,7 +9379,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // ── events stream ──
     if (method === "GET" && path === "/api/events") {
       traceOpenSse(url, sseClients.size);
-      const client: SseClient = { res, screens: url.searchParams.get("screens") !== "off" };
+      const client: SseClient = { res, screens: url.searchParams.get("screens") !== "off", desktop: desktopRequest(req, relay) };
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -9467,12 +9489,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/activity") {
-      if (hasJoinedSync(profileSyncSettings)) return json(res, 200, replyActivity());
-      const kinds = new Map(registry.entries().map((entry) => [entry.instanceId, entry.live?.driverKind ?? entry.shadow?.driverKind]));
-      return json(res, 200, replyActivity(Date.now(), (threadId, botId) => {
+      const local = replyHistory.current();
+      const earlier = local.length && desktopRequest(req, relay) ? local : [];
+      const kinds = hasJoinedSync(profileSyncSettings) ? null :
+        new Map(registry.entries().map((entry) => [entry.instanceId, entry.live?.driverKind ?? entry.shadow?.driverKind]));
+      const activity = replyActivity(Date.now(), kinds ? (threadId, botId) => {
         const bot = botId ? store.bot(botId) : store.botByThread(threadId);
         return bot ? kinds.get(bot.modelSelection.instanceId) ?? null : null;
-      }));
+      } : undefined, earlier);
+      return json(res, 200, earlier.length ? { ...activity, localOnly: true } : activity);
     }
 
     if ((method === "GET" && path === "/api/storage") || (method === "POST" && path === "/api/storage/clean")) {
@@ -10660,6 +10685,7 @@ startupTiming.afterPaint("bootReads", () => startBootReads({
   paneWakes: { chats: paneWakeChats(store), deviceId: profileSyncSettings.deviceId },
 }));
 startupTiming.afterPaint("googleKinds", async () => { googleKindsReady = true; });
+startupTiming.afterPaint("replyHistory", async () => { replyHistory.start(); });
 startupTiming.afterPaint("roomFixes", async () => roomFixes?.released(process.env.OMB_APP_VERSION ?? ""));
 startupTiming.afterPaint("usageStats", async () => usageStats.start());
 startupTiming.afterPaint("droppedAsks", async () => sweepDroppedAsks());
@@ -10687,6 +10713,7 @@ hostShutdown = () => {
   hostShutdownStarted = true;
   startupTiming.close();
   skipBootReads();
+  replyHistory.close();
   usageStats.stop();
   askHold.flush();
   const routineThreadByBotId: Record<string, string> = {};
