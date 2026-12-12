@@ -84,6 +84,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { taggedReply } from "./tagged-reply.ts";
 
 const mode = process.env.FAKE_MSP_MODE ?? "happy";
 
@@ -552,7 +553,7 @@ function handle(msg: any) {
         finish();
         return;
       }
-      playHappyTurn(SESSION_ID);
+      playHappyTurn(SESSION_ID, taggedReply(msg.params?.input));
       break;
     }
     case "turn/cancel":

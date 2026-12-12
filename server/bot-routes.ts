@@ -476,6 +476,11 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (normalizedSelection && existingBot) {
         if (!sameModelSelection(existingBot.pendingModelSelection ?? existingBot.modelSelection, normalizedSelection)) deps.cancelUsageWait?.(existingBot.id);
         Object.assign(patch, modelPickPatch(existingBot, normalizedSelection));
+        // Switching back clears the pending pick. Keep the fresh selection
+        // object so beginStop can distinguish this Switch from an earlier Stop.
+        if (body.holdForSwitch === true && existingBot.pendingModelSelection && !patch.pendingModelSelection) {
+          patch.modelSelection = normalizedSelection;
+        }
       }
       const instanceOf = (record: BotRecord) => deps.accountBots ? deps.accountBots.instance(record) : registry.get(record.modelSelection.instanceId);
       const engineBefore = normalizedSelection && existingBot && instanceOf(existingBot)?.instanceId;
