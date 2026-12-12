@@ -105,6 +105,8 @@ const claude: Reader = (state, complete) => {
   };
 };
 
+// Count only formats that match a start and a final answer to a dated completion.
+// Older Codex logs (including message-only 0.77.0 logs) cannot confirm a finished turn.
 const codex: Reader = (state, complete) => {
   let turn: string | undefined;
   let final = false;

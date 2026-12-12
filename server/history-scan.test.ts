@@ -67,6 +67,13 @@ it("requires a matching Codex start, final item and nonempty completion and igno
   expect(cache()).not.toMatch(/private-|native-|rollout|jsonl|last_agent_message/);
 });
 
+it("excludes message-only Codex history without skipping later confirmed replies", () => {
+  save(codex, meta(), { type: "event_msg", timestamp: stamp(), payload: { type: "agent_message", message: "private-answer" } });
+  expect(scan()).toEqual([]);
+  appendFileSync(codex, lines(...turn("confirmed")));
+  expect(scan()).toEqual([{ engine: "codex", day: "2025-11-02", count: 1 }]);
+});
+
 it("vetoes owned sessions, SDK runs, pane sessions, forks, children and managed homes", () => {
   save(claude, user, answer("owned"));
   input.owned = [readers.sessionKey(user.sessionId)];
