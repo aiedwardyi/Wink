@@ -7,7 +7,7 @@ export function providerModelChoices(instances: InstanceInfo[]) {
   return pickerInstances(instances).flatMap((instance) => {
     if (instance.snapshot.state !== "available") return [];
     return instance.models.options.flatMap((option) => {
-      if (!option.custom) return [];
+      if (!option.custom && option.id !== instance.models.default) return [];
       const provider = providerDestination(instance.driverKind, option.id, instance.models);
       if (!provider?.kind) return [];
       const label = provider.kind === "configured" ? `${provider.host} · ${option.label}` : option.label;
