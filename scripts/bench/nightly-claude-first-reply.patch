@@ -1,0 +1,159 @@
+--- a/headless-runner.mjs
++++ b/headless-runner.mjs
+@@ -13,7 +13,11 @@
+ import { remaining } from "./run-guards.mjs";
+ import { killOwned } from "./owned-kill.mjs";
++import { claudeRequests, firstReplyDurations, jsonLines } from "./claude-first-reply.mjs";
+
+ const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
+ const FAKE = cfg.scripted === true;
++const firstReply = cfg.firstReplyTiming === true && cfg.engine === "claude" && cfg.suite === "ns3";
++const firstReplyAttempts = [];
++const firstReplyEpochOffset = firstReply ? performance.timeOrigin + performance.now() - Number(process.hrtime.bigint()) / 1e6 : null;
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const MODULE_ENGINES = ["grok", "muse", "agy"];
+@@ -205,5 +209,5 @@
+     ...env, ELECTRON_RUN_AS_NODE: "1", OMB_DATA_DIR: dataDir, OMB_USER_DATA: userDataDir,
+     OMB_STATIC_DIR: join(res, "ui"), OMB_RESOURCES_PATH: res, OMB_SKILLS_DIR: join(res, "skills"), OMB_PORT: String(FAKE ? cfg.port ?? 0 : a.port), ...(FAKE ? { EVAL_FAKE_PORT_FILE: portFile } : {}),
+-    OMB_PACKAGED: "1", OMB_CREDENTIAL_STORE: "ok", OMB_COMMS_TOKEN: TOKEN, ...(cfg.trace ? { ORBIT_TURN_TIMING: "1" } : {}), ...(cfg.slim ? { ORBIT_WINK_STATIC_SLIM: "1", ORBIT_WINK_TOOL_CATALOG: "1" } : {}),
++    OMB_PACKAGED: "1", OMB_CREDENTIAL_STORE: "ok", OMB_COMMS_TOKEN: TOKEN, ...((cfg.trace || firstReply) ? { ORBIT_TURN_TIMING: "1" } : {}), ...(cfg.slim ? { ORBIT_WINK_STATIC_SLIM: "1", ORBIT_WINK_TOOL_CATALOG: "1" } : {}),
+   };
+   const out = createWriteStream(join(dir, "server.log"), { flags: "a" });
+@@ -296,5 +300,5 @@
+   const since = a.events.length, sendId = a.currentSend, coldT0 = a.coldT0, t0 = coldT0 ?? now(), tSend = new Date().toISOString();
+   a.coldT0 = null;
+-  let r, sendMs = null;
++  let r, sendMs = t0;
+   const stampSend = measureSend ? () => { sendMs = now(); } : undefined;
+   try { r = await call(a, `/api/bots/${a.bot.id}/messages`, "POST", { text, sendId }, stampSend); } catch (e) { return { failed: true, error: String(e) } }
+@@ -314,5 +318,8 @@
+   const after = at === -1 ? [] : msgs.slice(at + 1);
+   const texts = after.filter((m) => m.role === "bot" && m.kind === "text" && m.text);
+-  const first = mine().find((e) => e.ev.type === "content.delta" && e.ev.streamKind === "assistant_text");
++  const matched = winkSendTurn(a.events, sendMs, a.bot.threadId, sendId, r.j);
++  const first = coldT0 != null
++    ? mine().find(({ ev }) => ev.type === "content.delta" && ev.streamKind === "assistant_text" && ev.delta)
++    : matched?.delta;
+   const delta = coldT0 != null && measureSend ? winkSendDelta(a.events, sendMs, a.bot.threadId, sendId, r.j) : null;
+   const u = done?.ev.usage;
+@@ -320,4 +327,8 @@
+   return {
+     ...(measureSend ? { coldSend: coldSendReceipt(sendMs, delta, delta?.ev.eventId) } : {}),
++    ...(a.firstReplyTiming ? { timing: {
++      send: performance.timeOrigin + sendMs, completed: matched && performance.timeOrigin + matched.end.at,
++      receipt: matched?.delta && performance.timeOrigin + matched.delta.at, sendId, turnId: matched?.start.ev.turnId,
++    } } : {}),
+     sendId, messageId: at >= 0 ? msgs[at].id : null, tSend, endAt: done?.at ?? null, wall: done ? done.at - t0 : null, first: first ? first.at - t0 : null, late: late && !stoppedTurn, stopped: stoppedTurn, limit,
+     answer: texts.at(-1)?.text ?? "", session: mine().find((e) => e.ev.type === "session.started")?.ev.sessionId ?? null,
+@@ -326,5 +337,5 @@
+ }
+
+-function winkSendDelta(events, sendMs, threadId, sendId, receipt) {
++function winkSendTurn(events, sendMs, threadId, sendId, receipt) {
+   const accepted = receipt?.message;
+   if (!Number.isFinite(sendMs) || !receipt?.ok || receipt.threadId !== threadId || receipt.cancelled ||
+@@ -343,7 +354,12 @@
+   const end = turn.findIndex(({ ev }) => ev.type === "turn.completed");
+   const begin = turn.indexOf(start);
+-  if (end <= begin || turn[end].ev.ok !== true) return null;
+-  return turn.slice(begin + 1, end).find(({ ev }) =>
+-    ev.type === "content.delta" && ev.streamKind === "assistant_text" && typeof ev.delta === "string" && ev.delta.length);
++  if (end <= begin) return null;
++  const delta = turn[end].ev.ok === true ? turn.slice(begin + 1, end).find(({ ev }) =>
++    ev.type === "content.delta" && ev.streamKind === "assistant_text" && typeof ev.delta === "string" && ev.delta.length) : null;
++  return { start, end: turn[end], delta };
++}
++
++function winkSendDelta(events, sendMs, threadId, sendId, receipt) {
++  return winkSendTurn(events, sendMs, threadId, sendId, receipt)?.delta ?? null;
+ }
+
+@@ -371,5 +387,5 @@
+   const since = a.events.length, t0 = fresh ? a.spawnAt : now();
+   const input = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n";
+-  const sendMs = measureSend ? now() : null;
++  const sendMs = measureSend || a.firstReplyTiming ? now() : null;
+   a.child.stdin.write(input);
+   const ev = () => a.events.slice(since);
+@@ -387,8 +403,12 @@
+   done = done === "exit" ? null : done;
+   const res = done?.ev, u = res?.usage;
+-  const first = ev().find((e) => e.ev.type === "stream_event" && e.ev.event?.delta?.type === "text_delta");
+-  const turnEvents = measureSend && done ? ev() : [];
+-  const delta = turnEvents.slice(0, turnEvents.indexOf(done)).find(({ at, ev }) => at >= sendMs && ev.type === "stream_event" &&
+-    ev.parent_tool_use_id == null && ev.event?.delta?.type === "text_delta" && typeof ev.event.delta.text === "string" && ev.event.delta.text.length);
++  const events = ev();
++  const turnEvents = done ? events.slice(0, events.indexOf(done)) : events;
++  const top = turnEvents.filter(({ ev }) => ev.type === "stream_event" && ev.parent_tool_use_id == null);
++  const first = top.find(({ ev }) => ev.event?.delta?.type === "text_delta" &&
++    typeof ev.event.delta.text === "string" && ev.event.delta.text.length);
++  const delta = measureSend && done && first?.at >= sendMs ? first : null;
++  const upstream = a.firstReplyTiming ? top.find(({ ev }) => ev.event?.type === "message_start") : null;
++  const epoch = (at) => Number.isFinite(at) ? performance.timeOrigin + at : null;
+   const init = ev().find((e) => e.ev.type === "system" && e.ev.subtype === "init")?.ev;
+   const limit = Boolean(res?.is_error && /limit/i.test(String(res.result ?? "") + String(res.subtype ?? ""))) || ev().some((e) => e.ev.type === "assistant" && /rate_limit/.test(String(e.ev.error ?? "")));
+@@ -396,4 +416,5 @@
+     tSend, endAt: done?.at ?? null, wall: done ? done.at - t0 : null, first: first ? first.at - t0 : null, procStart: fresh && ev()[0] ? ev()[0].at - t0 : null,
+     ...(measureSend ? { coldSend: coldSendReceipt(sendMs, delta, delta?.ev.uuid) } : {}),
++    ...(a.firstReplyTiming ? { timing: { send: epoch(t0), stdin: epoch(sendMs), upstream: epoch(upstream?.at), stdout: epoch(first?.at), completed: epoch(done?.at) } } : {}),
+     late: late && !stoppedTurn, stopped: stoppedTurn, limit, answer: res?.result ?? "", session: res?.session_id ?? init?.session_id ?? null,
+     tokens: u ? { processed_input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0, cache_read: u.cache_read_input_tokens ?? null, cache_creation: u.cache_creation_input_tokens ?? null } : null,
+@@ -672,7 +693,21 @@
+   a.currentSend = `moat-${randomBytes(8).toString("hex")}`;
+   const measureSend = slot === "SC";
+-  const r = await runAttempts(() => FAKE && process.env.EVAL_FAKE_ACCOUNT_BLOCKED === `${arm}:${p}` ? MODS[engine].scriptedAccountBlocked() : a.wink ? winkTurn(arm, text, p, measureSend) : plainTurn(arm, text, measureSend), {
++  const send = () => FAKE && process.env.EVAL_FAKE_ACCOUNT_BLOCKED === `${arm}:${p}` ? MODS[engine].scriptedAccountBlocked() : a.wink ? winkTurn(arm, text, p, measureSend) : plainTurn(arm, text, measureSend);
++  let result;
++  const timings = [];
++  a.firstReplyTiming = firstReply;
++  const r = await runAttempts(async () => {
++    result = undefined;
++    return result = await send();
++  }, {
+     clock: now, wallClock: () => new Date().toISOString(), sleep, expired: () => remaining(cfg.deadline) === 0, retryFailed: engine !== "muse",
+-    record: (attempt) => appendFileSync(join(ROOT, "attempts.live.jsonl"), JSON.stringify({ arm, slot, prompt: p, send_id: a.currentSend, ...attempt }) + "\n"),
++    record: (attempt) => {
++      appendFileSync(join(ROOT, "attempts.live.jsonl"), JSON.stringify({ arm, slot, prompt: p, send_id: a.currentSend, ...attempt }) + "\n");
++      if (firstReply) timings.push({
++        arm, ...result?.timing, session: result?.session, late: result?.late === true,
++        attempt: attempt.attempt, failed: attempt.failed, limited: attempt.limited, stopped: attempt.stopped,
++        censored: (result?.late === true || result?.stopped === true) && (attempt.first_text_ms == null || attempt.first_text_ms >= DEADLINE),
++      });
++    },
+   });
+   if (GROK) await noteDaemons(slot, p);
+@@ -693,4 +728,5 @@
+   rec.warmth = slot === "SC" ? (a.coldSends === 1 ? "cold-warmup" : "cold") : a.sends === 1 ? "warmup" : a.afterBoundary ? "boundary" : "warm";
+   if (rec.warmth === "cold") rec.coldSend = r.coldSend ?? null;
++  if (firstReply) firstReplyAttempts.push(...timings.map((entry) => ({ ...entry, prompt: p, warmth: rec.warmth })));
+   rec.history = a.sends - 1;
+   Object.assign(rec, LABELS, { quiet: cfg.quiet, cpuBefore: cfg.quietEvidence?.cpu ?? null, freeGbBefore: cfg.quietEvidence?.freeGb ?? null, quietWaitedMs: cfg.quietEvidence?.waitedMs ?? null, quietEvidence: cfg.quietEvidence, wink_ready_ms: a.wink ? a.pendingRestart?.ready_ms ?? meta.setup[arm]?.readyMs ?? null : null });
+@@ -922,5 +958,7 @@
+   for (const [slot, seq, order] of SLOTS) {
+     for (const engine of [cfg.engine]) if (!stopped[engine] && cfg.arms.some((x) => ARMS[x].engine === engine) && usageCheck(slot, engine) >= 100 - (cfg.reservePercent ?? 25)) stopped[engine] = "LIMIT";
+-    for (const arm of order.split(" ")) {
++    const armOrder = order.split(" ");
++    if (firstReply && cfg.reverseFirstReplyOrder === true) armOrder.reverse();
++    for (const arm of armOrder) {
+       if (!cfg.arms.includes(arm)) continue;
+       const a = ARMS[arm];
+@@ -1002,4 +1040,19 @@
+   writeFileSync(join(ROOT, "blind-map.json"), JSON.stringify(blind, null, 1));
+   writeFileSync(join(ROOT, "manifest.json"), JSON.stringify(meta, null, 1));
++  if (firstReply) {
++    try {
++      const traces = cfg.arms.includes("WC") ? jsonLines(join(ARMS.WC.dataDir ?? cfg.dataDir, "turn-traces.jsonl")) : [];
++      const requests = claudeRequests(claudeProjectDir(cfg.cwd));
++      const entries = firstReplyAttempts.map((attempt) => ({
++        arm: attempt.arm, prompt: attempt.prompt, warmth: attempt.warmth, attempt: attempt.attempt,
++        failed: attempt.failed, limited: attempt.limited, stopped: attempt.stopped, late: attempt.late, censored: attempt.censored,
++        ...firstReplyDurations(attempt, traces, requests, firstReplyEpochOffset),
++      }));
++      writeFileSync(join(ROOT, "claude-first-reply.json"), JSON.stringify({ targetMs: 700, entries }, null, 2));
++    } catch (error) {
++      log("Claude first-reply timing export failed", String(error));
++      exitCode = 1;
++    }
++  }
+   log("runner end", exitCode);
+   process.exit(exitCode);

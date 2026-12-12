@@ -466,6 +466,36 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     }
   });
 
+  it("traces Claude stdin, top-level response start and stdout text in order", async () => {
+    const fixture = join(scratch, "first-text.json");
+    const partial = (event: object, parent_tool_use_id?: string) => ({ type: "stream_event", event, parent_tool_use_id });
+    writeFileSync(fixture, JSON.stringify([
+      partial({ type: "content_block_delta", delta: { type: "text_delta", text: "nested" } }, "tool"),
+      partial({ type: "message_start" }),
+      partial({ type: "content_block_delta", delta: { type: "text_delta", text: "" } }),
+      partial({ type: "content_block_delta", delta: { type: "text_delta", text: "First text." } }),
+      { type: "result", subtype: "success", is_error: false },
+    ]));
+    const previous = process.env.ORBIT_TURN_TIMING;
+    process.env.ORBIT_TURN_TIMING = "1";
+    try {
+      await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture });
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-first-text", text: "hi" });
+      await recorder.until((e) => e.type === "turn.completed");
+      const trace = readFileSync(join(DATA_DIR, "turn-traces.jsonl"), "utf8").trim().split("\n")
+        .map((line) => JSON.parse(line)).find((row) => row.turnId === turnId);
+      expect(trace.hrtimeStartMs).toBeGreaterThan(0);
+      const { claude_stdin_write, claude_message_start, claude_stdout_text, first_visible_text } = trace.marks;
+      expect([claude_stdin_write, claude_message_start, claude_stdout_text].every(Number.isFinite)).toBe(true);
+      expect(claude_stdin_write).toBeLessThanOrEqual(claude_message_start);
+      expect(claude_message_start).toBeLessThanOrEqual(claude_stdout_text);
+      expect(claude_stdout_text).toBeLessThanOrEqual(first_visible_text);
+    } finally {
+      if (previous === undefined) delete process.env.ORBIT_TURN_TIMING;
+      else process.env.ORBIT_TURN_TIMING = previous;
+    }
+  });
+
   it("normalizes a full turn into the canonical event sequence", async () => {
     await create();
     const { turnId } = await instance.adapter.sendTurn({ threadId: "t-happy", text: "hi", model: "claude-sonnet-5" });

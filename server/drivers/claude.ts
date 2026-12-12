@@ -1068,7 +1068,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         try {
           const endDispatch = s.turn?.trace?.span("dispatch", "user-stream-write");
           s.turn?.trace?.delivered("user-stream", () => ({ current_input: text }));
-          s.child.stdin.write(JSON.stringify(promptMsg) + "\n", (error) => {
+          const line = JSON.stringify(promptMsg) + "\n";
+          if (s.sessionId) s.turn?.trace?.identify({ nativeSessionId: s.sessionId });
+          s.turn?.trace?.mark("claude_stdin_write");
+          s.child.stdin.write(line, (error) => {
             endDispatch?.(error ? "error" : "written");
             if (error) return resolve(false);
             const logged = { ...promptMsg, message: { ...promptMsg.message, content: elideImageData(content) } };
@@ -1896,6 +1899,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (o.parent_tool_use_id) break;
             session.turn?.trace?.mark("first_event");
             const ev = o.event ?? {};
+            if (ev.type === "message_start") session.turn?.trace?.mark("claude_message_start");
             if (ev.type === "content_block_start" && String(ev.content_block?.type ?? "").endsWith("tool_use") && session.turn) {
               session.turn.toolStarted = true;
             }
@@ -1906,6 +1910,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             if (ev.type !== "content_block_delta") break;
             const d = ev.delta ?? {};
             if (d.type === "text_delta" && typeof d.text === "string" && d.text) {
+              session.turn?.trace?.mark("claude_stdout_text");
               if (session.turn) {
                 session.turn.sawStreamDelta = true;
                 session.turn.shown = true;
