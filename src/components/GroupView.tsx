@@ -4,7 +4,8 @@
 // default responder; @mentions override that routing.
 import { ActivityChip, ErrorRow, NoteMessage, PinnedBanner, commPeer } from "./ChatView";
 import { CodexAstraUpdateNotice } from "./EngineSetup";
-import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
+import { ChatGuide } from "./ChatGuide";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { ChatScene, sceneOf } from "./ChatScene";
@@ -186,6 +187,7 @@ export function RoomToolChip({
     );
   }
   if (tool.name === CODEX_ASTRA_UPDATE) return <CodexAstraUpdateNotice instanceId={tool.updateInstanceId} />;
+  if (tool.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
   if (!tool.name.startsWith("error:")) return <ActivityChip message={message} notices={notices} />;
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
   const accountId = tool.accountId;
