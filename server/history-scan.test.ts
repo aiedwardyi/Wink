@@ -168,7 +168,7 @@ it.each([
   { change: "middle ownership", count: 0 },
   { change: "completion time", count: 1 },
   { change: "trailing ownership", count: 0 },
-])("rechecks $change after a same-size overwrite with preserved mtime", ({ change, count }) => {
+])("rechecks $change after a same-size overwrite with preserved mtime", async ({ change, count }) => {
   const rewrite = (edit: string) => {
     const owner = (where: string) => meta({ originator: edit === where ? "openmausbot" : "externalcli" });
     save(codex, meta(), ...turn("first", edit === "completion time" ? cutoff + 1 : cutoff - 1),
@@ -178,8 +178,18 @@ it.each([
     return { size, mtimeNs, ino, birthtimeNs };
   };
   const before = rewrite("");
+  const changeTime = () => fs.statSync(codex, { bigint: true }).ctimeNs;
+  const initial = changeTime();
   expect(scan()[0]?.count).toBe(2);
   expect(rewrite(change)).toEqual(before);
+  // Windows can give both writes the same change time within one clock tick.
+  // Preserve mtime and wait for the filesystem to record the metadata change.
+  if (initial % 1_000_000n !== 0n && changeTime() === initial) {
+    await vi.waitFor(() => {
+      fs.utimesSync(codex, cutoff / 1000, cutoff / 1000);
+      expect(changeTime()).not.toBe(initial);
+    });
+  }
   const warm = scan();
   unlinkSync(join(input.dataDir, "history-cache.json"));
   const fresh = scan();
