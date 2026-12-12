@@ -23,7 +23,7 @@ function input(rows: Message[], window = 128_000, request = current.text!) {
   const messages = [...rows, current];
   const excludeIds = new Set([current.id, "pending", "excluded"]);
   const plan = planCompaction({ messages, contextWindow: window, retainUnits: true, ownerHandoff: true, excludeIds, referenceMessages: handoffReferences(messages, excludeIds) });
-  return { messages, current, excludeIds, plan, userName: "User", window, now, driverKind: "codex", model: "test", request, liveTokens: 0, system: "Instructions" };
+  return { messages, current, excludeIds, plan, userName: "User", window, now, driverKind: "codex", model: "test", request, system: "Instructions" };
 }
 
 it("recovers a saved clipped prefix at the time boundary with only authorized files and quotes", () => {
@@ -77,6 +77,12 @@ it("excludes folded and current identities while keeping independent identical s
   const { transcript } = packHandoff({ ...data, activePath });
   expect(transcript.filter((row) => row.role === "user").map((row) => row.text)).toEqual(["Again", "Again"]);
   expect(() => packHandoff({ ...data, activePath: [user("branch", "New branch")] })).toThrow(/changed/);
+});
+
+it("charges live notes once in the rendered request and keeps clipped history within budget", () => {
+  const data = input([user("large", "text ".repeat(20000))], 12_000, "[pane worker] " + "z".repeat(6_000));
+  const { transcript, overhead } = packHandoff(data);
+  expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }]) + overhead).toBeLessThanOrEqual(nativeReplayBudget(data.window));
 });
 
 it("bounds a giant UTF-8 row around its omitted byte range and keeps a short correction intact", () => {

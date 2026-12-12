@@ -121,7 +121,7 @@ function fitWords(rows: Row[], budget: number) {
       const text = ends(row.id, row.message.text, share);
       const cost = tokens(text) + 10;
       if (cost > budget) break;
-      kept.push({ ...row, message: { ...row.message, text } });
+      kept.push({ ...row, cost, message: { ...row.message, text } });
       budget -= cost;
     }
   }
@@ -141,7 +141,6 @@ interface PackInput {
   system: string;
   /** Rendered request with the record, notes, late folds and replay framing, before history. */
   request: string;
-  liveTokens: number;
   now: number;
 }
 
@@ -244,8 +243,8 @@ export function packHandoff(input: PackInput) {
   const room = nativeReplayBudget(input.window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
   // Leave at least a lookup for the archive even under pressure from a draft or summary.
   const reportCost = reports.reduce((sum, row) => sum + row.cost, 0);
-  const archiveReserve = Math.min(reportCost, LOOKUP_TOKENS, Math.max(0, room + input.liveTokens));
-  const kept = fitWords(words, room + input.liveTokens - archiveReserve);
+  const archiveReserve = Math.min(reportCost, LOOKUP_TOKENS, Math.max(0, room));
+  const kept = fitWords(words, room - archiveReserve);
   const transcript: ReplayMessage[] = [];
   let left = Math.max(0, room - archiveReserve - kept.reduce((sum, row) => sum + row.cost, 0));
   let omitted = 0;
@@ -327,7 +326,7 @@ export function packHandoff(input: PackInput) {
     }
   }
   for (const row of history.reverse()) if (row !== latest) keep(row, left);
-  if (room + input.liveTokens > 0) {
+  if (room > 0) {
     const cuts = omitted ? `\n[Wink omitted ${omitted} history items]` : "";
     transcript.push({ role: "assistant", text: header + cuts + lookup });
   }

@@ -24,7 +24,7 @@ export function finalPaneDelivery(plan: ReturnType<typeof planPaneDelivery>, inp
 }) {
   const { text, fallback, prompt, window } = input;
   const unchanged = { text, fallback, ids: plan.ids };
-  if (!plan.pendingIds.length || !plan.ids.length) return unchanged;
+  if (!plan.ids.length) return unchanged;
   const used = estimateContextTokens([{ text: input.system }]) + Math.max(
     estimateContextTokens([{ text }, { text: input.systemUpdate }, ...input.transcript ?? []]),
     fallback ? estimateContextTokens([{ text: fallback }]) : 0,

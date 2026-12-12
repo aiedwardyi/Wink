@@ -86,7 +86,8 @@ export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<
 /** Rebuilds fallback summaries after a turn settles, one at a time app-wide. State is in memory only. */
 export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   const budgets = new Map<string, { runs: number; nextAt: number }>();
-  const held = new Map<string, { botId: string; targetId: string; compaction: ContextCompactionV1 }>();
+  type Repair = { botId: string; targetId: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
+  const held = new Map<string, Repair>();
   const queue: Array<{ botId: string; threadId: string }> = [];
   let active: ActiveRun | null = null;
   let timeouts = 0;
@@ -99,13 +100,19 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     return now >= pausedUntil && (!budget || (budget.runs < MAX_REPAIR_RUNS && now >= budget.nextAt));
   };
 
-  const land = (threadId: string, botId: string, targetId: string, compaction: ContextCompactionV1): boolean => {
+  const land = (threadId: string, repair: Repair): boolean => {
+    const { botId, targetId, compaction, excluded } = repair;
     if (deps.busy(botId, threadId)) {
-      held.set(threadId, { botId, targetId, compaction });
+      held.set(threadId, repair);
       return true;
     }
     held.delete(threadId);
     if (repairTarget(deps.store.activePath(threadId))?.target.messageId !== targetId) return false;
+    // A note accepted during generation would disappear behind the new boundary.
+    if (excluded.size) {
+      const pending = deps.excludeIds?.(botId, threadId);
+      for (const id of excluded) if (!pending?.has(id)) return false;
+    }
     deps.store.appendCompaction(threadId, compaction);
     return true;
   };
@@ -135,10 +142,11 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       run: runNumber,
       deadlineMs: instance.textTimeoutMs === undefined ? null : REPAIR_CALL_TIMEOUT_MS,
     };
+    const excluded = new Set(deps.excludeIds?.(botId, threadId));
     const result = await repairModelContext({
       messages,
       target: found,
-      excludeIds: deps.excludeIds?.(botId, threadId),
+      excludeIds: excluded,
       taskRecordText: deps.taskRecordText(threadId, found.target.value.contextWindow),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
@@ -164,7 +172,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       timeouts = 0;
       pausedUntil = end + BREAKER_PAUSE_MS;
     }
-    if (result.status === "ready" && !disposed) land(threadId, botId, targetId, result.compaction);
+    if (result.status === "ready" && !disposed) land(threadId, { botId, targetId, compaction: result.compaction, excluded });
   };
 
   const pump = () => {
@@ -187,7 +195,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     onSettled(botId, threadId) {
       if (disposed) return;
       const pending = held.get(threadId);
-      if (pending && land(threadId, pending.botId, pending.targetId, pending.compaction)) return;
+      if (pending && land(threadId, pending)) return;
       const found = repairTarget(deps.store.activePath(threadId));
       if (!found || !eligible(found.target.messageId)) return;
       if (active?.threadId === threadId || queue.some((item) => item.threadId === threadId)) return;

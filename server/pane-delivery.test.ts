@@ -4,6 +4,16 @@ import { paneNoteWaiting, paneWakeEnabled } from "./pane-wake.ts";
 import { deferred } from "./testing/fragile.ts";
 import { Store, type Message } from "./store.ts";
 
+it("keeps a newer worker watermark when an older peer dispatch completes without pending rows", () => {
+  const store = new Store(() => ({ instanceId: "codex", model: "test" }));
+  const { id, threadId } = store.createBot();
+  const older = store.appendMessage(threadId, worker("mail"));
+  const newer = store.appendMessage(threadId, worker("steer"));
+  store.markPaneNotesDelivered(id, threadId, newer.id);
+  store.markPaneNotesDelivered(id, threadId, older.id, [older.id]);
+  expect(store.taskByThread(id, threadId)?.paneNotesDeliveredId).toBe(newer.id);
+});
+
 const worker = (id: string): Message => ({ id, role: "bot", kind: "note", text: `[pane worker] report ${id} ${"x".repeat(3000)}`, at: 1 });
 
 it("remembers unsent reports across restart and only delivers rows on the active branch", async () => {
@@ -77,4 +87,22 @@ it("limits acknowledgement to the same prefix in the final prompt and failed res
     expect(text).toContain("[+1 worker note waiting, next turn]");
     expect(text).toContain("Keep going");
   }
+});
+
+
+it("rechecks a mail-only batch when history borrows its space", () => {
+  const reply: Message = {
+    ...worker("mail"), text: "@Caller " + "z".repeat(3000),
+    comm: { groupId: "dm", withBotId: "p", withName: "Peer", withColor: "blue", peer: "reply", taskId: "t", mailKey: "t:reply:p", state: "done" },
+  };
+  const plan = planPaneDelivery([reply], new Set(), {}, 12000);
+  expect(plan.ids).toEqual(["mail"]);
+  expect(plan.pendingIds).toEqual([]);
+  const prompt = plan.notes.join("\n\n") + "\nKeep this request.";
+  const input = { window: 12000, text: prompt, fallback: prompt, system: "", systemUpdate: "", prompt };
+  expect(finalPaneDelivery(plan, input).ids).toEqual(["mail"]);
+  const result = finalPaneDelivery(plan, { ...input, overhead: 8800 });
+  expect(result.ids).toEqual([]);
+  expect(result.text.trim()).toBe("Keep this request.");
+  expect(result.fallback).toBe(result.text);
 });

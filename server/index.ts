@@ -7036,7 +7036,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             plan: planBeforeSummary, messages: messagesBeforeSummary, activePath: store.activePath(threadId), excludeIds: inlineNotes.excludeIds,
             current: userMessage, userName: turnOpts.userName, driverKind: instance.driverKind, model,
             window: modelContextWindow, system: system + systemUpdate, request: ownerHandoff ? text : withLate(resumeFallback),
-            liveTokens: inlineNotes.tokens, now: Date.now(),
+            now: Date.now(),
           });
           overhead = packed.overhead;
           if (packed.workerNotes.length) {

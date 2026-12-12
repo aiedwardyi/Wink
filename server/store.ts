@@ -2126,11 +2126,11 @@ export class Store {
       const remaining = task.paneNotesPendingIds.filter((id) => !sent.has(id));
       if (remaining.length) task.paneNotesPendingIds = remaining;
       else delete task.paneNotesPendingIds;
-      // A newer steer may already have advanced the watermark.
-      if (noteId && task.paneNotesDeliveredId) {
-        next = this.activePath(threadId).findLast((row) => row.id === noteId || row.id === task.paneNotesDeliveredId)?.id ?? task.paneNotesDeliveredId;
-      }
     } else if (task.paneNotesDeliveredId === next) return;
+    // A newer steer may already have advanced the watermark, even for peer-only mail.
+    if (accepted.length && noteId && task.paneNotesDeliveredId && task.paneNotesDeliveredId !== noteId) {
+      next = this.activePath(threadId).findLast((row) => row.id === noteId || row.id === task.paneNotesDeliveredId)?.id ?? task.paneNotesDeliveredId;
+    }
     task.paneNotesDeliveredId = next;
     this.saveBotsSoon();
   }

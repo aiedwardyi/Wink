@@ -193,8 +193,8 @@ export function importLocalImage(path: string, roots: readonly string[]): SavedA
 /** Historical uploads are direct children of the attachment store. Never follow a replaced link. */
 export function storedAttachment(path: string): boolean {
   const name = basename(path);
-  if (join(ATTACHMENTS_DIR, name) !== path || !/^[A-Za-z0-9-]+\.[a-z0-9]+$/.test(name)) return false;
-  if (!DOCUMENT_EXTENSIONS.has(extname(name)) && !Object.values(IMAGE_MIMES).includes(extname(name))) return false;
+  if (join(ATTACHMENTS_DIR, name) !== path || !/^[A-Za-z0-9-]+\.[A-Za-z0-9]+$/.test(name)) return false;
+  if (!DOCUMENT_EXTENSIONS.has(extname(name).toLowerCase()) && !Object.values(IMAGE_MIMES).includes(extname(name))) return false;
   try {
     return lstatSync(path).isFile();
   } catch {

@@ -59,7 +59,7 @@ const BLOCK = [TYPED_VALUES_HEADER, ...[10, 12, 14].map((index) => `- ${day} wor
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText };
+  const state = { busy: false, generateText, pending: new Set<string>() };
   const store = {
     activePath: (threadId: string) => threads.get(threadId) ?? [],
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
@@ -74,6 +74,7 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     store,
     instanceFor: async () => ({ driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 }),
     busy: () => state.busy,
+    excludeIds: () => state.pending,
     taskRecordText: () => "Goal: repair",
     userName: () => "User",
   });
@@ -101,6 +102,25 @@ describe("summary repair queue", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("discards a repair if a skipped note was accepted before landing (held=%s)", async (held) => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair, state } = setup(generateText);
+    const rows = fallbackThread("a");
+    rows.splice(12, 0, message("pending", "[pane worker] check result", { role: "bot", kind: "note" }));
+    threads.set("ta", rows);
+    state.pending.add("pending");
+    repair.onSettled("bot-a", "ta");
+    await settle();
+    state.busy = held;
+    if (!held) state.pending.clear();
+    calls[0]!.resolve("SUMMARY\nrepair without worker result");
+    await repair.idle();
+    state.busy = false;
+    state.pending.clear();
+    if (held) repair.onSettled("bot-a", "ta");
+    expect(appended).toHaveLength(0);
   });
 
   it("runs one repair at a time across bots", async () => {
