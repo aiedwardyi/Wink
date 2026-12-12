@@ -1,12 +1,13 @@
 import "./ProfileFields.test-dom.ts";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
-import { EngineRow } from "./EnginesSettings";
+import { EngineRow, EnginesSettings } from "./EnginesSettings";
 import { Onboarding } from "./Onboarding";
 import { BUILT_IN_DRIVERS } from "../../server/drivers/builtIn.ts";
 import { registerEngineInstall, type InstallHandler } from "../../electron/engine-install.mjs";
@@ -37,6 +38,7 @@ function bridge(code: number | "missing", blankCode = code) {
   const copy = vi.fn((text: string) => { copied.push(text); });
   let exists = false;
   let focusCode = 0;
+  let resolveInstall = true;
   let dispatchScript = "";
   let pauseDispatch: (() => Promise<void>) | undefined;
   function child(file: string, args: string[], _options?: unknown, done?: (error: Error | null, stdout: string) => void) {
@@ -71,18 +73,20 @@ function bridge(code: number | "missing", blankCode = code) {
     server: () => ({ port: 8 }),
     platform: "darwin",
     copy, blank,
-    fetch: async (url) => ({ ok: true, json: async () => spec(url.split("/").at(-2)!) }),
+    fetch: async (url) => ({ ok: resolveInstall, json: async () => spec(url.split("/").at(-2)!) }),
     open: createMacInstallLauncher(child),
   });
   return {
     calls, copied, copy, blank,
     install: (id: string) => handle({}, id),
+    openManual: async (command: string) => { copy(command); return blank(); },
     signIn: (id: string) => openEngineSignIn(id, {
       resolve: async () => ({ ...spec(id), command: spec(id).signInCommand! }),
       copy, blank, open: (signIn) => openSignInTerminal(signIn, "darwin", child),
     }),
     closeTab: () => { exists = false; },
     denyFocus: () => { focusCode = 1; },
+    failResolution: () => { resolveInstall = false; },
     holdDispatch: (pause: () => Promise<void>) => { pauseDispatch = pause; },
     get dispatchScript() { return dispatchScript; },
   };
@@ -91,6 +95,12 @@ function bridge(code: number | "missing", blankCode = code) {
 let host: HTMLDivElement;
 let root: Root;
 let fleet: InstanceInfo[];
+const refreshInstances = vi.fn(async () => {});
+vi.mock("@/state/store", async (original) => ({
+  ...await original<typeof import("@/state/store")>(),
+  useStore: () => ({ state: { instances: fleet }, refreshInstances }),
+}));
+
 const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => new Response(JSON.stringify({ instances: fleet })));
 beforeEach(() => {
   fleet = rows();
@@ -114,7 +124,7 @@ afterEach(async () => {
 });
 
 function useBridge(b: ReturnType<typeof bridge>) {
-  Object.assign(window, { ogb: { platform: "darwin", openEngineInstall: b.install, openEngineSignIn: b.signIn } });
+  Object.assign(window, { ogb: { platform: "darwin", openEngineInstall: b.install, openEngineSignIn: b.signIn, openInstallTerminal: b.openManual } });
 }
 
 async function onboard(b: ReturnType<typeof bridge>) {
@@ -125,7 +135,60 @@ async function onboard(b: ReturnType<typeof bridge>) {
 const row = () => host.querySelector<HTMLElement>('[data-engine-connect="claude"]')!;
 const press = () => act(async () => row().querySelector("button")!.click());
 
+async function settings(b: ReturnType<typeof bridge>) {
+  useBridge(b);
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(EnginesSettings))));
+  await act(async () => host.querySelector("button")!.click());
+}
+
+const shell = process.platform === "win32"
+  ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe")
+  : process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
+
+function failInstaller(dispatchScript: string) {
+  const dispatch = dispatchScript.match(/^do script (.+) in terminalTab$/m);
+  const script: string = JSON.parse(dispatch![1]);
+  return execFileSync(shell, ["-c", `export PATH=/usr/bin:/bin\ncurl() { return 22; }\n${script}\necho still-open:$?`], { encoding: "utf8", windowsHide: true, timeout: 10000 });
+}
+
 describe("Mac first launch", () => {
+  it("offers the manual command after a failed install lookup", async () => {
+    const b = bridge(0, 1);
+    b.failResolution();
+    await onboard(b);
+    await press();
+    expect(row().textContent).toContain("Open Terminal, paste and press Return.");
+    expect(row().querySelector("code")?.textContent).toBe(spec("claude").command);
+    expect(b.copied).toEqual([spec("claude").command]);
+    expect(b.calls).toEqual(["activate"]);
+  });
+
+  it.each(["onboarding", "Settings"] as const)("keeps only the latest copied command in %s", async (surface) => {
+    const b = bridge(1);
+    const attribute = surface === "onboarding" ? "data-engine-connect" : "data-engine-row";
+    const engine = (id: string) => host.querySelector<HTMLElement>(`[${attribute}="${id}"]`)!;
+    if (surface === "onboarding") await onboard(b);
+    else await settings(b);
+    await act(async () => engine("claude").querySelector("button")!.click());
+    expect(engine("claude").querySelector("code")?.textContent).toBe(spec("claude").command);
+    await act(async () => engine("codex").querySelector("button")!.click());
+    expect(engine("codex").querySelector("code")?.textContent).toBe(spec("codex").command);
+    expect(engine("claude").textContent).not.toContain("Command copied");
+    expect(engine("claude").querySelector("code")).toBeNull();
+    expect(b.copied).toEqual([spec("claude").command, spec("codex").command]);
+  });
+
+  it.each(["onboarding", "Settings"] as const)("keeps one Terminal heads-up in %s after the first install starts", async (surface) => {
+    const b = bridge(0);
+    const notices = () => host.textContent?.match(/A black Terminal window/g) ?? [];
+    if (surface === "onboarding") await onboard(b);
+    else await settings(b);
+    expect(notices()).toHaveLength(1);
+    const claude = host.querySelector<HTMLElement>('[data-engine-connect="claude"], [data-engine-row="claude"]')!;
+    await act(async () => claude.querySelector("button")!.click());
+    expect(claude.textContent).toContain("Setting up Claude");
+    expect(notices()).toHaveLength(1);
+  });
   it("keeps paste help visible after a nonzero dispatch, including past the setup deadline", async () => {
     const b = bridge(1);
     await onboard(b);
@@ -231,6 +294,18 @@ describe("Mac first launch", () => {
     b.closeTab();
     await press();
     expect(b.calls).toEqual(["dispatch", "focus", "focus", "focus", "dispatch"]);
+  });
+
+  it("Try Again starts a fresh install after the shell fails and leaves its tab open", async () => {
+    const b = bridge(0);
+    await onboard(b);
+    await press();
+    expect(failInstaller(b.dispatchScript)).toContain("still-open:22");
+    await act(async () => vi.advanceTimersByTimeAsync(600000));
+    expect(row().querySelector("button")!.textContent).toContain("Try Again");
+    await press();
+    expect(b.calls.filter((step) => step === "dispatch")).toHaveLength(2);
+    expect(b.copied).toEqual([]);
   });
 
   it("does not rerun or copy after a failed focus lookup", async () => {

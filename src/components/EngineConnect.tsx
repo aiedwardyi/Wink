@@ -6,7 +6,7 @@ import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
@@ -31,6 +31,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const canInstall = Boolean(window.ogb?.openEngineInstall);
   const macInstall = canInstall && window.ogb?.platform === "darwin";
   const commandsId = useId();
+  const pasteOwner = useInstallPasteOwner();
+  const pasteId = (id: string) => `${commandsId}/${id}`;
   const commandList = useRef<HTMLDivElement>(null);
   const [commands, setCommands] = useState(!canInstall);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -46,7 +48,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const others = engines.filter((instance) => !primary.includes(instance));
   // Sign-in lives on the rows above, so commands only cover installs.
   const missing = engines.filter(needsCli);
-  const guideRow = macInstall && missing.find((instance) => !engineChecking(instance) && installCommandFor(instance.install, instance.installHost));
+  const guideRow = macInstall && missing.find((instance) => !attempts[instance.instanceId] && !engineChecking(instance) && installCommandFor(instance.install, instance.installHost));
   // Account copies are hidden here, so a base row signs in its Main account.
   const signInAs = (instance: InstanceInfo) => {
     const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
@@ -65,7 +67,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     setPasteStatuses((current) => ({ ...current, [id]: undefined }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
-      const result = await openEngineInstallOrCopy(id, command);
+      const result = await openEngineInstallOrCopy(id, command, false, pasteId(id));
       if (result === "copied") fail(id);
       if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
       setSigning((current) => ({ ...current, [id]: result === "running" && installSignsIn(instance.install) }));
@@ -90,9 +92,11 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const checking = engineChecking(instance);
     const featured = recommended && !ready && !checking;
     const attempt = attempts[instance.instanceId];
-    const working = installing(instance);
-    const failed = !installed && attempt?.failed;
-    const pasteStatus = pasteStatuses[instance.instanceId];
+    const lastPaste = pasteStatuses[instance.instanceId];
+    const pasteStatus = !macInstall || pasteOwner === pasteId(instance.instanceId) ? lastPaste : undefined;
+    const supersededPaste = macInstall && lastPaste && !pasteStatus;
+    const working = !supersededPaste && installing(instance);
+    const failed = !supersededPaste && !installed && attempt?.failed;
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
       : installed ? signing[instance.instanceId] ? t("engines.finishInBrowser") : t("engineConnect.signIn", { name: instance.displayName })
         : working ? t("engineConnect.openAgain")
@@ -100,7 +104,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
             : t("engineConnect.install", { name: instance.displayName });
     const macCommand = macInstall && !installed && !checking && installCommandFor(instance.install, instance.installHost);
     if (macCommand && (instance === guideRow || working || failed)) {
-      const phase = pasteStatus ?? (working ? "running" : failed ? "failed" : null);
+      const failure = attempt?.until ? "retry" : "failed";
+      const phase = pasteStatus ?? (working ? "running" : failed ? failure : null);
       return <div key={instance.instanceId} data-engine-connect={instance.instanceId}>
         <EngineGuide driverKind={instance.driverKind} {...macInstallGuide(t, instance.displayName, phase, macCommand)}>
           <button type="button" disabled={Boolean(busy[instance.instanceId])} onClick={() => void install(instance)} className={ENGINE_GUIDE_BUTTON}>
@@ -123,7 +128,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       {mark}<span className="min-w-0 truncate">{instance.displayName}</span>
       <span className="ml-auto flex shrink-0 items-center gap-3 text-[12.5px] font-semibold text-accent">{end}</span>
     </div>;
-    const help = featured && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
+    const help = featured && !macCommand && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
@@ -146,7 +151,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       <div className="flex flex-col gap-2">{others.map((instance) => row(instance))}</div>
       {missing.length > 0 && <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
         <div ref={commandList} id={commandsId} data-engine-connect-commands className="mt-4 flex flex-col gap-2.5">
-          {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" />)}
+          {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" showMacInstallNote={false} />)}
         </div>
       </Fold>}
     </div>
