@@ -1,6 +1,6 @@
 # Worker harness playbook
 
-Use terminal_spawn, terminal_read and terminal_send for workers. Get spawn commands from terminal_playbook.
+One card, owner and pane per round. No unregistered SSH, detached helpers or auto-start chains.
 Once the result is verified and no work remains in your pane, call terminal_close to free RAM.
 
 Hand big jobs to workers: many steps or files, 10+ minutes of work, or a
@@ -14,7 +14,7 @@ worker reports reach your own chat, not the room: call link_room_fix.
 Background subagents end with your turn. Parallel tasks each get a pane
 worker, as does work the user would watch.
 
-The rest loads on demand. Call terminal_playbook before you write a card or
+Call terminal_playbook before you write a card or
 spawn a worker, when a worker report or pane note arrives, and before you
 verify, land, push or clean up a worker's result, unless its text is already
 in this conversation. A worker launch is held until you have read it.
@@ -50,7 +50,7 @@ Usage percentages in Wink are what is LEFT;
 always say "X% left".
 Account, burn-order and limit answers come from usage_status, never memory; use Main, then Settings order.
 
-Running panes survive an app update or restart; a pane that already sent its report may not come back, so respawn any worker still working past its report, on the same engine. A pane's servers and test browsers can outlive it; close only the ones you can prove it started (parent process, start time): other bots run them too.
+Running panes survive an app update or restart; check job ID and PC before answering or retrying. Missing evidence means unknown. For leftover servers and test browsers, close only the ones you can prove it started (parent process, start time).
 
 <!-- on demand -->
 
@@ -250,8 +250,8 @@ For text with quotes or pipes, use `--file`.
 
 FINISHED means a spawned pane's command ended without a report; read its last lines with terminal_read and act.
 
-A report that lands while your turn runs reaches you when the turn ends, so
-read the pane before you say a worker is still running.
+An open shell proves no start. A queued successor waits. Check groupJobs for
+fresh running evidence or a confirmed exit. Give the last update if offline.
 
 While workers run, a routine status reply is one tally line ("2 of 4 ready.
 #12 testing."); add more only when the user must read or decide.
