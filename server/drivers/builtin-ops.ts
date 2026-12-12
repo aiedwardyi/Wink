@@ -26,7 +26,6 @@ const OPS = {
     request_credential: "chat",
     propose_routine: "chat",
     propose_routine_action: "chat",
-    propose_routine_request: "chat",
     wake_me: "chat",
     board_post: "chat",
     link_room_fix: "chat",

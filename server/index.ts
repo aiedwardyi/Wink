@@ -5494,8 +5494,8 @@ function unnamedRootStart(): never {
   throw new Error("startTurn: a turn nobody typed needs rootStart (scheduled for a routine, wake_me or pane-note fire; inherit-thread otherwise)");
 }
 
-const ROUTINE_GUIDANCE = (driverKind: string) =>
-  `For explicit routine requests, use list_routines to list or review and ${driverKind === "claudeAgent" ? "propose_routine_request" : "propose_routine or propose_routine_action"} to schedule, run or change. Wait for card confirmation before claiming a change.`;
+const ROUTINE_GUIDANCE =
+  `For explicit routine requests, use list_routines to list or review and propose_routine or propose_routine_action to schedule, run or change. Wait for card confirmation before claiming a change.`;
 const TASK_STATE_GUIDANCE =
   `Record verified milestones, plan changes, blockers and new files with update_task_state, also before long work. Skip per-tool updates. On a user stop or wait for a model switch, set pause_automatic_wakes to true and end. ${TASK_ASKS_PROMPT}`;
 const SHOW_IMAGE_GUIDANCE =
@@ -6657,7 +6657,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           : "";
       const credentialPrompt = canMessage ? ` ${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}` : "";
       const routinePrompt = canMessage
-        ? ` ${ROUTINE_GUIDANCE(instance.driverKind)} For a one-off later step in this chat, call wake_me instead of a terminal countdown.`
+        ? ` ${ROUTINE_GUIDANCE} For a one-off later step in this chat, call wake_me instead of a terminal countdown.`
         : "";
       const taskStatePrompt = integrations.agents && !readOnly
         ? ` ${TASK_STATE_GUIDANCE}`
@@ -7890,7 +7890,7 @@ async function runClaimedGroupMemberTurn(
     coordinationPrompt,
     canMessage && teamReports.prompt().trimStart(),
     canMessage && `${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}`,
-    canMessage && ROUTINE_GUIDANCE(instance.driverKind),
+    canMessage && ROUTINE_GUIDANCE,
     integrations.agents && TASK_STATE_GUIDANCE,
     // a read-only teammate turn still mounts react: a reaction is not a write
     Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH && reactionToolGuidance(),

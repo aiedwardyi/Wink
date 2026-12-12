@@ -1271,10 +1271,10 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     child.kill();
     const eager = tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"] !== false);
     expect(eager.map((tool) => tool.name)).toContain("search_my_chats");
-    expect(eager.filter((tool) => tool.name.startsWith("propose_routine")).map((tool) => tool.name)).toEqual(["propose_routine_request"]);
+    expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
     expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "wake_me", "link_room_fix", "post_to_group"]);
-    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(14_000);
+    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_650);
   });
 
   it("pre-allows terminal_read but leaves terminal_send to the permission prompt", async () => {
