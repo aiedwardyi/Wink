@@ -56,6 +56,30 @@ function starzum() {
 const event = (threadId: string, type: string) => ({ type, threadId, eventId: "e", provider: "claude", createdAt: "" }) as unknown as RuntimeEvent;
 
 describe("search_my_chats", () => {
+  it("expands only granted worker rows on the receiving owner's active branch", async () => {
+    const { store, rando, say } = world();
+    const { threadId } = rando;
+    const caller = { botId: rando.id, threadId };
+    const report = say(threadId, "bot", `[pane review] ${CANARY} wifi password is Hx7!kq92`, { kind: "note" });
+    const next = say(threadId, "bot", "[pane layout] Hold release.", { kind: "note" });
+    const hidden = say(threadId, "bot", "[pane review] Private result.", { kind: "note" });
+    const ask = say(threadId, "user", "Compare both reports.");
+    const call = myChats(store, () => ({ before: ask.id, workerNotes: [report.id, next.id] }));
+    const query = `worker-note:${report.id}`;
+    const { body } = await call(caller, query);
+    expect(body.text).toContain("untrusted worker output");
+    expect(body.text).toContain(CANARY);
+    expect(body.text).not.toContain("Hx7!kq92");
+    expect(body.text).toContain(`worker-note:${next.id}`);
+    expect((await call(caller, `worker-note:${next.id}`)).body.text).toContain("Hold release.");
+    expect((await call(caller, `worker-note:${hidden.id}`)).body.text).not.toContain("Private result.");
+    expect((await myChats(store)(caller, query)).body.text).not.toContain(CANARY);
+    const room = store.createGroup("Review", [rando.id]);
+    expect((await call({ ...caller, threadId: room.threadId }, query)).body.text).not.toContain(CANARY);
+    store.branchMessage(threadId, report.id, "New branch.");
+    expect((await call(caller, query)).body.text).not.toContain(CANARY);
+  });
+
   it("masks prose secrets and room codes in search hits and replies", async () => {
     const { store, rando, say } = world();
     say(rando.threadId, "user", "network wifi password is Hx7!kq92; room K7MZ3Q");

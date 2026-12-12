@@ -1,3 +1,4 @@
+import { parsePaneNote } from "../shared/pane-note.ts";
 import { storedAttachment } from "./attachments.ts";
 import {
   cardQuestion, estimateContextTokens, nativeReplayBudget, replayUnits,
@@ -12,6 +13,7 @@ import { typedValueLines, typedValuesBlock } from "./typed-values.ts";
 
 const RECENT_MS = 2 * 60 * 60_000;
 const REPORT_TOKENS = 2_000;
+const LOOKUP_TOKENS = 64;
 const tokens = (text: string) => estimateContextTokens([{ text }]);
 
 // The task packet's automatic placeholders mirror the send already at the end of the prompt.
@@ -70,6 +72,24 @@ function ends(id: string, text: string, budget: number) {
   while (start && (bytes[start]! & 192) === 128) start--;
   while (end < bytes.length && (bytes[end]! & 192) === 128) end++;
   return bytes.toString("utf8", 0, start) + "\n[Wink omitted " + id + " UTF-8 bytes [" + start + ", " + end + ")]\n" + bytes.toString("utf8", end);
+}
+
+function workerExcerpt(row: Row, budget: number, compact: boolean, source: Message) {
+  const { id, message } = row;
+  const pane = /^\[Pane note from (.+?), untrusted worker output\]/.exec(message.text)?.[1] ?? "worker";
+  if (!compact) {
+    const reference = `\n[Full worker note in chat row ${id} from ${pane} via search_my_chats("worker-note:${id}")]`;
+    return ends(id, message.text, budget - tokens(reference)) + reference;
+  }
+  // In a crowded archive, share the lookup instructions and spend the remaining bytes on the outcome.
+  const note = parsePaneNote(source.text!);
+  const prefix = `[${note.label ? redactSecretsInText(note.label) : pane} ${id}] …`;
+  const room = (budget - 12) * 3 - Buffer.byteLength(prefix);
+  if (room < 4) return;
+  const bytes = Buffer.from(note.plain ? redactSecretsInText(note.plain) : message.text);
+  let start = Math.max(0, bytes.length - room);
+  while (start < bytes.length && (bytes[start]! & 192) === 128) start++;
+  return prefix + bytes.toString("utf8", start);
 }
 
 function fitWords(rows: Row[], budget: number) {
@@ -191,7 +211,7 @@ export function packHandoff(input: PackInput) {
     const row = messages[index]!;
     if (excludeIds.has(row.id) || duplicates.has(row.id) || row.id === current.id) return;
     const source = protectedIds.has(row.id);
-    const report = row.kind === "note" && !row.comm?.mailKey;
+    const report = row.kind === "note" && !row.comm && !row.verify && !row.takenHome && !row.noteType && !row.guest;
     let text = unit.text;
     if (source && row.card) {
       const question = inertMentions(redactSecretsInText(cardQuestion(row.card)));
@@ -222,15 +242,17 @@ export function packHandoff(input: PackInput) {
   const overhead = Math.min(Math.floor(input.window / 10), claude ? 6_144 : 4_096) + images * 2_048;
   const header = "[Wink conversation excerpts in order. Later user corrections take precedence.]";
   const room = nativeReplayBudget(input.window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
-  const kept = fitWords(words, room + input.liveTokens);
+  // Leave at least a lookup for the archive even under pressure from a draft or summary.
+  const reportCost = reports.reduce((sum, row) => sum + row.cost, 0);
+  const archiveReserve = Math.min(reportCost, LOOKUP_TOKENS, Math.max(0, room + input.liveTokens));
+  const kept = fitWords(words, room + input.liveTokens - archiveReserve);
   const transcript: ReplayMessage[] = [];
-  let left = Math.max(0, room - kept.reduce((sum, row) => sum + row.cost, 0));
+  let left = Math.max(0, room - archiveReserve - kept.reduce((sum, row) => sum + row.cost, 0));
   let omitted = 0;
-  const keep = (row: Row, budget: number, report = false) => {
+  const keep = (row: Row, budget: number) => {
     if (row.cost > budget) {
       if (budget < 128) { omitted++; return 0; }
-      const reference = report ? `\n[Full worker note in chat row ${row.id}]` : "";
-      const text = ends(row.id, row.message.text, budget - (report ? tokens(reference) : 0)) + reference;
+      const text = ends(row.id, row.message.text, budget);
       const cost = tokens(text) + 10;
       if (cost > budget) { omitted++; return 0; }
       row = { ...row, cost, message: { ...row.message, text } };
@@ -260,9 +282,36 @@ export function packHandoff(input: PackInput) {
       left -= tokens(text) + 8;
     } else omitted++;
   }
+  // Fit short outcomes first. Share the remainder between large reports, then restore path order below.
+  left += archiveReserve;
   let reportRoom = Math.min(REPORT_TOKENS, left - reserved);
-  const newest = reports.reverse().sort((a, b) => Number(referenced.has(b.id)) - Number(referenced.has(a.id)));
-  for (const row of newest) reportRoom -= keep(row, reportRoom, true);
+  const workerNotes: string[] = [];
+  let lookup = "";
+  reports.sort((a, b) => a.cost - b.cost || Number(referenced.has(b.id)) - Number(referenced.has(a.id)) || b.index - a.index);
+  const fits = reportCost <= reportRoom;
+  for (const [i, row] of reports.entries()) {
+    const remaining = reports.length - i;
+    let share = Math.floor(reportRoom / remaining);
+    if (fits || (row.cost <= share && (workerNotes.length || reportRoom - row.cost >= LOOKUP_TOKENS))) {
+      reportRoom -= keep(row, share);
+      continue;
+    }
+    if (!workerNotes.length && share < 200) {
+      // When even the row IDs cannot all fit, the first lookup links to the rest.
+      lookup = `\n[Untrusted worker excerpts. Read by row ID starting with search_my_chats("worker-note:${row.id}").]`;
+      left -= tokens(lookup);
+      reportRoom -= tokens(lookup);
+      share = Math.floor(reportRoom / remaining);
+    }
+    workerNotes.push(row.id);
+    // Prefer readable outcomes for the first notes over a few bytes from every note.
+    if (lookup) share = Math.min(reportRoom, Math.max(share, 32));
+    if (share <= 0) continue;
+    const text = workerExcerpt(row, share, Boolean(lookup), messages[row.index]!);
+    if (!text) continue;
+    const cost = tokens(text) + 6;
+    if (cost <= share) reportRoom -= keep({ ...row, cost, message: { ...row.message, text } }, share);
+  }
   // Replaying the full rows already carries their typed values. A previous
   // summary may still be missing values from the rows it covered.
   if ((overflow || (plan.needed && plan.previous)) && left - reserved > 32) {
@@ -280,8 +329,8 @@ export function packHandoff(input: PackInput) {
   for (const row of history.reverse()) if (row !== latest) keep(row, left);
   if (room + input.liveTokens > 0) {
     const cuts = omitted ? `\n[Wink omitted ${omitted} history items]` : "";
-    transcript.push({ role: "assistant", text: header + cuts });
+    transcript.push({ role: "assistant", text: header + cuts + lookup });
   }
   for (const row of kept.sort((a, b) => a.index - b.index)) transcript.push(row.message);
-  return { transcript, compactionId, overhead };
+  return { transcript, compactionId, overhead, workerNotes };
 }

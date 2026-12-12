@@ -414,7 +414,7 @@ import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googlePro
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
 import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndStamp, type GroupTurn } from "./stopped-reply.ts";
-import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, type SearchGrant, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
 import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
@@ -2325,7 +2325,7 @@ const notesHomeRooms: RoomReads = {
 const notOwnerChats = () => new Set([...routineThreadIds(), ...roomTaskThreads()]);
 
 // per bot and chat, the search_my_chats grant of the turn dispatched there last: one token serves all of a chat's turns
-const searchGrants = new Map<string, { before?: string }>();
+const searchGrants = new Map<string, SearchGrant>();
 function grantSearch(botId: string, threadId: string, open: boolean, before?: string): void {
   if (open) searchGrants.set(`${botId} ${threadId}`, { before });
   else searchGrants.delete(`${botId} ${threadId}`);
@@ -7039,6 +7039,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             liveTokens: inlineNotes.tokens, now: Date.now(),
           });
           overhead = packed.overhead;
+          if (packed.workerNotes.length) {
+            const grant = searchGrants.get(`${bot.id} ${threadId}`);
+            if (grant?.before === userMessage.id) grant.workerNotes = packed.workerNotes;
+          }
           if (ownerHandoff) {
             transcript = packed.transcript;
             seed.compactionId = packed.compactionId;

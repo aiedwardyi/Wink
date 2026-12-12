@@ -4,7 +4,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { readContextCompaction } from "../shared/context-compaction.ts";
-import { estimateContextTokens, fittingHead, isFallbackSummary } from "./context-compaction.ts";
+import { estimateContextTokens, fittingHead, isFallbackSummary, paneNoteText } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { findInChat, recallInChat, replyInChat } from "./cold-thread.ts";
@@ -340,11 +340,16 @@ export function roomEchoesTaken(store: Pick<Store, "row" | "patchRow">, event: R
   }
 }
 
+export interface SearchGrant {
+  before?: string;
+  workerNotes?: readonly string[];
+}
+
 export interface MyChatsDeps {
-  store: Pick<Store, "bot" | "groupByThread" | "row" | "appendMessage">;
+  store: Pick<Store, "bot" | "groupByThread" | "row" | "appendMessage" | "onActivePath">;
   caller(header: string | string[] | undefined): { botId: string; threadId: string } | undefined;
   /** The search the turn dispatched last on that bot's chat was given, with the row of the ask it answers; none for a teammate bot's ask. */
-  grant(source: { botId: string; threadId: string }): { before?: string } | undefined;
+  grant(source: { botId: string; threadId: string }): SearchGrant | undefined;
   sideThreads(): ReadonlySet<string>;
   owner(): string;
 }
@@ -364,6 +369,22 @@ export async function myChatsRoute(req: IncomingMessage, res: ServerResponse, de
   const owner = deps.owner();
   const threads = ownerChats(bot, deps.sideThreads());
   const room = deps.store.groupByThread(source.threadId);
+  // Only the receiving owner's turn can expand its own worker excerpts. Keep general search text-only.
+  if (!room && grant.workerNotes && query.startsWith("worker-note:")) {
+    const id = query.slice("worker-note:".length);
+    const ids = grant.workerNotes;
+    const index = ids.indexOf(id);
+    const { threadId } = source;
+    if (index >= 0 && grant.before && threads.includes(threadId) && deps.store.onActivePath(threadId, [id, grant.before]).size === 2) {
+      const row = deps.store.row(threadId, id);
+      if (row?.kind === "note" && row.text && !row.roomEcho && !row.comm && !row.guest && !row.queued) {
+        const next = ids[index + 1];
+        return json(res, 200, { text: redactRoomMemory(paneNoteText(row.text)) +
+          (next ? `\n[Next worker note via search_my_chats("worker-note:${next}")]` : "") });
+      }
+    }
+    return json(res, 200, { text: "Worker note unavailable." });
+  }
   // a room keeps the results it always had; a 1:1 turn's are short and budgeted
   const text = room
     ? await searchOwnerChatsFromRoom(deps.store, threads, query, owner)

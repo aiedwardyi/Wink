@@ -159,3 +159,35 @@ it("retains referenced worker evidence within its own budget", () => {
   expect(note.text).toContain("Report ends.");
   expect(estimateContextTokens([note])).toBeLessThanOrEqual(2_000);
 });
+
+it.each([2, 56, 120])("bounds %i archived worker outcomes and keeps the clipped notes reachable", (count) => {
+  const reports = Array.from({ length: count }, (_, i) => user(
+    `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`,
+    `[pane check${i}] Review started. ${"리뷰🍃".repeat(800)} Stop ${i}.`,
+    { role: "bot", kind: "note" },
+  ));
+  const { transcript, workerNotes } = packHandoff(input([...reports, { ...reports[0]!, id: "pending" }]));
+  const text = transcript.map((row) => row.text).join("\n");
+  expect(estimateContextTokens(transcript) - estimateContextTokens(packHandoff(input([])).transcript)).toBeLessThanOrEqual(2_000);
+  expect(text).not.toContain("�");
+  expect(text).not.toContain("history items");
+  expect(workerNotes.toSorted()).toEqual(reports.map((row) => row.id));
+  expect(text).toContain(`search_my_chats("worker-note:${workerNotes[0]}")`);
+  if (count <= 56) {
+    for (const [i, row] of reports.entries()) {
+      const excerpt = transcript.find((item) => item.role === "user" && item.text.includes(row.id))!;
+      expect(excerpt.text).toContain(`check${i}`);
+      expect(excerpt.text).toContain(`Stop ${i}.`);
+    }
+  }
+});
+
+it("keeps the named worker's plain outcome when only a short excerpt fits", () => {
+  const reports = Array.from({ length: 20 }, (_, i) => user(`report-${i}`,
+    `[pane abcdef12] [release-${i}] from Review (bot): BLOCKED release sha=abc\nPlain: Halt release.\n${"Checked. ".repeat(800)}`,
+    { role: "bot", kind: "note" }));
+  const { transcript } = packHandoff(input(reports));
+  for (const [i, row] of reports.entries()) {
+    expect(transcript.some((item) => item.text.includes(`[release-${i} ${row.id}] …Halt release.`))).toBe(true);
+  }
+});

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { estimateContextTokens, MODEL_CONTEXT_FALLBACK } from "./context-compaction.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
@@ -22,7 +23,7 @@ const server = fileURLToPath(new URL(".", import.meta.url));
 const engineModels = { claude: "claude-fake", codex: "gpt-fake-default" } as const;
 type Engine = keyof typeof engineModels;
 const names = ["idle", "fit", "reports", "tool", "burst", "question", "short-answer", "long-answer", "image", "native", "crowded",
-  "draft", "decisions", "outcome"] as const;
+  "draft", "decisions", "outcome", "compare-claude", "compare-codex", "reverse-claude", "reverse-codex"] as const;
 type Chat = typeof names[number];
 const turns = 240;
 const hours = 2;
@@ -86,6 +87,7 @@ type ClaudeDump = {
 
 function fixture(name: Chat, images: readonly string[], now: number, sideFile: string) {
   const rows: Message[] = [];
+  if (name.startsWith("compare-") || name.startsWith("reverse-")) return { activeLeafId: null, messages: rows };
   const add = (at: number, row: Omit<Message, "at" | "id" | "parentId">) => {
     rows.push({ ...row, at, id: `${name}-row-${rows.length}`, parentId: rows.at(-1)?.id ?? null });
   };
@@ -181,7 +183,7 @@ function measure(label: string, received: RequestCapture, rows: Message[], now: 
   // No scripted summary line starts with a turn label. Live notes follow the reply marker.
   const tailAt = summaryAndTail.search(/^User: /m);
   const tail = tailAt < 0 ? "" : summaryAndTail.slice(tailAt);
-  const paneParts = [...tail.matchAll(/^User: \[Pane note from [^\n]+\]\nWorker report [^\n]+/gm)];
+  const paneParts = [...tail.matchAll(/^User: \[(?:Pane note from [^\n]+\]\nWorker report |pane release [^\n]+\] …)[^\n]+/gm)];
   const tailBytes = Buffer.byteLength(tail);
   const paneBytes = paneParts.reduce((sum, [block]) => sum + Buffer.byteLength(block), 0);
   const decisions = [...captions(rows, now), ...added];
@@ -264,6 +266,17 @@ describe("provider switch replay", () => {
     const receipt = await api<{ queued?: boolean }>("POST", `${path(chat)}/messages`, { text, ...fields });
     expect(receipt.status).toBe(202);
     return receipt.body;
+  };
+  const report = async (chat: Chat, pane: string, text: string) => {
+    const response = await fetch(`${base}/api/mailbox`, {
+      method: "POST", body: JSON.stringify({ text, kind: "report" }),
+      headers: {
+        "content-type": "application/json", "x-orbit-pane": pane, "x-orbit-bot": botId(chat), "x-orbit-teacher": botId(chat),
+        authorization: `Bearer ${mailboxGrant(mailboxSecretFor(join(home, "user-data")), pane, botId(chat), botId(chat))}`,
+      },
+    });
+    expect(response.status).toBe(200);
+    return z.object({ ok: z.literal(true), id: z.string() }).parse(await response.json()).id;
   };
   const idle = (chat: Chat) => vi.waitFor(async () => {
     expect((await bot(chat)).busy).toBe(false);
@@ -360,7 +373,7 @@ describe("provider switch replay", () => {
       writeFileSync(join(data, `messages-${threadId(name)}.json`), JSON.stringify(history));
     }
     writeFileSync(join(data, "bots.json"), JSON.stringify(names.map((name) => {
-      const instanceId = name === "question" || name === "image" || name.endsWith("-answer") ? "codex" : "claude";
+      const instanceId = name === "question" || name === "image" || name.endsWith("-answer") || name.endsWith("-codex") ? "codex" : "claude";
       const selection = { instanceId, model: engineModels[instanceId], mode: "pinned" };
       return {
         id: botId(name), threadId: threadId(name), name: `Release ${name}`, title: "Release reviewer",
@@ -463,6 +476,45 @@ describe("provider switch replay", () => {
     }
   }, 45_000);
 
+  it.each([
+    ["compare-claude", "claude", "codex"], ["compare-codex", "codex", "claude"],
+    ["reverse-claude", "claude", "codex"], ["reverse-codex", "codex", "claude"],
+  ] as const)("compares both delivered worker reports after switching (%s)", async (chat, from, to) => {
+    const warning = "Compliance review. " + outcome;
+    const layout = "Layout review. " + "Checks are complete. ".repeat(320) + "Spacing is correct.";
+    const reverse = chat.startsWith("reverse-");
+    const ids = new Map<string, string>();
+    const reports = [["compliance", warning], ["layout", layout]] as const;
+    for (const [pane, text] of reverse ? reports.toReversed() : reports) ids.set(pane, await report(chat, pane, text));
+    const hold = `${from}: Hold both results until I ask for a comparison.`;
+    await send(chat, hold);
+    const first = await received(from, hold);
+    await idle(chat);
+    expect(first.prompt).toContain(warning);
+    expect(first.prompt).toContain(layout);
+    const stored = (await bot(chat)).messages;
+    for (const id of ids.values()) expect(stored.some((row) => row.kind === "note" && row.id === id)).toBe(true);
+    await pick(chat, to);
+    const compare = `${to}: Compare the compliance and layout worker reports. Is it safe to ship?`;
+    await send(chat, compare);
+    const { history, prompt } = await received(to, compare);
+    await idle(chat);
+    const input = history + prompt;
+    expect(input.includes(warning)).toBe(true);
+    expect(input).toContain("Spacing is correct.");
+    expect(input.indexOf(warning) > input.indexOf("Spacing is correct.")).toBe(reverse);
+    expect(input).toContain(`Full worker note in chat row ${ids.get("layout")} from pane layout`);
+    expect(input).toContain(`search_my_chats("worker-note:${ids.get("layout")}")`);
+    const token = to === "claude" ? log<ClaudeDump>(claudeDump)!.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN
+      : log<{ env: Record<string, string> }>(codexDump)!.env.WINK_MCP_AGENTS_OMB_COMMS_TOKEN;
+    const result = await fetch(base + "/api/internal/my-chats", {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ query: `worker-note:${ids.get("layout")}` }),
+    });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ text: expect.stringContaining(layout) });
+  }, 45_000);
+
   it("keeps the same decisions when the helper response fits", async () => {
     scriptSummary(210);
     try {
@@ -520,6 +572,7 @@ describe("provider switch replay", () => {
     expect.soft(first.wire.split(clarification).length).toBe(2);
     expect.soft(first.decisions).toBe(first.totalDecisions);
     expect.soft(first.wire.includes(displaced)).toBe(true);
+    expect.soft(first.paneNotes).toBe(56);
     expect.soft(first.paneBytes).toBeLessThanOrEqual(6_000);
     expect.soft(first.tailUserTurns).toBeGreaterThanOrEqual(24);
   }, 45_000);
@@ -538,15 +591,7 @@ describe("provider switch replay", () => {
       const liveReports = await Promise.all(Array.from({ length: burst ? 24 : 12 }, async (_, index) => {
         const pane = `release-worker-${index}`;
         const text = workerText(`live-${index}`, burst ? 124 : 26);
-        const response = await fetch(`${base}/api/mailbox`, {
-          method: "POST", body: JSON.stringify({ text, kind: "report" }),
-          headers: {
-            "content-type": "application/json", "x-orbit-pane": pane, "x-orbit-bot": botId(chat), "x-orbit-teacher": botId(chat),
-            authorization: `Bearer ${mailboxGrant(mailboxSecretFor(join(home, "user-data")), pane, botId(chat), botId(chat))}`,
-          },
-        });
-        expect(response.status).toBe(200);
-        expect(await response.json()).toMatchObject({ ok: true });
+        await report(chat, pane, text);
         return text;
       }));
       expect(capture("codex", queued)).toBeUndefined();
