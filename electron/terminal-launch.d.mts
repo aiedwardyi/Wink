@@ -1,4 +1,8 @@
 import type { EventEmitter } from "node:events";
 import type { InstallDescriptor } from "./engine-install.mjs";
-export declare function openInstallTerminal(install: InstallDescriptor, platform?: string,
-  run?: (file: string, args: string[], options: { windowsHide?: boolean; env?: NodeJS.ProcessEnv }) => EventEmitter): Promise<boolean>;
+type Launcher = (file: string, args: string[], options: { windowsHide?: boolean; env?: NodeJS.ProcessEnv }) => EventEmitter;
+type CaptureLauncher = (file: string, args: string[], options: undefined, done: (error: Error | null, stdout: string) => void) => EventEmitter;
+export declare function openInstallTerminal(install: InstallDescriptor, platform?: string, run?: Launcher): Promise<boolean>;
+export declare function openSignInTerminal(signIn: InstallDescriptor, platform?: string, run?: Launcher): Promise<boolean>;
+export declare function openBlankTerminal(platform?: string, run?: Launcher): Promise<boolean>;
+export declare function createMacInstallLauncher(run?: CaptureLauncher): (install: InstallDescriptor, instanceId: string) => Promise<boolean>;

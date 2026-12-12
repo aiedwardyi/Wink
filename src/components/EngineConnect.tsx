@@ -7,6 +7,7 @@ import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
 import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -28,11 +29,12 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
 }) {
   const { t } = useI18n();
   const canInstall = Boolean(window.ogb?.openEngineInstall);
+  const macInstall = canInstall && window.ogb?.platform === "darwin";
   const commandsId = useId();
   const commandList = useRef<HTMLDivElement>(null);
   const [commands, setCommands] = useState(!canInstall);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
-  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [pasteStatuses, setPasteStatuses] = useState<Record<string, "opened" | "copied" | undefined>>({});
   // The install window goes on to sign in, so a row it installed waits on that browser sign-in.
   const [signing, setSigning] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
@@ -44,6 +46,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const others = engines.filter((instance) => !primary.includes(instance));
   // Sign-in lives on the rows above, so commands only cover installs.
   const missing = engines.filter(needsCli);
+  const guideRow = macInstall && missing.find((instance) => !engineChecking(instance) && installCommandFor(instance.install, instance.installHost));
   // Account copies are hidden here, so a base row signs in its Main account.
   const signInAs = (instance: InstanceInfo) => {
     const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
@@ -59,16 +62,16 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     trackOnboard("installing", instance.driverKind);
     trackFeature("engine.connect", { kind: instance.driverKind });
     begin(id);
-    setOpened((current) => ({ ...current, [id]: false }));
+    setPasteStatuses((current) => ({ ...current, [id]: undefined }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
       const result = await openEngineInstallOrCopy(id, command);
       if (result === "copied") fail(id);
       if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
       setSigning((current) => ({ ...current, [id]: result === "running" && installSignsIn(instance.install) }));
-      if (result === "opened") {
-        setOpened((current) => ({ ...current, [id]: true }));
-        setCommands(true);
+      if (result === "opened" || (macInstall && result === "copied")) {
+        setPasteStatuses((current) => ({ ...current, [id]: result }));
+        if (!macInstall) setCommands(true);
       }
     } catch { fail(id); }
     finally { setBusy((current) => ({ ...current, [id]: false })); }
@@ -89,12 +92,24 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const attempt = attempts[instance.instanceId];
     const working = installing(instance);
     const failed = !installed && attempt?.failed;
-    const paste = working && opened[instance.instanceId];
+    const pasteStatus = pasteStatuses[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
       : installed ? signing[instance.instanceId] ? t("engines.finishInBrowser") : t("engineConnect.signIn", { name: instance.displayName })
         : working ? t("engineConnect.openAgain")
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });
+    const macCommand = macInstall && !installed && !checking && installCommandFor(instance.install, instance.installHost);
+    if (macCommand && (instance === guideRow || working || failed)) {
+      const phase = pasteStatus ?? (working ? "running" : failed ? "failed" : null);
+      return <div key={instance.instanceId} data-engine-connect={instance.instanceId}>
+        <EngineGuide driverKind={instance.driverKind} {...macInstallGuide(t, instance.displayName, phase, macCommand)}>
+          <button type="button" disabled={Boolean(busy[instance.instanceId])} onClick={() => void install(instance)} className={ENGINE_GUIDE_BUTTON}>
+            {phase === "running" ? t("engineConnect.openAgain") : phase ? t("engineConnect.tryAgain") : t("engines.install")}
+          </button>
+        </EngineGuide>
+        {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
+      </div>;
+    }
     const accountKey = ACCOUNTS[instance.driverKind as keyof typeof ACCOUNTS];
     const buttonClassName = "flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default";
     const mark = <ProviderBrandMark driverKind={instance.driverKind} size={16} />;
@@ -113,13 +128,12 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
-      // Launchers report spawn, not the window's end, so an open window never locks the button.
       : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}
       onClick={() => void install(instance)} className={buttonClassName}>{content}</button>;
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
       {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
-      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : "engineConnect.finish")}</p>}
+      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(pasteStatus === "opened" ? "engine.pasteAndEnter" : "engineConnect.finish")}</p>}
       {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;

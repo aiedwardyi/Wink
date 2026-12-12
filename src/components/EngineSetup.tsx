@@ -11,6 +11,7 @@ import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -95,7 +96,10 @@ export async function openEngineInstallOrCopy(instanceId: string, command: strin
       return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
-      if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
+      if (!String(error).includes("No handler registered")) {
+        if (window.ogb.platform === "darwin") throw error;
+        console.error("[engine-install] install failed:", error);
+      }
     }
   }
   return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
@@ -114,18 +118,19 @@ export function setupErrorAction(
   return "retry";
 }
 
-function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
+function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<"copied" | "opened" | "running" | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const oneClickInstall = Boolean(installInstanceId && window.ogb?.openEngineInstall);
+  const macInstall = oneClickInstall && window.ogb?.platform === "darwin";
   const canOpen = Boolean(signInInstanceId ? window.ogb?.openEngineSignIn : (installInstanceId && window.ogb?.openEngineInstall) || window.ogb?.openInstallTerminal);
   const automaticSignIn = Boolean(signInInstanceId && !/\bYOUR_[A-Z0-9_]+\b/.test(command));
 
   const settle = (next: "copied" | "opened" | "running") => {
     setStatus(next);
-    window.setTimeout(() => setStatus(null), 2200);
+    if (!macInstall) window.setTimeout(() => setStatus(null), 2200);
   };
 
   const copy = async () => {
@@ -134,7 +139,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
       setCopyFailed(false);
       settle("copied");
     } catch {
-      if (installInstanceId && !canOpen) setCopyFailed(true);
+      if (macInstall || (installInstanceId && !canOpen)) setCopyFailed(true);
       // The command remains selectable when clipboard access is blocked.
     }
   };
@@ -142,6 +147,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   const openTerminal = async () => {
     if (busy) return;
     setBusy(true);
+    if (macInstall) { setStatus(null); setCopyFailed(false); }
     try {
       if (signInInstanceId) {
         try {
@@ -168,6 +174,21 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
       setBusy(false);
     }
   };
+
+  if (macInstall) {
+    const phase = busy ? "running" : copyFailed ? "failed" : status;
+    return <EngineGuide driverKind={instance.driverKind} {...macInstallGuide(t, instance.displayName, phase, command)} command={command}>
+      <div className="flex flex-col items-end gap-1.5">
+        <button type="button" disabled={busy} onClick={() => void openTerminal()} className={ENGINE_GUIDE_BUTTON}>
+          {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
+        </button>
+        <button type="button" disabled={phase === "running"} onClick={() => void copy()} aria-label={t("engine.copyCommand")}
+          className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink">
+          <Copy size={12} />{t("native.copy")}
+        </button>
+      </div>
+    </EngineGuide>;
+  }
 
   return (
     <div className="mt-3">
@@ -422,6 +443,7 @@ export function EngineSetup({
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
   const command = signInOnly ? signInCommand : installCommand;
+  const macInstall = Boolean(command && !signInOnly && window.ogb?.platform === "darwin" && window.ogb.openEngineInstall);
   const oneClick = signInOnly && Boolean(install?.login || instance.driverKind === "antigravityAgent");
   const title = signInOnly
     ? t("engine.signInTo", { name: instance.displayName })
@@ -448,8 +470,8 @@ export function EngineSetup({
   }
 
   return (
-    <div className={cn("rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
-      <div className="flex items-start gap-2.5">
+    <div className={cn(!macInstall && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
+      {!macInstall && <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-inset text-ink-secondary">
           {signInOnly ? <LogIn size={14} /> : <Download size={14} />}
         </span>
@@ -457,12 +479,12 @@ export function EngineSetup({
           <div className="text-[13px] font-semibold text-ink">{title}</div>
           <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{description}</p>
         </div>
-      </div>
+      </div>}
 
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

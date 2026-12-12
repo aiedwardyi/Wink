@@ -5,7 +5,9 @@ export declare function registerEngineInstall(ipcMain: { handle(channel: string,
   trusted(event: InstallEvent): boolean;
   server(): { port: number; token?: string };
   copy(text: string): void;
+  platform?: string;
+  locale?(): string;
   fetch?(url: string, init: RequestInit): Promise<{ ok: boolean; json(): Promise<InstallDescriptor> }>;
-  open?(install: InstallDescriptor): Promise<boolean>;
+  open?(install: InstallDescriptor, instanceId: string): Promise<boolean>;
   blank?(): Promise<boolean>;
 }): void;

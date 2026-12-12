@@ -8,6 +8,7 @@ import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -22,7 +23,7 @@ export function isEngineConnected(instance: Pick<InstanceInfo, "snapshot">): boo
   return instance.snapshot.state === "available" && instance.snapshot.authenticated === true;
 }
 
-export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyMode = false, savedKey = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; onInstalling?: () => void; keyMode?: boolean; savedKey?: boolean }) {
+export function EngineRow({ instance, onConnected, onUpdated, onInstalling, showInstallGuide = false, keyMode = false, savedKey = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; onInstalling?: () => void; showInstallGuide?: boolean; keyMode?: boolean; savedKey?: boolean }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const dispatch = useOptionalStoreDispatch();
@@ -73,6 +74,7 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyM
     }
   };
   const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install, current.installHost) : null;
+  const macInstall = window.ogb?.platform === "darwin" && Boolean(window.ogb.openEngineInstall);
   const install = async () => {
     if (!installCommand || busy) return;
     setBusy(true);
@@ -80,10 +82,20 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstalling, keyM
     try {
       const status = await openEngineInstallOrCopy(current.instanceId, installCommand);
       setInstallStatus(status);
-      if (status !== "copied") onInstalling?.();
+      if (macInstall || status !== "copied") onInstalling?.();
     } catch { setInstallStatus("failed"); }
     finally { setBusy(false); }
   };
+  if (macInstall && installCommand && !engineChecking(current) && (showInstallGuide || busy || installStatus)) {
+    const phase = busy ? "running" : installStatus;
+    return <div data-engine-row={current.instanceId} className="min-w-0">
+      <EngineGuide driverKind={current.driverKind} {...macInstallGuide(t, current.displayName, phase, installCommand)}>
+        <button type="button" disabled={busy} onClick={() => void install()} className={ENGINE_GUIDE_BUTTON}>
+          {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
+        </button>
+      </EngineGuide>
+    </div>;
+  }
   const addKey = (label: "connections.addKey" | "connections.replaceKey") => <button type="button" data-add-key="" aria-expanded={addingKey} onClick={() => setAddingKey(!addingKey)}
     className={cn(ROW_BUTTON, "text-ink")}>{t(label)}</button>;
   const mark = <EngineMark instance={current} size={16} />;
@@ -177,6 +189,7 @@ export function EnginesSettings() {
   const rows = orderFriendsEngines(groups.map((accounts) => accounts[0]!).filter(isFriendsCliEngine));
   const installed = rows.filter((row) => row.snapshot.state !== "unavailable");
   const missing = rows.filter((row) => row.snapshot.state === "unavailable");
+  const guideRow = window.ogb?.platform === "darwin" && window.ogb.openEngineInstall && missing.find((row) => installCommandFor(row.install, row.installHost));
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {/* No instances yet means the first scan has not answered, not that nothing is installed. */}
@@ -194,7 +207,7 @@ export function EnginesSettings() {
           className={cn(ROW_BUTTON, "self-start")}>{t(showAll ? "engines.fewerEngines" : "engines.moreEngines")}</button>
         <Fold open={showAll} onOpened={() => revealOnOpen(more.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
           <div ref={more} className="flex min-w-0 flex-col gap-4">
-            {missing.map((instance) => <EngineRow key={instance.instanceId} instance={instance} onInstalling={() => begin(instance.instanceId)} />)}
+            {missing.map((instance) => <EngineRow key={instance.instanceId} instance={instance} showInstallGuide={instance === guideRow} onInstalling={() => begin(instance.instanceId)} />)}
           </div>
         </Fold>
       </>}

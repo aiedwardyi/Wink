@@ -62,6 +62,7 @@ export async function openBlankTerminal(platform = process.platform, run = execF
       ["-e", 'tell application "Terminal" to activate'],
       undefined,
       run,
+      true,
     );
   }
   if (platform === "win32") {
@@ -112,12 +113,58 @@ function signInEnv(driverKind, platform) {
 function openMacTerminal(script, run) {
   return launch("osascript", [
     "-e", 'tell application "Terminal"',
-    "-e", `set signIn to do script ${JSON.stringify(script)}`,
-    "-e", "activate",
-    "-e", "set number of columns of signIn to 120",
-    "-e", "set number of rows of signIn to 40",
+    "-e", `set terminalTab to do script ${JSON.stringify(script)}`,
+    ...sizeMacTerminal.flatMap((line) => ["-e", line]),
     "-e", "end tell",
-  ], undefined, run);
+  ], undefined, run, true);
+}
+
+// The command has already been queued. A presentation error must not send it again.
+const sizeMacTerminal = [
+  "try", "activate", "end try",
+  "try", "set number of columns of terminalTab to 120", "set number of rows of terminalTab to 40", "end try",
+];
+
+export function createMacInstallLauncher(run = execFile) {
+  const tabs = new Map();
+  const runScript = (lines) => new Promise((resolve) => {
+    run("osascript", lines.flatMap((line) => ["-e", line]), undefined, (error, stdout) => {
+      resolve(error ? null : stdout.trim());
+    });
+  });
+  return async (install, instanceId) => {
+    const tty = tabs.get(instanceId);
+    if (tty) {
+      const found = await runScript([
+        'if application "Terminal" is not running then return false',
+        'tell application "Terminal"',
+        "repeat with terminalWindow in windows",
+        "repeat with terminalTab in tabs of terminalWindow",
+        `if tty of terminalTab is ${JSON.stringify(tty)} then`,
+        "try", "set selected tab of terminalWindow to contents of terminalTab", "end try",
+        "try", "set index of terminalWindow to 1", "activate", "end try",
+        "return true",
+        "end if", "end repeat", "end repeat", "end tell",
+        "return false",
+      ]);
+      if (found === "true") return true;
+      if (found !== "false") throw new Error("Could not find the install Terminal tab");
+      tabs.delete(instanceId);
+    }
+    const dispatched = await runScript([
+      'tell application "Terminal"',
+      'set terminalTab to do script ""',
+      "set installTTY to tty of terminalTab",
+      'if installTTY is "" then error "Terminal tab has no tty"',
+      `do script ${JSON.stringify(buildInstallScript(install, "darwin"))} in terminalTab`,
+      ...sizeMacTerminal,
+      "return installTTY",
+      "end tell",
+    ]).catch(() => null);
+    if (dispatched === null) return false;
+    tabs.set(instanceId, dispatched);
+    return true;
+  };
 }
 
 export async function openSignInTerminal({ command, driverKind }, platform = process.platform, run = execFile) {
