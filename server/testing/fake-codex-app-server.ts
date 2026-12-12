@@ -19,6 +19,8 @@
 //                     thread/resume, stamped with an earlier turn's id
 //   FAKE_CODEX_MESSAGES  JSON array of {text, phase?}: the turn's agentMessage
 //                     items, in place of the one default reply
+//   FAKE_CODEX_SUMMARY_FILE  JSON fixture with a body and quotes for the summary helper.
+//   FAKE_CODEX_QUESTION_FILE  JSON fixture with a trigger and requestUserInput questions.
 //   FAKE_CODEX_COMMENTARY  steer modes: JSON array of {text, phase?} agentMessage items
 //                     the turn completes before it waits for the steer
 //   FAKE_CODEX_NO_INJECT  thread/inject_items fails, like a CLI without it
@@ -76,7 +78,7 @@ const dump = () => {
 };
 
 let turns = 0;
-const finishTurn = () => {
+const finishTurn = (summary?: string) => {
   const usage = process.env.FAKE_CODEX_USAGE_TURNS ? JSON.stringify(JSON.parse(process.env.FAKE_CODEX_USAGE_TURNS)[turns++] ?? []) : process.env.FAKE_CODEX_USAGE;
   // bench-quiet never started tool items (see turn/start), so there is
   // nothing to complete — a text-only fixture turn.
@@ -91,8 +93,10 @@ const finishTurn = () => {
     notify("item/agentMessage/delta", { itemId: "m1", delta: "done from " });
     notify("item/agentMessage/delta", { itemId: "m1", delta: "fake codex" });
   }
-  const messages = process.env.FAKE_CODEX_MESSAGES ? JSON.parse(process.env.FAKE_CODEX_MESSAGES) : [{ text: "done from fake codex" }];
-  messages.forEach((message: object, i: number) => notify("item/completed", { item: { id: `m${i + 1}`, type: "agentMessage", ...message } }));
+  const messages: Array<{ text: string; phase?: string }> = summary !== undefined
+    ? [{ text: summary, phase: "final_answer" }]
+    : process.env.FAKE_CODEX_MESSAGES ? JSON.parse(process.env.FAKE_CODEX_MESSAGES) : [{ text: "done from fake codex" }];
+  messages.forEach((message, i) => notify("item/completed", { item: { id: `m${i + 1}`, type: "agentMessage", ...message } }));
   if (usage) {
     // like the real app-server: one report per model call, each carrying
     // that call (`last`) and the running thread total
@@ -121,7 +125,8 @@ const finishTurn = () => {
       },
     });
   }
-  dump();
+  // The summary helper has its own response file and can finish after a chat turn.
+  if (summary === undefined) dump();
   notify("turn/completed", { turn: { status: "completed" } });
 };
 
@@ -308,6 +313,14 @@ process.stdin.on("data", (chunk) => {
         }
         out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "native-turn-1" } } });
         notify("turn/started", { threadId: "codex-thread-1", turn: { id: "native-turn-1" } });
+        const questionFixture = process.env.FAKE_CODEX_QUESTION_FILE;
+        if (questionFixture) {
+          const { trigger, questions } = JSON.parse(readFileSync(questionFixture, "utf8"));
+          if (msg.params.input?.[0]?.text?.endsWith(trigger)) {
+            out({ jsonrpc: "2.0", id: 101, method: "item/tool/requestUserInput", params: { questions } });
+            break;
+          }
+        }
         if (mode.startsWith("steer")) {
           notify("item/agentMessage/delta", { delta: "working" });
           for (const [i, message] of JSON.parse(process.env.FAKE_CODEX_COMMENTARY ?? "[]").entries()) notify("item/completed", { item: { id: `c${i + 1}`, type: "agentMessage", ...message } });
@@ -350,7 +363,16 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: 100, method: "execCommandApproval", params: { command: approvalCommand } });
           // turn continues from the approval response handler above
         } else {
-          finishTurn();
+          const summaryFile = process.env.FAKE_CODEX_SUMMARY_FILE;
+          const prompt = msg.params.input?.[0]?.text ?? "";
+          if (summaryFile && prompt.startsWith("Create a provider-neutral durable summary")) {
+            const { body, quotes }: { body: string; quotes: string[] } = JSON.parse(readFileSync(summaryFile, "utf8"));
+            // Match each response to its replay even while background summaries are being built.
+            const batch = String(process.pid).padStart(8, "0");
+            const summary = ["SUMMARY", `Review batch ${batch}`, body, ...quotes.filter((line) => prompt.includes(line))].join("\n");
+            writeFileSync(`${summaryFile}.${batch}`, summary);
+            finishTurn(summary);
+          } else finishTurn();
         }
         break;
       }
