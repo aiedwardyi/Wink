@@ -157,6 +157,7 @@ export function useDialWarm(enabled: boolean, open: boolean): boolean {
 export type ModelDialHandle = { key: (event: ReactKeyboardEvent) => boolean };
 
 type ModelDialProps = {
+  light: boolean;
   rows: PickerRow[];
   draft: ModelSelection;
   canCommit: (selection: ModelSelection) => boolean;
@@ -189,7 +190,7 @@ function Odometer({ value, int, dec }: { value: number | undefined; int: number;
   );
 }
 
-export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
+export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
   const { t } = useI18n();
   const phone = useMatch(`${PHONE_DIAL_QUERY}, ${NARROW_DIAL_QUERY}`, true);
   const models = pickerModels(rows);
@@ -205,7 +206,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
   const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
   const labLocked = rows[lab] ? locked(rows[lab]!) : false;
   const pickable = canCommit(draft);
-  const accent = modelFamilyAccent(item?.instance.driverKind);
+  const accent = (row?: PickerRow) => light ? "var(--dial-blue)" : modelFamilyAccent(row?.instance.driverKind);
   const step = 360 / Math.max(count, 1);
   const labStep = 360 / Math.max(rows.length, 1);
   const names = models.map((model) => {
@@ -463,7 +464,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
     "--lab": labTurn,
     "--step": step,
     "--lab-step": labStep,
-    "--accent": accent,
+    "--accent": accent(item),
     "--g": `${150 + (level + 0.5) * 240 / Math.max(efforts.length, 1)}deg`,
     "--pw": `${fit.room[0]}px`,
     "--ph": `${fit.room[1]}px`,
@@ -479,12 +480,12 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
   };
 
   return (
-    <div ref={stageRef} className="model-dial">
+    <div ref={stageRef} className="model-dial" data-light={light || undefined}>
       <div ref={stage} className="dial-stage" style={stageStyle} data-max={max || undefined} data-phone={phone || undefined}>
         {sized && <>
         <div className="dial-layer dial-scene" aria-hidden>
           <div className="dial-layer dial-scene-base" />
-          {rows.map((row, j) => <div key={row.instance.instanceId} className="dial-layer dial-scene-lab" data-on={j === lab || undefined} style={{ "--c": modelFamilyAccent(row.instance.driverKind) } as CSSProperties} />)}
+          {rows.map((row, j) => <div key={row.instance.instanceId} className="dial-layer dial-scene-lab" data-on={j === lab || undefined} style={{ "--c": accent(row) } as CSSProperties} />)}
         </div>
         <svg className="dial-orbits" viewBox="0 0 1200 1200" aria-hidden>
           <g fill="none" stroke="var(--dial-line, #ffffff)" strokeOpacity=".05">
@@ -504,7 +505,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
           <svg className="dial-layer dial-spin dial-ticks" viewBox="0 0 480 480" aria-hidden>
             {models.map((model, j) => {
               const d = sector(212, 226, j * step - (step / 2 - 1), j * step + (step / 2 - 1));
-              return <g key={`${model.instance.instanceId}:${model.cell.options[0]!.id}`} className="dial-chamber" data-on={j === index || undefined} style={{ "--c": modelFamilyAccent(model.instance.driverKind) } as CSSProperties}><path d={d} fill="var(--dial-line, #fff)" fillOpacity=".07" /><path className="lit" d={d} /></g>;
+              return <g key={`${model.instance.instanceId}:${model.cell.options[0]!.id}`} className="dial-chamber" data-on={j === index || undefined} style={{ "--c": accent(model) } as CSSProperties}><path d={d} fill="var(--dial-line, #fff)" fillOpacity=".07" /><path className="lit" d={d} /></g>;
             })}
             <g stroke="var(--dial-line, #fff)" strokeOpacity=".35" strokeWidth="1.2">
               {models.map((_, j) => {
@@ -521,7 +522,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
             {rows.map((row, j) => <path key={row.instance.instanceId} d={sector(142, 206, j * labStep - (labStep / 2 - 1), j * labStep + (labStep / 2 - 1))} fill="url(#dial-seg-fill)" stroke="var(--dial-line, #fff)" strokeOpacity=".07" />)}
           </svg>
           {rows.map((row, j) => (
-            <svg key={row.instance.instanceId} className="dial-layer dial-wedge" viewBox="0 0 480 480" data-on={j === lab || undefined} style={{ "--c": modelFamilyAccent(row.instance.driverKind), "--j": j } as CSSProperties} aria-hidden>
+            <svg key={row.instance.instanceId} className="dial-layer dial-wedge" viewBox="0 0 480 480" data-on={j === lab || undefined} style={{ "--c": accent(row), "--j": j } as CSSProperties} aria-hidden>
               <defs>
                 <pattern id={`dial-hatch-${j}`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1.6" height="7" fill="currentColor" fillOpacity=".38" /></pattern>
                 <radialGradient id={`dial-wash-${j}`} cx="240" cy="240" r="206" gradientUnits="userSpaceOnUse"><stop offset=".68" stopColor="currentColor" stopOpacity=".04" /><stop offset="1" stopColor="currentColor" stopOpacity=".22" /></radialGradient>
@@ -539,7 +540,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
               data-dial-lab={row.instance.instanceId}
               data-on={j === lab || undefined}
               data-locked={locked(row) || undefined}
-              style={{ "--a": `${j * labStep}deg`, "--c": modelFamilyAccent(row.instance.driverKind) } as CSSProperties}
+              style={{ "--a": `${j * labStep}deg`, "--c": accent(row) } as CSSProperties}
               aria-label={locked(row) ? `${row.label}, ${t("model.signInRequired")}` : row.label}
               onClick={() => go(labOf.indexOf(j))}
             >
@@ -571,7 +572,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
           {efforts.length > 0 && <div className="dial-layer dial-spin dial-pointer"><div className="dial-nub" /></div>}
           <div ref={tile} className="dial-tile">
             {rows.map((row, j) => (
-              <div key={row.instance.instanceId} className="dial-logo" data-on={j === lab || undefined} style={{ "--c": modelFamilyAccent(row.instance.driverKind), "--j": j } as CSSProperties}>
+              <div key={row.instance.instanceId} className="dial-logo" data-on={j === lab || undefined} style={{ "--c": accent(row), "--j": j } as CSSProperties}>
                 <ProviderMark driverKind={row.instance.driverKind} size={72} className="dial-mark" />
               </div>
             ))}
@@ -611,7 +612,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
                 </button>
               );
             })}
-            {rows.map((row, j) => <div key={row.instance.instanceId} className="dial-frame" data-on={j === lab || undefined} style={{ "--c": modelFamilyAccent(row.instance.driverKind) } as CSSProperties} />)}
+            {rows.map((row, j) => <div key={row.instance.instanceId} className="dial-frame" data-on={j === lab || undefined} style={{ "--c": accent(row) } as CSSProperties} />)}
           </div>
         </div>
 

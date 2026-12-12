@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { modelDialEnabled } from "@/lib/feature-flags";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { savePickerLook } from "@/lib/picker-look";
 import * as phoneSwipe from "@/lib/phone-swipe";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
@@ -156,6 +157,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root?.unmount());
+  savePickerLook("theme");
   document.body.replaceChildren();
   dispatch.mockReset();
   vi.useRealTimers();
@@ -166,6 +168,27 @@ afterEach(async () => {
 });
 
 describe("ModelDial", () => {
+  it.each([
+    ["precision-arcade-light", true],
+    ["precision-arcade", false],
+    ["atelier", false],
+    ["notebook", false],
+  ] as const)("scopes the blue dial to Light and the default light theme on %s", async (skin, auto) => {
+    media();
+    localStorage.setItem("omb-skin", skin);
+    await mount();
+    const dial = document.querySelector<HTMLElement>(".model-dial")!;
+    expect(dial.hasAttribute("data-light")).toBe(auto);
+    await act(async () => savePickerLook("light"));
+    expect(dial.hasAttribute("data-light")).toBe(true);
+    const colors = [...dial.querySelectorAll<HTMLElement>(".dial-chamber, .dial-wedge, .dial-logo, .dial-frame")].map((el) => el.style.getPropertyValue("--c"));
+    expect(new Set(colors)).toEqual(new Set(["var(--dial-blue)"]));
+    for (const look of ["atelier", "dark"] as const) {
+      await act(async () => savePickerLook(look));
+      expect(dial.hasAttribute("data-light")).toBe(false);
+    }
+  });
+
   it("steps models with up and down and wraps at the ends", async () => {
     media();
     await mount();
