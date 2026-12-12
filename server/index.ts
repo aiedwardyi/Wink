@@ -2881,12 +2881,16 @@ function messageWindow(threadId: string, messageId: string, limit: number) {
 /** One connected client, and what it asked to be sent. */
 interface SseClient {
   res: ServerResponse;
+  /** A resumed client already has these frames from its cursor or the replay. */
+  replayedThrough: number;
   /** Live screen frames carry a base64 desktop capture every few seconds
    * while a bot works. A client that isn't showing the computer panel —
    * a phone on cellular, most of all — should not pay for them. */
   screens: boolean;
 }
 const sseClients = new Set<SseClient>();
+type SseFirstText = { turnId: string; seq: number; sent: WeakSet<SseClient> };
+const sseFirstText = new Map<string, SseFirstText>();
 
 /** Every frame is numbered, and the last thousand are kept, so a client
  * whose connection dropped can ask for what it missed instead of
@@ -3009,10 +3013,27 @@ function writeBroadcastFrame(payload: Record<string, unknown>, alreadyMasked = f
   // detection stays honest, but never retain their base64 payloads.
   replayBuffer.push(replaySlot(seq, kind, safe, frame));
   if (replayBuffer.length > REPLAY_MAX) replayFloor = replayBuffer.shift()!.seq;
+
+  // A masked prefix can be empty. Wait for the first frame the client can show.
+  const event = kind === "runtime" ? safe.event as RuntimeEvent | undefined : undefined;
+  let firstText: SseFirstText | undefined;
+  if (event?.turnId) {
+    const seen = sseFirstText.get(event.threadId);
+    if (event.type === "turn.completed" && seen?.turnId === event.turnId) {
+      sseFirstText.delete(event.threadId);
+    } else if (event.type === "content.delta" && (event.streamKind ?? "assistant_text") === "assistant_text" && event.delta) {
+      firstText = seen?.turnId === event.turnId ? seen : { turnId: event.turnId, seq, sent: new WeakSet() };
+      if (firstText !== seen) sseFirstText.set(event.threadId, firstText);
+    }
+  }
   for (const client of [...sseClients]) {
     if (!wants(client, kind)) continue;
     try {
       client.res.write(frame);
+      if (firstText && firstText.seq > client.replayedThrough && !firstText.sent.has(client)) {
+        firstText.sent.add(client);
+        sendNow(client.res);
+      }
     } catch {
       sseClients.delete(client);
     }
@@ -9412,7 +9433,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // ── events stream ──
     if (method === "GET" && path === "/api/events") {
       traceOpenSse(url, sseClients.size);
-      const client: SseClient = { res, screens: url.searchParams.get("screens") !== "off" };
+      const client: SseClient = { res, replayedThrough: 0, screens: url.searchParams.get("screens") !== "off" };
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -9452,6 +9473,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         for (const buffered of replayBuffer) {
           if (buffered.seq > since && buffered.frame && wants(client, buffered.kind)) res.write(buffered.frame);
         }
+        client.replayedThrough = lastSeq;
       }
 
       sseClients.add(client);
