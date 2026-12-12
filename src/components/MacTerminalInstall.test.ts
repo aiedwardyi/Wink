@@ -533,8 +533,8 @@ describe("Mac first launch", () => {
   });
 
   it.each([
-    ["en", "black Terminal window", "Allow", "usually takes a minute or two"],
-    ["ko", "검은색 터미널 창", "허용", "보통 1~2분"],
+    ["en", "black Terminal window", "Follow any prompts", "usually takes a minute or two"],
+    ["ko", "검은색 터미널 창", "안내가 나오면", "보통 1~2분"],
   ] as const)("explains Terminal before setup and shows progress in %s", async (locale, terminal, allow, timing) => {
     persistPreference(locale);
     const b = bridge(0);
