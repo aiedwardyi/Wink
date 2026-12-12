@@ -8,7 +8,7 @@ import type { RateLimitsReport } from "./rate-limits-store.ts";
 import { createUsageBoard } from "./usage-board.ts";
 import { createUsageHistory } from "./usage-history.ts";
 import { AGY_NOT_A_PLAN, AgyVerifyRequired, createUsageRefresh, readAntigravityUsageCommand } from "./usage-refresh.ts";
-import { codexRateLimitWindows } from "./drivers/rate-limits.ts";
+import { antigravityRateLimitWindows, codexRateLimitWindows } from "./drivers/rate-limits.ts";
 
 type Deps = Parameters<typeof createUsageBoard>[0];
 type Row = ReturnType<Deps["accounts"]["list"]>[number];
@@ -92,6 +92,18 @@ afterEach(() => {
 });
 
 describe("usage board", () => {
+  it("preserves room in the Gemini pool when the other weekly pool is spent", async () => {
+    const s = setup();
+    s.setRows([{ ...s.rows()[0]!, id: "gemini", of: "gemini", driverKind: "gemini" }]);
+    const resetTime = now + 86_400_000;
+    const windows = antigravityRateLimitWindows({ groups: [
+      { name: "Gemini Models", buckets: [{ id: "gemini-weekly", remainingFraction: 0.5, resetTime }] },
+      { name: "Claude and GPT models", buckets: [{ id: "3p-weekly", remainingFraction: 0, resetTime }] },
+    ] }, now);
+    s.accept("gemini", { observedAt: new Date(now).toISOString(), windows });
+    expect(account(await s.board.read(), "gemini").windows).toMatchObject([{ usedPercent: 100, otherPoolLeft: true }]);
+  });
+
   it("keeps a background note limit out of displayed usage", async () => {
     const s = setup();
     s.rateLimits.set("claude", { observedAt: new Date(now).toISOString(), windows: [], noteLimit: { resetsAt: null } });

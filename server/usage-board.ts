@@ -313,6 +313,7 @@ export function createUsageBoard(deps: Deps) {
         id: text(window.id, "other"), kind: kind(window), usedPercent: window.usedPercent,
         resetsAt: Number.isFinite(window.resetsAt) ? window.resetsAt : null,
         windowMinutes: Number.isFinite(window.windowMinutes) ? window.windowMinutes! : null,
+        ...(window.otherPoolLeft && { otherPoolLeft: true }),
       }));
       const points = history.accounts[row.id];
       const busy = new Set(active.filter((turn) => turn.accountId === row.id).map((turn) => turn.botId));

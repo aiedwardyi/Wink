@@ -1,7 +1,12 @@
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Atom, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hexagon, Leaf, MoonStar, Mountain, Orbit, Sparkle, Sparkles, Sun, X } from "lucide-react";
-import { shownModelSelection, useStore, type Bot, type ModelSelection } from "@/state/store";
+import { shownModelSelection, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
+import { usageAccount } from "@/lib/accounts";
+import { modelLimitReached } from "@/lib/usage";
+import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
+import { useVisibleClock } from "@/lib/use-visible-clock";
+import { meterTarget } from "./ChatPlanMeters";
 import { filterCustomModels } from "@/lib/custom-models";
 import { chipEffortLabel, chipEffortShortLabel, chipPhoneName,displayedChipEffort, engineBadgeText, modelChipText, modelChipTitle, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { movePicker, pickerColumn, pickerEfforts, pickerModels, pickerRows, selectPickerEffort, selectPickerModel, withPickerEffort } from "@/lib/cross-model-picker";
@@ -51,6 +56,25 @@ type PickerStore = {
   dispatch: ReturnType<typeof useStore>["dispatch"];
   refreshInstances: () => Promise<void>;
 };
+
+function EngineBadge({ instances, instance, model, custom }: {
+  instances: InstanceInfo[]; instance: InstanceInfo; model: string; custom?: boolean;
+}) {
+  const { t } = useI18n();
+  const { board, status } = useSyncExternalStore(observeUsageBoard, usageBoardState, usageBoardState);
+  // Tick with the usage bar, but also honor a reset earlier in the minute we open.
+  useVisibleClock();
+  const main = usageAccount(instances, instance.instanceId);
+  const account = meterTarget(board, instances, instance.instanceId)?.account;
+  // A saved board can still name the previous Main until the first live read.
+  const windows = account && (status === "ready" || account.id === main?.instanceId)
+    ? account.windows : main?.rateLimits?.windows;
+  const kind = engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in"
+    : !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : "ready";
+  const color = kind === "checking" ? "bg-control text-ink-secondary" : kind === "limit" ? "bg-danger/10 text-danger"
+    : kind === "not-installed" || (kind === "sign-in" && !custom) ? "bg-warning/10 text-warning" : "bg-success/10 text-success";
+  return <span className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
+}
 
 export function ModelPicker(props: ModelPickerProps) {
   const store = useStore();
@@ -613,9 +637,7 @@ export function ModelPickerControl({
             {price && <span data-model-price className="shrink-0 whitespace-nowrap" title={t("model.priceUnits")}>{price} {t("model.pricePerMillion")}</span>}
             {runCost != null && <span data-model-run-cost className="shrink-0 whitespace-nowrap">{formatCost(runCost)}{t("model.dial.perTask")}</span>}
             {!instance && <span>{t("model.offList")}</span>}
-            {instance && <span className={cn("rounded-full px-2 py-0.5", engineChecking(instance) ? "bg-control text-ink-secondary" : blocked ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
-              {engineBadgeText(instance.snapshot, engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in" : "ready", t)}
-            </span>}
+            {instance && <EngineBadge instances={state.instances} instance={instance} model={draft.model} custom={isCustom} />}
           </div>
           {setup}
         </div>

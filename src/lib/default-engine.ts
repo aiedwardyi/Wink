@@ -9,6 +9,7 @@
 // modelSelection and the server path is unchanged.
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { isRetiredEngineKind } from "../../shared/model-selection.ts";
+import { modelLimitReached } from "./usage";
 
 export function defaultModelSelection(
   instances: readonly InstanceInfo[] | undefined,
@@ -19,14 +20,7 @@ export function defaultModelSelection(
     (instance) => instance.snapshot.state === "available" && Boolean(instance.models.default) && !isRetiredEngineKind(instance.driverKind),
   );
   const exhausted = (instance: InstanceInfo): boolean =>
-    instance.rateLimits?.windows.some(
-      (window) =>
-        // A model-only window (seven_day_opus) counts only for that model
-        (!window.id.startsWith("seven_day_") || instance.models.default.includes(window.id.slice(10))) &&
-        Number.isFinite(window.usedPercent) &&
-        window.usedPercent >= 100 &&
-        !(window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt <= now),
-    ) === true;
+    modelLimitReached(instance.rateLimits?.windows, instance.models.default, now);
   const signedIn = eligible.filter((instance) => instance.snapshot.authenticated !== false);
   const pool = signedIn.length ? signedIn : eligible;
   const pick = pool.find((instance) => !exhausted(instance)) ?? pool[0];
