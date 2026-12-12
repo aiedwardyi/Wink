@@ -83,7 +83,7 @@ it("keeps the conversation when its configured file drive is unavailable", async
   expect(await roomTurnMessages(roomId, [row])).toEqual([row]);
 });
 
-it.skipIf(process.platform === "win32")("does not follow a blob link outside the room folder", async () => {
+it.skipIf(process.platform === "win32")("POSIX: does not follow a blob link outside the room folder", async () => {
   const row = await message();
   const blob = join(roomFilesRoot(), roomId, row.roomFiles![0]!.id);
   const outside = join(DATA_DIR, "outside.png");
