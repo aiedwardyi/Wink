@@ -209,6 +209,10 @@
   content-visibility: visible;
 }
 
+[data-orbit-transcript] :is([data-settled], [data-landing]) > .animate-msg-in {
+  --message-enter-offset: 0px;
+}
+
 /* These skins zero the bot padding the chips pull up into. */
 :is([data-skin="claude"], [data-skin="notebook"]) [data-orbit-message="bot"] [data-orbit-message-body]:has(> [data-message-reactions]) > [data-orbit-message-content] {
   padding-bottom: 0.875rem;
@@ -4709,7 +4713,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
 }
 /* new message settle-in: subtle, fast, GPU-only */
 @keyframes msg-in {
-  from { transform: translateY(4px); opacity: 0; }
+  from { transform: translateY(var(--message-enter-offset, 4px)); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
 /* mascot arrives at the tail */

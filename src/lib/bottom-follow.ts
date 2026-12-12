@@ -99,15 +99,19 @@ export function captureTranscriptAnchor(el: HTMLElement | null): TranscriptAncho
     const box = rowBox(row);
     if (!box || box.bottom <= pane.top || box.top >= pane.bottom) continue;
     const attribute = row.hasAttribute("data-mid") ? "data-mid" : "data-run";
-    return { attribute, id: row.getAttribute(attribute)!, top: box.top };
+    return { attribute, id: row.getAttribute(attribute)!, top: box.top - pane.top };
   }
   return null;
 }
 
+export function transcriptAnchorRow(el: HTMLElement, anchor: TranscriptAnchor): Element | undefined {
+  return Array.from(el.querySelectorAll(`[${anchor.attribute}]`)).find((row) => row.getAttribute(anchor.attribute) === anchor.id);
+}
+
 export function restoreTranscriptAnchor(el: HTMLElement, anchor: TranscriptAnchor): boolean {
-  const row = Array.from(el.querySelectorAll(`[${anchor.attribute}]`)).find((row) => row.getAttribute(anchor.attribute) === anchor.id);
+  const row = transcriptAnchorRow(el, anchor);
   const box = row && rowBox(row);
-  if (box) el.scrollTop += box.top - anchor.top;
+  if (box) el.scrollTop += box.top - el.getBoundingClientRect().top - anchor.top;
   return Boolean(box);
 }
 

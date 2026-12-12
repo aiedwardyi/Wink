@@ -6,7 +6,7 @@ import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
+import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref, type RefObject } from "react";
 import {
   AlertTriangle,
   Check,
@@ -107,7 +107,7 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -127,8 +127,8 @@ import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
-import { isRinging } from "@/lib/routine-ring";
-import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
+import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
@@ -994,6 +994,29 @@ export function PinnedBanner({
   );
 }
 
+type ReadingPosition = { anchor: TranscriptAnchor; messageId: string };
+
+class TranscriptSwitch extends Component<{
+  threadId: string;
+  reading: boolean;
+  scroller: RefObject<HTMLDivElement | null>;
+  firstMessageId?: string;
+  positions: Map<string, ReadingPosition>;
+}> {
+  getSnapshotBeforeUpdate(before: Readonly<typeof this.props>): ReadingPosition | null {
+    if (before.threadId === this.props.threadId || !before.reading) return null;
+    const anchor = captureTranscriptAnchor(before.scroller.current);
+    const messageId = anchor?.attribute === "data-mid" ? anchor.id : before.firstMessageId;
+    return anchor && messageId ? { anchor, messageId } : null;
+  }
+
+  componentDidUpdate(before: Readonly<typeof this.props>, _state: unknown, position: ReadingPosition | null) {
+    if (position) before.positions.set(before.threadId, position);
+  }
+
+  render() { return null; }
+}
+
 export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
@@ -1025,10 +1048,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
-  const elsewhere = routineWorkingElsewhere(
-    bot.threadId,
-    activeRunForBot(state.routineRuns, bot.id),
-  );
   const runReturn = routineThreadReturn({
     botId: bot.id,
     viewedThreadId: bot.threadId,
@@ -1243,6 +1262,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     followRef.current = next;
     setFollow(next);
   }, []);
+  const [readingPositions] = useState(() => new Map<string, ReadingPosition>());
   // older rows mounting above a box mid-scroll would leave it short of view
   const [revealing, setRevealing] = useState(false);
   useEffect(() => onStopFollow(scrollRef.current, () => { setBottomFollow(false); setRevealing(true); }, () => setRevealing(false)), [setBottomFollow]);
@@ -1418,7 +1438,26 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
   const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
+  const wakeRuns = useMemo(() => unseenRunsInChat(state.routineRuns, bot.threadId).filter((run) => run.wakeChat),
+    [state.routineRuns, bot.threadId]);
+  const wakeTargets = useMemo(() => wakeRuns.flatMap((run) => {
+    const messageId = wakeReplyId(run, shown);
+    return messageId ? [{ runId: run.id, messageId }] : [];
+  }), [wakeRuns, shown]);
+
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
+  useEffect(() => {
+    if (hidden || preview) return;
+    const saved = readingPositions.get(bot.threadId);
+    readingPositions.delete(bot.threadId);
+    const focus = state.focusMessage;
+    if (focus?.threadId === bot.threadId && !focus.consumed) return;
+    const wake = wakeTargets[0];
+    if (wake) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: wake.messageId, quiet: true });
+    else if (saved && !wakeRuns.length) {
+      dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
+    }
+  }, [bot.threadId, dispatch, hidden, preview, readingPositions]);
 
   // A focus target may sit hundreds of rows before the mounted tail. Fit the
   // window to it first; useFocusMessage scrolls and flashes only once React
@@ -1466,6 +1505,35 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     state.focusMessage?.threadId === bot.threadId &&
     !shown.some((message) => message.id === state.focusMessage?.messageId);
   useFocusMessage(bot.threadId, !preview && shown.length > 0 && !focusPaging && focusWindowNonce === state.focusMessage?.nonce);
+  const chatOnScreen = !hidden && !preview && state.selectedId === bot.id && routineChatOnScreen(state);
+  useEffect(() => {
+    const pane = scrollRef.current;
+    if (!pane || !chatOnScreen || !wakeTargets.length) return;
+    const rows = wakeTargets.flatMap(({ runId, messageId }) => {
+      const row = pane.querySelector(`[data-mid="${CSS.escape(messageId)}"]`)?.lastElementChild;
+      return row ? [{ runId, row }] : [];
+    });
+    if (!rows.length) return;
+    const settle = () => {
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      const viewport = pane.getBoundingClientRect();
+      for (const { runId, row } of rows) {
+        const box = row.getBoundingClientRect();
+        if (box.height && box.bottom > viewport.top && box.top < viewport.bottom) {
+          dispatch({ type: "markRoutineRunSeen", runId });
+        }
+      }
+    };
+    const observer = new IntersectionObserver(settle, { root: pane });
+    for (const { row } of rows) observer.observe(row);
+    window.addEventListener("focus", settle);
+    document.addEventListener("visibilitychange", settle);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("focus", settle);
+      document.removeEventListener("visibilitychange", settle);
+    };
+  }, [chatOnScreen, dispatch, wakeTargets, windowedMessages]);
   useEffect(() => {
     if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, windowSize, renders) === transcriptWindow) return;
     setTranscriptWindow((w) => followedWindow(w, messages.length, windowSize, renders));
@@ -1763,37 +1831,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
       <ReconnectingCue />
 
-      {elsewhere && (
-        <div className="w-full px-5">
-          <div
-            role="status"
-            className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5"
-          >
-            <Loader2 size={13} className="shrink-0 animate-spin text-accent" />
-            <p className="min-w-0 flex-1 text-[12.5px] text-ink">
-              {elsewhere.status === "queued"
-                ? t("chat.routineQueuedElsewhere", { name: elsewhere.name })
-                : elsewhere.status === "waiting"
-                  ? t("chat.routineWaitingElsewhere", { name: elsewhere.name })
-                  : t("chat.routineRunningElsewhere", { name: elsewhere.name })}
-            </p>
-            {elsewhere.threadId && (
-              <button
-                type="button"
-                onClick={() => {
-                  const threadId = elsewhere.threadId;
-                  if (!threadId) return;
-                  dispatch({ type: "switchTask", botId: bot.id, threadId });
-                }}
-                className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent hover:bg-accent/10"
-              >
-                {t("chat.openRoutineThread")}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {runReturn && (
         <div className="w-full px-5">
           <div
@@ -1849,6 +1886,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {arcadeBanner && (
         <PromptBanner key={transcriptKey} transcriptKey={`chat:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />
       )}
+      <TranscriptSwitch
+        threadId={bot.threadId}
+        reading={!follow && !hidden && !preview}
+        scroller={scrollRef}
+        firstMessageId={windowedMessages[0]?.id}
+        positions={readingPositions}
+      />
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
         ref={scrollRef}

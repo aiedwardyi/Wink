@@ -24,13 +24,14 @@ function harness() {
   dirs.push(dir);
   const file = join(dir, "routines.json");
   let now = START;
+  let busy = false;
   const fired: Array<{ botId: string; threadId: string; line: string }> = [];
   const emitted: any[] = [];
   const options = (): RoutineManagerOptions => ({
     file,
     now: () => now,
     emit: (payload) => emitted.push(payload),
-    botState: () => "ready",
+    botState: () => busy ? "busy" : "ready",
     createTask: () => ({ threadId: "detached" }),
     startTurn: async () => { throw new Error("a wake never runs detached"); },
     startChatTurn: async (run, line) => { fired.push({ botId: run.botId, threadId: run.sourceThreadId!, line }); },
@@ -42,6 +43,7 @@ function harness() {
     fired,
     emitted,
     setNow: (value: number) => (now = value),
+    setBusy: (value: boolean) => (busy = value),
     restart: () => { manager.stop(); manager = new RoutineManager(options()); return manager; },
   };
 }
@@ -98,6 +100,29 @@ describe("self-wake", () => {
     h.restart();
     await h.manager.tick();
     expect(h.fired).toHaveLength(1);
+  });
+
+  it("offers a queued wake once after restart and stops offering it once seen", async () => {
+    const h = harness();
+    expect(wake(h, iso(START + 5 * 60_000)).ok).toBe(true);
+    h.setBusy(true);
+    h.setNow(START + 5 * 60_000);
+    await h.manager.tick();
+    const queued = h.manager.listRuns()[0]!;
+    expect(queued.status).toBe("queued");
+    expect(h.manager.unseenWakeChat(queued.id)).toBeUndefined();
+    expect(h.fired).toHaveLength(0);
+
+    h.restart();
+    h.setBusy(false);
+    await h.manager.tick();
+    expect(h.fired).toHaveLength(1);
+    expect(h.manager.commitWakeChat(queued.id, "other-chat")).toBe(false);
+    expect(h.manager.commitWakeChat(queued.id, "chat-7")).toBe(true);
+    expect(h.manager.commitWakeChat(queued.id, "chat-7")).toBe(false);
+    expect(h.manager.unseenWakeChat(queued.id)).toMatchObject({ sourceThreadId: "chat-7" });
+    h.manager.markSeen(queued.id);
+    expect(h.manager.unseenWakeChat(queued.id)).toBeUndefined();
   });
 
   it("never saves its queued run while the wake is still pending", async () => {
