@@ -68,7 +68,7 @@ const CARD_TEXT_CHARS = 200;
 const CARD_CHOICE_CHARS = 40;
 const CARD_CHOICES = 6;
 
-interface ReplayUnit extends ReplayMessage {
+export interface ReplayUnit extends ReplayMessage {
   id: string;
   pathIndex: number;
   /** summarizer line prefix; a room line's text already names its speaker */
@@ -523,7 +523,7 @@ function cardAnswer(card: OptionCardData): string | null {
   return card.answerText ? replyExcerpt(card.answerText, CARD_TEXT_CHARS) : "";
 }
 
-function cardQuestion(card: OptionCardData): string {
+export function cardQuestion(card: OptionCardData): string {
   // Wink's quiz asks in its title; its subtitle is a generic hint.
   if (!card.requestId && !card.askUser) return card.title;
   if (card.tool === "ask_bot" || card.tool === "delegate_bot") return `${card.title}: ${card.subtitle}`;
@@ -563,7 +563,7 @@ function routineRunText(card: RoutineRunCardData): string | null {
   return `[Routine card] ${replyExcerpt(redactSecretsInText(line), CARD_TEXT_CHARS)}${result}${failed}`;
 }
 
-function replayUnits(
+export function replayUnits(
   messages: Message[],
   excludeIds: ReadonlySet<string>,
   userName: string,
@@ -1109,6 +1109,7 @@ export type CompactionPlan =
       transcript: ModelContextMessage[];
       budgetTokens: number;
       estimatedTokens: number;
+      units?: ReplayUnit[];
       nativeReplay?: true;
       replaySummary?: ReplaySummaryPatch;
     }
@@ -1132,6 +1133,7 @@ export function planCompaction(input: {
   nativePrompt?: NativePromptSize;
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
+  retainUnits?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
@@ -1173,7 +1175,7 @@ export function planCompaction(input: {
   const currentTurns = units.filter((unit) => unit.turn).length;
   const real = input.nativeAt ? input.nativePrompt : undefined;
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
-  const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens };
+  const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens, ...(input.retainUnits && { units: dated }) };
   if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;

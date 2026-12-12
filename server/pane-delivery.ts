@@ -20,7 +20,7 @@ export function planPaneDelivery(rows: Message[], skip: ReadonlySet<string>, tas
  * reservation. Narrow the same prefix in both prompts before dispatch. */
 export function finalPaneDelivery(plan: ReturnType<typeof planPaneDelivery>, input: {
   window: number; text: string; fallback?: string; system: string; systemUpdate: string;
-  transcript?: { text: string }[]; prompt: string;
+  transcript?: { text: string }[]; prompt: string; overhead?: number;
 }) {
   const { text, fallback, prompt, window } = input;
   const unchanged = { text, fallback, ids: plan.ids };
@@ -29,7 +29,7 @@ export function finalPaneDelivery(plan: ReturnType<typeof planPaneDelivery>, inp
     estimateContextTokens([{ text }, { text: input.systemUpdate }, ...input.transcript ?? []]),
     fallback ? estimateContextTokens([{ text: fallback }]) : 0,
   );
-  const excess = used - nativeReplayBudget(window);
+  const excess = used + (input.overhead ?? 0) - nativeReplayBudget(window);
   if (excess <= 0) return unchanged;
   const pending = new Set(plan.pendingIds);
   const sent = fitPaneNotes(plan.ids.map((id, i) => ({ id, text: plan.notes[i]!, mail: !pending.has(id) })), plan.tokens - excess - 32);

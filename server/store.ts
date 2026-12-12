@@ -92,6 +92,7 @@ export interface OptionCardData {
   answered?: string;
   /** a provider question's typed answer; `answered` holds only "answer" */
   answerText?: string;
+  answeredAt?: number;
   dismissed?: boolean;
   /** Present when this card is a live provider ask (approval/question). */
   requestId?: string;
@@ -1632,7 +1633,7 @@ export class Store {
   recordCardAnswer(threadId: string, messageId: string, text: string): Message | null {
     const card = this.thread(threadId).messages.find((message) => message.id === messageId)?.card;
     if (!card) return null;
-    return this.patchMessage(threadId, messageId, { card: { ...card, answerText: text } });
+    return this.patchMessage(threadId, messageId, { card: { ...card, answerText: text, answeredAt: Date.now() } });
   }
 
   /** Screen frames are ~100-500KB of base64 each; keeping every frame of a
@@ -2040,7 +2041,8 @@ export class Store {
     const task = this.taskByThread(botId, threadId);
     if (!task) return;
     const current = task.resumeSeed;
-    if (current && current.instanceId === seed.instanceId && current.cursor === seed.cursor && current.compactionId === seed.compactionId) return;
+    if (current && current.instanceId === seed.instanceId && current.cursor === seed.cursor && current.compactionId === seed.compactionId &&
+      current.nativeReplay === seed.nativeReplay && current.handoff === seed.handoff) return;
     task.resumeSeed = { ...seed };
     this.saveBotsSoon();
   }

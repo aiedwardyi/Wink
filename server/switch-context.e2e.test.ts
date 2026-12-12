@@ -5,13 +5,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { estimateContextTokens, isFallbackSummary, MODEL_CONTEXT_FALLBACK, nativeReplayBudget, planCompaction, prepareNativeReplay } from "./context-compaction.ts";
+import { estimateContextTokens, MODEL_CONTEXT_FALLBACK } from "./context-compaction.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
 import type { Message } from "./store.ts";
 import { REPLY_MARKER } from "./turn-context.ts";
-import { TYPED_VALUES_HEADER, typedValuesBlock } from "./typed-values.ts";
+import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch as fetch, spawnHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
@@ -108,6 +108,15 @@ function fixture(name: Chat, images: readonly string[], now: number, sideFile: s
   if (name === "idle" || name === "fit" || name === "reports") {
     add(now - 1, { role: "bot", kind: "activity", tool: { name: "Write", ok: true, writes: [sideFile] } });
   }
+  if (name === "native") {
+    // Reopen a clipped summary that already covered the qualification and the first images.
+    const firstKept = rows.indexOf(rows.filter((row) => row.role === "user")[216]!);
+    add(now - 1, { role: "bot", kind: "compaction", compaction: {
+      v: 1, summary: "The preview needs a release review.\n[summary trimmed to fit]",
+      coveredThroughId: rows[firstKept - 1]!.id, firstKeptId: rows[firstKept]!.id,
+      contextWindow: MODEL_CONTEXT_FALLBACK, estimatedTokensBefore: 12_000, sourceMessageCount: firstKept,
+    } });
+  }
   return { activeLeafId: rows.at(-1)!.id, messages: rows };
 }
 
@@ -137,8 +146,7 @@ function measure(label: string, received: RequestCapture, rows: Message[], now: 
   const wire = [received.history, received.prompt, received.system].join("\n");
   const replay = received.history || received.prompt.split(REPLY_MARKER)[0]!;
   const summaryAt = replay.indexOf("[Wink durable context summary]");
-  expect(summaryAt).toBeGreaterThanOrEqual(0);
-  const summaryAndTail = replay.slice(summaryAt);
+  const summaryAndTail = replay.slice(Math.max(0, summaryAt));
   // No scripted summary line starts with a turn label. Live notes follow the reply marker.
   const tailAt = summaryAndTail.search(/^User: /m);
   const tail = tailAt < 0 ? "" : summaryAndTail.slice(tailAt);
@@ -202,6 +210,16 @@ describe("provider switch replay", () => {
   const bot = async (chat: Chat) =>
     (await api<{ bots: BotFrame[] }>("GET", "/api/bots")).body.bots.find((row) => row.id === botId(chat))!;
   const pickerMs: number[] = [];
+  const firstTextMs: number[] = [];
+  let serialCalls = 0;
+  function firstText(chat: Chat, outgoing?: string) {
+    const start = performance.now();
+    const prior = new Set(events.frames);
+    return events.until((frame) => !prior.has(frame) && frame.kind === "runtime" && frame.event?.threadId === threadId(chat) &&
+      frame.event.turnId !== outgoing && ((frame.event.type === "content.delta" && frame.event.streamKind === "assistant_text" && frame.event.delta) ||
+       (frame.event.type === "item.completed" && frame.event.itemType === "assistant_text")), 20_000)
+      .then(() => firstTextMs.push(+(performance.now() - start).toFixed(2)));
+  }
   const pick = async (chat: Chat, engine: Engine) => {
     const start = performance.now();
     const result = await api<{ bot: BotFrame }>("PATCH", path(chat), {
@@ -258,9 +276,13 @@ describe("provider switch replay", () => {
     const dump = engine === "codex" ? codexDump : claudeDump;
     if (existsSync(dump)) unlinkSync(dump);
     const start = performance.now();
+    const before = serialCalls;
+    const first = firstText(chat);
     await send(chat, text, fields);
     const input = await received(engine, text.split("\n")[0]!);
     const result = measure(`${chat} to ${engine} #${added.length}`, input, rows(chat), now, added, [], performance.now() - start);
+    await first;
+    expect.soft(serialCalls - before, "summary calls during switch").toBe(0);
     await idle(chat);
     return result;
   };
@@ -274,12 +296,6 @@ describe("provider switch replay", () => {
       ].join("\n"),
       quotes: [...captions(rows("idle"), now), longEnd],
     }));
-  };
-
-  const rawSummary = (summary: string) => {
-    const batch = /^Review batch (\d+)$/m.exec(summary)?.[1];
-    if (!batch) throw new Error("Missing summary batch");
-    return readFileSync(join(home, `summary.json.${batch}`), "utf8");
   };
 
   beforeAll(async () => {
@@ -364,7 +380,10 @@ describe("provider switch replay", () => {
     });
     for (const input of [child.stdout!, child.stderr!]) {
       createInterface({ input }).on("line", (line) => {
-        if (line.startsWith("[summary] ") && line.includes('"phase":"compact"')) console.log(line);
+        if (line.startsWith("[summary] ") && line.includes('"phase":"compact"')) {
+          serialCalls++;
+          console.log(line);
+        }
       });
     }
     let stderr = "";
@@ -386,7 +405,7 @@ describe("provider switch replay", () => {
     events?.close();
     if (child) await waitForExit(child, { signal: "SIGTERM" });
     if (home) removeTestData(home);
-    console.log(JSON.stringify({ pickerMs: pickerMs.map((ms) => Number(ms.toFixed(2))) }));
+    console.log(JSON.stringify({ firstTextMs, pickerMs: pickerMs.map((ms) => Number(ms.toFixed(2))) }));
   });
 
   it("keeps the same decisions when the helper response fits", async () => {
@@ -394,8 +413,10 @@ describe("provider switch replay", () => {
     try {
       await pick("fit", "codex");
       const first = await launch("fit", "codex", clarification, [clarification]);
+      expect.soft(first.wire.split(clarification).length).toBe(2);
+      expect(first.injected).toBe(false);
       expect(first.decisions).toBe(first.totalDecisions);
-      for (const line of [dial, theme, nuance]) expect(first.summary.includes(line)).toBe(true);
+      for (const line of [dial, theme, nuance]) expect(first.wire.includes(line)).toBe(true);
       expect(first.trimmed).not.toContain("[summary trimmed to fit]");
     } finally {
       scriptSummary(285);
@@ -405,9 +426,9 @@ describe("provider switch replay", () => {
   it("captures an idle handoff and two round trips", async () => {
     await pick("idle", "codex");
     const first = await launch("idle", "codex", clarification, [clarification]);
-    expect(first.wire.includes(clarification)).toBe(true);
-    expect(first.trimmed).toContain("[summary trimmed to fit]");
-    expect(first.tailUserTurns).toBe(24);
+    expect.soft(first.wire.split(clarification).length).toBe(2);
+    expect.soft(first.decisions).toBe(first.totalDecisions);
+    expect.soft(first.tailUserTurns).toBeGreaterThanOrEqual(24);
     expect(first.tail.includes(displaced)).toBe(true);
     expect.soft(first.wire.includes("Session-start reads already ran"), "startup claim").toBe(false);
     expect.soft(first.wire.includes("joining this conversation"), "handoff during compaction").toBe(true);
@@ -416,11 +437,7 @@ describe("provider switch replay", () => {
     expect(first.wire.includes("Layout side-file marker")).toBe(false);
     expect(first.wire.includes("release-notes.md")).toBe(true);
     expect(first.wire.includes("Project side-file marker")).toBe(false);
-    const summaryResponse = rawSummary(first.summary);
-    for (const line of [dial, theme, nuance]) {
-      expect(summaryResponse.includes(line), line).toBe(true);
-      expect(first.wire.includes(line), line).toBe(false);
-    }
+    for (const line of [dial, theme, nuance]) expect.soft(first.wire.includes(line), line).toBe(true);
     const stored = (await bot("idle")).messages.findLast((row) => row.text === commentary);
     expect.soft(stored).toMatchObject({ text: commentary, summarized: true, replySource: "commentary" });
     expect.soft((await bot("idle")).messages.findLast((row) => row.text === earlierReply)).toMatchObject({ restated: true, replySource: "partial_answer" });
@@ -431,7 +448,7 @@ describe("provider switch replay", () => {
       decisions.push(text);
       const result = await launch("idle", engine, text, decisions);
       expect(decisions.every((line) => result.wire.includes(line))).toBe(true);
-      expect(result.summary).toBe(first.summary);
+      expect.soft(result.decisions).toBe(result.totalDecisions);
       if (index === 0) {
         expect.soft(result.wire.includes(ENGINE_SUMMARY_PREFIX + commentary), "raw commentary").toBe(false);
         expect(result.wire.includes(commentary)).toBe(true);
@@ -442,14 +459,14 @@ describe("provider switch replay", () => {
     }
   }, 60_000);
 
-  it("measures how archived worker reports displace earlier user turns", async () => {
+  it("keeps the recent requests ahead of archived worker reports", async () => {
     await pick("reports", "codex");
     const first = await launch("reports", "codex", clarification, [clarification]);
-    expect(first.wire.includes(clarification)).toBe(true);
-    expect(rawSummary(first.summary).includes(displaced)).toBe(true);
-    expect(first.wire.includes(displaced)).toBe(false);
-    expect(first.panePercent).toBeGreaterThan(50);
-    expect(first.tailUserTurns).toBeLessThan(24);
+    expect.soft(first.wire.split(clarification).length).toBe(2);
+    expect.soft(first.decisions).toBe(first.totalDecisions);
+    expect.soft(first.wire.includes(displaced)).toBe(true);
+    expect.soft(first.paneBytes).toBeLessThanOrEqual(6_000);
+    expect.soft(first.tailUserTurns).toBeGreaterThanOrEqual(24);
   }, 45_000);
 
   it.each(["tool", "burst"] as const)("switches during Read with a queued correction and live reports (%s)", async (chat) => {
@@ -478,6 +495,8 @@ describe("provider switch replay", () => {
         return text;
       }));
       expect(capture("codex", queued)).toBeUndefined();
+      const before = serialCalls;
+      const first = firstText(chat, read.event.turnId);
       const release = performance.now();
       writeFileSync(join(holds, gate), "");
       const completed = await events.until((frame) => frame.kind === "runtime" && frame.event?.threadId === threadId(chat) &&
@@ -489,10 +508,14 @@ describe("provider switch replay", () => {
       const outgoing = readFileSync(join(home, "claude-inputs.jsonl"), "utf8");
       expect(outgoing.includes(running)).toBe(true);
       expect(outgoing.includes(queued)).toBe(false);
+      await first;
+      expect.soft(serialCalls - before, "summary calls during switch").toBe(0);
       await idle(chat);
+      expect.soft(result.decisions).toBe(result.totalDecisions);
+      expect.soft(result.wire.split(queued).length).toBe(2);
       if (!burst) {
         expect(result.replay.includes(running)).toBe(true);
-        expect(result.panePercent).toBeGreaterThan(50);
+        expect.soft(result.paneBytes).toBeLessThanOrEqual(6_000);
         expect(result.liveReports).toBe(liveReports.length);
         for (const line of liveReports) expect(result.wire.split(line).length).toBe(2);
         return;
@@ -539,12 +562,8 @@ describe("provider switch replay", () => {
     const next = "Apply the preview layout we agreed on.";
     const result = await launch(chat, "claude", next, [nativeQuestionRequest, choice, next]);
     expect(result.tail.includes(nativeQuestion)).toBe(true);
-    if (chat === "short-answer") {
-      expect(result.tail.includes(`[answered: ${choice}]`)).toBe(true);
-    } else {
-      expect(result.tail.includes(`[answered: ${choice.slice(0, 199).trimEnd()}…]`)).toBe(true);
-      expect(result.wire.includes(correction)).toBe(false);
-    }
+    expect.soft(result.wire.split(choice).length).toBe(2);
+    expect.soft(result.decisions).toBe(result.totalDecisions);
   }, 45_000);
 
   it("answers an open question card after selecting a different engine", async () => {
@@ -567,54 +586,39 @@ describe("provider switch replay", () => {
     const result = await launch("question", "codex", answer, [kickoff, answer], { cardId: card.id, answered: answer });
     expect(result.wire.includes(question)).toBe(true);
     expect(result.current.endsWith(answer)).toBe(true);
+    expect.soft(result.wire.split(answer).length).toBe(2);
     expect((await bot("question")).messages.find((row) => row.id === card.id)?.card?.answered).toBe(answer);
   }, 45_000);
 
   it.each(["image", "native", "crowded"] as const)("switches after a long illustrated request (%s)", async (chat) => {
     const added: string[] = [];
     if (chat !== "image") {
-      // Native injection needs a previous model summary with room for the typed values.
+      // Exercise both densities of saved values across a full round trip.
       await pick(chat, "codex");
       added.push("Begin the illustrated review.");
-      await launch(chat, "codex", added[0]!, added);
+      const seed = await launch(chat, "codex", added[0]!, added);
+      if (chat === "native") {
+        expect(seed.summary).toContain("[summary trimmed to fit]");
+        expect.soft(seed.wire.includes(nuance)).toBe(true);
+      }
     }
     await pick(chat, "claude");
     added.push(longText);
     const result = await launch(chat, "claude", [longText, ...imageTags.slice(4, 6)].join("\n"), added);
-    expect(result.wire.includes(longText)).toBe(true);
+    expect.soft(result.wire.split(longText).length).toBe(2);
     expect(result.images).toBe(2);
     expect(result.wire.includes(imageTags[2]!)).toBe(true);
-    expect(result.wire.includes(imageTags[0]!)).toBe(false);
-    const messages = (await bot(chat)).messages;
-    const plan = planCompaction({ messages, contextWindow: MODEL_CONTEXT_FALLBACK });
-    if (!plan.needed || !plan.previous) throw new Error("Expected to replan from the previous summary");
-    const budget = nativeReplayBudget(plan.contextWindow);
-    expect(plan.estimatedTokensBefore).toBeLessThan(budget);
-    expect(isFallbackSummary(plan.previous.value.summary)).toBe(chat === "image");
-    const native = chat === "native";
-    expect(Boolean(prepareNativeReplay(plan, budget))).toBe(native);
-    const covered = plan.typedLines.filter(({ index }) => index <= plan.previous!.coveredIndex);
-    console.log(JSON.stringify({
-      chat, budget, before: plan.estimatedTokensBefore, priorChars: plan.previousSummary.length,
-      coveredBytes: Buffer.byteLength(typedValuesBlock(covered, 12_000)), tail: plan.tail.length,
-    }));
-    if (chat === "crowded") {
-      // Same rows, budget, and stored summary. Vary just the copied values from before the measured window.
-      const recent = plan.typedLines.filter(({ index }) => messages[index]!.at >= now - hours * 60 * minute);
-      expect(Boolean(prepareNativeReplay({ ...plan, typedLines: recent }, budget))).toBe(true);
-    }
+    expect.soft(result.wire.includes(imageTags[0]!)).toBe(true);
     const next = "Compare both previous screenshots with these new ones before the review.";
     await pick(chat, "codex");
     const replay = await launch(chat, "codex", [next, ...imageTags.slice(6)].join("\n"), [...added, next]);
-    expect(replay.injected).toBe(native);
-    expect(replay.replay.includes(longText)).toBe(native);
-    expect(replay.wire.includes(longEnd)).toBe(native);
-    for (const tag of imageTags.slice(4, 6)) expect(replay.wire.includes(tag)).toBe(native);
+    if (chat === "native") expect(replay.injected).toBe(true);
+    expect.soft(replay.wireTokens).toBeLessThan(MODEL_CONTEXT_FALLBACK * 0.75);
+    expect.soft(replay.decisions).toBe(replay.totalDecisions);
+    expect.soft(replay.replay.includes(longText)).toBe(true);
+    expect.soft(replay.wire.includes(longEnd)).toBe(true);
+    for (const tag of imageTags.slice(4, 6)) expect.soft(replay.wire.includes(tag)).toBe(true);
     for (const tag of imageTags.slice(6)) expect(replay.current.includes(tag)).toBe(true);
-    if (!native) {
-      expect(rawSummary(replay.summary).includes(longEnd)).toBe(true);
-      expect(replay.tailUserTurns).toBe(0);
-    }
     expect(replay.images).toBe(0);
   }, 45_000);
 });

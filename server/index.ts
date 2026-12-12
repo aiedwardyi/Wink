@@ -162,6 +162,7 @@ import { createResumeAccount } from "./worker-resume.ts";
 import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./worker-panes.ts";
 import { ComputerControl } from "./computer-control.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
 import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
@@ -4400,7 +4401,10 @@ bus.subscribe((event: RuntimeEvent) => {
       if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId)) {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
-        if (seed?.instanceId === event.providerInstanceId) seed.cursor = event.sessionId;
+        if (seed?.instanceId === event.providerInstanceId) {
+          if (seed.cursor !== event.sessionId && seed.fallbackCompactionId !== undefined) seed.compactionId = seed.fallbackCompactionId;
+          seed.cursor = event.sessionId;
+        }
         const systemSeed = systemSeeds.get(event.threadId);
         if (systemSeed?.instanceId === event.providerInstanceId) {
           // a fresh session holds the system text it launched with, even if this turn stops
@@ -4979,6 +4983,7 @@ bus.subscribe((event: RuntimeEvent) => {
               cursor: seed.cursor,
               compactionId: seed.compactionId,
               ...(seed.nativeReplay ? { nativeReplay: true } : {}),
+              handoff: seed.handoff,
             });
           }
           const systemSeed = systemSeeds.take(event.threadId, event.turnId);
@@ -6021,6 +6026,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     !shouldRecycleProviderSession({ compacted: false, sessionPrompt }) && !instance.adapter.hasBackgroundWork?.(threadId)
     ? { compactionId: task.resumeSeed.compactionId, budgetTokens: nativeReplayBudget(modelContextWindow) - requestTokens }
     : undefined;
+  const eligibleOwner = () => !opts?.guest && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), Boolean(opts?.readOnly || opts?.webReader));
+  const ownerHandoff = selectionChanged && (task.lastInstanceId !== instanceId || instance.adapter.capabilities.sessionModelSwitch === "unsupported") &&
+    messagesBeforeSummary.some((row) => row.role === "user" && row.kind === "text" && row.text?.trim() && !skipTranscript.has(row.id)) && eligibleOwner();
+  const handoffFallback = !ownerHandoff && !rewound && task.resumeSeed?.handoff && task.resumeSeed.instanceId === instanceId &&
+    task.resumeSeed.cursor === task.resumeCursors[instanceId] && eligibleOwner();
   const planBeforeSummary = planCompaction({
     messages: messagesBeforeSummary,
     contextWindow: modelContextWindow,
@@ -6030,7 +6040,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     ...nativeCycle,
     resumeNativeReplay,
     userName: cfg.profile?.name?.trim() || "User",
-    referenceMessages: taskRows(store.messagesFor(threadId)),
+    retainUnits: ownerHandoff || handoffFallback,
+    referenceMessages: taskRows(ownerHandoff || handoffFallback ? handoffReferences(messagesBeforeSummary, notesBeforeSummary.excludeIds) : store.messagesFor(threadId)),
   });
   const summaryGrace: SummaryGrace = {
     knownWindow: catalogWindow === null ? null : Math.min(catalogWindow, modelContextWindow),
@@ -6078,8 +6089,18 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     if (summaryWait) console.info(`[summary-wait] ${JSON.stringify(summaryWait)}`);
     summaryWait = undefined;
   };
-  const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
-  const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
+  // The receiving cursor already holds the delivered batch. Draining the rest
+  // must not summarize and recycle it just because the archived batch grew.
+  const drainHandoff = handoffFallback && pendingAtStart?.length && planBeforeSummary.needed &&
+    !summaryGrace.recycle && !summaryGrace.fresh && !resumeSessionUnseeded({
+      instanceId, cursor: task.resumeCursors[instanceId], seed: task.resumeSeed,
+      latestCompactionId: planBeforeSummary.previous?.messageId ?? null,
+      supersededIds: supersededCompactionIds(messagesBeforeSummary, planBeforeSummary.previous?.messageId ?? null),
+    });
+  const deferSummary = ownerHandoff || drainHandoff;
+  if (deferSummary) summaryBuild.allowAppend(threadId);
+  const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
+  const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
   holdNotes?.(activeMessages);
   // Keep the planned delivery unless the path changed during the summary wait.
   let inlineNotes = activeMessages.length === messagesBeforeSummary.length && activeMessages.at(-1)?.id === messagesBeforeSummary.at(-1)?.id
@@ -6097,12 +6118,13 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       taskRecord = closes.shown(storedTaskRecord);
       recoveryLatestUserText = (opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : lastUserInstruction(messages, skipTranscript)?.text) || "";
       durableTaskRecordText = taskRecord
-        ? taskRecordBlock(taskRecord, Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
-            { recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn })
+        ? taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord, Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
+            { recovering, latestUserText: ownerHandoff ? "" : recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn })
         : "";
       sessionPrompt = sessionPromptFor({ report: task.nativePrompt, cursor: task.resumeCursors[instanceId], model, catalogWindow });
       reactions.delivered = task.reactionsDelivered;
     }
+    if (deferSummary) return handoffContext(planBeforeSummary);
     const taskRecordToFlush = storedTaskRecord;
     return prepareModelContext({
       messages: taskRows(messages),
@@ -6138,7 +6160,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       } : undefined,
     });
   };
-  const prepared = nativeReplay ?? await prepareContext(activeMessages, summaryWaitMs, usePlannedContext ? summaryGrace : undefined, sessionResumes ? nativeCycle : undefined);
+  const prepared = !deferSummary && nativeReplay ? nativeReplay : await prepareContext(
+    activeMessages, summaryWaitMs, !deferSummary && usePlannedContext ? summaryGrace : undefined, sessionResumes ? nativeCycle : undefined,
+  );
   if (prepared.status !== "ready") {
     const detail = prepared.status === "unsupported"
       ? `This conversation uses context summary version ${String(prepared.version)}. Update Wink before continuing.`
@@ -6301,7 +6325,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     resumePaneWakes(bot.id);
   }
   const turnOpts = {
-    replyTo: opts?.replyTo,
+    replyTo: ownerHandoff && opts?.replyTo
+      ? handoffReply(activeMessages, inlineNotes.excludeIds, opts.replyTo.id)
+      : opts?.replyTo,
     messages: store.activePath(threadId),
     userName: cfg.profile?.name?.trim() || "User",
     replayedTranscript: replaysTranscript ? transcript : undefined,
@@ -6341,7 +6367,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const elsewhereAsks = commsDepth === 0 ? store.otherChatAsks(bot.id, threadId, notOwnerChats()) : [];
   // the durable record holds only this chat's asks
   const recordText = [durableTaskRecordText, asksNudge(undefined, Date.now(), text, elsewhereAsks)].filter(Boolean).join("\n") || undefined;
-  const { turnText, resume, nativeReplayPrefix } = buildTurnContext({
+  const contextInput = {
     driverKind: instance.driverKind,
     model,
     text: turnPrompt,
@@ -6360,15 +6386,19 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     currentRequestText: recoveryLatestUserText,
     asksText: commsDepth === 0 ? asksNudge(taskRecord?.asks, Date.now(), text, elsewhereAsks, turnStartedByUser(opts)) : "",
     memoryText,
-  });
-  const resumeFallback = buildResumeFallback({
+  } as const;
+  // Price the actual replay framing now. Fill its history only after system setup and late sends.
+  const placeholder = [{ role: "user" as const, text: "" }];
+  let { turnText, resume, nativeReplayPrefix } = buildTurnContext(ownerHandoff ? { ...contextInput, transcript: placeholder } : contextInput);
+  const fallbackInput = {
     driverKind: instance.driverKind,
     model,
     text: turnPrompt,
     transcript: turnTranscript,
     taskRecord: taskRecord ?? undefined,
     taskRecordText: [recordText, memoryText].filter(Boolean).join("\n") || undefined,
-  });
+  };
+  let resumeFallback = buildResumeFallback(handoffFallback || ownerHandoff ? { ...fallbackInput, transcript: placeholder } : fallbackInput);
   const systemRecycleText = (compaction = false) => buildTurnContext({
     driverKind: instance.driverKind,
     model,
@@ -6452,6 +6482,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     cursor: resume ? task.resumeCursors[instanceId] : undefined,
     ...(codexHistory ? { nativeReplay: true } : {}),
   });
+  if (ownerHandoff || (handoffFallback && resume)) seed.handoff = true;
 
   const settleTrace = holdTurnTrace(trace);
   const reservation = opts?.reservation;
@@ -6893,7 +6924,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const finalGrace = summarySkipped ? planSummaryGrace(finalGraceInputs) : null;
         // Native history was sized before late sends folded in; past its room the turn summarizes like base.
         const replayOverflow = codexHistory && estimateContextTokens([{ text: systemUpdate + text }]) > (replaysTranscript ? nativeReplayBudget(modelContextWindow) : replayRoom);
-        if (systemRecycle || replayOverflow || (finalGrace && !finalGrace.safe)) {
+        if (!ownerHandoff && (systemRecycle || replayOverflow || (finalGrace && !finalGrace.safe))) {
           const lateCount = late.length;
           if (summarySkipped || replayOverflow) {
             onSummaryWait({ threadId, sendId: latencySendId, mode: "waited", waitedMs: 0, reason: finalGrace && !finalGrace.safe ? finalGrace.reason : replayOverflow ? "headroom" : "session-recycle" });
@@ -6959,9 +6990,29 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
         }
         pendingInterruptThreads.started(threadId, bot.id, epoch);
+        let overhead = 0;
+        if (ownerHandoff || (handoffFallback && resumeCursor !== undefined)) {
+          if (!eligibleOwner()) throw new Error("The chat changed during handoff");
+          const packed = packHandoff({
+            plan: planBeforeSummary, messages: messagesBeforeSummary, activePath: store.activePath(threadId), excludeIds: inlineNotes.excludeIds,
+            current: userMessage, userName: turnOpts.userName, driverKind: instance.driverKind, model,
+            window: modelContextWindow, system: system + systemUpdate, request: ownerHandoff ? text : withLate(resumeFallback),
+            liveTokens: inlineNotes.tokens, now: Date.now(),
+          });
+          overhead = packed.overhead;
+          if (ownerHandoff) {
+            transcript = packed.transcript;
+            seed.compactionId = packed.compactionId;
+            ({ turnText, nativeReplayPrefix } = buildTurnContext({ ...contextInput, transcript }));
+            text = withLate(turnText);
+          } else {
+            seed.fallbackCompactionId = packed.compactionId;
+            resumeFallback = buildResumeFallback({ ...fallbackInput, transcript: packed.transcript });
+          }
+        }
         const providerTranscript = transcript.map((message) => ({ role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text }));
         const delivery = finalPaneDelivery(inlineNotes, {
-          window: modelContextWindow, text, system, systemUpdate, prompt: turnPrompt,
+          window: modelContextWindow, text, system, systemUpdate, prompt: turnPrompt, overhead,
           fallback: resumeCursor !== undefined ? withLate(resumeFallback) : undefined,
           transcript: replaysNatively ? providerTranscript : undefined,
         });

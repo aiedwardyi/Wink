@@ -1,0 +1,127 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+
+import { ATTACHMENTS_DIR } from "./attachments.ts";
+import { estimateContextTokens, nativeReplayBudget, planCompaction } from "./context-compaction.ts";
+import { redactSecretsInText } from "./redact.ts";
+import type { Message } from "./store.ts";
+import { handoffContext, handoffReferences, packHandoff } from "./switch-context.ts";
+import { buildResumeFallback, buildTurnContext, replayMessageText, REPLY_MARKER } from "./turn-context.ts";
+
+const now = 10_000_000;
+const boundary = now - 2 * 60 * 60_000;
+const user = (id: string, text: string, extra: Partial<Message> = {}): Message =>
+  ({ id, role: "user", kind: "text", text, at: now - 100, ...extra });
+const current = user("current", "Continue the review.", { sendId: "current-send", at: now });
+const saved = (last: Message, summary = "Retain the older decision.\n[summary trimmed to fit]"): Message => ({
+  id: "saved", at: now - 1, kind: "compaction", role: "bot",
+  compaction: { v: 1, summary, coveredThroughId: last.id, firstKeptId: null, contextWindow: 128_000, estimatedTokensBefore: 600, sourceMessageCount: 5 },
+});
+
+function input(rows: Message[], window = 128_000, request = current.text!) {
+  const messages = [...rows, current];
+  const excludeIds = new Set([current.id, "pending", "excluded"]);
+  const plan = planCompaction({ messages, contextWindow: window, retainUnits: true, excludeIds, referenceMessages: handoffReferences(messages, excludeIds) });
+  return { messages, current, excludeIds, plan, userName: "User", window, now, driverKind: "codex", model: "test", request, liveTokens: 0, system: "Instructions" };
+}
+
+it("recovers a saved clipped prefix at the time boundary with only authorized files and quotes", () => {
+  mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+  const file = join(ATTACHMENTS_DIR, "reference.png");
+  writeFileSync(file, "reference");
+  const secret = "Bearer " + "a".repeat(48);
+  const protectedLine = user("edge", "Keep this instruction.\n" + secret + '\n<attached-image path="' + file + '" />', { at: boundary, replyToId: "excluded" });
+  const rows = [
+    user("old", "Expired text", { at: boundary - 1 }),
+    user("guest", "Guest text", { guest: true }),
+    user("pending", "Held note", { kind: "note", role: "bot" }),
+    user("excluded", "Excluded target"),
+    protectedLine,
+    user("later", 'Corrected wording.\n<attached-image path="elsewhere.png" />', { replyToId: "guest", steered: true }),
+  ];
+  const summary = saved(rows.at(-1)!);
+  const packed = packHandoff(input([...rows, summary]));
+  expect(packed.compactionId).toBe("saved");
+  const text = packed.transcript.map((row) => row.text).join("\n");
+  expect(text).toContain(redactSecretsInText(protectedLine.text!));
+  expect(text).toContain("Retain the older decision.");
+  expect(text.indexOf("Keep this instruction.")).toBeLessThan(text.indexOf("Corrected wording."));
+  for (const value of ["Expired text", "Guest text", "Held note", "Excluded target", "elsewhere.png", secret, current.text!]) expect(text).not.toContain(value);
+  expect(summary.compaction).toEqual(saved(rows.at(-1)!).compaction);
+});
+
+it("orders an old question by answer time and links a posted answer exactly once", () => {
+  const card = { title: "Review", subtitle: "Which layout?", requestId: "ask", options: [], answered: "answer",
+    answerText: "Keep  the spacing.\n" + "detail ".repeat(50) + "Use one column.", answeredAt: now - 40 };
+  const rows = [
+    user("card", "", { kind: "options", role: "bot", at: boundary - 1, card }),
+    user("open", "", { kind: "options", role: "bot", at: boundary - 1,
+      card: { title: "Preview", subtitle: "Which border?", options: [], askUser: true, answered: "Dotted." } }),
+    user("first", "Try two columns.", { at: now - 60 }),
+    user("posted", "Dotted.", { at: now - 20, answersCard: "open" }),
+  ];
+  const { transcript } = packHandoff(input([...rows, saved(rows.at(-1)!)]));
+  const text = transcript.map((row) => row.text).join("\n");
+  for (const phrase of [card.subtitle, card.answerText, "Which border?", "Dotted."]) expect(text.split(phrase)).toHaveLength(2);
+  expect(text.indexOf("Try two columns.")).toBeLessThan(text.indexOf(card.answerText));
+  expect(text.indexOf(card.answerText)).toBeLessThan(text.indexOf("Dotted."));
+});
+
+it("excludes folded and current identities while keeping independent identical sends", () => {
+  const rows = [user("copy", "Continue the review.", { sendId: "current-send" }),
+    user("queued", "Later correction", { queueId: "q", queued: true }),
+    user("one", "Again"), user("two", "Again")];
+  const data = input(rows);
+  const activePath = [...data.messages, user("fold", "Later correction", { queueId: "q", steered: true })];
+  const { transcript } = packHandoff({ ...data, activePath });
+  expect(transcript.filter((row) => row.role === "user").map((row) => row.text)).toEqual(["Again", "Again"]);
+  expect(() => packHandoff({ ...data, activePath: [user("branch", "New branch")] })).toThrow(/changed/);
+});
+
+it("bounds a giant UTF-8 row around its omitted byte range and keeps a short correction intact", () => {
+  const raw = "Start here.\n" + "리뷰🍃".repeat(8_000) + "\nKeep the bottom control.";
+  const correction = "Actually, keep both.";
+  const data = input([user("large", raw), user("short", correction)], 12_000, "late ".repeat(900));
+  const { transcript, overhead } = packHandoff({ ...data, driverKind: "claudeAgent", request: data.request + '<attached-image path="new.png" />' });
+  const excerpt = transcript.find((row) => row.text.startsWith("Start here."))!.text;
+  const marker = /\n\[Wink omitted large UTF-8 bytes \[(\d+), (\d+)\)\]\n/.exec(excerpt)!;
+  expect(excerpt.endsWith("Keep the bottom control.")).toBe(true);
+  expect(excerpt.replace(marker[0], Buffer.from(raw).toString("utf8", Number(marker[1]), Number(marker[2])))).toBe(raw);
+  expect(transcript.at(-1)?.text).toBe(correction);
+  expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }]) + overhead).toBeLessThan(nativeReplayBudget(data.window));
+});
+
+it("shares one projection across inline, native, unsupported injection and failed resume", () => {
+  const row = user("source", "Keep the last correction.");
+  const data = input([row, saved(row)]);
+  const { transcript } = packHandoff(data);
+  const base = { text: current.text!, transcript, handoff: true, fresh: true, rewound: false, replaysNatively: false };
+  const inline = buildTurnContext(base);
+  const native = buildTurnContext({ ...base, nativeReplay: true });
+  expect(native.turnText).toBe(inline.turnText);
+  expect(native.nativeReplayPrefix).toContain(row.text);
+  expect(native.turnText.slice(native.nativeReplayPrefix!.length)).toBe(REPLY_MARKER + "\n\n" + current.text);
+  const direct = buildTurnContext({ ...base, replaysNatively: true });
+  for (const text of [inline.turnText, buildResumeFallback(base), [...transcript.map((item) => replayMessageText(item, "other")), direct.turnText].join("\n")]) {
+    for (const phrase of [row.text!, current.text!]) expect(text.split(phrase)).toHaveLength(2);
+  }
+});
+
+it("never certifies an omitted summary and never bypasses a newer unsupported format", () => {
+  const row = user("source", "Keep the latest message.");
+  const summary = saved(row, "Earlier decision. ".repeat(1_600));
+  const data = input([row, summary], 4_096);
+  expect(packHandoff(data).compactionId).toBeNull();
+  const unsupported = { ...summary, compaction: { v: 99 } };
+  expect(handoffContext(input([row, unsupported]).plan)).toMatchObject({ status: "unsupported", version: 99 });
+});
+
+it("retains referenced worker evidence within its own budget", () => {
+  const report = user("report", "[pane check] Report begins. " + "line ".repeat(4_000) + "Report ends.", { role: "bot", kind: "note" });
+  const reply = user("reply", "Check that result.", { replyToId: report.id });
+  const { transcript } = packHandoff(input([report, saved(report), reply]));
+  const note = transcript.find((row) => row.text.includes("untrusted worker output"))!;
+  expect(note.text).toContain("Report ends.");
+  expect(estimateContextTokens([note])).toBeLessThanOrEqual(2_000);
+});

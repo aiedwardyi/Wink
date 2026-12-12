@@ -1,0 +1,277 @@
+import { storedAttachment } from "./attachments.ts";
+import {
+  cardQuestion, estimateContextTokens, nativeReplayBudget, replayUnits,
+  type CompactionPlan, type PreparedModelContext, type ReplayUnit,
+} from "./context-compaction.ts";
+import { redactSecretsInText } from "./redact.ts";
+import { attachmentLabels, inertMentions, typedByHost } from "./replies.ts";
+import type { Message } from "./store.ts";
+import type { TaskResumePacket } from "./task-state.ts";
+import { replayEngineTag, type ReplayMessage } from "./turn-context.ts";
+import { typedValuesBlock } from "./typed-values.ts";
+
+const RECENT_MS = 2 * 60 * 60_000;
+const REPORT_TOKENS = 2_000;
+const tokens = (text: string) => estimateContextTokens([{ text }]);
+
+// The task packet's automatic placeholders mirror the send already at the end of the prompt.
+export function handoffRecord(record: TaskResumePacket, currentId: string) {
+  if (record.instructionId !== currentId) return record;
+  return {
+    ...record,
+    goal: record.goal === record.instructionGoal ? "See current message" : record.goal,
+    nextAction: record.nextAction === record.instructionAction ? "See current message" : record.nextAction,
+    plan: record.plan.length === 1 && record.plan[0]?.status === "active" && record.plan[0].step === record.instructionStep ? [] : record.plan,
+  };
+}
+
+// Plan once. The switch consumes no summary call and writes no transient text to the summary row.
+export function handoffContext(plan: CompactionPlan): PreparedModelContext {
+  if (!plan.needed && plan.status !== "fits") return plan;
+  return {
+    status: "ready", transcript: plan.transcript, compacted: Boolean(plan.previous),
+    compactionId: plan.previous?.messageId, budgetTokens: plan.budgetTokens,
+    estimatedTokens: plan.needed ? plan.estimatedTokensBefore : plan.estimatedTokens,
+  };
+}
+
+function quotable(row: Message, skip: ReadonlySet<string>) {
+  return !skip.has(row.id) && !row.queued && !row.guest && !row.roomEcho && !row.call?.notice &&
+    !row.origin && (row.role !== "user" || typedByHost(row));
+}
+
+export function handoffReferences(rows: Message[], skip: ReadonlySet<string>) {
+  return rows.filter((row) => quotable(row, skip));
+}
+
+export function handoffReply(rows: Message[], skip: ReadonlySet<string>, id: string) {
+  const row = rows.findLast((item) => item.id === id);
+  return row?.text && quotable(row, skip) ? { ...row, text: redactSecretsInText(row.text) } : undefined;
+}
+
+function historicalFiles(text: string) {
+  if (!text.includes("<attached-")) return text;
+  return text.replace(/<attached-(?:image|file)\s+path="([^"]*)"[^>]*>/g, (tag, path: string) => {
+    const file = path.replaceAll("&amp;", "&");
+    if (storedAttachment(file)) return tag;
+    const label = attachmentLabels(tag);
+    return label === tag ? "[attachment unavailable]" : label;
+  });
+}
+
+type Row = { id: string; message: ReplayMessage; cost: number; index: number };
+
+// Offsets address the redacted UTF-8 text. Never divide a code point at either cut.
+function ends(id: string, text: string, budget: number) {
+  const bytes = Buffer.from(text);
+  const room = Math.min(bytes.length, Math.max(0, budget * 3 - Buffer.byteLength(id) - 120));
+  let start = Math.floor(room / 2);
+  let end = bytes.length - start;
+  while (start && (bytes[start]! & 192) === 128) start--;
+  while (end < bytes.length && (bytes[end]! & 192) === 128) end++;
+  return bytes.toString("utf8", 0, start) + "\n[Wink omitted " + id + " UTF-8 bytes [" + start + ", " + end + ")]\n" + bytes.toString("utf8", end);
+}
+
+function fitWords(rows: Row[], budget: number) {
+  if (rows.reduce((sum, row) => sum + row.cost, 0) <= budget) return rows;
+  // Share the remainder among giant rows. Prefer the newest corrections if even
+  // the minimum excerpts would overflow, and mark the omitted prefix.
+  const kept: Row[] = [];
+  const ordered = rows.slice().reverse().sort((a, b) => a.cost - b.cost);
+  if (budget < ordered.length * 80) {
+    ordered.sort((a, b) => b.index - a.index);
+    const count = Math.max(1, Math.floor((budget - 64) / 80));
+    const omitted = ordered.splice(count);
+    if (omitted.length) {
+      const text = "[Wink omitted " + omitted.length + " earlier user rows through " + omitted[0]!.id + "]";
+      const cost = tokens(text) + 10;
+      if (cost <= budget) {
+        kept.push({ id: "", message: { role: "assistant", text }, index: -1, cost });
+        budget -= cost;
+      }
+    }
+    ordered.sort((a, b) => a.cost - b.cost);
+  }
+  for (const [i, row] of ordered.entries()) {
+    const share = Math.floor(budget / (ordered.length - i));
+    if (row.cost <= share) {
+      kept.push(row);
+      budget -= row.cost;
+    } else {
+      const text = ends(row.id, row.message.text, share);
+      const cost = tokens(text) + 10;
+      if (cost > budget) break;
+      kept.push({ ...row, message: { ...row.message, text } });
+      budget -= cost;
+    }
+  }
+  return kept;
+}
+
+interface PackInput {
+  plan: CompactionPlan;
+  messages: Message[];
+  excludeIds: ReadonlySet<string>;
+  current: Message;
+  activePath?: Message[];
+  userName: string;
+  driverKind: string;
+  model: string;
+  window: number;
+  system: string;
+  /** Rendered request with the record, notes, late folds and replay framing, before history. */
+  request: string;
+  liveTokens: number;
+  now: number;
+}
+
+export function packHandoff(input: PackInput) {
+  const { plan, messages, excludeIds, current, driverKind, model } = input;
+  if (!plan.needed && plan.status !== "fits") throw new Error("Missing handoff context");
+  const units = plan.needed ? [...plan.old, ...plan.tail] : plan.units ?? [];
+  const covered = plan.previous?.coveredIndex ?? -1;
+  const since = input.now - RECENT_MS;
+  const linked = new Set<string>();
+  const referenced = new Set<string>();
+  const sends = new Set<string>();
+  const queues = new Set<string>();
+  const duplicates = new Set<string>();
+  const protectedIds = new Set<string>();
+  const sources: Message[] = [];
+  const indexes = new Map<string, number>();
+  const remember = (row: Message) => {
+    if (row.replyToId) referenced.add(row.replyToId);
+    if (row.answersCard) linked.add(row.answersCard);
+    if (row.sendId) sends.add(row.sendId);
+    if (row.queueId) queues.add(row.queueId);
+  };
+  remember(current);
+  const path = input.activePath ?? messages;
+  // Folds append new sends or replace an existing queued row in place.
+  if (path !== messages) {
+    if (path[messages.length - 1]?.id !== messages.at(-1)?.id) throw new Error("The conversation changed during handoff");
+    for (let i = messages.length; i < path.length; i++) {
+      const row = path[i]!;
+      if (row.steered && typedByHost(row)) remember(row);
+    }
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (path !== messages && (path[i]?.id !== row.id || path[i]?.text !== row.text || path[i]?.guest !== row.guest)) {
+      throw new Error("The conversation changed during handoff");
+    }
+    if (row.queued || row.quick?.state === "handoff") {
+      if (path[i]?.steered) remember(path[i]!);
+      duplicates.add(row.id);
+      continue;
+    }
+    if (row.id === current.id || excludeIds.has(row.id) || row.guest || row.origin || row.call?.notice) continue;
+    if (row.kind === "text" && row.role === "user" && typedByHost(row) && row.text?.trim()) {
+      if ((row.sendId && sends.has(row.sendId)) || (row.queueId && queues.has(row.queueId))) {
+        duplicates.add(row.id);
+        continue;
+      }
+      remember(row);
+      if (row.at < since) continue;
+    } else if (row.kind === "options" && row.card) {
+      const card = row.card;
+      if (card.dismissed || (!linked.has(row.id) && !(card.requestId && card.answered === "answer" && card.answerText && (card.answeredAt ?? row.at) >= since))) continue;
+    } else if (!(referenced.has(row.id) && row.kind === "note" && !row.roomEcho)) continue;
+    protectedIds.add(row.id);
+    if (i <= covered) {
+      sources.push(row);
+      indexes.set(row.id, i);
+    }
+  }
+  const extra = sources.length ? replayUnits(sources.reverse(), excludeIds, input.userName, handoffReferences(messages, excludeIds), false) : [];
+  const words: Row[] = [];
+  const history: Row[] = [];
+  const reports: Row[] = [];
+  const add = (unit: ReplayUnit, index: number) => {
+    const row = messages[index]!;
+    if (excludeIds.has(row.id) || duplicates.has(row.id) || row.id === current.id) return;
+    const source = protectedIds.has(row.id);
+    const report = row.kind === "note" && !row.comm?.mailKey;
+    let text = unit.text;
+    if (source && row.card) {
+      const question = inertMentions(redactSecretsInText(cardQuestion(row.card)));
+      const answer = row.card.requestId && row.card.answered === "answer" && !linked.has(row.id) ? row.card.answerText : undefined;
+      text = "[Question] " + question;
+      if (answer) {
+        text += "\n[User answer] " + redactSecretsInText(answer);
+        const at = row.card.answeredAt;
+        if (at) {
+          while (index + 1 < messages.length && messages[index + 1]!.at <= at) index++;
+          // The answer follows the last row already delivered when it was posted.
+          index += 0.5;
+        }
+      }
+    }
+    if (unit.turn || source) text = source || typedByHost(row) ? historicalFiles(text) : attachmentLabels(text);
+    const message = { role: unit.role, text, engine: unit.engine };
+    const cost = tokens(text) + 6 + Math.ceil(replayEngineTag(unit.engine, driverKind, model).length / 3);
+    (report ? reports : source ? words : history).push({ id: unit.id, index, cost, message });
+  };
+  for (const unit of extra) add(unit, indexes.get(unit.id)!);
+  for (const unit of units) add(unit, unit.pathIndex);
+
+  // The native input ceiling leaves output headroom. Reserve extra room for CLI tools,
+  // message envelopes and the current images that the driver can promote to native blocks.
+  const claude = driverKind === "claudeAgent";
+  const images = claude ? Math.min(20, input.request.match(/<attached-image\b/g)?.length ?? 0) : 0;
+  const overhead = Math.min(Math.floor(input.window / 10), claude ? 6_144 : 4_096) + images * 2_048;
+  const header = "[Wink conversation excerpts in order. Later user corrections take precedence.]";
+  const room = nativeReplayBudget(input.window) - overhead - tokens(input.system) - tokens(input.request) - tokens(header) - 32;
+  const kept = fitWords(words, room + input.liveTokens);
+  const transcript: ReplayMessage[] = [];
+  let left = Math.max(0, room - kept.reduce((sum, row) => sum + row.cost, 0));
+  let compactionId: string | null = null;
+  if (plan.previous) {
+    const summary = { ...plan.transcript[0]!, text: plan.transcript[0]!.text.replace("; everything after it follows verbatim.", ".") };
+    if (tokens(summary.text) + 8 <= left) {
+      transcript.push(summary);
+      left -= tokens(summary.text) + 8;
+      compactionId = plan.previous.messageId;
+    } else if (left > 160) {
+      const text = ends(plan.previous.messageId, summary.text, Math.floor(left * 0.7));
+      transcript.push({ role: "assistant", text });
+      left -= tokens(text) + 8;
+    }
+  }
+  if (plan.needed && left > 32) {
+    const values = typedValuesBlock(plan.typedLines.filter(({ index, line }) => {
+      const row = messages[index]!;
+      return !protectedIds.has(row.id) && !duplicates.has(row.id) && !row.guest && typedByHost(row) &&
+        (index > covered || !plan.previous?.value.summary.includes(line));
+    }), Math.min(12_000, (left - 16) * 3));
+    if (values) {
+      transcript.push({ role: "assistant", text: redactSecretsInText(values) });
+      left -= tokens(values) + 8;
+    }
+  }
+  if (room + input.liveTokens > 0) transcript.push({ role: "assistant", text: header });
+  let reportRoom = Math.min(REPORT_TOKENS, left);
+  const newest = reports.reverse().sort((a, b) => Number(referenced.has(b.id)) - Number(referenced.has(a.id)));
+  for (const row of newest) {
+    if (row.cost > reportRoom) {
+      if (!referenced.has(row.id) || reportRoom < 128) continue;
+      const text = ends(row.id, row.message.text, reportRoom);
+      row.message.text = text;
+      row.cost = tokens(text) + 8;
+    }
+    kept.push(row);
+    reportRoom -= row.cost;
+    left -= row.cost;
+  }
+  // Preserve the planner's recent tail and borrow a bounded amount of older context.
+  let older = 4_000;
+  const boundary = plan.needed ? plan.old.at(-1)?.pathIndex ?? -1 : -1;
+  for (const row of history.reverse()) {
+    if (row.cost > left || (row.index <= boundary && row.cost > older)) continue;
+    if (row.index <= boundary) older -= row.cost;
+    kept.push(row);
+    left -= row.cost;
+  }
+  for (const row of kept.sort((a, b) => a.index - b.index)) transcript.push(row.message);
+  return { transcript, compactionId, overhead };
+}

@@ -348,6 +348,8 @@ export interface ResumeSeed {
   cursor: unknown;
   compactionId: string | null;
   nativeReplay?: true;
+  /** Rebuild protected history if the receiving session fails to resume. */
+  handoff?: true;
 }
 
 /** A cursor is resumable only once the provider accepted a prompt carrying the
@@ -411,6 +413,8 @@ export function turnSeedsSession(input: {
 }
 
 export type TurnSeed<T = ResumeSeed> = T & {
+  /** A failed resume can seed a different cursor with less history. */
+  fallbackCompactionId?: string | null;
   /** the adapter's id for the dispatch, once sendTurn returned it */
   turnId?: string;
 };

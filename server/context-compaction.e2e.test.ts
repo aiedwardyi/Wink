@@ -1169,7 +1169,7 @@ describe("context compaction e2e", () => {
     const dump = JSON.parse(readFileSync(claudeDumpPath, "utf8"));
     expect(dump.argv).not.toContain("--resume");
     const fresh = String(dump.prompt.message.content);
-    expect(fresh).toContain("The conversation so far");
+    expect(fresh).toContain("joining this conversation after an engine switch");
     expect(fresh).not.toContain("Wink compacted this conversation");
     await send("what should I do next?");
     const next = readFileSync(claudePromptLogPath, "utf8").trim().split("\n")

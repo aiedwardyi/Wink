@@ -1,6 +1,6 @@
 // Uploaded images and documents become files every CLI engine can open by path.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { DATA_DIR } from "./config.ts";
@@ -188,6 +188,18 @@ export function importLocalImage(path: string, roots: readonly string[]): SavedA
   if (!mime) throw fail(400, "not a PNG, JPEG, GIF, or WebP image");
   const saved = saveImage(bytes, mime);
   return { ...saved, name: basename(saved.path) };
+}
+
+/** Historical uploads are direct children of the attachment store. Never follow a replaced link. */
+export function storedAttachment(path: string): boolean {
+  const name = basename(path);
+  if (join(ATTACHMENTS_DIR, name) !== path || !/^[A-Za-z0-9-]+\.[a-z0-9]+$/.test(name)) return false;
+  if (!DOCUMENT_EXTENSIONS.has(extname(name)) && !Object.values(IMAGE_MIMES).includes(extname(name))) return false;
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** Existence check with the same name discipline as readAttachment, without
