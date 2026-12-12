@@ -1,4 +1,11 @@
 import type { EffortLevel } from "../server/contracts.ts";
+import { CODEX_ASTRA } from "./replaced-models.ts";
+
+export const CODEX_ASTRA_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const satisfies readonly EffortLevel[];
+
+export function currentModelEffort<T extends string | undefined>(driverKind: string | undefined, effort: T): T | "max" {
+  return driverKind === "codex" && (effort === "ultra" || effort === "persistent") ? "max" : effort;
+}
 
 const DEFAULTS = new Map<string, EffortLevel>([
   ["claudeAgent:claude-fable-5-2", "high"],
@@ -8,6 +15,7 @@ const DEFAULTS = new Map<string, EffortLevel>([
   ["claudeAgent:claude-sonnet-5-5", "high"],
   ["claudeAgent:claude-haiku-5-5", "high"],
   ["codex:gpt-6.2-astra", "low"],
+  [`codex:${CODEX_ASTRA.id}`, "low"],
   ["codex:gpt-6.2-sol", "low"],
   ["codex:gpt-6.1-terra", "medium"],
   ["codex:gpt-6-luna", "medium"],
@@ -38,12 +46,12 @@ export function isEffortOffered(
   levels: readonly EffortLevel[] = [],
 ): boolean {
   if (!levels.includes(effort)) return false;
+  if (currentModelEffort(driverKind, effort) !== effort) return false;
   if (effort === "xhigh" && driverKind === "grokAgent" && !grokModelTakesXhigh(model)) return false;
   return true;
 }
 
-/** Declared levels filtered to what this model actually takes. Non-Grok
- * drivers pass through untouched. */
+/** Declared levels filtered to what this model offers. */
 export function offeredEffortLevels(
   driverKind: string,
   model: string,

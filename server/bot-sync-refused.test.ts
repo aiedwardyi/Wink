@@ -27,6 +27,16 @@ function botOps(): Array<{ entityId: string; changes?: Record<string, unknown> }
   return readdirSync(dir).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
 }
 
+async function waitForPublishedBot(name: string) {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const op = botOps().find((op) => op.changes?.name === name);
+    if (op) return op;
+    if (Date.now() > deadline) throw new Error(`no sync pass: ${stderr.slice(-4000)}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
 const bot = (id: string, name: string, description: string) => ({
   id, threadId: `${id}-thread`, name, title: "", description, notifications: false, color: "red", unread: false, section: "Work",
   modelSelection: { instanceId: "ghost", model: "ghost-2" }, resumeCursors: {}, computer: "off",
@@ -42,11 +52,21 @@ beforeAll(async () => {
   sync = realpathSync(join(syncHome, "folder"));
   const data = join(home, ".orbit");
   mkdirSync(data, { recursive: true });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ instances: { ghost: { driver: "not-a-real-driver", displayName: "Ghost" } } }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {
+    ghost: { driver: "not-a-real-driver", displayName: "Ghost" },
+    codex: { driver: "codex", enabled: false, config: { cli: join(SERVER_DIR, "testing", "fake-codex-app-server.ts") } },
+  } }));
   writeFileSync(join(data, "bots.json"), JSON.stringify([
     bot("long", "Coach", long.description),
     bot("fresh", "Fresh", "F".repeat(5_000)),
-    bot("short", "Short", "Teaches Python"),
+    {
+      ...bot("short", "Short", "Teaches Python"),
+      modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", effort: "high", mode: "pinned" },
+    },
+    ...["ultra", "persistent"].map((effort) => ({
+      ...bot(effort, `Saved ${effort}`, "Teaches Python"),
+      modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", effort, mode: "pinned" },
+    })),
   ]));
   const workspaceId = loadOrCreateSyncWorkspace(sync, randomUUID());
   // long was published as Tutor while its Instructions were short
@@ -95,16 +115,24 @@ afterAll(async () => {
 describe("a bot whose Instructions sync refuses", () => {
   it("still syncs its other settings, and a new one waits whole", async () => {
     // a sync pass ran once the plain new bot is published
-    const deadline = Date.now() + 60_000;
-    while (!botOps().some((op) => op.changes?.name === "Short")) {
-      if (Date.now() > deadline) throw new Error(`no sync pass: ${stderr.slice(-4000)}`);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    await waitForPublishedBot("Short");
     const longOps = botOps().filter((op) => op.entityId === long.syncId).map((op) => op.changes ?? {});
     expect(longOps).toContainEqual(expect.objectContaining({ name: "Coach", color: "red", model: "ghost-2", sectionId: expect.any(String) }));
     expect(longOps.some((changes) => "description" in changes)).toBe(false);
     expect(botOps().filter((op) => op.changes?.name === "Fresh")).toEqual([]);
     expect(readSyncOperations(sync).invalidFiles).toEqual([]);
     expect(stderr.match(new RegExp(`kept bot ${long.syncId} description on this PC`, "g"))).toHaveLength(1);
+  }, 120_000);
+
+  it("publishes a new pinned Astra bot with the model ID older peers can import", async () => {
+    expect((await waitForPublishedBot("Short")).changes).toMatchObject({
+      instanceId: "codex", model: "gpt-6.2-astra", effort: "high", modelMode: "pinned",
+    });
+  }, 120_000);
+
+  it.each(["ultra", "persistent"])("publishes saved Astra %s at Max so older peers can send", async (effort) => {
+    expect((await waitForPublishedBot(`Saved ${effort}`)).changes).toMatchObject({
+      instanceId: "codex", model: "gpt-6.2-astra", effort: "max", modelMode: "pinned",
+    });
   }, 120_000);
 });

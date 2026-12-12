@@ -48,10 +48,15 @@ export function useInstallSignIns(instances: readonly InstanceInfo[]): string[] 
   return instances.filter((row) => (signIns.get(row.instanceId)?.until ?? 0) > now && row.snapshot.authenticated !== true).map((row) => row.instanceId);
 }
 
-export function useEngineInstall(instances: InstanceInfo[], refresh: () => void | Promise<void>, focus = true) {
+export function useEngineInstall(
+  instances: InstanceInfo[],
+  refresh: () => void | Promise<void>,
+  focus = true,
+  ready = (row: InstanceInfo) => row.snapshot.state === "available",
+) {
   const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
-  const latest = useRef({ instances, refresh, attempts });
-  latest.current = { instances, refresh, attempts };
+  const latest = useRef({ instances, refresh, attempts, ready });
+  latest.current = { instances, refresh, attempts, ready };
   const installing = Object.values(attempts).some((attempt) => !attempt.failed);
 
   useEffect(() => {
@@ -62,21 +67,21 @@ export function useEngineInstall(instances: InstanceInfo[], refresh: () => void 
   }, [focus]);
 
   useEffect(() => {
-    const installed = instances.filter((row) => row.snapshot.state === "available" && attempts[row.instanceId]);
+    const installed = instances.filter((row) => ready(row) && attempts[row.instanceId]);
     if (!installed.length) return;
     setAttempts((current) => {
       const next = { ...current };
       for (const row of installed) delete next[row.instanceId];
       return next;
     });
-  }, [instances, attempts]);
+  }, [instances, attempts, ready]);
 
   useEffect(() => {
     if (!installing) return;
     let checking = false;
     const timer = setInterval(() => {
       const pending = Object.entries(latest.current.attempts).some(([id, attempt]) => !attempt.failed && Date.now() < attempt.until
-        && latest.current.instances.find((row) => row.instanceId === id)?.snapshot.state !== "available");
+        && !latest.current.instances.some((row) => row.instanceId === id && latest.current.ready(row)));
       if (!pending || checking) return;
       checking = true;
       void Promise.resolve().then(() => latest.current.refresh()).catch(() => {}).finally(() => { checking = false; });

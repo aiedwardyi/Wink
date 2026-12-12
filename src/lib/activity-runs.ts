@@ -10,6 +10,7 @@ import { t as translate, type MessageKey, type Translate } from "@/lib/i18n";
 import { en } from "./i18n-catalog";
 import type { Message } from "@/state/store";
 import { termVerb } from "@/lib/terminal-skin";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 
 type ApprovalLabel = "auto" | "always" | "review";
 
@@ -47,6 +48,7 @@ export function activityVisibleInChat(message: Message, showToolCalls: boolean):
       (showToolCalls ||
         message.comm ||
         tool.name.startsWith("error:") ||
+        isCodexAstraNotice(tool.name) ||
         tool.name === "memory.save" ||
         isCommsNotice(tool.name)),
   );
@@ -76,6 +78,7 @@ export function classifyServerNotice(name: string): ServerNotice | null {
   const review = REVIEW_APPROVAL.exec(name);
   if (review) return { kind: "approval", label: "review", tool: review[1], summary: review[2] };
   if (
+    isCodexAstraNotice(name) ||
     /^@.+ is waiting on your approval$/.test(name) ||
     RETRY_LINE.test(name) ||
     BUSY_RETRY.test(name) ||
@@ -223,6 +226,8 @@ export function isCommsNotice(name: string): boolean {
 
 /** Translate stored notices; raw failures belong in Details. */
 export function localizeServerLine(name: string, t: Translate): string {
+  if (name === CODEX_ASTRA_FALLBACK) return t("chat.codexAstraFallback");
+  if (name === CODEX_ASTRA_UPDATE) return t("chat.codexAstraUpdate");
   const timelineKey = (["chat.timeline.taskStarted", "chat.timeline.userInput", "chat.timeline.screenObserved", "chat.timeline.responseRecorded"] as const).find((key) => en[key] === name);
   if (timelineKey) return t(timelineKey);
   if (name.startsWith("error: ")) return chatErrorText(name, t("errors.bot"), t)?.text ?? "";
@@ -250,7 +255,7 @@ export function isRetryRow(message?: Message): boolean {
 
 export function isServerLine(name: string): boolean {
   const body = name.startsWith("error: ") ? name.slice(7) : name;
-  return SERVER_LINES.some((line) => line.re.test(body));
+  return isCodexAstraNotice(body) || SERVER_LINES.some((line) => line.re.test(body));
 }
 
 function isApprovalNotice(message: Message): boolean {
@@ -346,7 +351,7 @@ function noticesFor(steps: Message[], byStep: Map<string, LinkedApproval[]>): Ma
 function foldable(message: Message): boolean {
   const tool = message.tool;
   if (message.kind !== "activity" || !tool) return false;
-  if (message.comm) return false;
+  if (message.comm || tool.name === CODEX_ASTRA_UPDATE) return false;
   if (tool.name.startsWith("error:") || tool.name === "memory.save" || OWNER_SEARCH.test(tool.name) || isCommsNotice(tool.name)) return false;
   return true;
 }
