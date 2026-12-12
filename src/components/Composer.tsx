@@ -350,9 +350,10 @@ export function Composer({
     [room?.people, group, hostName, t],
   );
   const editText = useCallback(
-    (next: string) => {
+    (next: string, pick?: { id: string; at: number }) => {
       markDraftEdited(draftId);
       if (group || room) keepMentionPicks(draftId, next, [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
+      if (pick) noteMentionPick(draftId, pick.id, pick.at, next);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -630,7 +631,13 @@ export function Composer({
         : [];
     return imageSupportForTargets(state.instances, responders);
   };
-  const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, mentionPicks(draftId));
+  // Older pickers omitted the broadcast ID. An explicit empty list distinguishes a typed tag.
+  const groupPicks = (value: string) => {
+    if (!group) return undefined;
+    return mentionPicks(draftId) ?? (value.toLowerCase().includes(`@${EVERYONE_MENTION.name}`) ? [] : undefined);
+  };
+  const picks = groupPicks(text);
+  const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, picks);
   // the host's bots this line wakes, told before Send that they can only answer
   const readOnlyBots = room?.readOnly && text.trim()
     ? roomResponders(text, room.bots ?? [], room.readOnly.rule, replyTo, mentionPicks(draftId), room.people?.map((person) => person.name)).filter((roomBot) => !roomBot.owner)
@@ -640,7 +647,7 @@ export function Composer({
   const [imageNotice, setImageNotice] = useState<(ComposerThreadNotice & { draft?: { after: boolean } }) | null>(null);
   const refused = imageNotice?.draft;
   const draftRefusalGone = refused !== undefined &&
-    (!attachments.some((attachment) => attachment.kind === "image") || imageTargetsSupport(text, refused.after, replyTo ?? null, mentionPicks(draftId)) === "supported");
+    (!attachments.some((attachment) => attachment.kind === "image") || imageTargetsSupport(text, refused.after, replyTo ?? null, picks) === "supported");
   const shownImageNotice = draftRefusalGone ? null : visibleComposerNotice(imageNotice, threadId);
   const catchingUp = useCatchingUp(!preview && bot && !group ? threadId : null);
   const showImageSupportNotice = (support: ReturnType<typeof imageTargetsSupport>, draft?: { after: boolean }) => {
@@ -711,8 +718,7 @@ export function Composer({
     if (!mention) return;
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
-    editText(next);
-    if (group || room) noteMentionPick(draftId, peer.id, mention.start, next);
+    editText(next, group || room ? { id: peer.id, at: mention.start } : undefined);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
@@ -823,7 +829,7 @@ export function Composer({
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
   const tooLongNotice = t("composer.tooLongToSend");
-  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, mentionPicks(draftId)) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
+  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, picks) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
@@ -910,8 +916,9 @@ export function Composer({
       return;
     }
     const liveText = composerSendSourceText(inputRef.current?.value, text);
+    const mentionIds = groupPicks(liveText);
     if (attachments.some((attachment) => attachment.kind === "image")) {
-      const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionPicks(draftId));
+      const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionIds);
       if (support !== "supported") {
         showImageSupportNotice(support, { after });
         return;
@@ -940,7 +947,7 @@ export function Composer({
       replyToId: replyTo?.id,
       threadId,
       after,
-      mentionIds: group ? mentionPicks(draftId) : undefined,
+      mentionIds,
     };
     setMentionPicks(draftId, undefined);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");

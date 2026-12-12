@@ -57,7 +57,8 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
   return found.everyone || found.bots.length > 0;
 }
 
-function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], picked: readonly string[], includeArchived = false) {
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false) {
+  const picked = mentionIds ?? [];
   const candidate = (bot: T) => ({ bot, key: fold(bot.name.trim()), id: bot.id });
   const hidden = includeArchived ? peers.filter((p) => p.hidden && p.name.trim()) : [];
   const candidates: Array<{ bot: T | null; key: string; id?: string }> = [
@@ -96,6 +97,12 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     if (hit.bot.hidden) {
       archived.push(hit.bot);
       other = true;
+      // Older clients omitted the broadcast pick. Keep the warning, but honor the
+      // reserved tag if it would win among the live names.
+      if (mentionIds === undefined) {
+        const live = named.find(p => !p.bot?.hidden);
+        if (live?.bot === null && live.key === EVERYONE_MENTION.name) everyone = true;
+      }
     } else if (!bots.includes(hit.bot)) bots.push(hit.bot);
   }
   return { bots, archived, everyone, other };
@@ -117,7 +124,7 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   people: readonly RoomPersonTag[] = [],
 ): T[] {
   const own = members.filter((member) => !member.hidden && !member.owner);
-  const found = tags(typedText(text), members, people, picked ?? [], true);
+  const found = tags(typedText(text), members, people, picked, true);
   if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
   if (found.bots.length) return found.bots;
   // a picked person was chosen on purpose, over the bot the line quotes

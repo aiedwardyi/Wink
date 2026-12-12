@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { askUserCardPatchSchema } from "./ask-user.ts";
+import { askUserCardPatchSchema, choiceLabel } from "./ask-user.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
@@ -470,7 +470,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const cardId = typeof body.cardId === "string" && body.cardId ? body.cardId : undefined;
       // Previous clients send only cardId and the (possibly quoted) option text.
       const choice = cardId && shownAnswer({ role: "user", kind: "text", text, answersCard: cardId });
-      const answered = body.answered === undefined ? choice : typeof body.answered === "string" ? body.answered : undefined;
+      const answered = body.answered === undefined ? choice : typeof body.answered === "string" ? choiceLabel(body.answered) : undefined;
       if ((body.cardId !== undefined || body.answered !== undefined) &&
           (!cardId || answered === undefined || body.replyToId || (text !== answered && choice !== answered))) {
         return json(res, 400, { error: "send a question card and one of its choices together" });
@@ -488,9 +488,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;
       const sentAfterId = anchor === null || typeof anchor === "string" ? anchor : undefined;
-      const picked = Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string =>
-        typeof id === "string" && (id === EVERYONE_MENTION.id || group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : [];
-      const mentionIds = !cardId && picked.length ? picked : undefined;
+      const mentionIds = !cardId && Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string =>
+        typeof id === "string" && (id === EVERYONE_MENTION.id || group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : undefined;
       // nobody was asked to answer: no busy patch will come to end the sender's Thinking
       const idle = () => !groupIsWorking(store.group(group.id) ?? group);
       const receipt = await sendSequencer.run(
@@ -521,7 +520,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             const rows = store.messagesFor(threadId);
             const asked = rows.find((message) => message.id === cardId);
             if (!asked || !isAskUserCard(asked)) throw Object.assign(new Error("no such question card"), { status: 404 });
-            if (answered === undefined || !asked.card!.options.includes(answered) || (text !== answered && text !== `${answerPrefix(asked)}${answered}`)) {
+            if (answered === undefined || !asked.card!.options.some(option => choiceLabel(option) === answered) || (text !== answered && text !== `${answerPrefix(asked)}${answered}`)) {
               throw Object.assign(new Error("choose an option from the question card"), { status: 400 });
             }
             const conflict = questionConflict(rows, asked);
@@ -621,7 +620,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         if (conflict) return json(res, conflict.status, conflict.body);
         // Legacy PATCH is a preflight only. A failed or switched POST must leave the choice open.
         if (patch.answered !== undefined) {
-          if (!isAskUserCard(existing) || !existing.card.options.includes(patch.answered)) {
+          const answered = choiceLabel(patch.answered);
+          if (!isAskUserCard(existing) || !existing.card.options.some(option => choiceLabel(option) === answered)) {
             return json(res, 400, { error: "choose an option from the question card" });
           }
           return json(res, 200, { message: clientMessage(existing) });

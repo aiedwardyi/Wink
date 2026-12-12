@@ -116,7 +116,7 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
   else mentionPickIds.delete(id);
 }
 
-const isIdList = (value: unknown) => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
+const isIdList = (value: unknown): value is string[] | undefined => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
 
 type Values = Record<string, unknown>;
 type Store = Pick<Storage, "getItem" | "setItem"> | undefined;
@@ -134,14 +134,23 @@ function read(store: Store, key: string): Values {
 }
 
 export function getDraft(store: Store, id: string): string {
-  const text = read(store, KEY)[id];
-  return typeof text === "string" ? text : "";
+  const draft = read(store, KEY)[id];
+  if (!draft || typeof draft !== "object" || !("text" in draft) || typeof draft.text !== "string") {
+    mentionPickIds.delete(id);
+    return typeof draft === "string" ? draft : "";
+  }
+  // Keep live tag positions on remount. A fresh page only has the saved IDs.
+  if ("mentionIds" in draft && isIdList(draft.mentionIds) && mentionPickIds.get(id)?.text !== draft.text) {
+    setMentionPicks(id, draft.mentionIds, draft.text);
+  }
+  return draft.text;
 }
 
 export function setDraft(store: Store, id: string, text: string): void {
   const drafts = read(store, KEY);
+  const mentionIds = mentionPicks(id);
   // an emptied composer drops its entry rather than storing "" forever
-  if (text) drafts[id] = text;
+  if (text) drafts[id] = mentionIds ? { text, mentionIds } : text;
   else delete drafts[id];
   try {
     store?.setItem(KEY, JSON.stringify(drafts));
@@ -468,6 +477,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
   const text = [first, typed].filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n");
+  setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
   restoreComposerDraft(id, {
     text,
     attachments: [
@@ -476,7 +486,6 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
     ],
   });
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
-  setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
   for (const send of rest) {
     rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds });
   }
@@ -489,8 +498,8 @@ export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<st
   const attachments = getDraftAttachments(store, id);
   if (!failed) return restoreComposerDraft(id, { text: typed, attachments: attachments.filter((attachment) => !chipIds.has(attachment.id)) });
   const restored = [text, typed].filter((part) => part.trim()).join("\n\n");
-  restoreComposerDraft(id, { text: restored, attachments });
   setMentionPicks(id, [...(picks ?? []), ...(mentionPicks(id) ?? [])], restored);
+  restoreComposerDraft(id, { text: restored, attachments });
 }
 
 function subscribeToDraftRestores(id: string, listener: DraftRestoreListener): () => void {

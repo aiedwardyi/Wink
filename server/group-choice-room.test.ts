@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { answerText, askStates, shownAnswer } from "../shared/open-question.ts";
+import { askUserChoices } from "./ask-user.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { groupResponders } from "./group-responders.ts";
 import { replaceThread } from "./message-db.ts";
@@ -114,9 +115,50 @@ it.each([false, true])("broadcasts a picked @everyone before words completing an
   expect(f.calls).toEqual(["QA", "Lead"]);
   expect(f.rows().some(m => m.tool?.name.includes("archived"))).toBe(false);
   f.rule("everyone");
-  expect(await f.post(text)).toBe(202);
+  expect(await f.post(text, { mentionIds: [] })).toBe(202);
   expect(f.calls).toEqual(["QA", "Lead"]);
   expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+it.each([false, true])("routes a legacy broadcast overlapping an archived name before Reply (reply: %s)", async (reply) => {
+  const f = fixture(["QA", "everyone review", "Lead"]);
+  f.rule("mentions");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  const line = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  expect(await f.post("@everyone review this", { replyToId: reply ? line.id : undefined })).toBe(202);
+  expect(f.calls).toEqual(["QA", "Lead"]);
+  expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+const longChoice = "Keep ".repeat(39) + "this plan and put the rest on hold";
+
+it.each(["", "K"])("accepts a choice cut at 200 characters (prefix: %s)", async (prefix) => {
+  const f = fixture();
+  const raw = prefix + longChoice;
+  const options = askUserChoices([raw, "No"]);
+  const ask = f.card(1, "Proceed?", options);
+  const row = await f.tap(ask, options[0]!);
+  expect(options[0]).toBe(raw.slice(0, 200).trimEnd());
+  expect(row.text).toBe(options[0]);
+  expect(waitingCards(f.rows())).toEqual([]);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it.each([false, true])("accepts a stored choice cut at a space with its exact quote (legacy: %s)", async (legacy) => {
+  const f = fixture();
+  const label = longChoice.slice(0, 200);
+  const ask = f.card(1, "Proceed?", [label, "No"]);
+  const newer = f.card(2, "Continue?");
+  const extra = legacy ? { cardId: ask.id } : { cardId: ask.id, answered: label };
+  if (legacy) expect(await f.request("patchCard", { answered: label }, ask.id)).toBe(200);
+  expect(await f.post(`Re: “Other?”\n${label}`, extra)).toBe(400);
+  expect(await f.post("No", { cardId: ask.id, answered: "No " })).toBe(400);
+  expect(await f.post(longChoice, { cardId: ask.id, answered: longChoice })).toBe(400);
+  expect(await f.post(answerText(f.rows(), ask, label), extra)).toBe(202);
+  expect(f.rows().filter(m => m.role === "user")).toMatchObject([{ answersCard: ask.id }]);
+  expect(f.store.row(f.threadId, ask.id)?.card?.answered).toBe(label.trimEnd());
+  expect(waitingCards(f.rows())).toEqual([newer.id]);
+  expect(f.calls).toEqual(["Unit2"]);
 });
 
 it("publishes the chosen card to older peers after its linked reply, even with identical prompts", async () => {

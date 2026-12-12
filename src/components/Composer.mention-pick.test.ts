@@ -114,6 +114,36 @@ it.each([false, true])("sends the broadcast pick before existing words (edited: 
   expect(ui.sent()).toEqual([expect.objectContaining({ text: edited ? "@everyone review this!" : "@everyone review this", mentionIds: ["__everyone__"] })]);
 });
 
+it("distinguishes a typed archived name from an older client's broadcast", async () => {
+  const members = [member("qa", "QA", "steers", false), { ...member("old", "everyone review", "waits", false), hidden: true }];
+  const ui = await mount(members, idle(members.map(m => m.id)));
+  await ui.send("@everyone review this");
+  expect(ui.sent()).toMatchObject([{ mentionIds: [] }]);
+});
+
+it("restores the broadcast pick on a fresh page until its tag is edited", async () => {
+  const members = [member("qa", "QA", "steers", false), { ...member("old", "everyone review", "waits", false), hidden: true }];
+  const group = idle(members.map(m => m.id));
+  const id = `group:${group.id}:${group.threadId}`;
+  const ui = await mount(members, group);
+  await ui.type("review this");
+  await ui.pick("everyone", "@ereview this", 2);
+  await unmount!();
+  unmount = null;
+
+  vi.resetModules();
+  const fresh = await import("@/lib/drafts");
+  expect(fresh.getDraft(localStorage, id)).toBe("@everyone review this");
+  expect(fresh.mentionPicks(id)).toEqual(["__everyone__"]);
+  const edited = "@every review this";
+  fresh.keepMentionPicks(id, edited, [{ id: "__everyone__", name: "everyone" }, ...members]);
+  fresh.setDraft(localStorage, id, edited);
+  vi.resetModules();
+  const next = await import("@/lib/drafts");
+  expect(next.getDraft(localStorage, id)).toBe(edited);
+  expect(next.mentionPicks(id)).toBeUndefined();
+});
+
 describe("two bots with one name", () => {
   it("sends the picked one's id with the line", async () => {
     const ui = await mount([codex, muse], idle([codex.id, muse.id]));
