@@ -1,4 +1,5 @@
 import "./ProfileFields.test-dom.ts";
+import { queryObjects } from "node:v8";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -107,8 +108,11 @@ describe("opening the model dial", () => {
 describe("the dial's idle warm", () => {
   let idle: Array<() => void>;
   let frames: FrameRequestCallback[];
+  const decode = vi.fn<() => Promise<void>>();
 
   beforeEach(() => {
+    decode.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal("Image", class { src = ""; decode = decode; });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     // SAFETY: the picker only schedules function callbacks.
     vi.spyOn(window, "setTimeout").mockImplementation((fn, ms) => setTimeout(fn as () => void, ms));
@@ -151,6 +155,41 @@ describe("the dial's idle warm", () => {
     await wait(10000);
     await runIdle();
     expect(warm()).toBeNull();
+  });
+
+  it.each([
+    ["precision-arcade-light", "theme", true],
+    ["notebook", "light", true],
+    ["notebook", "theme", false],
+    ["precision-arcade-light", "dark", false],
+  ] as const)("decodes silk only at idle for the light dial (%s, %s) and opens even if decoding fails", async (skin, look, silk) => {
+    desktop();
+    localStorage.setItem("omb-skin", skin);
+    localStorage.setItem("omb-model-picker-look", look);
+    decode.mockRejectedValue(new Error("missing silk"));
+    const render = await picker();
+    await render(false);
+    await wait(2000);
+    expect(decode).not.toHaveBeenCalled();
+    await runIdle();
+    expect(warm()).not.toBeNull();
+    expect(decode).toHaveBeenCalledTimes(silk ? 1 : 0);
+    if (silk) expect(decode.mock.contexts[0]).toMatchObject({ src: expect.stringContaining("dial-silk.jpg") });
+    await paint();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+    expect(document.querySelectorAll("[data-model-picker-content] .dial-card")).toHaveLength(5);
+  });
+
+  it("releases the silk image after decoding even if the picker never opens", async () => {
+    desktop();
+    localStorage.setItem("omb-skin", "precision-arcade-light");
+    const render = await picker();
+    await render(false);
+    await wait(2000);
+    await runIdle();
+    expect(decode).toHaveBeenCalledOnce();
+    decode.mockClear(); // Drop the spy's reference to the receiver before V8 collects and counts instances.
+    expect(queryObjects(Image)).toBe(0);
   });
 
   it("skips the warm once a picker has opened", async () => {
