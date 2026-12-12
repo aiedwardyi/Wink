@@ -32,6 +32,7 @@ export class LimitWaits {
   private readonly now: () => number;
   private readonly wake = wakeClock(10_000);
   private readonly turns = new Map<string, Tracked>();
+  private readonly restoring = new Set<string>();
   private readonly faulted = new Map<string, string>();
   private readonly lastDispatch = new Map<string, number>();
   private pulse?: Promise<void>;
@@ -128,17 +129,43 @@ export class LimitWaits {
 
   reconcile(): void {
     for (const row of this.store.all()) {
-      if (row.ownerDeviceId !== this.deps.deviceId()) continue;
+      if (row.ownerDeviceId !== this.deps.deviceId() || this.restoring.has(row.id)) continue;
       if (!this.valid(row)) this.cancel(row.botId, row.id);
       else if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) this.save({ ...row, state: "manual" });
       else this.deps.changed?.(row, this.view(row));
     }
   }
 
+  invalidateAccount(instanceId: string): void {
+    for (const row of this.store.all()) {
+      if (row.selection.instanceId === instanceId && !this.restoring.has(row.id)) this.cancel(row.botId, row.id);
+    }
+  }
+
+  async restoreLogins(checking: (id: string) => boolean, restored: Promise<unknown>): Promise<void> {
+    // A startup check temporarily blocks an added account, even if its reset is already due.
+    for (const row of this.store.all()) {
+      if (row.ownerDeviceId === this.deps.deviceId() && row.state === "waiting" && checking(row.selection.instanceId)) this.restoring.add(row.id);
+    }
+    this.verifyLogins();
+    if (!this.restoring.size) return;
+    await restored;
+    for (const id of this.restoring) {
+      const row = this.store.get(id);
+      if (!row || row.ownerDeviceId !== this.deps.deviceId() || this.sameLogin(row)) continue;
+      // A changed sign-in also changes the account configuration. Keep the manual prompt
+      // through reconciliation, without ever rebinding an automatic continuation.
+      const current = this.deps.current(row.botId, row.selection.instanceId);
+      this.save({ ...row, state: "manual", controlKey: current?.controlKey ?? row.controlKey });
+    }
+    this.restoring.clear();
+    await this.tick();
+  }
+
   verifyLogins(instanceId?: string): void {
     for (const row of this.store.all()) {
       if (row.ownerDeviceId !== this.deps.deviceId() || row.state === "manual" || (instanceId && row.selection.instanceId !== instanceId)) continue;
-      if (!this.sameLogin(row)) this.save({ ...row, state: "manual" });
+      if (!this.restoring.has(row.id) && !this.sameLogin(row)) this.save({ ...row, state: "manual" });
     }
   }
 
@@ -193,7 +220,7 @@ export class LimitWaits {
 
   private async check(): Promise<void> {
     for (const row of this.store.all()) {
-      if (row.ownerDeviceId !== this.deps.deviceId() || this.faulted.has(row.id)) continue;
+      if (row.ownerDeviceId !== this.deps.deviceId() || this.faulted.has(row.id) || this.restoring.has(row.id)) continue;
       if (!this.valid(row)) { this.cancel(row.botId, row.id); continue; }
       if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) { this.save({ ...row, state: "manual" }); continue; }
       if (row.state !== "waiting" || this.now() < row.nextCheckAt || this.deps.current(row.botId)?.busy) continue;

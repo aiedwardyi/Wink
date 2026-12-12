@@ -1,10 +1,12 @@
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { AccountService } from "./accounts.ts";
+import { parseCodexAccount } from "./drivers/codex-account.ts";
 import type { JsonObject } from "./schema.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
@@ -28,7 +30,7 @@ async function stop() {
 }
 afterEach(async () => { await stop(); removeTestData(home); });
 
-async function chat(engine: "claude" | "codex", options: { weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean } = {}) {
+async function chat(engine: "claude" | "codex", options: { weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean } = {}) {
   const { weekly, tools = false, pinned = engine === "codex", spent } = options;
   home = createFixtureHome("limit-chat-");
   const dir = join(home, ".orbit");
@@ -47,6 +49,14 @@ async function chat(engine: "claude" | "codex", options: { weekly?: boolean; too
     writeFileSync(plan, JSON.stringify({ ...fixture, primary: weekly ? week : { ...week, windowDurationMins: 300, usedPercent: 5 }, secondary: weekly ? null : week }));
   };
   login("original");
+  let main;
+  if (options.addedMain) {
+    const accounts = new AccountService(dir, () => ({ deskCodex: { driver: "codex" } }));
+    main = await accounts.add("deskCodex");
+    copyFileSync(join(codex, "auth.json"), join(main.home, "auth.json"));
+    await accounts.identify(main.id, parseCodexAccount({ account: { type: "chatgpt", email: "fixture@example.test" } }).identity);
+    await accounts.setDefault("deskCodex", main.id);
+  }
   usage(engine === "codex" || spent ? 100 : 1);
   writeFileSync(clock, "+0");
   writeFileSync(join(dir, "config.json"), JSON.stringify({ features: { memoryNotes: false }, instances: {
@@ -86,13 +96,13 @@ async function chat(engine: "claude" | "codex", options: { weekly?: boolean; too
   const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
   const path = "bots/" + bot.id;
   const modelSelection = { mode: pinned ? "pinned" : "automatic", ...(engine === "codex"
-    ? { instanceId: "deskCodex", model: "gpt-5.5" } : { instanceId: "deskClaude", model: "claude-opus-5-5" }) };
+    ? { instanceId: "deskCodex", model: main ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: "claude-opus-5-5" }) };
   await api(path, "PATCH", { modelSelection, approvePeerComms: tools });
   const current = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find(b => b.id === bot.id)!;
   const rows = async () => z.object({ messages: z.array(messageSchema) }).parse(await api("threads/" + bot.threadId + "/messages")).messages;
   const wait = async () => (await rows()).find(row => row.tool?.usageWait)?.tool?.usageWait?.state;
   await api(path + "/messages", "POST", { text: marker, threadId: bot.threadId, actedAt: Date.now() });
-  return { current, rows, wait, login, boot, refresh, plan, usage, dir, advance: () => writeFileSync(clock, "+" + (hour + 60_000)),
+  return { current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: () => writeFileSync(clock, "+" + (hour + 60_000)),
     turns: () => read(plan + ".turns").split("\n").filter(Boolean) };
 }
 
@@ -119,6 +129,26 @@ it.each([
   if (!swap) {
     expect(h.turns()[1]).toContain("The previous turn was interrupted");
     expect(read(h.plan + ".reads").length - reads).toBe(1);
+  }
+  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
+}, 120_000);
+
+it.each([true, false])("rechecks an added Codex Main on restart (same login: %s)", async same => {
+  const h = await chat("codex", { addedMain: true });
+  await until(async () => expect(await h.wait()).toBe("waiting"));
+  await stop();
+  assert(h.main);
+  expect(JSON.parse(read(join(h.dir, "limit-waits.json"))).rows[0].selection.instanceId).toBe(h.main.id);
+  h.usage(1);
+  if (same) h.advance(); // Already due when the startup tick runs.
+  else writeFileSync(join(h.main.home, "auth.json"), JSON.stringify({ auth_mode: "apikey" }));
+  await h.boot();
+  await until(async () => expect(["finished", "manual"]).toContain(await h.wait()));
+  expect(await h.wait()).toBe(same ? "finished" : "manual");
+  expect(h.turns()).toHaveLength(same ? 2 : 1);
+  if (same) {
+    expect(h.turns()[1]).toContain(marker);
+    expect(h.turns()[1]).toContain("The previous turn was interrupted");
   }
   expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
 }, 120_000);
