@@ -5737,10 +5737,21 @@ describe("remote panes", () => {
     assert.ok((await f.host.openForBot("bot-1", { host: "far", command: "claude" })).sessionId);
   });
 
+  test("opens a registered Codex job on the selected PC without exposing its grant", async (t) => {
+    const f = remoteFixture(t, { commandEcho: false });
+    const pane = await f.host.openForBot("bot-1", { host: "work", command: "codex 'Read the card'", helperRun: "a".repeat(36) });
+    assert.equal(f.host.readBot("bot-1").panes.find(row => row.sessionId === pane.sessionId).host, "work");
+    const child = f.children[0];
+    assert.ok(!child.writes[0].includes(child.options.env.ORBIT_MSG_AUTH));
+    const script = Buffer.from(child.writes[0].match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
+    assert.match(script, /codex\.exe/);
+    assert.match(script, /Send-HelperReceipt 'exit'/);
+  });
+
   test("rejects unknown hosts and other launches before spawning a pane", async (t) => {
     const f = remoteFixture(t);
     await assert.rejects(f.host.openForBot("bot-1", { host: "dad", command: "claude" }), /Unknown terminal host: dad/);
-    await assert.rejects(f.host.openForBot("bot-1", { host: "work", command: "codex" }), /one-line claude command/);
+    await assert.rejects(f.host.openForBot("bot-1", { host: "work", command: "codex test; echo bad" }), /single worker command/);
     await assert.rejects(f.host.openForBot("bot-1", { host: "work" }), /one-line claude command/);
     await assert.rejects(f.host.openForBot("bot-1", { host: 7, command: "claude" }), /Invalid terminal host/);
     assert.equal(f.children.length, 0);

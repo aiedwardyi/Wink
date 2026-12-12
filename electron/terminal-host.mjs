@@ -475,6 +475,8 @@ function exitNoteText(screenText, exitCode) {
   return tail ? `${text} Last lines:\n${tail}` : text;
 }
 
+import { helperLine } from "./helper-runner.mjs";
+
 function commandHash(command) {
   return createHash("sha256").update(command.trim()).digest("base64");
 }
@@ -1618,7 +1620,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.contextCompactPending = false;
         watchStalls(session);
       }
-      if (session.botPane) paneRuns?.started({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, session: session.workerFinished ? undefined : session.workerSession?.run,
+      if (session.botPane) paneRuns?.started({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, session: session.workerFinished || session.registeredHelper ? undefined : session.workerSession?.run,
         worker: { engine: session.engine, executable: session.workerEngine, account: session.workerAccount, shell: session.shell, remote: session.remote, local: session.pty.hosted?.() ? null : true } });
     }
     if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
@@ -2102,6 +2104,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hosts cross the local proxy boundary.
       if (input.host !== undefined && (typeof input.host !== "string" || !remote)) throw new Error("Invalid terminal host");
       if (input.host !== undefined && platform !== "win32") throw new Error("Remote terminals need Windows");
+      if (input.helperRun && (platform !== "win32" || !/^[a-f0-9-]{36}$/.test(input.helperRun))) throw new Error("Shared jobs need a registered Windows pane");
       if (disposed) throw new Error("Terminal host is shutting down");
       const sender = paneOwner();
       if (!sender || sender.isDestroyed?.()) throw new Error("Wink window is not available");
@@ -2133,7 +2136,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const launchInput = { botId, label, command: input.command ?? "", environment: terminalEnvironment(env) };
         if (recovery) launchInput.resume = recovery.blocked ? { ...recovery.session, blocked: recovery.blocked } : recovery.session;
         else if (!workerAccountsEnabled && workerLaunch && input.command) launchInput.unrouted = true;
-        if (slot) remoteLine = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot });
+        if (slot) remoteLine = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot, ...(input.helperRun ? { run: input.helperRun } : {}) });
         else if (launchInput.unrouted) {
           const launch = await Promise.resolve(launchInput).then(workerLaunch).then((result) => result?.kind === "unrouted" ? result : null, () => null);
           commandText = launch?.command ?? commandText;
@@ -2182,8 +2185,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const rendered = worker?.kind === "managed" || (recovery && worker?.kind === "unrouted") ? worker : null;
         const command = normalizeTerminalText(slot ? remoteLine : rendered ? managedWorkerCommand(rendered, session.workerEnvironment, platform, session.mail?.binDir)
           : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, commandText, session.mail?.binDir) : commandText);
-        session.command = command.endsWith("\r") ? command : `${command}\r`;
-        await botWrite(session, session.command, rendered, slot && input.command);
+        session.registeredHelper = Boolean(input.helperRun);
+        session.command = input.helperRun && !slot ? helperLine(input.helperRun, command, session.mail?.profile) + "\r" : command.endsWith("\r") ? command : `${command}\r`;
+        await botWrite(session, session.command, rendered, slot || input.helperRun ? input.command : null);
       }
       return { sessionId: session.id, generation: session.generation, ...(worker?.line ? { line: worker.line } : {}) };
     },

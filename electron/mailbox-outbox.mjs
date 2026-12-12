@@ -52,11 +52,15 @@ async function snapshot(profile, deadline) {
 function valid(entry) {
   const payload = entry?.payload;
   const headers = entry?.headers;
-  if (!payload || typeof payload.text !== "string" || !/^[a-f0-9-]{36}$/.test(payload.messageId)
-    || !Number.isSafeInteger(payload.sentAt) || payload.sentAt < Date.now() - WEEK || payload.queued !== true) return false;
   if (!headers || typeof (headers.Authorization ?? headers.authorization) !== "string") return false;
   const lower = Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
-  return ["x-orbit-pane", "x-orbit-bot", "x-orbit-teacher"].every(key => id(lower[key]));
+  if (!["x-orbit-pane", "x-orbit-bot", "x-orbit-teacher"].every(key => id(lower[key]))) return false;
+  if (lower["x-orbit-helper"] === "1") {
+    return localUrl(entry.url) && payload?.event === "exit" && Number.isSafeInteger(payload.code)
+      && /^[a-f0-9-]{36}$/.test(payload.run) && Object.keys(payload).length === 3;
+  }
+  return typeof payload?.text === "string" && /^[a-f0-9-]{36}$/.test(payload.messageId)
+    && Number.isSafeInteger(payload.sentAt) && payload.sentAt >= Date.now() - WEEK && payload.queued === true;
 }
 
 async function drain(profile, url, budgetMs) {
