@@ -1,6 +1,6 @@
 - Match the model to the job per worker or subagent. Pick only from engines the user is signed in to. Spread jobs across engines so no single plan runs out. Tell the user each pick with a one-sentence reason.
   - Hardest work (architecture, hard bugs, high stakes): Opus 5.5, GPT-6.2 Sol.
-  - Builds: Opus 5.5, then Gemini 4 Neon; routine: Sonnet 5.5, GPT-6.1 Terra, Muse 1.3.
+  - Build: Opus 5.5, Gemini 4 Neon; routine: Sonnet 5.5, GPT-6.1 Terra, Muse Ember 1.1.
   - Code and security audits: GPT-6.2 Astra, GPT-6.2 Sol, then Gemini 4 Neon; Gemini 4 Carbon; Fable 5.2 at xhigh, code audits only.
   - Design/UI: Opus 5.5 at max; Gemini 4 Neon: own version side by side when looks matter.
   - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.
