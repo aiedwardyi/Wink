@@ -80,8 +80,8 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
   const entry = mentionPickIds.get(id);
   if (!entry) return;
   const prev = entry.text ?? text;
-  const names = [...new Set(members.map((member) => member.name.trim().toLowerCase()).filter(Boolean))].sort((a, b) => b.length - a.length);
   const nameOf = (memberId: string) => members.find((member) => member.id === memberId)?.name.trim().toLowerCase() ?? "";
+  const names = new Set(entry.picks.map((pick) => nameOf(pick.id)).filter(Boolean));
   const tagsIn = (value: string) => {
     const tags: Array<{ at: number; name: string }> = [];
     const lower = value.toLowerCase();
@@ -89,8 +89,10 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
     while ((at = lower.indexOf("@", at + 1)) !== -1) {
       if (at > 0 && !/\s/.test(value[at - 1]!)) continue;
       const rest = lower.slice(at + 1);
-      const name = names.find((each) => rest.startsWith(each) && !/[a-z0-9]/i.test(rest[each.length] ?? ""));
-      if (name) tags.push({ at, name });
+      // A pick still matches its own tag when the words after it complete a longer name.
+      for (const name of names) {
+        if (rest.startsWith(name) && !/[a-z0-9]/i.test(rest[name.length] ?? "")) tags.push({ at, name });
+      }
     }
     return tags;
   };

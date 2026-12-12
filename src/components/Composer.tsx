@@ -73,7 +73,7 @@ import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
-import { mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
+import { EVERYONE_MENTION, mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
@@ -352,7 +352,7 @@ export function Composer({
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
-      if (group || room) keepMentionPicks(draftId, next, [...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
+      if (group || room) keepMentionPicks(draftId, next, [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -668,7 +668,7 @@ export function Composer({
         ]
       : group
       ? [
-          { id: "__everyone__", name: "everyone" },
+          EVERYONE_MENTION,
           ...(members ?? []).map((member) => ({ id: member.id, name: member.name, bot: member })),
           ...(teammateBots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
           ...people.map((person) => ({ id: person.id, name: person.name, person: true })),
@@ -712,7 +712,7 @@ export function Composer({
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
-    if ((group || room) && (peer.bot || peer.person || peer.agent)) noteMentionPick(draftId, peer.id, mention.start, next);
+    if (group || room) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends

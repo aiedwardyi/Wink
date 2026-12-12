@@ -104,6 +104,53 @@ it.each([false, true])("keeps an active pick before words completing an archived
   expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
 });
 
+it.each([false, true])("broadcasts a picked @everyone before words completing an archived name (reply: %s)", async (reply) => {
+  const f = fixture(["QA", "everyone review", "Lead"]);
+  f.rule("mentions");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  const line = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  const text = "@everyone review this";
+  expect(await f.post(text, { mentionIds: ["__everyone__"], replyToId: reply ? line.id : undefined })).toBe(202);
+  expect(f.calls).toEqual(["QA", "Lead"]);
+  expect(f.rows().some(m => m.tool?.name.includes("archived"))).toBe(false);
+  f.rule("everyone");
+  expect(await f.post(text)).toBe(202);
+  expect(f.calls).toEqual(["QA", "Lead"]);
+  expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+it("publishes the chosen card to older peers after its linked reply, even with identical prompts", async () => {
+  const f = fixture();
+  const first = f.card(0, "Ready?"), second = f.card(1, "Ready?");
+  const published: Message[] = [];
+  f.store.onChange(change => {
+    if (change.type === "message" || change.type === "message.patch") published.push(change.message);
+  });
+  const line = await f.tap(first);
+  // A quote-only reader attributes the reply to the last matching subtitle.
+  expect(published).toMatchObject([line, { id: first.id, card: { answered: "Yes" } }]);
+  expect(waitingCards(f.rows())).toEqual([second.id]);
+  expect(await f.request("patchCard", { answered: "No" }, first.id)).toBe(409);
+  expect(f.calls).toEqual(["Unit1"]);
+});
+
+it("keeps the saved choice in a cold search window when neither page contains its answer", async () => {
+  const f = fixture();
+  const ask = f.card(0, "Ship it?");
+  const fill = (count: number) => {
+    for (let i = 0; i < count; i++) f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Update" });
+  };
+  fill(500);
+  const answer = await f.tap(ask);
+  fill(250);
+  const cold = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const jump = cold.storedWindow(f.threadId, ask.id, 200)!.messages;
+  const tail = cold.messagesFor(f.threadId).slice(-200);
+  expect([...jump, ...tail].some(row => row.id === answer.id)).toBe(false);
+  expect(askStates(jump).get(jump[0]!)).toMatchObject({ state: "answered", reply: "Yes" });
+  expect(f.calls).toEqual(["Unit1"]);
+});
+
 it("answers a synced question outside the active path and honors its linked answer on another branch", async () => {
   const f = fixture();
   const root = f.store.appendMessage(f.threadId, { role: "user", kind: "text", text: "Start" });
@@ -114,6 +161,10 @@ it("answers a synced question outside the active path and honors its linked answ
   expect(waitingCards(f.rows())).toEqual([ask.id, sibling.id]);
   const answer = await f.tap(ask);
   f.store.appendMessage(f.threadId, { role: "bot", kind: "text", parentId: ask.id, text: "Synced" });
+  expect(f.store.activePath(f.threadId).some(row => row.id === answer.id)).toBe(false);
+  expect(waitingCards(f.store.activePath(f.threadId))).toEqual([]);
+  // A peer may have synced just the linked row so far. It still blocks a second answer.
+  f.store.patchMessage(f.threadId, ask.id, { card: ask.card });
   expect(waitingCards(f.store.activePath(f.threadId))).toEqual([ask.id]);
   expect(await f.post("No", { cardId: ask.id, answered: "No" })).toBe(409);
   expect(await f.request("patchCard", { dismissed: true }, ask.id)).toBe(409);
@@ -288,6 +339,7 @@ it.each([false, true])("routes a hosted choice to its asker (steering: %s)", asy
   }
   const row = await f.tap(card);
   expect(row).toMatchObject({ answersCard: card.id, askedBy: asker.id, ...(steering ? { steered: true } : {}) });
+  expect(f.store.row(f.threadId, card.id)?.card?.answered).toBe("Yes");
   expect(f.steer).toHaveBeenCalledTimes(steering ? 1 : 0);
   expect(f.calls).toEqual(steering ? [] : ["Unit1"]);
   f.turns.heard(f.roomId, f.put(doorEntry(f.latest())));

@@ -123,7 +123,14 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     if (top && (!top.card!.staysOpen || !top.card!.options?.length)) answer(top, text, message);
   }
   // replayed as if open, an answered card keeps the lines it held, so its patch settles no other question
-  for (const card of asked) if (card.card!.answered) states.set(card, { state: "answered", reply: firstLine(card.card!.answered) });
+  for (const card of asked) {
+    if (!card.card!.answered) continue;
+    const reply = firstLine(card.card!.answered);
+    const state = states.get(card);
+    // Keep the exact linked row for clients reconciling a stale choice.
+    if (state?.state === "answered" && state.by?.answersCard && state.reply === reply) continue;
+    states.set(card, { state: "answered", reply });
+  }
   return states;
 }
 

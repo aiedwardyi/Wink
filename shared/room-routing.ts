@@ -27,6 +27,9 @@ export const unwrapPastes = (text: string) =>
 /** What a picker calls the host while the profile has no name. */
 export const HOST_LABELS = ["Host", "호스트"];
 
+/** The group picker's broadcast has its own identity, even when a member's name starts with "everyone". */
+export const EVERYONE_MENTION = { id: "__everyone__", name: "everyone" } as const;
+
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
 
@@ -59,12 +62,13 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
   const hidden = includeArchived ? peers.filter((p) => p.hidden && p.name.trim()) : [];
   const candidates: Array<{ bot: T | null; key: string; id?: string }> = [
     ...peers.filter((p) => !p.hidden && p.name.trim()).map(candidate),
-    ...[...others, "everyone"].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
+    ...[...others, EVERYONE_MENTION.name].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
     ...hidden.map(candidate),
   ].sort((a, b) => b.key.length - a.key.length);
   const lower = fold(text);
   const bots: T[] = [];
   const archived: T[] = [];
+  const broadcastPicked = picked.includes(EVERYONE_MENTION.id);
   let everyone = false;
   let other = false;
   let at = -1;
@@ -72,6 +76,10 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     if (at > 0 && !/\s/.test(lower[at - 1]!)) continue;
     const rest = lower.slice(at + 1);
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
+    if (broadcastPicked && named.some(({ key }) => key === EVERYONE_MENTION.name)) {
+      everyone = true;
+      continue;
+    }
     // Words after an explicit pick can complete a longer archived name.
     const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
     const first = pickedLive || named[0];
@@ -81,7 +89,7 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
     const hit = chosen.find((p) => !p.bot || !bots.includes(p.bot)) ?? chosen[0] ?? first;
     if (!hit.bot) {
-      if (hit.key === "everyone" && !chosen.includes(hit)) everyone = true;
+      if (hit.key === EVERYONE_MENTION.name && !chosen.includes(hit)) everyone = true;
       else other = true;
       continue;
     }

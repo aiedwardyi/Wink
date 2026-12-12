@@ -22,6 +22,7 @@ import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
 import { acceptedSendMatch, KeyedTurns, parseSendId, type SendSequencer } from "./send-idempotency.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
 import { ANSWERED_IN_CHAT, answerPrefix, askStates, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
+import { EVERYONE_MENTION } from "../shared/room-routing.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { coldLoad } from "./cold-thread.ts";
 import type { BotRecord, GroupDefaultResponder, GroupRecord, Message, Store } from "./store.ts";
@@ -487,7 +488,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;
       const sentAfterId = anchor === null || typeof anchor === "string" ? anchor : undefined;
-      const picked = Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string => typeof id === "string" && (group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : [];
+      const picked = Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string =>
+        typeof id === "string" && (id === EVERYONE_MENTION.id || group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : [];
       const mentionIds = !cardId && picked.length ? picked : undefined;
       // nobody was asked to answer: no busy patch will come to end the sender's Thinking
       const idle = () => !groupIsWorking(store.group(group.id) ?? group);
@@ -548,6 +550,11 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             const asker = (canSteer ? choiceAsker(ready) : askerId) ?? scanQuestion(store.messagesFor(threadId))?.from?.botId;
             if (typeof asker === "object") return asker;
             message = startGroupTurn(ready.id, text, replyTo, sendId, asker, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
+          }
+          // Only a recorded reply settles the card. Older peers and bounded reads need the choice on the card itself.
+          if (cardId && answered !== undefined && message.answersCard === cardId) {
+            const card = store.row(threadId, cardId)?.card;
+            if (card) store.patchRow(threadId, cardId, { card: { ...card, answered } });
           }
           const roomIdle = idle();
           if (sendId && roomIdle) broadcast({ kind: "group.send.idle", threadId, sendId });
