@@ -124,6 +124,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
+import { taggedReply } from "./tagged-reply.ts";
 import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
@@ -1025,7 +1026,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     type: "assistant",
     message: {
       content: [
-        { type: "text", text: "hello from fake claude" },
+        { type: "text", text: taggedReply(promptText(prompt)) ?? "hello from fake claude" },
         ...(quiet ? [] : [{ type: "tool_use", id: "tu-1", name: "Bash" }]),
       ],
       usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },

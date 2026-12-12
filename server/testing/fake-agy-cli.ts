@@ -26,6 +26,7 @@
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { taggedReply } from "./tagged-reply.ts";
 
 const argv = process.argv.slice(2);
 if (argv[0] === "models") {
@@ -288,7 +289,7 @@ const response = resultError
       ? ""
       : cancelledTool
         ? "final text after cancellation"
-        : "done from fake agy";
+        : taggedReply(prompt) ?? "done from fake agy";
 if (process.env.FAKE_AGY_STREAM === "1") {
   const half = Math.ceil(response.length / 2);
   for (const text_delta of [response.slice(0, half), response.slice(half)].filter(Boolean)) {

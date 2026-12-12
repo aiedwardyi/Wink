@@ -26,7 +26,8 @@
 //   thread/fork answers a new thread id and echoes `ephemeral`; the params land in the dump's calls
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
-import { readFileSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { taggedReply } from "./tagged-reply.ts";
 import { join } from "node:path";
 
 const mode = process.env.FAKE_CODEX_MODE ?? "happy";
@@ -76,7 +77,7 @@ const dump = () => {
 };
 
 let turns = 0;
-const finishTurn = () => {
+const finishTurn = (text = "done from fake codex") => {
   const usage = process.env.FAKE_CODEX_USAGE_TURNS ? JSON.stringify(JSON.parse(process.env.FAKE_CODEX_USAGE_TURNS)[turns++] ?? []) : process.env.FAKE_CODEX_USAGE;
   // bench-quiet never started tool items (see turn/start), so there is
   // nothing to complete — a text-only fixture turn.
@@ -91,7 +92,7 @@ const finishTurn = () => {
     notify("item/agentMessage/delta", { itemId: "m1", delta: "done from " });
     notify("item/agentMessage/delta", { itemId: "m1", delta: "fake codex" });
   }
-  const messages = process.env.FAKE_CODEX_MESSAGES ? JSON.parse(process.env.FAKE_CODEX_MESSAGES) : [{ text: "done from fake codex" }];
+  const messages = process.env.FAKE_CODEX_MESSAGES ? JSON.parse(process.env.FAKE_CODEX_MESSAGES) : [{ text }];
   messages.forEach((message: object, i: number) => notify("item/completed", { item: { id: `m${i + 1}`, type: "agentMessage", ...message } }));
   if (usage) {
     // like the real app-server: one report per model call, each carrying
@@ -329,7 +330,16 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: 100, method: "execCommandApproval", params: { command: approvalCommand } });
           // turn continues from the approval response handler above
         } else {
-          finishTurn();
+          const reply = taggedReply(msg.params.input);
+          // Leave the command open until the test has switched and queued sends.
+          const gate = process.env.FAKE_CODEX_TOOL_GATE;
+          if (gate && existsSync(gate)) {
+            const poll = setInterval(() => {
+              if (existsSync(gate)) return;
+              clearInterval(poll);
+              finishTurn(reply);
+            }, 10);
+          } else finishTurn(reply);
         }
         break;
       }
