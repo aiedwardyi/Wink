@@ -13,6 +13,8 @@ describe("model picker look preference", () => {
     ["wink-day", "light"],
     ["notebook", "light"],
     ["atelier", "atelier"],
+    ["astra", "light"],
+    ["astra-dark", "astra-dark"],
   ] as const)("follows the %s skin as %s", async (skin, look) => {
     vi.stubGlobal("localStorage", { getItem: () => null });
     const { pickerLook } = await import("./picker-look");
@@ -48,7 +50,7 @@ describe("model picker look picked in the picker", () => {
   it("lists Theme first and starts on it", async () => {
     storage();
     const { PICKER_LOOK_CHOICES, pickedLook, shownPickerLook } = await import("./picker-look");
-    expect(PICKER_LOOK_CHOICES).toEqual(["theme", "dark", "light", "atelier"]);
+    expect(PICKER_LOOK_CHOICES).toEqual(["theme", "dark", "light", "atelier", "sage", "astra-dark"]);
     expect(pickedLook()).toBe("theme");
     const skins: SkinId[] = ["precision", "wink-day", "atelier"];
     expect(skins.map((skin) => shownPickerLook("theme", skin))).toEqual(["dark", "light", "atelier"]);
@@ -67,6 +69,36 @@ describe("model picker look picked in the picker", () => {
     (await import("./picker-look")).savePickerLook("theme");
     expect(values.has("omb-model-picker-look")).toBe(false);
     expect((await import("./picker-look")).pickedLook()).toBe("theme");
+  });
+
+  it("restores Astra Dark independently and honors explicit Dark and Light on its skin", async () => {
+    const values = storage();
+    values.set("omb-skin", "astra");
+    const { savePickerLook } = await import("./picker-look");
+    savePickerLook("astra-dark");
+    vi.resetModules();
+    const { pickedLook, pickerLookSkin, shownPickerLook } = await import("./picker-look");
+    expect(pickedLook()).toBe("astra-dark");
+    expect(values.get("omb-skin")).toBe("astra");
+    expect(shownPickerLook(pickedLook(), "astra")).toBe("astra-dark");
+    expect(pickerLookSkin("astra", "astra-dark")).toBe("astra-dark");
+    expect(pickerLookSkin("astra-dark", "astra-dark")).toBeUndefined();
+    for (const choice of ["dark", "light"] as const) expect(shownPickerLook(choice, "astra-dark")).toBe(choice);
+    expect(pickerLookSkin("astra-dark", "dark")).toBe("wink-black");
+    expect(pickerLookSkin("astra-dark", "light")).toBe("wink-day");
+  });
+
+  it("restores Sage without changing the app theme or the old look key", async () => {
+    const values = storage();
+    values.set("omb-skin", "precision-arcade");
+    values.set("omb-picker-look", "dark");
+    const { pickedLook, savePickerLook } = await import("./picker-look");
+    expect(pickedLook()).toBe("theme");
+    savePickerLook("sage");
+    vi.resetModules();
+    expect((await import("./picker-look")).pickedLook()).toBe("sage");
+    expect(values.get("omb-skin")).toBe("precision-arcade");
+    expect(values.get("omb-picker-look")).toBe("dark");
   });
 
   it("keeps the pick for the session when storage is blocked", async () => {

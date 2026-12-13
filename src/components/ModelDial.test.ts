@@ -169,33 +169,58 @@ afterEach(async () => {
 });
 
 describe("ModelDial", () => {
+  it("follows Astra Dark with its own face until the user picks regular Dark", async () => {
+    media();
+    localStorage.setItem("omb-skin", "astra-dark");
+    await mount();
+    const dial = document.querySelector<HTMLElement>(".model-dial")!;
+    expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("astra-dark");
+    expect(dial.hasAttribute("data-light")).toBe(false);
+    expect(dial.dataset.clearFace).toBe("astra-dark");
+    await act(async () => savePickerLook("dark"));
+    expect(dial.dataset.clearFace).toBeUndefined();
+    expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("dark");
+  });
+
+  it("keeps the model family colors and black Claude eyes on the light dial faces", () => {
+    expect(["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"].map(modelFamilyAccent))
+      .toEqual(["#ed6549", "#3594ff", "#8b929c", "#aa7bfa", "#43ce8b"]);
+    const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    const face = sheet.split("@scope (.model-dial[data-clear-face]) {")[1]?.split("\n}")[0];
+    expect(face).toContain(".dial-mark { --claude-eye: #000; }");
+  });
+
   it.each([
     ["precision-arcade-light", true],
     ["precision-arcade", false],
     ["atelier", false],
     ["notebook", false],
-  ] as const)("scopes the blue dial to Light and the default light theme on %s", async (skin, auto) => {
+  ] as const)("scopes the silk background to Light and the default light theme on %s", async (skin, auto) => {
     media();
     localStorage.setItem("omb-skin", skin);
     await mount();
     const dial = document.querySelector<HTMLElement>(".model-dial")!;
     expect(dial.hasAttribute("data-light")).toBe(auto);
+    expect(dial.hasAttribute("data-clear-face")).toBe(auto || skin === "atelier");
     await act(async () => savePickerLook("light"));
     expect(dial.hasAttribute("data-light")).toBe(true);
     const colors = [...dial.querySelectorAll<HTMLElement>(".dial-chamber, .dial-wedge, .dial-logo, .dial-frame")].map((el) => el.style.getPropertyValue("--c"));
-    expect(new Set(colors)).toEqual(new Set(["var(--dial-blue)"]));
-    for (const look of ["atelier", "dark"] as const) {
+    expect(new Set(colors)).toEqual(new Set(["claudeAgent", "codex", "grokAgent"].map(modelFamilyAccent)));
+    for (const look of ["atelier", "sage", "dark"] as const) {
       await act(async () => savePickerLook(look));
       expect(dial.hasAttribute("data-light")).toBe(false);
+      expect(dial.dataset.clearFace).toBe(look === "dark" ? undefined : look);
     }
   });
 
   it.each([
-    ["claude-opus-5-5", "claudeAgent", 0],
-    ["gpt-6.2-sol", "codex", 2],
-  ] as const)("restores the family accent at Max in the light dial for %s", async (model, driverKind, steps) => {
+    ["light", "claude-opus-5-5", "claudeAgent", 0],
+    ["light", "gpt-6.2-sol", "codex", 2],
+    ["astra-dark", "claude-opus-5-5", "claudeAgent", 0],
+    ["astra-dark", "gpt-6.2-sol", "codex", 2],
+  ] as const)("keeps the family accent through Max in the %s dial for %s", async (look, model, driverKind, steps) => {
     media();
-    savePickerLook("light");
+    savePickerLook(look);
     await mount();
     for (let i = 0; i < steps; i++) await key("ArrowDown");
     expect(selected()).toBe(model);
@@ -208,15 +233,17 @@ describe("ModelDial", () => {
         .map((el) => el.style.getPropertyValue("--c")),
     ];
     expect(effort()).toBe("high");
-    expect(colors()).toEqual(Array(5).fill("var(--dial-blue)"));
+    expect(colors()).toEqual(Array(5).fill(modelFamilyAccent(driverKind)));
     await key("ArrowRight");
     await key("ArrowRight");
     expect(effort()).toBe("max");
-    expect(dial.hasAttribute("data-light")).toBe(true);
+    expect(stage.hasAttribute("data-max")).toBe(true);
+    expect(dial.hasAttribute("data-light")).toBe(look === "light");
     expect(colors()).toEqual(Array(5).fill(modelFamilyAccent(driverKind)));
     await key("ArrowLeft");
     expect(effort()).toBe("Extra high");
-    expect(colors()).toEqual(Array(5).fill("var(--dial-blue)"));
+    expect(stage.hasAttribute("data-max")).toBe(false);
+    expect(colors()).toEqual(Array(5).fill(modelFamilyAccent(driverKind)));
   });
 
   it("steps models with up and down and wraps at the ends", async () => {

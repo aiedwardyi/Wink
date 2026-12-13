@@ -291,6 +291,8 @@
   text-shadow: 0 0 12px color-mix(in srgb, var(--quick-accent) 52%, transparent);
 }
 
+.quick-card:is([data-look="atelier"], [data-look="astra-dark"]) :is(.quick-effort-note, .quick-effort-readout) { color: var(--color-ink); }
+
 .quick-effort-track {
   position: relative; z-index: 2; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 3px 3px 9px;
   border: 1px solid color-mix(in srgb, var(--quick-accent) calc(var(--effort-heat, 0) * 44%), color-mix(in srgb, var(--color-hairline) 62%, transparent)); border-radius: 10px; background: var(--color-inset); overflow: hidden;
