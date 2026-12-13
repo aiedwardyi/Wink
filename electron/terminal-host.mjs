@@ -1474,9 +1474,15 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       stopReplacement(pty);
       return;
     }
+    const run = session.workerSession?.run;
+    const generation = run?.hookTarget ? run.launchGeneration : undefined;
+    if (paneRuns?.respawned(session.id, !pty.hosted?.(), pty.pid, generation) === false) {
+      stopReplacement(pty);
+      reportExit(session, exitCode);
+      return;
+    }
+    if (run?.hookTarget) run.hookTarget = { ...run.hookTarget, root: pty.pid };
     session.pty = pty;
-    // The retry can land in the other place, and nothing rewrites the record until the bot types again.
-    if (session.botPane) paneRuns?.ranLocally(session.id, !pty.hosted?.());
     watchExit(session);
     if (Number.isInteger(pty.pid)) {
       try { setPriority(pty.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
@@ -1991,6 +1997,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       return paneRuns?.hookTarget(input, authorization);
     },
     captureWorkerSession(authorization, input) {
+      if (sessions.get(input?.pane)?.respawn) return false;
       if (["PermissionRequest", "PreModelRequest", "Stop", "Interrupt"].includes(input?.source)) {
         const session = sessions.get(input.pane);
         if (session && (!session.workerSession || session.retired || session.workerFinished || session.exitCode !== null)) return false;

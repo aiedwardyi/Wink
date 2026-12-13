@@ -163,12 +163,20 @@ export function createPaneRuns(file) {
       save();
     },
     ended: (id) => mark(id, "ended"),
-    ranLocally(id, local) {
+    respawned(id, local, root, generation) {
       const run = runs.get(id);
-      if (!run || prior.has(id) || Boolean(run.local) === local) return;
+      if (!run || prior.has(id)) return !generation;
+      const session = run.session ?? run.helperSession;
+      if (session?.hookTarget) {
+        if (session.launchGeneration !== generation || !Number.isSafeInteger(root) || root <= 0) return false;
+        session.hookTarget = { ...session.hookTarget, root };
+      } else {
+        if (generation) return false;
+        if (Boolean(run.local) === local) return true;
+      }
       if (local) run.local = true;
       else delete run.local;
-      save();
+      return save() || !session?.hookTarget;
     },
     closed(id) {
       const run = runs.get(id);

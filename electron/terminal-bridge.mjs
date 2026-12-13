@@ -189,7 +189,10 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           const input = await readJson(req);
           const target = host.hookTarget?.(req.headers.authorization, input);
           const permission = ["PermissionRequest", "PreModelRequest", "Stop", "Interrupt"].includes(input?.source);
-          const verified = !permission && !target || target && await verifyHook(req.socket, target);
+          // A shell can respawn while its peer is being verified.
+          const verified = target
+            ? await verifyHook(req.socket, target) && target === host.hookTarget(req.headers.authorization, input)
+            : !permission;
           const captured = verified && host.captureWorkerSession?.(req.headers.authorization, input);
           return json(res, captured ? 200 : 409, { captured: Boolean(captured) });
         } catch (error) {

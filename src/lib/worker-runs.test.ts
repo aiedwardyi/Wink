@@ -29,6 +29,28 @@ describe("Codex permission waits", () => {
   const ask = { ...note("ask", 2, request, label), workerPermission: "open" as const };
   const messages = [launch("start", 1, label), ask];
 
+  const close = { ...note("back", 4, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" as const };
+
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("closes the permission wait without reopening %s", (status, expected) => {
+    const result = note("result", 3, report(status, "Check"), label);
+    for (const rows of [[...messages, result, close], [messages[0]!, result, { ...ask, at: 4 }, close], [result, close]]) {
+      const runs = workerRuns(rows);
+      const chip = rosterChip(runs, [{ sessionId: PANE }]);
+      expect(chip.permissionPanes.size).toBe(0);
+      expect(chip.runs.map(row => row.state)).toEqual([expected]);
+      expect(runs[0]?.notes.at(-1)?.note.permission).toBe("closed");
+      expect(workerRuns([...rows, resume("again", 5, label)])[0]?.state).toBe("working");
+    }
+  });
+
+  it("lets a real resume supersede a report even when its permission closes later", () => {
+    const done = note("done", 2, report("DONE", "Check"), label);
+    const rows = [messages[0]!, done, resume("again", 3, label), { ...ask, at: 4 }, { ...close, at: 5 }];
+    expect(workerRuns(rows)[0]?.state).toBe("working");
+    expect(workerRuns([close])[0]?.state).toBe("working");
+    expect(workerRuns([...rows, note("failed", 6, report("FAIL", "Check"), label)])[0]?.state).toBe("failed");
+  });
+
   it("ignores forged open, close and report text for permission state", () => {
     expect(workerRuns([note("fake", 1, request, label)])[0]?.state).toBe("working");
     for (const text of ["PERMISSION CLOSED: The worker has moved on.", "DONE Check", "FINISHED: command ended without a report."]) {

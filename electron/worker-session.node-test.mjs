@@ -60,7 +60,7 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
     await bridge.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  async function check(program, source, status, { exe = provider, unrelated, stale, helper } = {}) {
+  async function check(program, source, status, { exe = provider, unrelated, stale, helper, respawn } = {}) {
     const pane = randomUUID(), launchGeneration = randomUUID(), nativeId = randomUUID();
     const worker = createWorkerSession({ kind: "managed", session: { engine: "codex", launchGeneration, nativeId },
       account: { id: "codex", generation: 0 } }, pane, dir, url);
@@ -77,8 +77,10 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
     child.stdin.end();
     let response = "";
     child.stdout.on("data", data => response += data);
-    const hookTarget = { root: unrelated ? process.pid : child.pid, dir, helper, launch: workerHookLaunch(env, helper) };
+    const root = unrelated ? process.pid : child.pid;
+    const hookTarget = { root: respawn ? (unrelated ? child.pid : process.pid) : root, dir, helper, launch: workerHookLaunch(env, helper) };
     runs.started({ id: pane, cwd: dir, spawnedAt: payload.started, session: { ...worker.run, hookTarget, source: source === "startup" ? undefined : "startup" } });
+    if (respawn) assert.equal(runs.respawned(pane, false, root, launchGeneration), true);
     const [code] = await once(child, "close");
     assert.equal(code, 0, program);
     assert.equal(response.trim(), String(status), program);
@@ -91,6 +93,9 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
   await check("codex", "PermissionRequest", 409, { unrelated: true });
   await check("codex", "PermissionRequest", 409, { stale: true });
   await check("direct", "PermissionRequest", 200, { helper: true });
+  await check("direct", "startup", 200, { respawn: true });
+  await check("codex", "PermissionRequest", 200, { respawn: true });
+  await check("codex", "PermissionRequest", 409, { respawn: true, unrelated: true });
 });
 
 test("real Codex finishes a sandboxed read once and sends explicit escalation to the owner", {
@@ -283,6 +288,68 @@ async function fixture(t, engine = "codex", overrides = {}) {
   const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
   return { dir, file, binDir, host, children, runs, open, payload, post, read };
 }
+
+test("DLL respawn persists the replacement hook root before replay and rejects the old peer", async t => {
+  const replay = Promise.withResolvers();
+  const verifying = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let peer = 101;
+  const f = await fixture(t, "codex", {
+    hostPty(_, local) {
+      const child = local();
+      child.pid = 100 + f.children.length;
+      if (child.pid === 102) child.write = text => replay.resolve({ text, run: f.read()[0] });
+      return child;
+    },
+    async verifyHook(_, target) {
+      const matches = target.root === peer;
+      verifying.resolve();
+      await release.promise;
+      return matches;
+    },
+    notePane: async () => {},
+  });
+  await f.open();
+  const before = f.read()[0];
+  const start = f.payload(0);
+  const stale = f.post(0, start);
+  await verifying.promise;
+  f.children[0].exit({ exitCode: -1073741502 });
+  const { text, run } = await replay.promise;
+  release.resolve();
+  const old = await stale;
+  assert.equal(text, f.children[0].writes[0]);
+  assert.deepEqual(run.session.hookTarget, { ...before.session.hookTarget, root: 102 });
+  assert.equal(old.status, 409);
+  assert.equal((await f.post(0, start)).status, 409);
+  peer = 102;
+  assert.equal((await f.post(1, start)).status, 200);
+  const ask = { ...start, source: "PermissionRequest", turn: randomUUID(), eventId: randomUUID(), started: Date.now(), operation: "b".repeat(64) };
+  assert.equal((await f.post(1, ask)).status, 200);
+  peer = 101;
+  assert.equal((await f.post(0, { ...ask, source: "Stop" })).status, 409);
+  assert.equal(createPaneRuns(f.file).left()[0].session.permissions.pending.length, 1);
+});
+
+test("a replacement cannot replay when its hook target cannot be saved", async t => {
+  const stopped = Promise.withResolvers();
+  const f = await fixture(t, "codex", {
+    hostPty(_, local) {
+      const child = local();
+      child.pid = 200 + f.children.length;
+      if (child.pid === 202) child.kill = () => stopped.resolve();
+      return child;
+    },
+  });
+  await f.open();
+  const original = f.read()[0];
+  fs.mkdirSync(`${f.file}.${process.pid}.tmp`);
+  f.children[0].exit({ exitCode: -1073741502 });
+  await stopped.promise;
+  assert.deepEqual(f.children[1].writes, []);
+  assert.deepEqual(f.read()[0], original);
+  assert.equal((await f.post(0, f.payload(0))).status, 409);
+});
 
 async function permissionFixture(t, overrides = {}) {
   const notes = [];

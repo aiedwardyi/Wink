@@ -40,6 +40,37 @@ function fixture() {
   return { store, bot, report, snapshot, stateNow, resumes, commit };
 }
 
+describe("permission close during a follow-up", () => {
+  it.each(["typed", "snapshot", "terminal_send"])("records the real %s resume across a quiet close", async path => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000);
+      const f = fixture();
+      const afterMessageId = f.store.activePath(f.bot.threadId).at(-1)!.id;
+      const close = () => f.store.appendMessage(f.bot.threadId, {
+        role: "bot", kind: "note", workerPermission: "closed", quiet: true,
+        text: `[pane ${PANE.slice(0, 8)}] [${LABEL}] from Wink (${f.bot.id}): PERMISSION CLOSED: The worker has moved on.`,
+      });
+      vi.setSystemTime(2_025);
+      if (path === "typed") close();
+      const snapshot = async () => {
+        if (path !== "typed") close();
+        return Response.json(f.snapshot);
+      };
+      if (path === "terminal_send") {
+        await f.commit(snapshot, true, 25);
+      } else {
+        const context = { store: f.store, access: ACCESS, credentials: requestCredentials(false, false, true, undefined) };
+        await terminalResumeResponse(context, f.bot.id, { sessionId: PANE, submittedAgo: 25, afterMessageId }, snapshot);
+      }
+      expect(f.resumes()).toHaveLength(1);
+      expect(f.stateNow()).toBe("working");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("terminal_send resume ordering", () => {
   it("stays done when the follow-up reports while the launch note is reading the pane", async () => {
     const f = fixture();
