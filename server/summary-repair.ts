@@ -90,29 +90,29 @@ export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<
 /** Rebuilds fallback summaries after a turn settles, one at a time app-wide. State is in memory only. */
 export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   const budgets = new Map<string, { runs: number; nextAt: number }>();
-  type Repair = { botId: string; targetId: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
+  type Repair = { botId: string; targetId: string; fallbackId: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
   const held = new Map<string, Repair>();
   // A run in flight or held can still land, so only a finished last run or a too-large span ends a target.
   const givenUp = new Set<string>();
-  const giveUp = (botId: string, threadId: string, targetId: string) => {
-    givenUp.add(targetId);
+  const giveUp = (botId: string, threadId: string, fallbackId: string) => {
+    givenUp.add(fallbackId);
     deps.onGaveUp?.(botId, threadId);
   };
-  const lastRun = (targetId: string) => (budgets.get(targetId)?.runs ?? 0) >= MAX_REPAIR_RUNS;
+  const lastRun = (fallbackId: string) => (budgets.get(fallbackId)?.runs ?? 0) >= MAX_REPAIR_RUNS;
   const queue: Array<{ botId: string; threadId: string }> = [];
   let active: ActiveRun | null = null;
   let timeouts = 0;
   let pausedUntil = 0;
   let disposed = false;
 
-  const eligible = (targetId: string) => {
+  const eligible = (fallbackId: string) => {
     const now = Date.now();
-    const budget = budgets.get(targetId);
+    const budget = budgets.get(fallbackId);
     return now >= pausedUntil && (!budget || (budget.runs < MAX_REPAIR_RUNS && now >= budget.nextAt));
   };
 
   const land = (threadId: string, repair: Repair): boolean => {
-    const { botId, targetId, compaction, excluded } = repair;
+    const { botId, targetId, fallbackId, compaction, excluded } = repair;
     if (deps.busy(botId, threadId)) {
       held.set(threadId, repair);
       return true;
@@ -120,7 +120,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     held.delete(threadId);
     if (repairTarget(deps.store.activePath(threadId))?.target.messageId !== targetId) {
       // Off the active branch now; with no run left, coming back must not find it reserved forever.
-      if (lastRun(targetId)) giveUp(botId, threadId, targetId);
+      if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
       return false;
     }
     // A note accepted during generation would disappear behind the new boundary.
@@ -128,11 +128,12 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       const pending = deps.excludeIds?.(botId, threadId);
       for (const id of excluded) {
         if (pending?.has(id)) continue;
-        if (lastRun(targetId)) giveUp(botId, threadId, targetId);
+        if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
         return false;
       }
     }
     deps.store.appendCompaction(threadId, compaction);
+    budgets.delete(fallbackId);
     return true;
   };
 
@@ -141,10 +142,10 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     if (disposed || !instance?.generateText) return;
     const messages = deps.store.activePath(threadId);
     const found = repairTarget(messages);
-    if (!found || !eligible(found.target.messageId)) return;
-    const targetId = found.target.messageId;
-    const runNumber = (budgets.get(targetId)?.runs ?? 0) + 1;
-    budgets.set(targetId, { runs: runNumber, nextAt: Number.POSITIVE_INFINITY });
+    if (!found || !eligible(found.fallback.messageId)) return;
+    const fallbackId = found.fallback.messageId;
+    const runNumber = (budgets.get(fallbackId)?.runs ?? 0) + 1;
+    budgets.set(fallbackId, { runs: runNumber, nextAt: Number.POSITIVE_INFINITY });
     const controller = new AbortController();
     if (active) active.controller = controller;
     let wallClock = false;
@@ -176,13 +177,13 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
     if (result.status === "too-large") {
-      budgets.set(targetId, { runs: MAX_REPAIR_RUNS, nextAt: Number.POSITIVE_INFINITY });
+      budgets.set(fallbackId, { runs: MAX_REPAIR_RUNS, nextAt: Number.POSITIVE_INFINITY });
       console.warn(`[summary-repair] skipped too-large ${JSON.stringify({ botId, threadId, batches: result.batches })}`);
-      giveUp(botId, threadId, targetId);
+      giveUp(botId, threadId, fallbackId);
       return;
     }
     const end = Date.now();
-    budgets.set(targetId, {
+    budgets.set(fallbackId, {
       runs: runNumber,
       nextAt: runNumber < MAX_REPAIR_RUNS ? end + REPAIR_BACKOFF_MS[runNumber - 1]! : Number.POSITIVE_INFINITY,
     });
@@ -193,8 +194,8 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       pausedUntil = end + BREAKER_PAUSE_MS;
     }
     if (disposed) return;
-    if (result.status === "ready") land(threadId, { botId, targetId, compaction: result.compaction, excluded });
-    else if (lastRun(targetId)) giveUp(botId, threadId, targetId);
+    if (result.status === "ready") land(threadId, { botId, targetId: found.target.messageId, fallbackId, compaction: result.compaction, excluded });
+    else if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
   };
 
   const pump = () => {
@@ -219,14 +220,14 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       const pending = held.get(threadId);
       if (pending && land(threadId, pending)) return;
       const found = repairTarget(deps.store.activePath(threadId));
-      if (!found || !eligible(found.target.messageId)) return;
+      if (!found || !eligible(found.fallback.messageId)) return;
       if (active?.threadId === threadId || queue.some((item) => item.threadId === threadId)) return;
       queue.push({ botId, threadId });
       pump();
     },
     gaveUp(messages) {
       const found = repairTarget(messages);
-      return Boolean(found) && givenUp.has(found!.target.messageId);
+      return found !== null && givenUp.has(found.fallback.messageId);
     },
     async idle() {
       while (active) await active.done;

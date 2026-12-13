@@ -89,6 +89,46 @@ function deferred() {
 }
 
 const tick = () => vi.advanceTimersByTimeAsync(0);
+async function lastRepair() {
+  const { threads, appended, state, store, sendPrepares } = setup();
+  threads.set("t", overBudgetThread("a"));
+  const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
+  if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+  threads.get("t")!.push({ id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! });
+  const { calls, generateText } = deferred();
+  const summarize = vi.fn(async () => "SUMMARY\nbuilt");
+  const busy = () => state.busy;
+  const repair = createSummaryRepair({
+    store, busy, userName: () => "User",
+    instanceFor: async () => ({ driverKind: "codex", generateText }),
+    taskRecordText: () => state.record,
+    onGaveUp: (botId, threadId) => build.repairGaveUp(botId, threadId),
+  });
+  const build = createSummaryBuild({
+    store, busy, userName: () => "User",
+    sendInputs: async () => ({ instance: { driverKind: "codex", generateText: summarize }, contextWindow: WINDOW, taskRecordText: state.record }),
+    repairGaveUp: (messages) => repair.gaveUp(messages),
+  });
+  const settle = (threadId: string) => {
+    build.onSettled("bot", threadId);
+    repair.onSettled("bot", threadId);
+  };
+  for (const delay of [0, 10 * MINUTE]) {
+    await vi.advanceTimersByTimeAsync(delay);
+    settle("t");
+    await tick();
+    calls.at(-1)!.reject(new Error("unavailable"));
+    await repair.idle();
+  }
+  threads.get("t")!.push(...overBudgetThread("b"));
+  await vi.advanceTimersByTimeAsync(60 * MINUTE);
+  settle("t");
+  await tick();
+  expect(calls).toHaveLength(3);
+  expect(summarize).not.toHaveBeenCalled();
+  return { threads, appended, state, calls, summarize, build, repair, settle, sendPrepares };
+}
+
 const quiet = () => vi.advanceTimersByTimeAsync(2_000);
 const claudeSend = { generateText: async () => "SUMMARY\ninline", textTimeoutMs: 90_000 };
 const grace = {
@@ -281,6 +321,21 @@ describe("summary build after settle", () => {
     threads.get("t")!.push(message("next", "next question"));
     const { summarize } = await sendPrepares("t", "next");
     expect(summarize).not.toHaveBeenCalled();
+  });
+
+  it("keeps building after a model summary chains from a fallback that exhausted its repairs", async () => {
+    const { threads, appended, calls, build, repair, settle } = await lastRepair();
+    calls[2]!.reject(new Error("unavailable"));
+    await repair.idle();
+    await build.idle();
+    expect(appended[0]!.compaction.previousCompactionId).toBe("fallback");
+
+    threads.get("t")!.push(...overBudgetThread("c"));
+    settle("t");
+    await build.idle();
+    expect(calls).toHaveLength(3);
+    expect(appended).toHaveLength(2);
+    expect(appended[1]!.compaction.previousCompactionId).toBe(appended[0]!.id);
   });
 
   it("builds in the same settle that finds the fallback too large to repair", async () => {
