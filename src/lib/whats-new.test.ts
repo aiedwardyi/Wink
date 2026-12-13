@@ -88,6 +88,12 @@ function stale(entries: Record<string, WhatsNewEntry>): string[] {
 }
 
 describe("what's new tiles", () => {
+  it("describes the new dial design and picker colors in 1.0.332", () => {
+    const picker = WHATS_NEW["1.0.332"].tiles[1]!;
+    expect(picker.title).toEqual({ en: "Model picker", ko: "모델 선택" });
+    expect(picker.line).toEqual({ en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." });
+  });
+
   it("ships every tile after 1.0.278 as a moving clip with a Show me that opens the feature", () => {
     expect(stale(WHATS_NEW)).toEqual([]);
   });

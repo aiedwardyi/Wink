@@ -245,7 +245,7 @@ describe("whats new card", () => {
   it.each([
     ["1.0.263", "Gemini 4 Carbon + Hydrogen are here"],
     ["1.0.331", "GPT-6.3 Astra"],
-    ["1.0.332", "Switch models"],
+    ["1.0.332", "Model picker"],
   ])("opens the model picker from Show me in %s", (release, title) => {
     const opened = vi.fn();
     window.addEventListener("orbit:open-model-picker", opened);
@@ -433,8 +433,8 @@ describe("whats new card", () => {
   });
 
   it.each([
-    ["en", "Themes", "Switch models"],
-    ["ko", "테마", "모델 전환"],
+    ["en", "Themes", "Model picker"],
+    ["ko", "테마", "모델 선택"],
   ] as const)("shows the 1.0.332 tiles in %s with their own dark and light clips", (locale, themes, models) => {
     applyLocale(locale);
     render("1.0.332");

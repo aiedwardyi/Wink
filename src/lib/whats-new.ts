@@ -348,8 +348,8 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
       {
         clip: switchModelsClip,
         lightClip: switchModelsLightClip,
-        title: { en: "Switch models", ko: "모델 전환" },
-        line: { en: "Change models and keep the conversation going.", ko: "모델을 바꿔도 대화는 이어져요." },
+        title: { en: "Model picker", ko: "모델 선택" },
+        line: { en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." },
         show: "models",
       },
     ],
