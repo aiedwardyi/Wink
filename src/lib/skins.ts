@@ -59,6 +59,7 @@ export const SKIN_IDS = [
   "servo-gray",
   "notebook",
   "messenger",
+  "astra",
   "community",
   "community-light",
   "code-review",
@@ -149,6 +150,7 @@ export const SKINS: readonly Skin[] = [
   { id: "servo-gray", name: "Servo Gray" },
   { id: "notebook", name: "Notebook" },
   { id: "messenger", name: "Messenger" },
+  { id: "astra", name: "Astra" },
   { id: "community", name: "Community" },
   { id: "community-light", name: "Community Light" },
   { id: "code-review", name: "Code Review" },
@@ -187,6 +189,7 @@ export const LIGHT_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>([
   "ledger",
   "notebook",
   "messenger",
+  "astra",
   "precision-arcade-light",
   "community-light",
   "code-review",
@@ -240,11 +243,15 @@ function getStore(): Storage | undefined {
   }
 }
 
+// Keep old IDs renderable for existing profiles, but never offer them for a new selection.
+const RETIRED_SKINS = new Set<SkinId>(["dim-sand", "wink-violet"]);
+export const OFFERED_SKINS = SKINS.filter((skin) => !RETIRED_SKINS.has(skin.id));
+
 export function nextSkin(current: SkinId): SkinId {
   // Same dark-then-light order the picker shows, as one loop.
   const order = [
-    ...SKINS.filter((skin) => !LIGHT_SKIN_IDS.has(skin.id)),
-    ...SKINS.filter((skin) => LIGHT_SKIN_IDS.has(skin.id)),
+    ...OFFERED_SKINS.filter((skin) => !LIGHT_SKIN_IDS.has(skin.id)),
+    ...OFFERED_SKINS.filter((skin) => LIGHT_SKIN_IDS.has(skin.id)),
   ];
   const i = order.findIndex((skin) => skin.id === current);
   return order[(i + 1) % order.length].id;

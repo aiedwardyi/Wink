@@ -273,6 +273,15 @@ describe("skin overlay chrome", () => {
     expect(skinThemeSource(DEFAULT_SKIN)).toBe("light");
   });
 
+  it("persists Astra separately with Messenger's light window colors", () => {
+    const dir = scratch();
+    writePersistedSkin(dir, "astra");
+    expect(readPersistedSkin(dir)).toBe("astra");
+    expect(extractOmbSkin(Buffer.from("omb-skin\u0000\u0001astra\u0000"))).toBe("astra");
+    expect(skinThemeSource("astra")).toBe("light");
+    expect(skinChrome("astra")).toEqual(skinChrome("messenger"));
+  });
+
   it("round-trips a known skin through the userData preference file", () => {
     const dir = scratch();
     expect(readPersistedSkin(dir)).toBe(null);

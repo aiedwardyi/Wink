@@ -2,9 +2,9 @@ import { useSyncExternalStore } from "react";
 import { HUD_SKIN_IDS, LIGHT_SKIN_IDS, type SkinId } from "./skins";
 import { trackSetting } from "./usage-stats";
 
-export type PickerLook = "dark" | "light" | "atelier";
-export type PickerLookChoice = "theme" | PickerLook;
-export const PICKER_LOOK_CHOICES: readonly PickerLookChoice[] = ["theme", "dark", "light", "atelier"];
+export const PICKER_LOOK_CHOICES = ["theme", "dark", "light", "atelier", "sage"] as const;
+export type PickerLookChoice = (typeof PICKER_LOOK_CHOICES)[number];
+export type PickerLook = Exclude<PickerLookChoice, "theme">;
 // A new key: looks saved by the old Settings row (omb-picker-look) stay ignored.
 const KEY = "omb-model-picker-look";
 const watchers = new Set<() => void>();
@@ -26,6 +26,7 @@ export function pickerLook(skin: SkinId): PickerLook {
 
 /** The skin whose colors the picker borrows, when not the app's own. */
 export function pickerLookSkin(skin: SkinId, look: PickerLook): SkinId | undefined {
+  if (look === "sage") return "atelier";
   if (look === "atelier") return skin === "atelier" ? undefined : "atelier";
   if (look === "light") return LIGHT_SKIN_IDS.has(skin) && skin !== "atelier" ? undefined : "wink-day";
   return LIGHT_SKIN_IDS.has(skin) ? "wink-black" : HUD_SKIN_IDS.has(skin) ? "precision" : undefined;

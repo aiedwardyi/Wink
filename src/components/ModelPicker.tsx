@@ -93,6 +93,7 @@ export function ModelPickerControl({
   const quickView = shown === "quick";
   const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(dial, open);
+  const dialSurface = lightDial ? "silk" : look === "atelier" || look === "sage" ? look : undefined;
   const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, lightDial);
   const warmStageRef = useRef<HTMLDivElement>(null);
   const warmDialRef = useRef<ModelDialHandle>(null);
@@ -438,7 +439,7 @@ export function ModelPickerControl({
   </>;
 
   const dialog = (
-    <div className="model-cross-backdrop animate-fade-in" data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-contained={contained || undefined} data-closing={presence.closing || undefined} inert={presence.closing} onMouseDown={(event) => {
+    <div className="model-cross-backdrop animate-fade-in" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-contained={contained || undefined} data-closing={presence.closing || undefined} inert={presence.closing} onMouseDown={(event) => {
       if (styleOpen) {
         if (!(event.target instanceof Element && event.target.closest("[data-picker-style-strip], [data-picker-style-button]"))) closeStrip();
         return;
@@ -531,7 +532,7 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
-        {dialView ? <ModelDial light={lightDial} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+        {dialView ? <ModelDial surface={dialSurface} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
           <div className="model-cross-plane" style={planeStyle}>
@@ -669,7 +670,7 @@ export function ModelPickerControl({
             {stripShown && (
               <div
                 className="picker-style-host"
-                data-skin={pickerLookSkin(skin, look)}
+                data-look={look} data-skin={pickerLookSkin(skin, look)}
                 data-light={look !== "dark" || undefined}
                 style={stripHostStyle}
                 onKeyDownCapture={(event) => {
@@ -706,9 +707,9 @@ export function ModelPickerControl({
         ) : null
       ) : (globalThis.document ? createPortal(dialog, document.body) : dialog))}
       {warmDial && !presence.mounted && createPortal(
-        <div className="model-cross-backdrop" data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
+        <div className="model-cross-backdrop" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
           <div className="model-cross-dialog">
-            <ModelDial light={lightDial} rows={rows} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
+            <ModelDial surface={dialSurface} rows={rows} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
           </div>
         </div>,
         document.body,

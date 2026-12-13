@@ -452,6 +452,8 @@ describe("WorkerPage", () => {
     ["vscode-dark", "working", "#1d1d1e"],
     ["messenger", "working", "#e8eaef"],
     ["messenger", "done", "#e8eaef"],
+    ["astra", "working", "#e8eaef"],
+    ["astra", "done", "#e8eaef"],
     ["code-review", "waiting", "#f1f3f6"],
     ["code-review", "done", "#f1f3f6"],
     ["midnight", "working", "#161616"],
@@ -460,7 +462,7 @@ describe("WorkerPage", () => {
     ["github-dimmed", "waiting", "#232830"],
   ] as const)("keeps %s's %s label at 4.5:1 on the flat worker list, at rest and under the hover fill", async (skin, state, surface) => {
     const palettes = ["src/styles.css", "src/skins/fresh-dark.css"].map((file) => readFileSync(file, "utf8")).join("\n");
-    const palette = palettes.match(new RegExp(`\\[data-skin="${skin}"\\]\\s*\\{([^}]*)\\}`))?.[1];
+    const palette = palettes.match(new RegExp(`\\[data-skin="${skin}"\\](?:,\\s*\\[data-skin="[a-z-]+"\\])*\\s*\\{([^}]*)\\}`))?.[1];
     expect(palette).toBeDefined();
     const text = WORKER_STATUS[state].text;
     const style = document.createElement("style");

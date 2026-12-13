@@ -504,6 +504,7 @@ export function QuickModelPicker({
       tabIndex={-1}
       data-model-picker-content={!closing || undefined}
       data-quick-model-picker=""
+      data-look={look}
       data-skin={borrowedSkin}
       data-light={light || undefined}
       data-flow={flowTier !== "none" ? flowTier : undefined}
