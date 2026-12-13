@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { overlappingPaths, packShards, timingsFromReports } from "./vitest-shards.mjs";
+import { ciShards, overlappingPaths, packShards, timingsFromReports } from "./vitest-shards.mjs";
 
 const timings = JSON.parse(readFileSync(new URL("./vitest-timings.json", import.meta.url), "utf8"));
 
@@ -32,6 +32,25 @@ describe("packShards", () => {
   });
 });
 
+describe("ciShards", () => {
+  it("keeps server, Electron and live shell tests serial and covers every file once", () => {
+    const files = Object.keys(timings);
+    const shards = ciShards(files, timings, 14);
+    expect(shards).toHaveLength(14);
+    expect(shards.flatMap(shard => shard.files).sort()).toEqual(files.sort());
+    const serial = shards.filter(shard => shard.workers === 1).flatMap(shard => shard.files);
+    expect(serial).toEqual(expect.arrayContaining(files.filter(file => /^(server|electron)\//.test(file))));
+    expect(serial).toContain("src/components/MacTerminalInstall.test.ts");
+    expect(shards.filter(shard => shard.workers === 2)).toHaveLength(2);
+  });
+
+  it("names the file or shard and a remedy when either outgrows its budget", () => {
+    const files = ["server/a", "server/b", "src/a", "src/b"];
+    expect(() => ciShards(files, { "server/a": 271 }, 3)).toThrow(/server\/a.*Split/);
+    expect(() => ciShards(files, { "server/a": 190, "server/b": 171 }, 3)).toThrow(/shard 1.*361s.*rebalance/);
+  });
+});
+
 describe("overlappingPaths", () => {
   it("flags a path that a longer path contains", () => {
     expect(overlappingPaths(["server/a.test.ts", "companion/server/a.test.ts", "src/b.test.ts"])).toEqual([
@@ -45,6 +64,14 @@ describe("overlappingPaths", () => {
 });
 
 describe("timingsFromReports", () => {
+  it("counts both workers' time when parallel files overlap", () => {
+    const report = { workers: 2, startTime: 0, testResults: [
+      { name: "/repo/src/a", startTime: 500, endTime: 2000 },
+      { name: "/repo/shared/b", startTime: 500, endTime: 2000 },
+    ] };
+    expect(timingsFromReports([report])).toEqual({ "src/a": 2, "shared/b": 2 });
+  });
+
   it("strips the checkout root and spreads untracked wall time per file", () => {
     const report = {
       startTime: 0,

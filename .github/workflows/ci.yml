@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
@@ -92,16 +92,18 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.electron.outputs.version }}-v1
       - run: pnpm install --frozen-lockfile
-      # an empty list would run the whole suite, so a failed split stops here
-      - run: |
-          $files = node scripts/vitest-shards.mjs ${{ matrix.shard }} ${{ strategy.job-total }}
+      - name: Run the shard
+        # Start Windows PowerShell before the timed tests that run installed hooks.
+        shell: powershell
+        run: |
+          $files = node scripts/vitest-shards.mjs ${{ matrix.shard }} ${{ strategy.job-total }} --ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node node_modules/vitest/vitest.mjs run $files --reporter=default --reporter=json --outputFile.json=vitest-${{ matrix.shard }}.json
+          node node_modules/vitest/vitest.mjs run $files --reporter=default --reporter=json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ always() }}
         with:
           name: vitest-${{ matrix.shard }}
-          path: vitest-${{ matrix.shard }}.json
+          path: vitest-${{ matrix.shard }}-*.json
           overwrite: true
           if-no-files-found: error
           retention-days: 7
@@ -181,9 +183,13 @@ jobs:
           EOF
 
   node-tests:
-    name: node tests (Windows)
+    name: node tests (Windows, ${{ matrix.group }})
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [cleanup, sessions, terminal]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
@@ -206,14 +212,21 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.electron.outputs.version }}-v1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:updater
-      - run: pnpm test:desktop-viewer
-      - run: pnpm test:package-link
-      - run: pnpm test:open-file
-      - run: pnpm test:server-boot-probe
-      - run: pnpm test:packaged-server
-      - run: pnpm test:terminal
-      - run: pnpm test:model-watch
+      - name: Run desktop and server tests
+        if: matrix.group == 'sessions'
+        run: |
+          pnpm test:updater &&
+          pnpm test:desktop-viewer &&
+          pnpm test:package-link &&
+          pnpm test:open-file &&
+          pnpm test:server-boot-probe &&
+          pnpm test:packaged-server &&
+          pnpm test:model-watch
+      - name: Run terminal tests
+        run: |
+          $files = node scripts/terminal-tests.mjs ${{ matrix.group }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test $files
 
   test:
     name: typecheck + test (Windows)

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -119,12 +119,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const name of ["one1", "room1", "one2", "room2", "one3", "room3", "one4", "room4", "one5", "one6", "x6", "y6", "a7", "b7", "one8", "room8", "again8"]) open(name);
-  child?.kill();
-  await new Promise<void>((resolve) => {
-    if (!child || child.exitCode !== null) return resolve();
-    child.on("close", () => resolve());
-    setTimeout(resolve, 5_000).unref?.();
-  });
+  await stopHarness(child);
   removeTestData(home);
 });
 

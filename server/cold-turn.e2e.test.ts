@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { harnessFetch as fetch, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -79,11 +79,7 @@ beforeAll(async () => {
 }, 40_000);
 
 afterAll(async () => {
-  child?.kill();
-  await new Promise<void>((resolve) => {
-    if (!child || child.exitCode !== null) return resolve();
-    child.on("close", () => resolve());
-  });
+  await stopHarness(child);
   removeTestData(home);
 });
 

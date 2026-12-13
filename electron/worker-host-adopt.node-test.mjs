@@ -19,8 +19,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const remove = (folder) => fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 const LOOP = '$n = 0; while ($true) { $l = Read-Host; $n++; Write-Output "LINE$n=$l" }';
-const SHORT = 'Start-Sleep -Seconds 20; Write-Output ("WORK=" + (6 * 7))';
-const GONE = "Start-Sleep -Seconds 20; exit 3";
+const CLOSED = "Wait-Process -Id $env:TEST_APP_PID -ErrorAction SilentlyContinue";
+const SHORT = CLOSED + '; Write-Output ("WORK=" + (6 * 7))';
+const GONE = CLOSED + "; exit 3";
 
 async function until(check, timeoutMs = 90_000) {
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await wait(25)) {
@@ -44,7 +45,7 @@ function app(root, runtimeRoot, { names = null } = {}) {
     authorize() {},
     resolveCwd: async () => root,
     owner: () => owner,
-    env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: path.join(home, "Roaming"), LOCALAPPDATA: path.join(home, "Local"), POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
+    env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: path.join(home, "Roaming"), LOCALAPPDATA: path.join(home, "Local"), TEST_APP_PID: String(process.pid), POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
     freeMemory: () => 64 * 1024 ** 3,
     paneRuns: runs,
     hostPty: (request, local) => {
@@ -68,6 +69,8 @@ if (process.argv[2] === "app") {
   for (let index = 0; index < count; index++) {
     const botId = `bot-${index % 2}`;
     panes.push({ botId, label: `KEEP-${index}`, ...await first.host.openForBot(botId, { label: `KEEP-${index}`, command: Array.isArray(command) ? command[index] : command }) });
+    // Keep all the shells alive together without starting twenty PowerShell profiles at once.
+    if (typed) await until(async () => (await first.client.panes()).some((pane) => pane.id === panes[index].sessionId && pane.mark?.kind === "C"));
   }
   // Typed too early, a line would go to the shell instead of the command.
   const listed = await until(async () => {
@@ -262,6 +265,7 @@ test("a pane that finished while Wink was closed (host exited after its last kep
   const [gone] = before.panes;
   await until(() => !alive(before.host));
   const second = app(before.root, runtimeRoot);
+  await until(() => second.client.left() === "none");
   const warned = [];
   // An after hook would run behind left()'s, whose remove fails on the new host's lock and skips the rest, leaving this client open.
   try {

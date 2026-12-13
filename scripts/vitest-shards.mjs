@@ -1,5 +1,5 @@
 // Duration-balanced vitest shards: `--shard` splits by path hash, which left one shard at 3x another.
-// node scripts/vitest-shards.mjs <k> <n>          prints shard k of n, one file per line
+// node scripts/vitest-shards.mjs <k> <n> [--ci]  prints shard k of n, one argument per line
 // node scripts/vitest-shards.mjs --update <json>... rewrites the timings from CI's vitest JSON reports
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,6 +31,25 @@ export function packShards(files, timings, count) {
   return shards;
 }
 
+export function ciShards(files, timings, count) {
+  const parallel = [];
+  const serial = [];
+  for (const file of files) {
+    if (/^(src|shared|site)\//.test(file) && file !== "src/components/MacTerminalInstall.test.ts") parallel.push(file);
+    else serial.push(file);
+    if (timings[file] > 270) throw new Error(`${file} takes ${timings[file]}s (budget 270s). Split the suite or batch fixture setup, then refresh vitest-timings.json.`);
+  }
+  const shards = [
+    ...packShards(serial, timings, count - 2).map(shard => ({ ...shard, workers: 1 })),
+    ...packShards(parallel, timings, 2).map(shard => ({ ...shard, workers: 2 })),
+  ];
+  for (const [i, shard] of shards.entries()) {
+    const seconds = Math.ceil(shard.seconds / shard.workers);
+    if (seconds > 360) throw new Error(`Vitest shard ${i + 1} projects ${seconds}s (budget 360s). Refresh vitest-timings.json, cut fixture work or rebalance the CI matrix.`);
+  }
+  return shards;
+}
+
 // vitest treats each CLI path as a substring filter, so one path inside another would run that file twice.
 export function overlappingPaths(files) {
   const lower = files.map((file) => file.toLowerCase());
@@ -43,7 +62,7 @@ export function timingsFromReports(reports) {
   let prefix = path.posix.dirname(names[0]);
   while (!names.every((name) => name.startsWith(`${prefix}/`))) prefix = path.posix.dirname(prefix);
   // per-file setup and collection sit outside each file's own span; spread it evenly
-  const wall = reports.reduce((sum, report) => sum + Math.max(...report.testResults.map((result) => result.endTime)) - report.startTime, 0);
+  const wall = reports.reduce((sum, report) => sum + (Math.max(...report.testResults.map((result) => result.endTime)) - report.startTime) * (report.workers ?? 1), 0);
   const spans = results.reduce((sum, result) => sum + result.endTime - result.startTime, 0);
   const overhead = (wall - spans) / results.length;
   const spansOf = {};
@@ -65,7 +84,7 @@ function vitestFiles(root) {
 
 function main([first, ...rest]) {
   if (first === "--update") {
-    const reports = rest.map((file) => JSON.parse(readFileSync(file, "utf8")));
+    const reports = rest.map((file) => ({ ...JSON.parse(readFileSync(file, "utf8")), workers: Number(file.match(/-(\d+)workers\.json$/)?.[1] ?? 1) }));
     const root = fileURLToPath(new URL("../", import.meta.url));
     // reports from PR runs also time files that only their branch has
     const timings = Object.entries(timingsFromReports(reports)).filter(([file]) => existsSync(path.join(root, file)));
@@ -83,8 +102,12 @@ function main([first, ...rest]) {
   const untimed = files.filter((file) => !(file in timings)).length;
   // An untimed file is packed at the mean, so stale timings let one shard run long and set the run's wall time.
   if (index === 1 && untimed > files.length / 10) console.error(`::warning::${untimed} of ${files.length} test files have no shard timing; refresh with node scripts/vitest-shards.mjs --update <the vitest-N.json artifacts of a few green runs>`);
-  const shards = packShards(files, timings, count);
-  console.log(shards[index - 1].files.join("\n"));
+  if (rest[1] === "--ci") {
+    const { files: selected, workers } = ciShards(files, timings, count)[index - 1];
+    if (workers > 1) console.log(`--fileParallelism\n--maxWorkers=${workers}`);
+    console.log(`--outputFile.json=vitest-${index}-${workers}workers.json`);
+    console.log(selected.join("\n"));
+  } else console.log(packShards(files, timings, count)[index - 1].files.join("\n"));
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

@@ -140,6 +140,8 @@ if (inputFormat === "stream-json") {
   prompt = argv[printIdx + 1];
 }
 
+// A background --version probe can overwrite the last invocation dump.
+if (process.env.FAKE_AGY_PROMPT_LOG && prompt) appendFileSync(process.env.FAKE_AGY_PROMPT_LOG, JSON.stringify(prompt) + "\n");
 if (process.env.FAKE_AGY_DUMP) {
   writeFileSync(
     process.env.FAKE_AGY_DUMP,

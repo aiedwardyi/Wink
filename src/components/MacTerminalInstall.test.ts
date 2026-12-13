@@ -486,7 +486,7 @@ describe("Mac first launch", () => {
     const waitFor = (text: string) => vi.waitFor(() => expect(output).toContain(text), { timeout: 5000 });
     try {
       await waitFor("ready>");
-      pty.write("export PATH=/usr/bin:/bin; curl() { echo waiting-$$ >&2; sleep 60; return 22; }; claude() { return 22; }\r");
+      pty.write("export PATH=/usr/bin:/bin; curl() { echo waiting-$$ >&2; read -r line; return 22; }; claude() { return 22; }\r");
       pty.write(installerScript(b.dispatchScript).replaceAll("\n", "\r") + "\r");
       await vi.waitFor(() => expect(output).toMatch(/waiting-\d+/), { timeout: 5000 });
       output = "";

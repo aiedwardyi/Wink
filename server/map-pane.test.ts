@@ -406,7 +406,9 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   const folder = mkdtempSync(join(tmpdir(), "wink-map-plain-"));
   roots.push(folder);
   writeFileSync(join(folder, "a.txt"), "x\n");
-  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }, { sessionId: "pane-b", cwd: folder, label: "PLAIN" }], subscribe: () => () => {} });
+  let disconnected!: () => void;
+  const closed = new Promise<void>(resolve => { disconnected = resolve; });
+  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }, { sessionId: "pane-b", cwd: folder, label: "PLAIN" }], subscribe: () => disconnected });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -434,7 +436,9 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   expect(await listed()).toMatchObject({ paths: ["file.ts"] });
   expect(await listed("pane-b")).toMatchObject({ paths: ["a.txt"] });
   first.close();
-  await vi.waitFor(async () => expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404));
+  // Polling /repo before disconnect starts a background read that replaces the cached list.
+  await closed;
+  expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404);
   writeFileSync(join(root, "added.ts"), "const added = 1;\n");
   writeFileSync(join(folder, "b.txt"), "x\n");
   const again = await live();
