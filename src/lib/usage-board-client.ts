@@ -81,6 +81,7 @@ export function createUsageBoardClient(
   // The last launch's board paints at once; the server's revision may have restarted, so the first read replaces it whole.
   let cached = state.board !== null;
   const listeners = new Set<() => void>();
+  const observers = new Set<() => void>();
   let inFlight = false;
   let dirty = false;
   let wanted = true;
@@ -90,6 +91,7 @@ export function createUsageBoardClient(
   const set = (patch: Partial<UsageBoardState>) => {
     state = { ...state, ...patch };
     listeners.forEach((listener) => listener());
+    observers.forEach((listener) => listener());
   };
   const active = () => listeners.size > 0 && document.visibilityState !== "hidden";
 
@@ -150,6 +152,11 @@ export function createUsageBoardClient(
       })) } });
       load();
     },
+    /** Follow the cached board without starting reads or keeping the client active. */
+    observe(listener: () => void) {
+      observers.add(listener);
+      return () => { observers.delete(listener); };
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (listeners.size === 1) {
@@ -193,7 +200,8 @@ export function createUsageBoardClient(
   };
 }
 
-const BOARD_CACHE_KEY = "omb-usage-board-v1";
+// v1 dropped otherPoolLeft, so a spent pool could look like a limit on every model.
+const BOARD_CACHE_KEY = "omb-usage-board-v2";
 
 /** A private window or blocked site data throws on access; the board then just waits for its read. */
 const localBoardCache: UsageBoardCache = {
@@ -223,6 +231,7 @@ const client = createUsageBoardClient(
 );
 
 export const subscribeUsageBoard = client.subscribe;
+export const observeUsageBoard = client.observe;
 export const usageBoardState = client.snapshot;
 export const usageBoardFrame = client.frame;
 export const usageBoardReconnected = client.invalidate;
