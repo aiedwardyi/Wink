@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CODEX_ASTRA_EFFORTS, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { CodexDriver } from "./codex.ts";
@@ -25,6 +25,7 @@ const scratchDirs: string[] = [];
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -340,6 +341,26 @@ name = "oMLX"
 });
 
 describe("CodexDriver catalog", () => {
+  it.each(["process", "instance"])("uses Main's %s CODEX_HOME for an added account's model windows", async (source) => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = (window: number) => scratchHome({
+      "models_cache.json": JSON.stringify({ models: [{ slug: "gpt-6.3-astra", context_window: window }] }),
+    });
+    const main = join(home(258_400), ".codex");
+    const account = { id: "second", of: "codex", home: join(home(1_000), ".codex"), generation: 1 };
+    if (source === "process") vi.stubEnv("CODEX_HOME", main);
+    const instance = await CodexDriver.create({
+      instanceId: account.id, account, displayName: "Codex", enabled: true,
+      environment: { HOME: home(128_000), ...(source === "instance" && { CODEX_HOME: main }) },
+      config: { ...CodexDriver.defaultConfig(), cli: FAKE_CLI },
+    });
+    try {
+      expect(instance.models.options.find((option) => option.id === "gpt-6.3-astra")?.contextWindow).toBe(258_400);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
   it("loads the config catalog when the instance is created", async () => {
     chmodSync(FAKE_CLI, 0o755);
     const home = scratchHome({
