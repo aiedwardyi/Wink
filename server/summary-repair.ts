@@ -63,6 +63,8 @@ export interface SummaryRepairDeps {
 }
 
 export interface SummaryRepair {
+  forgetThread(threadId: string): void;
+  forgetBot(botId: string): void;
   /** Call when a 1:1 turn settles; a clean chain returns without a provider call. */
   onSettled(botId: string, threadId: string): void;
   /** No repair will replace this chain's fallback: it was too large, or its last run ended without one. */
@@ -73,9 +75,10 @@ export interface SummaryRepair {
 }
 
 interface ActiveRun {
+  botId: string;
   threadId: string;
   done: Promise<void>;
-  controller?: AbortController;
+  controller: AbortController;
 }
 
 export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -89,13 +92,12 @@ export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<
 
 /** Rebuilds fallback summaries after a turn settles, one at a time app-wide. State is in memory only. */
 export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
-  const budgets = new Map<string, { runs: number; nextAt: number }>();
+  const budgets = new Map<string, { botId: string; threadId: string; runs: number; nextAt: number; givenUp?: boolean }>();
   type Repair = { botId: string; targetId: string; fallbackId: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
   const held = new Map<string, Repair>();
   // A run in flight or held can still land, so only a finished last run or a too-large span ends a target.
-  const givenUp = new Set<string>();
   const giveUp = (botId: string, threadId: string, fallbackId: string) => {
-    givenUp.add(fallbackId);
+    budgets.get(fallbackId)!.givenUp = true;
     deps.onResolved?.(botId, threadId);
   };
   const lastRun = (fallbackId: string) => (budgets.get(fallbackId)?.runs ?? 0) >= MAX_REPAIR_RUNS;
@@ -104,6 +106,15 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   let timeouts = 0;
   let pausedUntil = 0;
   let disposed = false;
+
+  const forget = (matches: (botId: string, threadId: string) => boolean) => {
+    for (const [id, budget] of budgets) if (matches(budget.botId, budget.threadId)) budgets.delete(id);
+    for (const [threadId, repair] of held) if (matches(repair.botId, threadId)) held.delete(threadId);
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (matches(queue[i]!.botId, queue[i]!.threadId)) queue.splice(i, 1);
+    }
+    if (active && matches(active.botId, active.threadId)) active.controller.abort();
+  };
 
   const eligible = (fallbackId: string) => {
     const now = Date.now();
@@ -138,17 +149,16 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     return true;
   };
 
-  const run = async (botId: string, threadId: string) => {
+  const run = async ({ botId, threadId, controller }: ActiveRun) => {
     const instance = await deps.instanceFor(botId, threadId);
-    if (disposed || !instance?.generateText) return;
+    if (controller.signal.aborted || !instance?.generateText) return;
     const messages = deps.store.activePath(threadId);
     const found = repairTarget(messages);
     if (!found || !eligible(found.fallback.messageId)) return;
     const fallbackId = found.fallback.messageId;
     const runNumber = (budgets.get(fallbackId)?.runs ?? 0) + 1;
-    budgets.set(fallbackId, { runs: runNumber, nextAt: Number.POSITIVE_INFINITY });
-    const controller = new AbortController();
-    if (active) active.controller = controller;
+    const budget = { botId, threadId, runs: runNumber, nextAt: Number.POSITIVE_INFINITY };
+    budgets.set(fallbackId, budget);
     let wallClock = false;
     const timer = setTimeout(() => {
       wallClock = true;
@@ -177,24 +187,21 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
         abortable(instance.generateText!(prompt, { timeoutMs: REPAIR_CALL_TIMEOUT_MS, signal: controller.signal }), controller.signal),
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
+    if (budgets.get(fallbackId) !== budget) return;
     if (result.status === "too-large") {
-      budgets.set(fallbackId, { runs: MAX_REPAIR_RUNS, nextAt: Number.POSITIVE_INFINITY });
+      budget.runs = MAX_REPAIR_RUNS;
       console.warn(`[summary-repair] skipped too-large ${JSON.stringify({ botId, threadId, batches: result.batches })}`);
       giveUp(botId, threadId, fallbackId);
       return;
     }
     const end = Date.now();
-    budgets.set(fallbackId, {
-      runs: runNumber,
-      nextAt: runNumber < MAX_REPAIR_RUNS ? end + REPAIR_BACKOFF_MS[runNumber - 1]! : Number.POSITIVE_INFINITY,
-    });
+    if (runNumber < MAX_REPAIR_RUNS) budget.nextAt = end + REPAIR_BACKOFF_MS[runNumber - 1]!;
     const outcome: SummaryCallResult = result.status === "ready" ? "ok" : wallClock ? "timeout" : result.result;
     timeouts = outcome === "timeout" ? timeouts + 1 : 0;
     if (timeouts >= BREAKER_TIMEOUTS) {
       timeouts = 0;
       pausedUntil = end + BREAKER_PAUSE_MS;
     }
-    if (disposed) return;
     if (result.status === "ready") land(threadId, { botId, targetId: found.target.messageId, fallbackId, compaction: result.compaction, excluded });
     else if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
   };
@@ -203,9 +210,9 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     if (active || disposed) return;
     const next = queue.shift();
     if (!next) return;
-    const current: ActiveRun = { threadId: next.threadId, done: Promise.resolve() };
+    const current: ActiveRun = { ...next, done: Promise.resolve(), controller: new AbortController() };
     active = current;
-    current.done = run(next.botId, next.threadId)
+    current.done = run(current)
       .catch((error) => {
         console.warn(`[summary-repair] run failed (${error instanceof Error ? error.name : "error"})`);
       })
@@ -216,6 +223,8 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   };
 
   return {
+    forgetThread: (threadId) => forget((_, id) => id === threadId),
+    forgetBot: (botId) => forget((id) => id === botId),
     onSettled(botId, threadId) {
       if (disposed) return;
       const pending = held.get(threadId);
@@ -228,16 +237,14 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     },
     gaveUp(messages) {
       const found = repairTarget(messages);
-      return found !== null && givenUp.has(found.fallback.messageId);
+      return found !== null && budgets.get(found.fallback.messageId)?.givenUp === true;
     },
     async idle() {
       while (active) await active.done;
     },
     dispose() {
       disposed = true;
-      queue.length = 0;
-      held.clear();
-      active?.controller?.abort();
+      forget(() => true);
     },
   };
 }

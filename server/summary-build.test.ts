@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildCompaction, isFallbackSummary, planCompaction, prepareModelContext } from "./context-compaction.ts";
-import type { Message } from "./store.ts";
+import { Store, type Message } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summary-build.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
@@ -35,11 +35,12 @@ const day = `${String(new Date(1_000).getMonth() + 1).padStart(2, "0")}-${String
 const valuesBlock = (typed: string[]) => [TYPED_VALUES_HEADER, ...typed.map((text) => `- ${day} ${text}`)].join("\n");
 const requestBlock = valuesBlock(Array.from({ length: 36 }, (_, index) => `request ${index + 10}`));
 
-function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
+function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>, events?: Store) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; id: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText, repairGaveUp: false, window: WINDOW, nativeAt: undefined as number | null | undefined, nativePrompt: undefined as { last: number; growth: number } | undefined, cursor: "session", record: "Goal: build" };
+  const state = { busy: false, generateText, holdForReplay: false, repairGaveUp: false, window: WINDOW, nativeAt: undefined as number | null | undefined, nativePrompt: undefined as { last: number; growth: number } | undefined, cursor: "session", record: "Goal: build" };
   const store = {
+    onChange: events?.onChange.bind(events),
     taskByThread: () => ({ nativePrompt: state.nativePrompt && { cursor: "session", first: 1_000, ...state.nativePrompt } }) as never,
     activePath: (threadId: string) => [...(threads.get(threadId) ?? [])],
     activeLeaf: (threadId: string) => threads.get(threadId)?.at(-1)?.id ?? null,
@@ -52,9 +53,10 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     },
   };
   const sendInputs = vi.fn(async (_botId: string, _threadId: string, _messages: Message[]) => ({
-      instance: { driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 },
+      instance: { driverKind: state.holdForReplay ? "codex" : "claudeAgent", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 },
       contextWindow: state.window,
       taskRecordText: state.record,
+      holdForReplay: state.holdForReplay,
       nativeAt: state.nativeAt,
       cursor: state.cursor,
   }));
@@ -62,7 +64,7 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     store,
     sendInputs,
     busy: () => state.busy,
-    repairGaveUp: () => state.repairGaveUp,
+    repair: { gaveUp: () => state.repairGaveUp, forgetThread: vi.fn(), forgetBot: vi.fn() },
     userName: () => "User",
   });
   const sendPrepares = (threadId: string, userId: string, inline?: { summarize: ((prompt: string) => Promise<string>) | undefined; summaryGrace?: typeof grace }) => {
@@ -89,8 +91,8 @@ function deferred() {
 }
 
 const tick = () => vi.advanceTimersByTimeAsync(0);
-async function lastRepair() {
-  const { threads, appended, state, store, sendPrepares } = setup();
+async function lastRepair(events?: Store) {
+  const { threads, appended, state, store, sendPrepares } = setup(undefined, events);
   threads.set("t", overBudgetThread("a"));
   const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
   if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
@@ -107,7 +109,7 @@ async function lastRepair() {
   const build = createSummaryBuild({
     store, busy, userName: () => "User",
     sendInputs: async () => ({ instance: { driverKind: "codex", generateText: summarize }, contextWindow: WINDOW, taskRecordText: state.record }),
-    repairGaveUp: (messages) => repair.gaveUp(messages),
+    repair,
   });
   const settle = (threadId: string) => {
     build.onSettled("bot", threadId);
@@ -278,6 +280,192 @@ describe("summary build after settle", () => {
     expect(appended).toEqual([]);
   });
 
+  it.each(["deleteTask", "removeSyncedTask", "deleteBot", "bot.deleted"] as const)("forgets summary work on %s", async (remove) => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { id, threadId } = store.createBot();
+    store.createTask(id);
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, state, build, appended } = setup(generateText, store);
+    Object.assign(state, gate, { nativePrompt: nearPrompt });
+    threads.set(threadId, nearThread());
+    build.onSettled(id, threadId);
+    await quiet();
+    await build.idle();
+    expect(build.nativeCycleBuilt(threadId, undefined, null)).toBe(true);
+
+    const rows = overBudgetThread("a");
+    threads.set(threadId, rows);
+    Object.assign(state, { nativeAt: null, holdForReplay: true });
+    build.onSettled(id, threadId);
+    await build.idle();
+    expect(generateText).toHaveBeenCalledTimes(2);
+    build.allowAppend(threadId);
+    rows.push(message("later", "another turn"));
+    state.busy = true;
+    build.repairResolved(id, threadId);
+
+    const queued = setup(async () => "SUMMARY\nqueued", store);
+    queued.threads.set("keep", overBudgetThread("k"));
+    queued.threads.set(threadId, rows);
+    queued.build.onSettled("other", "keep");
+    queued.build.onSettled(id, threadId);
+    expect(queued.build.inflight(threadId)).toBe(true);
+    if (remove === "bot.deleted") store.emit({ type: remove, botId: id });
+    else if (remove === "deleteBot") expect(store.deleteBot(id)).toBe(true);
+    else expect(store[remove](id, threadId)).toBeTruthy();
+
+    expect.soft(queued.build.inflight(threadId)).toBe(false);
+    expect.soft(build.nativeCycleBuilt(threadId, undefined, null)).toBe(false);
+    state.busy = false;
+    build.onSettled(id);
+    expect.soft(build.inflight(threadId)).toBe(false);
+    await build.idle();
+    const onWait = vi.fn();
+    await build.settle(threadId, claudeSend, 90_000, () => true, { onWait });
+    expect.soft(onWait).not.toHaveBeenCalled();
+    await queued.build.idle();
+    expect.soft(queued.appended.map((row) => row.threadId)).toEqual(["keep"]);
+
+    // A restored chat can have the same leaf, but no spent budget or append grace.
+    rows.pop();
+    state.holdForReplay = false;
+    build.onSettled(id, threadId);
+    rows.push(message("moved", "new turn"));
+    await build.idle();
+    expect(generateText).toHaveBeenCalledTimes(3);
+    expect(appended).toHaveLength(1);
+    build.dispose();
+    queued.build.dispose();
+  });
+
+  it("cancels a deleted chat's active build and scheduled work", async () => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { calls, generateText } = deferred();
+    const { threads, state, build, appended } = setup(generateText, store);
+    threads.set("t", overBudgetThread("a"));
+    threads.set("failed", overBudgetThread("b"));
+    threads.set("parked", nearThread());
+    build.onSettled("bot", "failed");
+    await tick();
+    calls[0]!.reject(new Error("unavailable"));
+    await build.idle();
+    Object.assign(state, gate, { nativePrompt: nearPrompt });
+    build.onSettled("bot", "parked");
+    await build.idle();
+    expect(build.inflight("parked")).toBe(true);
+    Object.assign(state, { nativeAt: null, holdForReplay: true });
+    build.onSettled("bot", "t");
+    await tick();
+    store.emit({ type: "bot.deleted", botId: "bot" });
+    expect(calls[1]!.signal?.aborted).toBe(true);
+    expect(build.inflight("t")).toBe(false);
+    calls[1]!.resolve("SUMMARY\nlate");
+    await build.idle();
+    expect(build.inflight("parked")).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    const onWait = vi.fn();
+    await build.settle("t", claudeSend, 90_000, () => true, { onWait });
+    expect(onWait).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+    build.dispose();
+  });
+
+  it.each(["running", "held", "given up"])("forgets a deleted chat's repair and fallback budget (%s)", async (when) => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { threads, state, calls, repair, build, appended } = await lastRepair(store);
+    state.busy = true;
+    if (when === "held") calls[2]!.resolve("SUMMARY\nheld");
+    if (when === "given up") calls[2]!.reject(new Error("unavailable"));
+    if (when !== "running") await repair.idle();
+    store.emit(when === "held" ? { type: "bot.deleted", botId: "bot" } : { type: "thread.deleted", threadId: "t" });
+    state.busy = false;
+    calls[2]!.resolve("SUMMARY\nlate");
+    await repair.idle();
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+    repair.onSettled("bot", "t");
+    await tick();
+    expect(appended).toHaveLength(0);
+    expect(calls).toHaveLength(4);
+    repair.dispose();
+    build.dispose();
+  });
+
+  it("removes a queued repair when its chat is deleted", async () => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { threads, calls, repair, build } = await lastRepair(store);
+    threads.set("other", threads.get("t")!.map((row) => row.id === "fallback" ? { ...row, id: "another" } : row));
+    repair.onSettled("other-bot", "other");
+    store.emit({ type: "thread.deleted", threadId: "other" });
+    calls[2]!.resolve("SUMMARY\nrepaired");
+    await tick();
+    expect(calls).toHaveLength(3);
+    repair.dispose();
+    build.dispose();
+  });
+
+  it.each(["before", "after"])("drops a replay build when the chat fits Claude 1M %s background preparation without logging a wait", async (when) => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, state, build, appended } = setup(generateText);
+    const rows = Array.from({ length: 4 }, (_, i) => nativeTurn(String(i), harbor(20_000))).flat();
+    threads.set("t", rows);
+    Object.assign(state, { window: 100_000, holdForReplay: true });
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(generateText).toHaveBeenCalled();
+    generateText.mockClear();
+    expect(appended).toHaveLength(0);
+
+    const nativeAt = 967_000;
+    Object.assign(state, { window: 1_000_000, nativeAt, holdForReplay: false });
+    rows.push(...nativeTurn("claude", "continue"));
+    if (when === "after") {
+      build.onSettled("bot", "t");
+      await build.idle();
+    }
+    const plan = planCompaction({ messages: rows, contextWindow: state.window, nativeAt });
+    expect(plan.needed).toBe(false);
+    const onWait = vi.fn();
+    const summarizes = vi.fn(() => false);
+    await build.settle("t", claudeSend, 90_000, summarizes, {
+      grace: { plan, grace: { ...grace, nativeAt, fresh: when === "before" }, taskRecordText: state.record }, onWait,
+    });
+    if (when === "after") expect(summarizes).not.toHaveBeenCalled();
+    await build.settle("t", claudeSend, 90_000, () => true, { onWait });
+    expect(onWait).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it("keeps append grace while inspecting a held build until its replacement lands", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, state, build, appended } = setup(generateText);
+    const rows = overBudgetThread("a");
+    threads.set("t", rows);
+    state.holdForReplay = true;
+    build.onSettled("bot", "t");
+    await tick();
+    calls[0]!.resolve("SUMMARY\nheld");
+    await build.idle();
+    build.allowAppend("t");
+    state.holdForReplay = false;
+    rows.push(...overBudgetThread("b"));
+    build.onSettled("bot", "t");
+    await tick();
+    rows.push(message("later", "delivered during handoff"));
+    calls[1]!.resolve("SUMMARY\nreplacement");
+    await build.idle();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.compaction.summary).toContain("replacement");
+
+    rows.push(...overBudgetThread("c"));
+    build.onSettled("bot", "t");
+    await tick();
+    rows.push(message("moved", "no handoff"));
+    calls[2]!.resolve("SUMMARY\nstale");
+    await build.idle();
+    expect(appended).toHaveLength(1);
+  });
+
   it("leaves a fallback chain to the repair", async () => {
     const generateText = vi.fn(async () => "SUMMARY\nbuilt");
     const { threads, appended, build, sendPrepares } = setup(generateText);
@@ -420,7 +608,7 @@ describe("summary build after settle", () => {
       store,
       sendInputs: async () => ({ instance, contextWindow: WINDOW, taskRecordText: "Goal: build" }),
       busy: () => false,
-      repairGaveUp: (messages) => repair.gaveUp(messages),
+      repair,
       userName: () => "User",
     });
     const long = overBudgetThread("a").map((row) => ({ ...row, text: `${row.text} ${"x".repeat(7_000)}` }));

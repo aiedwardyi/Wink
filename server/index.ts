@@ -3431,7 +3431,7 @@ const summaryBuild = createSummaryBuild({
     };
   },
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
-  repairGaveUp: (messages) => summaryRepair.gaveUp(messages),
+  repair: summaryRepair,
   userName: () => cfg.profile?.name?.trim() || "User",
 });
 const signedOutHelpers = new Set<string>();
@@ -6319,7 +6319,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       store.settleTaskPacket(threadId);
       return startedTurn(userMessage, { dispatchFailed: true, error: detail });
     }
-    if (prepared.compaction && nativePrompt && sessionResumes) summaryBuild.markNativeBuilt(threadId, nativePrompt.last);
+    if (prepared.compaction && nativePrompt && sessionResumes) summaryBuild.markNativeBuilt(bot.id, threadId, nativePrompt.last);
   }
   ensureChatLatency({ sendId: latencySendId, threadId, userMessageId: userMessage.id });
   trace?.identify({ messageId: userMessage.id });

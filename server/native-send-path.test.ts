@@ -102,7 +102,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
   };
   const bot = { id: "bot", threadId: THREAD, rewound: false, busy: false };
   const build: SummaryBuild = runBuild({
-    ...compaction, ...turnContext, createSummaryBuild, summaryInstance, planPaneDelivery,
+    ...compaction, ...turnContext, createSummaryBuild, summaryInstance, planPaneDelivery, summaryRepair: undefined,
     store: { ...store, bot: () => bot }, registry: { get: () => instance }, resolvedBotSelection: () => ({ instanceId, model }),
     cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
     botHasActiveTurn: () => bot.busy, taskPacketForWrite: () => ({}), taskRecordBlock: () => "Goal: hold the line",
@@ -179,6 +179,20 @@ afterEach(() => {
 });
 
 describe("native send path", () => {
+  it("holds replay checks without retaining the covered text or previous summary", async () => {
+    const h = codexReplay(150_000, 190_000, 2_000);
+    h.rows[0]!.text = "covered harbor record ".repeat(5_000);
+    const writes = vi.spyOn(Map.prototype, "set");
+    h.build.onSettled("bot", THREAD);
+    await h.build.idle();
+    const held = writes.mock.calls.find(([key, value]) => key === THREAD && value?.holdForReplay)?.[1];
+    writes.mockRestore();
+    expect(held).toBeDefined();
+    expect(held.prefix.length).toBeLessThanOrEqual(64);
+    expect(held.previousValue.length).toBeLessThanOrEqual(64);
+    expect(JSON.stringify(held)).not.toMatch(/covered harbor record|The harbor plan is approved/);
+  });
+
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
     ["chat dispatch failure", '      store.setActivity(bot.id, "idle");\n      clearSendRunning(bot.id);\n      opts?.onDispatchError', "\n    } finally {"],
