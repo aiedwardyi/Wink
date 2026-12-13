@@ -3116,10 +3116,21 @@ html:lang(ko) {
 [data-skin="astra"] [data-orbit-transcript] :is(
   [data-worker-run], [data-orbit-note], [data-room-speaker], [data-image-caption],
   [data-message-hover-actions], [data-day-separator], button[aria-expanded].bg-inset\/25,
-  .border-transparent.text-ink-secondary:not(button:hover, button:focus-visible),
   [data-run] div.px-3.text-ink-secondary
 ) {
   background-color: var(--color-app);
+}
+
+@media (hover: hover) {
+  [data-skin="astra"] [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:hover, button:focus-visible) {
+    background-color: var(--color-app);
+  }
+}
+
+@media (hover: none) {
+  [data-skin="astra"] [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:focus-visible) {
+    background-color: var(--color-app);
+  }
 }
 
 [data-skin="astra"] [data-day-separator] {
