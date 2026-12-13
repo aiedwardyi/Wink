@@ -57,8 +57,8 @@ export interface SummaryRepairDeps {
   instanceFor(botId: string, threadId: string): Promise<RepairInstance | null | undefined>;
   busy(botId: string, threadId: string): boolean;
   taskRecordText(threadId: string, contextWindow: number): string;
-  /** The fallback stays: a build may now chain from it. */
-  onGaveUp?(botId: string, threadId: string): void;
+  /** A repair landed or gave up, so a build can use the latest summary. */
+  onResolved?(botId: string, threadId: string): void;
   userName(): string;
 }
 
@@ -96,7 +96,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   const givenUp = new Set<string>();
   const giveUp = (botId: string, threadId: string, fallbackId: string) => {
     givenUp.add(fallbackId);
-    deps.onGaveUp?.(botId, threadId);
+    deps.onResolved?.(botId, threadId);
   };
   const lastRun = (fallbackId: string) => (budgets.get(fallbackId)?.runs ?? 0) >= MAX_REPAIR_RUNS;
   const queue: Array<{ botId: string; threadId: string }> = [];
@@ -134,6 +134,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     }
     deps.store.appendCompaction(threadId, compaction);
     budgets.delete(fallbackId);
+    deps.onResolved?.(botId, threadId);
     return true;
   };
 

@@ -102,7 +102,7 @@ async function lastRepair() {
     store, busy, userName: () => "User",
     instanceFor: async () => ({ driverKind: "codex", generateText }),
     taskRecordText: () => state.record,
-    onGaveUp: (botId, threadId) => build.repairGaveUp(botId, threadId),
+    onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
   });
   const build = createSummaryBuild({
     store, busy, userName: () => "User",
@@ -338,6 +338,29 @@ describe("summary build after settle", () => {
     expect(appended[1]!.compaction.previousCompactionId).toBe(appended[0]!.id);
   });
 
+  it.each(["running", "held", "queued"] as const)("builds in the settle that lands a late repair (%s)", async (when) => {
+    const { threads, appended, state, calls, build, repair, settle, sendPrepares } = await lastRepair();
+    state.busy = when !== "running";
+    calls[2]!.resolve("SUMMARY\nrepaired");
+    await repair.idle();
+    if (state.busy) {
+      expect(appended).toHaveLength(0);
+      state.busy = false;
+      if (when === "queued") {
+        threads.set("other", overBudgetThread("other"));
+        build.onSettled("another", "other");
+      }
+      settle("t");
+    }
+    await build.idle();
+
+    const rows = appended.filter((row) => row.threadId === "t");
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.compaction.previousCompactionId).toBe(rows[0]!.id);
+    threads.get("t")!.push(message("next", "next question"));
+    expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
+  });
+
   it("builds in the same settle that finds the fallback too large to repair", async () => {
     const generateText = vi.fn(async () => "SUMMARY\nbuilt");
     const threads = new Map<string, Message[]>();
@@ -360,7 +383,7 @@ describe("summary build after settle", () => {
       instanceFor: async () => instance,
       busy: () => false,
       taskRecordText: () => "Goal: build",
-      onGaveUp: (botId, threadId) => build.repairGaveUp(botId, threadId),
+      onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
       userName: () => "User",
     });
     const build = createSummaryBuild({
@@ -413,7 +436,7 @@ describe("summary build after settle", () => {
 
     build.onSettled("bot", "t");
     state.repairGaveUp = true;
-    build.repairGaveUp("bot", "t");
+    build.repairResolved("bot", "t");
     await build.idle();
 
     expect(generateText).toHaveBeenCalledOnce();
@@ -431,6 +454,7 @@ describe("summary build after settle", () => {
       instanceFor: async () => ({ driverKind: "claude", generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 }),
       busy: () => false,
       taskRecordText: () => "Goal: build",
+      onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
       userName: () => "User",
     });
     threads.set("t", [
@@ -442,19 +466,14 @@ describe("summary build after settle", () => {
     const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
     if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
     threads.get("t")!.push({ id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! }, ...overBudgetThread("b"));
-    const onSettled = async () => {
-      build.onSettled("bot", "t");
-      repair.onSettled("bot", "t");
-      await Promise.all([build.idle(), repair.idle()]);
-    };
+    build.onSettled("bot", "t");
+    repair.onSettled("bot", "t");
+    await repair.idle();
+    await build.idle();
 
-    await onSettled();
-    expect(generateText).toHaveBeenCalledOnce();
-    expect(appended).toHaveLength(1);
     expect(appended[0]!.compaction.coveredThroughId).toBe(prepared.compaction!.coveredThroughId);
     for (const word of words) expect(appended[0]!.compaction.summary).toContain(word.replace("@", "@\u200B"));
 
-    await onSettled();
     expect(generateText).toHaveBeenCalledTimes(2);
     expect(appended).toHaveLength(2);
     expect(appended[1]!.compaction.previousCompactionId).toBe(appended[0]!.id);

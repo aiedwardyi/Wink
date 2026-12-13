@@ -3402,7 +3402,7 @@ const summaryRepair = createSummaryRepair({
     return (record ? taskRecordBlock(record, Math.max(512, Math.floor(contextWindow * 0.15) * 3)) : "") ||
       "No durable task record is available.";
   },
-  onGaveUp: (botId, threadId) => summaryBuild.repairGaveUp(botId, threadId),
+  onResolved: (botId, threadId) => summaryBuild.repairResolved(botId, threadId),
   userName: () => cfg.profile?.name?.trim() || "User",
 });
 const summaryBuild = createSummaryBuild({

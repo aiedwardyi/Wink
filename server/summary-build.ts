@@ -52,8 +52,8 @@ export interface SummaryWait {
 export interface SummaryBuild {
   /** Call when a 1:1 turn settles; a path under budget returns without a provider call. */
   onSettled(botId: string, threadId: string): void;
-  /** A repair gave its fallback up; build on from it, after this thread's own run if one is still ending. */
-  repairGaveUp(botId: string, threadId: string): void;
+  /** Build from the resolved chain, after this thread's own run if one is still ending. */
+  repairResolved(botId: string, threadId: string): void;
   inflight(threadId: string): boolean;
   allowAppend(threadId: string): void;
   /** This native cycle has its summary; a real prompt that moved starts a new cycle. */
@@ -340,7 +340,10 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
 
   return {
     onSettled,
-    repairGaveUp(botId, threadId) {
+    repairResolved(botId, threadId) {
+      // A queued job still sees the fallback from before the repair landed.
+      const queued = queue.findIndex((job) => job.threadId === threadId && !job.ready);
+      if (queued >= 0) queue.splice(queued, 1);
       if (active?.threadId === threadId) replay.set(threadId, botId);
       else onSettled(botId, threadId);
     },
