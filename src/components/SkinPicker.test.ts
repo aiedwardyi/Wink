@@ -451,6 +451,42 @@ describe("Moving tiles", () => {
     expect(running).toHaveLength(0);
   });
 
+  it("only holds graphics contexts for visible tiles and restarts them on return", async () => {
+    const notify = new Map<Element, (visible: boolean) => void>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) {
+        notify.set(target, (isIntersecting) => this.callback([{ isIntersecting }]));
+      }
+      disconnect() {}
+    });
+    await open();
+    await painted();
+    expect(live()).toHaveLength(0);
+    const thread = tile("glass-waves").querySelector("[data-mini-thread]")!;
+    for (const visible of [true, false, true]) {
+      await act(async () => notify.get(thread)!(visible));
+      await painted();
+      expect(live().map((run) => run.skin)).toEqual(visible ? ["glass-waves"] : []);
+      expect(thread.querySelector("[data-live]") !== null).toBe(visible);
+    }
+  });
+
+  it("falls back to the still when selecting Glass Waves evicts its preview context", async () => {
+    await open();
+    await painted();
+    const button = tile("glass-waves");
+    const layer = button.querySelector("[data-mini-scene]")!;
+    const canvas = document.createElement("canvas");
+    layer.append(canvas);
+    await act(async () => button.click());
+    expect(layer.hasAttribute("data-live")).toBe(true);
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(layer.hasAttribute("data-live")).toBe(false);
+    expect(live().map((run) => run.skin)).toEqual(movingOrder.slice(1));
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("leaves the still tile when a scene cannot start", async () => {
     broken.on = true;
     await open();

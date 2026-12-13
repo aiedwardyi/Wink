@@ -28,13 +28,22 @@ const FEATURED_SKIN_IDS: readonly SkinId[] = [
 
 const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
 
-/** An animated theme's own scene, looping in its tile while mounted; a still tile under reduced motion. */
+/** An animated theme's own scene, looping while its tile is visible; a still tile under reduced motion. */
 function MiniScene({ scene }: { scene: SceneId }) {
   const layer = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    // Pausing offscreen loops still holds GPU contexts that can evict the first tile when chat starts.
+    const thread = layer.current?.parentElement;
+    if (!thread || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => setVisible(entries[entries.length - 1]!.isIntersecting));
+    observer.observe(thread);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     const el = layer.current;
     const tile = el?.closest<HTMLElement>("[data-skin]");
-    if (!el || !tile) return;
+    if (!visible || !el || !tile) return;
     let live = true;
     let host: SceneHost | undefined;
     // A phone lays the scene out at its still's size; it covers the thread as the still does (scenes.css). Layout sizes: ancestors may be mid-transform.
@@ -65,6 +74,13 @@ function MiniScene({ scene }: { scene: SceneId }) {
         el.dataset.still = "";
       }, () => {});
     }
+    const stopScene = () => {
+      host?.stop();
+      host = undefined;
+      delete el.dataset.live;
+    };
+    // Context loss does not bubble. Reveal the existing still instead of a broken canvas.
+    el.addEventListener("webglcontextlost", stopScene, true);
     const cancel = reducedMotion() ? () => {} : startTogether({
       scene,
       start(module) {
@@ -78,7 +94,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
           el.dataset.live = "";
         } catch {
           // A scene that cannot start (no canvas) leaves the still tile.
-          host?.stop();
+          stopScene();
         }
       },
     });
@@ -86,9 +102,12 @@ function MiniScene({ scene }: { scene: SceneId }) {
       live = false;
       cancel();
       fit.disconnect();
-      host?.stop();
+      el.removeEventListener("webglcontextlost", stopScene, true);
+      stopScene();
+      still?.remove();
+      delete el.dataset.still;
     };
-  }, [scene]);
+  }, [scene, visible]);
   return <div ref={layer} data-mini-scene={scene} />;
 }
 
