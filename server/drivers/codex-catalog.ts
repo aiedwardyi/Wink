@@ -408,6 +408,40 @@ export function withCurrentCodexModels(catalog: ModelCatalog): ModelCatalog {
   return { default: currentModel("codex", catalog.default), options };
 }
 
+const cachedModels = z.object({ models: z.array(z.unknown()) });
+const cachedModel = z.object({
+  slug: z.string(),
+  context_window: z.number().int().positive(),
+  effective_context_window_percent: z.number().positive().max(100).optional(),
+});
+
+/** The usable window the Codex CLI records for each of its models. */
+function cachedContextWindows(home: string): Map<string, number> {
+  const windows = new Map<string, number>();
+  try {
+    for (const entry of cachedModels.parse(JSON.parse(readFileSync(join(home, "models_cache.json"), "utf8"))).models) {
+      const model = cachedModel.safeParse(entry).data;
+      if (model) windows.set(model.slug, Math.floor(model.context_window * (model.effective_context_window_percent ?? 100) / 100));
+    }
+  } catch {
+    // no cache yet: the rows keep the fallback window
+  }
+  return windows;
+}
+
+/** Official rows planned on the window Codex really gives them, not the 128k fallback. */
+function withCodexContextWindows(catalog: ModelCatalog, home: string): ModelCatalog {
+  const windows = cachedContextWindows(home);
+  if (!windows.size) return catalog;
+  return {
+    ...catalog,
+    options: catalog.options.map((option) => {
+      const window = option.custom || option.contextWindow ? undefined : windows.get(option.id);
+      return window ? { ...option, contextWindow: window } : option;
+    }),
+  };
+}
+
 /** Local slugs Codex already knows, plus the official cloud rows. */
 export async function readCodexModelCatalog(
   env: Record<string, string | undefined> = process.env,
@@ -416,9 +450,11 @@ export async function readCodexModelCatalog(
   policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
-  const official = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;
+  // A model's window is the same on every account, so an added account's home stays unread.
+  const home = codexHome(policy?.account ? { ...env, CODEX_HOME: undefined } : env);
+  const official = withCodexContextWindows(
+    advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS, home);
   if (policy?.account) return official;
-  const home = codexHome(env);
   const mainText = readText(join(home, "config.toml"));
   if (!mainText) return mergeLocalInject(official, env, fetchImpl);
 

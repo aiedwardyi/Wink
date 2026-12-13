@@ -240,6 +240,11 @@ export function reportedWindow(task: { nativePrompt?: NativePrompt }, model: str
   return task.nativePrompt?.window?.model === model ? task.nativePrompt.window.tokens : null;
 }
 
+/** The reported window that caps the catalog's, for engines that report the session's real one. */
+export function cappingWindow(driverKind: string, task: { nativePrompt?: NativePrompt }, model: string): number | null {
+  return driverKind === "claudeAgent" || driverKind === "codex" ? reportedWindow(task, model) : null;
+}
+
 // A session must also outgrow its own first prompt, or a replay that alone
 // passes a small window's budget would recycle every send.
 function sessionPromptOverBudget({ first, last, contextWindow }: SessionPrompt, reseedTokens?: number): boolean {

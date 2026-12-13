@@ -307,7 +307,7 @@ import {
   countSessionToolRounds,
   engineIsFresh,
   nativeSessionTokenBudget,
-  reportedWindow,
+  cappingWindow,
   replayMessageText,
   type ResumeSeed,
   resumeSessionUnseeded,
@@ -3402,6 +3402,7 @@ const summaryRepair = createSummaryRepair({
     return (record ? taskRecordBlock(record, Math.max(512, Math.floor(contextWindow * 0.15) * 3)) : "") ||
       "No durable task record is available.";
   },
+  onGaveUp: (botId, threadId) => summaryBuild.repairGaveUp(botId, threadId),
   userName: () => cfg.profile?.name?.trim() || "User",
 });
 const summaryBuild = createSummaryBuild({
@@ -3413,22 +3414,24 @@ const summaryBuild = createSummaryBuild({
     const selection = await resolvedBotSelection(bot, task);
     const instance = registry.get(selection.instanceId);
     if (!instance?.generateText) return null;
-    if (instance.driverKind === "codex" && codexResumeReplayRoom(task, selection.instanceId, selection.model) > 0) return null;
-    const contextWindow = contextWindowFor(instance.models, selection.model, instance.driverKind === "claudeAgent" ? reportedWindow(task, selection.model) : null);
+    const model = instance.modelForTurn?.(selection.model) ?? selection.model;
+    if (instance.driverKind === "codex" && codexResumeReplayRoom(task, selection.instanceId, model) > 0) return null;
+    const contextWindow = contextWindowFor(instance.models, model, cappingWindow(instance.driverKind, task, model));
     const record = taskPacketForWrite(threadId);
     const inlineNotes = planPaneDelivery(messages, new Set(), task, contextWindow);
     return {
-      instance: summaryInstance(instance, selection.model),
+      instance: summaryInstance(instance, model),
       contextWindow,
       taskRecordText: (record ? taskRecordBlock(record, Math.max(512, Math.floor(contextWindow * 0.15) * 3)) : "") ||
         "No durable task record is available.",
       excludeIds: inlineNotes.excludeIds,
       reserveTokens: inlineNotes.reserveTokens,
-      nativeAt: nativeCompactAt(instance.driverKind, selection.model, contextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }),
+      nativeAt: nativeCompactAt(instance.driverKind, model, contextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }),
       cursor: task.resumeCursors[selection.instanceId],
     };
   },
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
+  repairGaveUp: (messages) => summaryRepair.gaveUp(messages),
   userName: () => cfg.profile?.name?.trim() || "User",
 });
 const signedOutHelpers = new Set<string>();
@@ -6081,7 +6084,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const taskRows = (rows: Message[]) => (roomTaskThreads().has(threadId) ? unstampedAsGuest(rows) : rows);
   // a teammate's turn leaves worker notes pending, for this whole dispatch
   const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds) : undefined;
-  const modelContextWindow = contextWindowFor(instance.models, model, instance.driverKind === "claudeAgent" ? reportedWindow(task, model) : null);
+  const modelContextWindow = contextWindowFor(instance.models, model, cappingWindow(instance.driverKind, task, model));
   const nativeAt = nativeCompactAt(instance.driverKind, model, modelContextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[instanceId]?.environment });
   paneDeliveries.replace(threadId);
   const messagesBeforeSummary = taskRows(store.activePath(threadId));
@@ -8015,7 +8018,7 @@ async function runClaimedGroupMemberTurn(
   const closes = closeMergedAsks(bot.id, threadId, storedTaskRecord);
   const taskRecord = closes.shown(storedTaskRecord);
   const taskRecordToFlush = storedTaskRecord;
-  const catalogWindow = contextWindowFor(instance.models, selection.model, instance.driverKind === "claudeAgent" ? reportedWindow(store.taskByThread(bot.id, threadId) ?? {}, selection.model) : null);
+  const catalogWindow = contextWindowFor(instance.models, selection.model, cappingWindow(instance.driverKind, store.taskByThread(bot.id, threadId) ?? {}, selection.model));
   // A room replays Wink's context every turn, so no native session ever compacts it.
   const modelContextWindow = nativeCompactAt(instance.driverKind, selection.model, catalogWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }) ? Math.min(catalogWindow, NATIVE_SUMMARY_WINDOW) : catalogWindow;
   const recovering = isRecoveringPacket(taskRecord);
@@ -9081,7 +9084,7 @@ function readerTurn(botId: string, threadId: string) {
   const selection = store.bot(botId)?.modelSelection;
   const instance = selection ? registry.get(selection.instanceId) : undefined;
   if (!selection || !instance) return { turnId: live.turnId };
-  return { turnId: live.turnId, contextWindow: contextWindowFor(instance.models, selection.model, instance.driverKind === "claudeAgent" ? reportedWindow(store.taskByThread(botId, threadId) ?? {}, selection.model) : null) };
+  return { turnId: live.turnId, contextWindow: contextWindowFor(instance.models, selection.model, cappingWindow(instance.driverKind, store.taskByThread(botId, threadId) ?? {}, selection.model)) };
 }
 const boardRoutes = createBoardRoutes({
   board,
