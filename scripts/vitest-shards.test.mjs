@@ -41,6 +41,7 @@ describe("ciShards", () => {
     const serial = shards.filter(shard => shard.workers === 1).flatMap(shard => shard.files);
     expect(serial).toEqual(expect.arrayContaining(files.filter(file => /^(server|electron)\//.test(file))));
     expect(serial).toContain("src/components/MacTerminalInstall.test.ts");
+    expect(serial).not.toContain("scripts/vitest-shards.test.mjs");
     expect(shards.filter(shard => shard.workers === 2)).toHaveLength(2);
   });
 

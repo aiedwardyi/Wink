@@ -77,24 +77,8 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Read Electron version
-        id: electron
-        run: |
-          $lock = Get-Content pnpm-lock.yaml -Raw
-          $version = [regex]::Match($lock, '(?m)^      electron:\r?\n        specifier: .+\r?\n        version: ([^\r\n]+)').Groups[1].Value
-          if (-not $version) { throw 'Electron version missing from lockfile' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Cache Electron downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.electron.outputs.version }}-v1
       - run: pnpm install --frozen-lockfile
       - name: Run the shard
-        # Start Windows PowerShell before the timed tests that run installed hooks.
-        shell: powershell
         run: |
           $files = node scripts/vitest-shards.mjs ${{ matrix.shard }} ${{ strategy.job-total }} --ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -197,20 +181,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Read Electron version
-        id: electron
-        run: |
-          $lock = Get-Content pnpm-lock.yaml -Raw
-          $version = [regex]::Match($lock, '(?m)^      electron:\r?\n        specifier: .+\r?\n        version: ([^\r\n]+)').Groups[1].Value
-          if (-not $version) { throw 'Electron version missing from lockfile' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Cache Electron downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.electron.outputs.version }}-v1
       - run: pnpm install --frozen-lockfile
       - name: Run desktop and server tests
         if: matrix.group == 'sessions'

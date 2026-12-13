@@ -66,7 +66,7 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
       account: { id: "codex", generation: 0 } }, pane, dir, url);
     const payload = { pane, launchGeneration: stale ? randomUUID() : launchGeneration, session_id: nativeId, cwd: dir, source, transcript_path: null,
       turn: "turn", operation: "a".repeat(64), eventId: randomUUID(), started: Date.now() };
-    const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec,
+    const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec, PSModulePath: process.env.PSModulePath,
       APPDATA: dir, LOCALAPPDATA: dir, SystemRoot: process.env.SystemRoot, USERPROFILE: dir, HOME: dir, TMP: dir, TEMP: dir,
       PATH: [program === "direct" ? path.dirname(direct) : dir, path.dirname(process.execPath), path.dirname(shell), system].join(";"),
       HOOK_INPUT: JSON.stringify(payload), PROVIDER: exe, ...worker.env };

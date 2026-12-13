@@ -35,7 +35,7 @@ export function ciShards(files, timings, count) {
   const parallel = [];
   const serial = [];
   for (const file of files) {
-    if (/^(src|shared|site)\//.test(file) && file !== "src/components/MacTerminalInstall.test.ts") parallel.push(file);
+    if (/^(src|shared|site|scripts)\//.test(file) && file !== "src/components/MacTerminalInstall.test.ts") parallel.push(file);
     else serial.push(file);
     if (timings[file] > 270) throw new Error(`${file} takes ${timings[file]}s (budget 270s). Split the suite or batch fixture setup, then refresh vitest-timings.json.`);
   }
