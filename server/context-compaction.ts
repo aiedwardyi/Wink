@@ -1302,7 +1302,7 @@ export function fitsOnNativePrompt(plan: CompactionPlan): boolean {
 
 /** A send that cannot resume replans on the estimate, which the real size may have cleared. */
 export function summarizesOnEstimate(plan: CompactionPlan): boolean {
-  return plan.needed || fitsOnNativePrompt(plan);
+  return plan.needed || fitsOnNativePrompt(plan) || (plan.status === "fits" && plan.nativeReplay === true);
 }
 
 // A rejected resume replays this transcript, so it has to fit even when the real prompt does.

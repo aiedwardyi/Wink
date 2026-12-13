@@ -3415,12 +3415,12 @@ const summaryBuild = createSummaryBuild({
     const instance = registry.get(selection.instanceId);
     if (!instance?.generateText) return null;
     const model = instance.modelForTurn?.(selection.model) ?? selection.model;
-    if (instance.driverKind === "codex" && codexResumeReplayRoom(task, selection.instanceId, model) > 0) return null;
     const contextWindow = contextWindowFor(instance.models, model, cappingWindow(instance.driverKind, task, model));
     const record = taskPacketForWrite(threadId);
     const inlineNotes = planPaneDelivery(messages, new Set(), task, contextWindow);
     return {
       instance: summaryInstance(instance, model),
+      holdForReplay: instance.driverKind === "codex" && codexResumeReplayRoom(task, selection.instanceId, model) > 0,
       contextWindow,
       taskRecordText: (record ? taskRecordBlock(record, Math.max(512, Math.floor(contextWindow * 0.15) * 3)) : "") ||
         "No durable task record is available.",
@@ -6196,7 +6196,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     : undefined;
   const codexHistory = nativeReplay !== undefined ||
     (!planBeforeSummary.needed && planBeforeSummary.status === "fits" && planBeforeSummary.nativeReplay === true);
-  const summarySkipped = sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));
+  const summarySkipped = !codexHistory && sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));
   const usePlannedContext = summarySkipped || codexHistory;
   let summaryWait: SummaryWait | undefined;
   const onSummaryWait = (wait: SummaryWait) => { summaryWait = { ...wait, waitedMs: (summaryWait?.waitedMs ?? 0) + wait.waitedMs }; };
@@ -7044,7 +7044,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (summarySkipped || replayOverflow) {
             onSummaryWait({ threadId, sendId: latencySendId, mode: "waited", waitedMs: 0, reason: finalGrace && !finalGrace.safe ? finalGrace.reason : replayOverflow ? "headroom" : "session-recycle" });
             const waitedMs = await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), {
-              sendId: latencySendId, grace: finalGraceInputs, onWait: onSummaryWait,
+              sendId: latencySendId, grace: replayOverflow ? undefined : finalGraceInputs, onWait: onSummaryWait,
             });
             // the context below reads the whole chat, which Map may still be loading off the server thread
             const load = coldLoading(threadId);

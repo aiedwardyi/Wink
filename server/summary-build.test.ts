@@ -1481,7 +1481,7 @@ describe("summary build wiring", () => {
     expect(index).toMatch(/summaryBuild\.onSettled\(bot\.id, event\.threadId\);\s*summaryRepair\.onSettled\(bot\.id, event\.threadId\);/);
     expect(index).toContain("const sessionResumes = planSummaryGrace(graceInputs).safe;");
     expect(index).toContain("plan: grace ? planBeforeSummary : undefined,");
-    expect(index).toContain("const summarySkipped = sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
+    expect(index).toContain("const summarySkipped = !codexHistory && sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
     expect(index).toContain("grace: graceInputs, onWait: onSummaryWait");
     expect(index.split("90_000, () => summarizesOnEstimate(planBeforeSummary), {")).toHaveLength(3);
     const settle = index.indexOf("const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(");

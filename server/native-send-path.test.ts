@@ -19,10 +19,23 @@ import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const start = source.indexOf("  const modelContextWindow =");
 const body = source.slice(start, source.indexOf("  ensureChatLatency({ sendId: latencySendId", start));
-const javascript = ts.transpileModule(`async function run(scope) { with (scope) { ${body}\nreturn { prepared, summarySkipped, summaryWaitMs, prepareContext }; } }`, {
+const lateStart = source.indexOf("const waitedMs = await summaryBuild.settle(", source.indexOf("const replayOverflow ="));
+const lateWait = source.slice(lateStart, source.indexOf(";", lateStart) + 1);
+const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  ${body}
+  const overflow = async (requestText) => {
+    const replayOverflow = true;
+    const finalGraceInputs = { ...graceInputs, grace: { ...summaryGrace, requestText } };
+    ${lateWait}
+    return prepareContext(store.activePath(threadId), waitedMs);
+  };
+  return { prepared, summarySkipped, summaryWaitMs, prepareContext, codexHistory, requestTokens, replayRoom, overflow };
+} }`, {
   compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
 }).outputText;
 const runSend = new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<any>;
+const buildStart = source.indexOf("const summaryBuild = createSummaryBuild(");
+const runBuild = new Function("scope", `with (scope) { ${source.slice(buildStart, source.indexOf("\n});", buildStart) + 4)} return summaryBuild; }`);
 
 const MODEL = "claude-opus-5-5";
 const THREAD = "thread";
@@ -52,6 +65,12 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     activePath: () => [...rows],
     activeLeaf: () => rows.at(-1)?.id ?? null,
     messagesFor: () => rows,
+    patchMessage: (_threadId: string, id: string, patch: Partial<Message>) => {
+      const at = rows.findIndex((row) => row.id === id);
+      if (at < 0) return null;
+      rows[at] = { ...rows[at]!, ...patch };
+      return rows[at];
+    },
     appendMessage: (_threadId: string, row: Omit<Message, "id" | "at">) => {
       const saved = { ...row, id: `m${rows.length}`, at: 1_000 };
       rows.push(saved);
@@ -64,11 +83,12 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
       return saved;
     },
   };
+  const instanceId = driverKind === "codex" ? "codex" : "claude";
   const task: { nativePrompt?: NativePrompt; resumeCursors: Record<string, unknown>; resumeSeed?: ResumeSeed; lastInstanceId: string; lastModel: string } = {
     nativePrompt,
-    resumeCursors: { claude: "s1" },
-    resumeSeed: { instanceId: "claude", cursor: "s1", compactionId: null },
-    lastInstanceId: "claude",
+    resumeCursors: { [instanceId]: "s1" },
+    resumeSeed: { instanceId, cursor: "s1", compactionId: null },
+    lastInstanceId: instanceId,
     lastModel: model,
   };
   const instance = {
@@ -79,33 +99,24 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     textTimeoutMs: 90_000,
     adapter: { capabilities: { sessionModelSwitch: "in-session", resumeCursor: true }, hasBackgroundWork: () => false },
   };
-  const build = createSummaryBuild({
-    store,
-    sendInputs: async () => {
-      const contextWindow = compaction.contextWindowFor(instance.models as never, model, turnContext.reportedWindow(task, model));
-      return {
-        instance: instance as never,
-        contextWindow,
-        taskRecordText: "Goal: hold the line",
-        nativeAt: compaction.nativeCompactAt(driverKind, model, contextWindow, env),
-        cursor: task.resumeCursors.claude,
-      };
-    },
-    busy: () => false,
-    userName: () => "User",
+  const bot = { id: "bot", threadId: THREAD, rewound: false };
+  const build: SummaryBuild = runBuild({
+    ...compaction, ...turnContext, createSummaryBuild, summaryInstance, planPaneDelivery,
+    store: { ...store, bot: () => bot }, registry: { get: () => instance }, resolvedBotSelection: () => ({ instanceId, model }),
+    cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
+    botHasActiveTurn: () => false, taskPacketForWrite: () => ({}), taskRecordBlock: () => "Goal: hold the line",
   });
   builds.push(build);
-  const bot = { id: "bot", threadId: THREAD, rewound: false };
   const paneDeliveries = new PaneDeliveries(store);
-  const send = async () => {
-    const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text: "next request" });
+  const send = async (text = "next request", recovering = false) => {
+    const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text });
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
-      store, paneDeliveries, planPaneDelivery, task, instance, model, instanceId: "claude", threadId: THREAD, bot, summaryBuild: build,
-      cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ claude: { environment: env } }),
-      text: "next request", userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering: false, priorTaskPacket: undefined, commsDepth: 0,
+      store, paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
+      cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
+      text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite: () => undefined, closeMergedAsks: () => ({ ids: [], shown: (record: unknown) => record, notes: () => [] }), persistTaskPacket: () => undefined, stampTaskResumePacket: () => undefined,
       unsettledRequest: () => "", lastUserInstruction: () => undefined, taskRows: (rows: Message[]) => rows, decodeInjectId: () => null, logSummaryCall: () => {}, startedTurn: () => ({}),
     });
@@ -114,6 +125,25 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
   return { rows, appended, generateText, store, task, bot, build, send };
 }
 type Harness = ReturnType<typeof setup>;
+
+function codexReplay(first: number, last: number, growth: number) {
+  const model = "gpt-6.3-astra";
+  const catalog = 258_400;
+  const h = setup({
+    driverKind: "codex", model, catalog,
+    nativePrompt: { cursor: "s1", first, last, growth, window: { model, tokens: catalog } },
+    messages: [
+      message("covered", "keep the harbor plan"),
+      message("saved", "", { role: "bot", kind: "compaction", compaction: {
+        v: 1, summary: "The harbor plan is approved.", coveredThroughId: "covered", firstKeptId: null,
+        contextWindow: catalog, estimatedTokensBefore: 30, sourceMessageCount: 1,
+      } }),
+      ...Array.from({ length: 70 }, (_, i) => turn(`t${i}`, "keep going")).flat(),
+    ],
+  });
+  h.task.resumeSeed = { instanceId: "codex", cursor: "s1", compactionId: "saved", nativeReplay: true };
+  return h;
+}
 
 // CMP: Wink's row lands at fill12, Claude compacts during fill14, then the settle prompt.
 async function afterClaudeCompacted() {
@@ -148,6 +178,81 @@ afterEach(() => {
 });
 
 describe("native send path", () => {
+  it.each([
+    { reason: "the request exceeds replay room", first: 150_000, last: 190_000, growth: 2_000, room: 1_800 },
+    { reason: "the session must recycle", first: 75_000, last: 145_000, growth: 5_000, room: 43_800 },
+    { reason: "the turn is recovering", first: 75_000, last: 85_000, growth: 5_000, room: 103_800, recovering: true },
+  ])("builds at settle when $reason", async ({ first, last, growth, room, recovering }) => {
+    const h = codexReplay(first, last, growth);
+    expect(compaction.codexResumeReplayRoom(h.task, "codex", h.task.lastModel)).toBe(room);
+    h.build.onSettled("bot", THREAD);
+    await h.build.idle();
+    const callsAtSettle = h.generateText.mock.calls.length;
+    const { prepared, codexHistory, requestTokens } = await h.send("x".repeat(8_961), recovering);
+    if (!recovering) expect(requestTokens).toBe(3_000);
+    expect(codexHistory).toBe(false);
+    expect(callsAtSettle).toBe(1);
+    expect(h.generateText).toHaveBeenCalledOnce();
+    expect(prepared.compaction).toBeUndefined();
+    expect(prepared.compactionId).toBe("summary-0");
+  });
+
+  it("keeps replaying while small requests fit, then uses the one settled build", async () => {
+    const h = codexReplay(150_000, 190_000, 2_000);
+    h.build.onSettled("bot", THREAD);
+    await h.build.idle();
+    for (const id of ["first", "second"]) {
+      const { prepared, codexHistory } = await h.send();
+      expect(codexHistory).toBe(true);
+      expect(prepared.compactionId).toBe("saved");
+      h.rows.push(message(id, "noted", { role: "bot" }));
+      h.build.onSettled("bot", THREAD);
+      await h.build.idle();
+      expect(h.appended).toHaveLength(0);
+    }
+    const { prepared } = await h.send("x".repeat(8_961));
+    expect(prepared.compaction).toBeUndefined();
+    expect(prepared.transcript.at(-1).text).toBe("noted");
+    expect(h.generateText).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("uses the build when a late send overflows Codex replay after saving typed values (finished: %s)", async (finished) => {
+    const h = codexReplay(110_000, 142_000, 50_000);
+    h.rows[2] = message("t0-u", "Send it to crew@example.test");
+    let finish!: (text: string) => void;
+    if (!finished) h.generateText.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    h.build.onSettled("bot", THREAD);
+    if (finished) await h.build.idle();
+    const { prepared, codexHistory, replayRoom, overflow, summarySkipped } = await h.send();
+    expect(codexHistory).toBe(true);
+    expect(summarySkipped).toBe(false);
+    expect(prepared.replaySummary.compaction.summary).toContain("crew@example.test");
+    const requestText = "x".repeat(9_000);
+    expect(compaction.estimateContextTokens([{ text: requestText }])).toBeGreaterThan(replayRoom);
+    const sending = overflow(requestText);
+    if (!finished) finish("SUMMARY\nthe harbor decisions");
+    const compacted = await sending;
+    expect(compacted.compaction).toBeUndefined();
+    expect(compacted.transcript[0].text).toContain("crew@example.test");
+    expect(h.generateText).toHaveBeenCalledOnce();
+  });
+
+  it.each(["more turns", "covered edit"])("refreshes a held replay summary after %s", async (change) => {
+    const h = codexReplay(150_000, 190_000, 2_000);
+    h.build.onSettled("bot", THREAD);
+    await h.build.idle();
+    if (change === "covered edit") h.rows[2] = message("t0-u", "use the new harbor plan");
+    else h.rows.push(...Array.from({ length: 40 }, (_, i) => turn(`later${i}`, "continue")).flat());
+    h.rows.push(...turn("latest", "keep going"));
+    h.build.onSettled("bot", THREAD);
+    await h.build.idle();
+    expect(h.generateText).toHaveBeenCalledTimes(2);
+    if (change === "covered edit") expect(h.generateText.mock.calls[1]![0]).toContain("new harbor plan");
+    const { prepared } = await h.send("x".repeat(8_961));
+    expect(prepared.compaction).toBeUndefined();
+    expect(h.appended).toHaveLength(1);
+  });
+
   it("matches the base summary and replay prompt for a settled fixture chat", async () => {
     vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
     const h = setup({ messages: [

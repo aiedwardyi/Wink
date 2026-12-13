@@ -3,6 +3,7 @@ import type { ProviderInstance } from "./contracts.ts";
 import type { Message, Store } from "./store.ts";
 import { abortable, logSummaryCall, type SummaryCallContext } from "./summary-repair.ts";
 import type { NativePrompt } from "./turn-context.ts";
+import { withoutTypedValues } from "./typed-values.ts";
 import { goalsOf } from "./workspace.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
@@ -16,7 +17,11 @@ const INLINE_FLOOR_MS = 60_000;
 const NATIVE_QUIET_MS = 2_000;
 // Back-to-back turns are never quiet, so a build parked this long runs at the next settle.
 const NATIVE_MAX_WAIT_MS = 30_000;
-const prefixKey = (messages: Message[]) => JSON.stringify(messages.map((message) => message.kind === "screen" ? { ...message, png: undefined } : message));
+// Native replay refreshes the previous row's typed values, which the build derives from the messages again.
+const previousKey = (value: ContextCompactionV1 | null, replay?: boolean) =>
+  JSON.stringify(value && replay ? { ...value, summary: withoutTypedValues(value.summary) } : value);
+const prefixKey = (messages: Message[], previousId?: string | null) => JSON.stringify(messages.map((message) =>
+  message.kind === "screen" ? { ...message, png: undefined } : message.id === previousId ? { ...message, compaction: undefined } : message));
 
 type BuildInstance = Pick<ProviderInstance, "driverKind" | "generateText" | "textModel" | "textTimeoutMs">;
 
@@ -27,6 +32,7 @@ interface SendInputs {
   taskRecordText: string;
   excludeIds?: ReadonlySet<string>;
   reserveTokens?: number;
+  holdForReplay?: boolean;
   nativeAt?: number | null;
   /** the live session a job's captured prompt must still belong to */
   cursor?: unknown;
@@ -82,6 +88,7 @@ interface Built {
   prefix: string;
   coveredIndex: number;
   compaction: ContextCompactionV1;
+  holdForReplay?: boolean;
   nativeLast?: number;
 }
 
@@ -90,6 +97,7 @@ interface Ready {
   instance: BuildInstance;
   taskRecordText: string;
   plan: CompactionNeeded;
+  holdForReplay?: boolean;
   nativeLast?: number;
 }
 
@@ -161,8 +169,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   };
 
   // Waiting and grace sends append past the captured leaf without changing its prefix.
-  const place = (built: Built, unmoved: boolean): boolean => {
-    const path = deps.store.activePath(built.threadId);
+  const matches = (built: Built, path: Message[], unmoved: boolean): boolean => {
     const leafHolds = unmoved && !graceThreads.has(built.threadId) ? deps.store.activeLeaf(built.threadId) === built.leafId : path[built.leafIndex]?.id === built.leafId;
     graceThreads.delete(built.threadId);
     if (!leafHolds) {
@@ -170,14 +177,19 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       return false;
     }
     const previous = applicableCompaction(path);
-    if ((previous?.messageId ?? null) !== built.previousId || JSON.stringify(previous && !("unsupported" in previous) ? previous.value : null) !== built.previousValue) {
+    if ((previous?.messageId ?? null) !== built.previousId || previousKey(previous && !("unsupported" in previous) ? previous.value : null, built.holdForReplay) !== built.previousValue) {
       drop(built, "compaction-changed");
       return false;
     }
-    if (prefixKey(path.slice(0, built.coveredIndex + 1)) !== built.prefix) {
+    if (prefixKey(path.slice(0, built.coveredIndex + 1), built.previousId) !== built.prefix) {
       drop(built, "prefix-changed");
       return false;
     }
+    return true;
+  };
+
+  const place = (built: Built, unmoved: boolean): boolean => {
+    if (!matches(built, deps.store.activePath(built.threadId), unmoved)) return false;
     deps.store.appendCompaction(built.threadId, built.compaction);
     if (built.nativeLast !== undefined) nativeBuiltAt.set(built.threadId, built.nativeLast);
     return true;
@@ -186,7 +198,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const land = (built: Built): boolean => {
     // The engine compacts at the start of its next turn, so a held row would land after that.
     if (built.nativeLast !== undefined) return place(built, false);
-    if (deps.busy(built.botId, built.threadId)) {
+    // Only the send knows whether its full request fits the live Codex session.
+    if (built.holdForReplay || deps.busy(built.botId, built.threadId)) {
       held.set(built.threadId, built);
       return true;
     }
@@ -237,7 +250,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     const inputs = await deps.sendInputs(botId, threadId, messages);
     if (disposed || controller.signal.aborted || !inputs?.instance.generateText) return null;
     const nativePrompt = inputs.nativeAt && settledPrompt?.cursor === inputs.cursor ? settledPrompt : undefined;
-    const plan = planCompaction({
+    const planning = {
       messages,
       contextWindow: inputs.contextWindow,
       excludeIds: inputs.excludeIds,
@@ -247,8 +260,15 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       nativeCycleBuilt: nativeCycleBuilt(threadId, nativePrompt, inputs.nativeAt),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
-    });
-    return plan.needed ? { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
+    };
+    const pending = held.get(threadId);
+    if (pending?.holdForReplay) {
+      const row: Message = { id: "pending", at: 0, role: "bot", kind: "compaction", compaction: pending.compaction };
+      if (matches(pending, messages, false) && !planCompaction({ ...planning, messages: [...messages, row] }).needed) return null;
+      held.delete(threadId);
+    }
+    const plan = planCompaction(planning);
+    return plan.needed ? { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last, holdForReplay: inputs.holdForReplay } : null;
   };
 
   const run = async (job: BuildJob, controller: AbortController) => {
@@ -266,8 +286,9 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       return;
     }
     const coveredIndex = messages.findIndex((message) => message.id === plan.coveredThrough.id);
-    const prefix = prefixKey(messages.slice(0, coveredIndex + 1));
-    const previousValue = JSON.stringify(plan.previous?.value ?? null);
+    const previousId = plan.previous?.messageId ?? null;
+    const prefix = prefixKey(messages.slice(0, coveredIndex + 1), previousId);
+    const previousValue = previousKey(plan.previous?.value ?? null, ready.holdForReplay);
     const runNumber = (budgets.get(leafId)?.runs ?? 0) + 1;
     budgets.set(leafId, { runs: runNumber, nextAt: Number.POSITIVE_INFINITY });
     const timer = setTimeout(() => controller.abort(), BUILD_RUN_TIMEOUT_MS);
@@ -292,7 +313,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     }).finally(() => clearTimeout(timer));
     if (disposed) return;
     if (result.status === "ready") {
-      land({ botId, threadId, leafId, leafIndex: messages.length - 1, previousId: plan.previous?.messageId ?? null, previousValue, prefix, coveredIndex, compaction: result.compaction, nativeLast: ready.nativeLast });
+      land({ botId, threadId, leafId, leafIndex: messages.length - 1, previousId, previousValue, prefix, coveredIndex, compaction: result.compaction, nativeLast: ready.nativeLast, holdForReplay: ready.holdForReplay });
       return;
     }
     graceThreads.delete(threadId);
@@ -323,7 +344,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const enqueue = (botId: string, threadId: string, afterRepair = false) => {
     if (disposed) return;
     const pending = held.get(threadId);
-    if (pending && land(pending)) return;
+    if (pending && !pending.holdForReplay && land(pending)) return;
     const parked = queue.find((item) => item.threadId === threadId && item.parked);
     if (parked) {
       const last = deps.store.taskByThread(botId, threadId)?.nativePrompt?.last ?? Number.POSITIVE_INFINITY;
