@@ -3689,6 +3689,7 @@ function releaseInterruptedBot(botId: string, threadId: string, lane = roomLanes
     store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
   }
   if (!lane && store.bot(botId)?.busy) store.setActivity(botId, "idle");
+  summaryBuild.onSettled(botId);
 }
 
 /** Put a notification on the wire. Clients decide what to do with it — a
@@ -3937,6 +3938,7 @@ const watchdog = new TurnWatchdog({
         stopScreenPoller(currentBot.id);
         if (activeVpsThreads.get(currentBot.id) === turn.threadId) activeVpsThreads.delete(currentBot.id);
         store.setActivity(currentBot.id, "idle");
+        summaryBuild.onSettled(currentBot.id);
         // The grace fallback replaces a missing turn.completed event. Release
         // every kind of work that may have queued behind this bot, including
         // connector and credential continuations.
@@ -5882,6 +5884,7 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
     // Preparation can fail before a provider turn exists, so no
     // turn.completed event will arrive to wake the next queued send.
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, () => {
+      summaryBuild.onSettled(botId);
       drainQueuedSends();
       paneWake.settled();
     }, botHasActiveTurn));
@@ -7238,6 +7241,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (currentTurnEpoch(bot.id) !== epoch) return;
       if (opts?.limitWaitId && !limitWaits.canDispatch(opts.limitWaitId, selection)) {
         store.setActivity(bot.id, "idle");
+        summaryBuild.onSettled(bot.id);
         clearSendRunning(bot.id);
         drainQueuedSends();
         paneWake.settled();
@@ -7261,6 +7265,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       store.setActivity(bot.id, "idle");
       clearSendRunning(bot.id);
       opts?.onDispatchError?.(message);
+      summaryBuild.onSettled(bot.id);
       // a dispatch failure never emits turn.completed, so the settle-driven
       // drain would strand anything queued behind this turn
       drainQueuedSends();
@@ -7925,6 +7930,7 @@ async function runGroupMemberTurn(
       queueMicrotask(drainQueuedSends);
     } else {
       queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, () => {
+        summaryBuild.onSettled(botId);
         drainQueuedSends();
         paneWake.settled();
       }, botHasActiveTurn));
@@ -8384,6 +8390,7 @@ async function runClaimedGroupMemberTurn(
     const addedMessage = turnAddedMessage(store.messagesFor(threadId), messagesAtStart);
     store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
     if (!lane && store.bot(bot.id)?.busy) store.setActivity(bot.id, "idle");
+    summaryBuild.onSettled(bot.id);
   }
   if (outcome === "dispatch_failed") {
     // No turn.completed follows a rejected room dispatch. Anything that was

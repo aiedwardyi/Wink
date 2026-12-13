@@ -7,6 +7,7 @@ import * as compaction from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
+import { continueQueuedDrainIfIdle } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryBuild } from "./summary-build.ts";
 import { summaryInstance } from "./summary-instance.ts";
@@ -99,12 +100,12 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     textTimeoutMs: 90_000,
     adapter: { capabilities: { sessionModelSwitch: "in-session", resumeCursor: true }, hasBackgroundWork: () => false },
   };
-  const bot = { id: "bot", threadId: THREAD, rewound: false };
+  const bot = { id: "bot", threadId: THREAD, rewound: false, busy: false };
   const build: SummaryBuild = runBuild({
     ...compaction, ...turnContext, createSummaryBuild, summaryInstance, planPaneDelivery,
     store: { ...store, bot: () => bot }, registry: { get: () => instance }, resolvedBotSelection: () => ({ instanceId, model }),
     cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
-    botHasActiveTurn: () => false, taskPacketForWrite: () => ({}), taskRecordBlock: () => "Goal: hold the line",
+    botHasActiveTurn: () => bot.busy, taskPacketForWrite: () => ({}), taskRecordBlock: () => "Goal: hold the line",
   });
   builds.push(build);
   const paneDeliveries = new PaneDeliveries(store);
@@ -178,6 +179,37 @@ afterEach(() => {
 });
 
 describe("native send path", () => {
+  it.each([
+    ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
+    ["chat dispatch failure", '      store.setActivity(bot.id, "idle");\n      clearSendRunning(bot.id);\n      opts?.onDispatchError', "\n    } finally {"],
+    ["room dispatch failure", "  if (store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
+    ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
+    ["a stopped room releases the driver", "    releaseTurnStart();\n    if (lane)", "\n  }\n}"],
+  ])("resumes a repaired chat after %s", async (_reason, first, last) => {
+    const h = codexReplay(150_000, 190_000, 2_000);
+    h.bot.busy = true;
+    h.build.repairResolved(h.bot.id, THREAD);
+    expect(h.build.inflight(THREAD)).toBe(false);
+    const start = source.indexOf(first);
+    expect(start).toBeGreaterThan(0);
+    const release = new Function("scope", `with (scope) { ${source.slice(start, source.indexOf(last, start))} }`);
+    const noop = () => {};
+    const idle = () => { h.bot.busy = false; };
+    release({
+      summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
+      store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: noop, setActivity: idle },
+      turnStartClaims: { delete: idle }, releaseTurnStart: idle, botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
+      lane: false, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
+      opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
+    });
+    await Promise.resolve();
+    await h.build.idle();
+    expect(h.bot.busy).toBe(false);
+    expect(h.generateText).toHaveBeenCalledOnce();
+    expect((await h.send("x".repeat(8_961))).prepared.compaction).toBeUndefined();
+    expect(h.generateText).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { reason: "the request exceeds replay room", first: 150_000, last: 190_000, growth: 2_000, room: 1_800 },
     { reason: "the session must recycle", first: 75_000, last: 145_000, growth: 5_000, room: 43_800 },
