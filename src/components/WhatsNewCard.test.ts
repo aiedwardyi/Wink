@@ -433,8 +433,8 @@ describe("whats new card", () => {
   });
 
   it.each([
-    ["en", "Themes", "Model picker"],
-    ["ko", "테마", "모델 선택"],
+    ["en", "Astra theme", "Model picker"],
+    ["ko", "Astra 테마", "모델 선택"],
   ] as const)("shows the 1.0.332 tiles in %s with their own dark and light clips", (locale, themes, models) => {
     applyLocale(locale);
     render("1.0.332");
@@ -448,8 +448,8 @@ describe("whats new card", () => {
     }
   });
 
-  it("opens Settings > Themes at Astra from the 1.0.332 Themes tile", () => {
-    const { tile, text } = showMe("1.0.332", "Themes");
+  it("opens Settings > Themes at Astra from the 1.0.332 Astra theme tile", () => {
+    const { tile, text } = showMe("1.0.332", "Astra theme");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["astra"] });
     expect(tile.textContent).toBe(text);
   });

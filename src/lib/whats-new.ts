@@ -341,8 +341,8 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
       {
         clip: settingsThemesClip,
         lightClip: settingsThemesLightClip,
-        title: { en: "Themes", ko: "테마" },
-        line: { en: "Try Astra in Settings and Sage in the model picker.", ko: "설정에서 Astra를, 모델 선택에서 Sage를 만나보세요." },
+        title: { en: "Astra theme", ko: "Astra 테마" },
+        line: { en: "A new look for Wink, in light and dark.", ko: "라이트와 다크로 만나는 새 테마." },
         show: { skins: ["astra"] },
       },
       {
