@@ -33,6 +33,8 @@ export const taskAskSchema = z.object({
   shown: z.number().int().nonnegative().optional(),
   /** Wink filed it from a turn's words: the full words' identity, so a repeat matches past the clip; unchecked while open */
   key: askKeySchema.optional(),
+  /** Full words of a clipped update, independent of the unchecked filing key. */
+  matchKey: askKeySchema.optional(),
   at: z.number().int().nonnegative(),
   changedAt: z.number().int().nonnegative(),
 }).strict();
@@ -49,6 +51,7 @@ export const lastAskIdOf = (book: AskBook | undefined): number =>
 export interface TaskAskUpdate {
   id?: string;
   ask?: string;
+  matchKey?: string;
   status: (typeof ASK_UPDATE_STATUSES)[number];
   ref?: string;
   /** parked only: the date it comes back */
@@ -89,6 +92,18 @@ export function trimClosed(asks: TaskAsk[]): TaskAsk[] {
   return trimmed;
 }
 
+function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
+  const title = words(text);
+  let key = matchKey;
+  return asks.find((ask) => {
+    if (!isOpenAsk(ask)) return false;
+    if (ask.matchKey) return ask.matchKey === (key ??= askKeyOf(text));
+    if (matchKey) return !ask.kind && (ask.key ?? askKeyOf(ask.ask)) === matchKey;
+    if (ask.key && /…[?？]?$/.test(ask.ask)) return ask.key === (key ??= askKeyOf(text));
+    return words(ask.ask) === title;
+  });
+}
+
 /** No id adds an ask unless an open one matches its words, an id updates it; closing keeps it, and only the oldest closed asks fall off past the cap, into trimmed as this update left them. */
 export function mergeTaskAsks(
   book: AskBook | undefined,
@@ -101,10 +116,12 @@ export function mergeTaskAsks(
   let last = lastAskIdOf(book);
   for (const update of updates) {
     const id = update.id?.trim().toUpperCase();
-    const text = update.ask?.trim() ?? "";
+    const full = update.ask?.trim() ?? "";
+    const text = full.length > ASK_LIMITS.ask ? clip(full, ASK_LIMITS.ask) : full;
+    const matchKey = update.matchKey ?? (full !== text ? askKeyOf(full) : undefined);
     const target = id
       ? asks.find((ask) => ask.id === id)
-      : text ? asks.find((ask) => isOpenAsk(ask) && words(ask.ask) === words(text)) : undefined;
+      : text ? matchingAsk(asks, text, matchKey) : undefined;
     if (id && !target) {
       return { error: `Unknown ask id ${id}. Open asks: ${asks.filter(isOpenAsk).map((ask) => ask.id).join(", ") || "none"}.` };
     }
@@ -113,7 +130,11 @@ export function mergeTaskAsks(
     if (parked && !(until > now)) return { error: "A parked ask needs until, the future date it comes back, like 2026-12-01." };
     const status = update.status === "parked" ? "open" : update.status;
     if (target) {
-      if (id && text) target.ask = text;
+      if (id && text) {
+        if (matchKey) target.matchKey = matchKey;
+        else if (text !== target.ask) delete target.matchKey;
+        target.ask = text;
+      }
       target.status = status;
       if (parked) target.until = until;
       else delete target.until;
@@ -125,7 +146,7 @@ export function mergeTaskAsks(
     }
     if (!text) return { error: "A new ask needs ask, the user's words in brief; send id to update one." };
     last += 1;
-    asks.push({ id: `A${last}`, ask: text, status, ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
+    asks.push({ id: `A${last}`, ask: text, status, ...(matchKey ? { matchKey } : {}), ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
     added.push(`A${last}`);
   }
   const trimmed = trimClosed(asks);
@@ -154,7 +175,7 @@ export function addQuestionAsk(book: AskBook | undefined, question: string, choi
 
 // an exact repeat of the same kind over the full words before the clip: case, spacing, apostrophe style and closing
 // punctuation aside, so "the icon and layout" is new work beside a done "the icon", and a path keeps its case: src/Header.ts is not src/header.ts
-const keyOf = (text: string) => createHash("sha256").update(text.replace(/[‘’]/g, "'").replace(/[\s.!?]+$/, "").trim().split(/\s+/)
+export const askKeyOf = (text: string) => createHash("sha256").update(text.replace(/[‘’]/g, "'").replace(/[\s.!?]+$/, "").trim().split(/\s+/)
   .map((word) => /[\\/]|[\p{L}\p{N}_-]\.[\p{L}\p{N}]/u.test(word) ? word : word.toLowerCase()).join(" ")).digest("hex");
 
 /** Files what a turn may have left open, unchecked, each with its own id: a promise as kind promise with any running line as its ref, never its status, and the user's question as their ask. It only adds: a filed ask, open, done or declined, takes nothing but an exact repeat of its full words. Null when nothing changes. */
@@ -166,14 +187,15 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   // keyed by kind as well, so each item is one lookup rather than a pass over every filed ask
   const filedKey = (promise: boolean, key: string) => `${promise ? "promise" : "ask"} ${key}`;
   const keys = new Set(asks.flatMap((filed) => {
-    const key = filed.key ?? (/…\??$/.test(filed.ask) ? undefined : keyOf(filed.ask));
-    return key === undefined || isQuestion(filed) ? [] : [filedKey(isPromise(filed), key)];
+    if (isQuestion(filed)) return [];
+    const key = filed.key ?? (/…\??$/.test(filed.ask) ? undefined : askKeyOf(filed.ask));
+    return [key, filed.matchKey].flatMap((value) => value ? [filedKey(isPromise(filed), value)] : []);
   }));
   for (const item of left) {
     // a long question keeps its "?" so a later turn still reads it as one
     const mark = item.promise ? undefined : QUESTION_MARK.exec(item.ask.trim())?.[0];
     const ask = mark ? `${clip(item.ask.trim().slice(0, -1), ASK_LIMITS.ask - 1)}${mark}` : clip(item.ask, ASK_LIMITS.ask);
-    const key = keyOf(item.ask);
+    const key = askKeyOf(item.ask);
     if (!ask || keys.has(filedKey(Boolean(item.promise), key))) continue;
     lastAskId += 1;
     // shown 0: no turn showed it yet, so the next one does, resumed or not

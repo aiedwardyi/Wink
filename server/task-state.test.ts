@@ -198,6 +198,34 @@ describe("task resume packets", () => {
     expect(settleTaskResumePacket("thread-1", { dir })?.asks?.slice(-2)).toEqual(filed);
   });
 
+  it("keeps clipped identities beside the packet and separate across staged edits", () => {
+    const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
+    const edited = { ...original, changedAt: 300, matchKey: "b".repeat(64) };
+    const promise = { ...asks[1], kind: "promise" as const, key: "c".repeat(64) };
+    const path = join(dir, "thread-1.json");
+    const marks = join(dir, "thread-1.promises.json");
+    writeTaskResumePacket(packet({ asks: [original, promise] }), { dir });
+    const plain = JSON.parse(readFileSync(path, "utf8"));
+    expect(plain.asks[0]).not.toHaveProperty("matchKey");
+    expect(plain.asks[1]).not.toHaveProperty("key");
+    const oldMark = z.union([z.number(), z.object({ at: z.number(), key: z.string().length(64), promise: z.literal(true).optional() }).strict()]);
+    expect(z.record(z.string(), oldMark).safeParse(JSON.parse(readFileSync(marks, "utf8"))).success).toBe(true);
+    const read = () => readTaskResumePacket("thread-1", { dir })?.asks;
+    writeTaskResumePacket({ ...plain, nextAction: "Keep working" }, { dir });
+    expect(read()).toEqual([original, promise]);
+    stageTaskResumePacket(packet({ asks: [edited, promise] }), { dir });
+    expect(read()).toEqual([edited, promise]);
+    rmSync(path + ".staged");
+    expect(read()).toEqual([original, promise]);
+    stageTaskResumePacket(packet({ asks: [edited, promise] }), { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.asks).toEqual([edited, promise]);
+    expect(readFileSync(marks, "utf8")).not.toContain(original.matchKey);
+    const renamed = { ...asks[0], changedAt: edited.changedAt };
+    writeTaskResumePacket(packet({ asks: [renamed, promise] }), { dir });
+    expect(read()).toEqual([renamed, promise]);
+    expect(readFileSync(marks, "utf8")).not.toContain(edited.matchKey);
+  });
+
   it("keeps the saved record's promise and key marks until the record replacing it is on disk", () => {
     const filed: TaskAsk = { id: "A5", ask: "I'll update the file src/Header.ts.", status: "open", kind: "promise", key: "b".repeat(64), at: 130, changedAt: 130 };
     writeTaskResumePacket(packet({ asks: [...asks, filed] }), { dir });
@@ -451,6 +479,22 @@ describe("task state asks update", () => {
     expect(parsed.data.asks?.[0]?.ref).toBe("PR #1348");
     expect(parsed.data.asks?.[1]).toEqual({ id: "A2", status: "done" });
     expect(clipped).toEqual(["asks.0.ask (116 > 80)"]);
+  });
+
+  it("derives clipped ask identities from the full words and rejects caller keys", () => {
+    const prefix = "x".repeat(80);
+    const update = { ask: prefix + "a", status: "open" };
+    const parsed = parse({ asks: [update, { ...update, ask: prefix + "b" }, { ...update, ask: prefix }] });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const [first, second, short] = parsed.data.asks!;
+    expect(first.ask).toBe(second.ask);
+    expect(first.matchKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(second.matchKey).not.toBe(first.matchKey);
+    expect(short).toEqual({ ask: prefix, status: "open" });
+    for (const field of ["key", "matchKey"]) {
+      expect(parse({ asks: [{ ...update, [field]: "a".repeat(64) }] }).success).toBe(false);
+    }
   });
 
   it("takes parked with an until date", () => {

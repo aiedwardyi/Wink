@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeyOf, askKeySchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -179,6 +179,7 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
       at, changedAt: Math.max(0, Math.trunc(item.changedAt)),
     };
     if (item.key) kept.key = item.key;
+    if (item.matchKey) kept.matchKey = item.matchKey;
     return [kept];
   });
   if (asks?.length) normalized.asks = asks;
@@ -216,8 +217,7 @@ export function serializeBounded(packet: TaskResumePacket): string {
 const MARK_BYTES = 65;
 const stagedPath = (path: string): string => `${path}.staged`;
 
-// an older build reads a packet with an ask kind or field it does not know as no packet at all, so promise kinds and the keys of
-// filed asks live beside it, by id and creation time: a number marks a promise, an object a filed ask
+// Older builds reject unknown ask fields, so promise kinds and full-word keys live beside the packet.
 const marksPath = (path: string): string => path.replace(/\.json$/, ".promises.json");
 const marksSchema = z.record(z.string(), z.union([
   z.number().transform((at) => ({ at, promise: true as const, key: undefined })),
@@ -228,7 +228,16 @@ const markOf = (ask: TaskAsk): z.input<typeof marksSchema>[string] => {
   if (!ask.key) return ask.at;
   return ask.kind === "promise" ? { at: ask.at, key: ask.key, promise: true } : { at: ask.at, key: ask.key };
 };
-const marksOf = (asks: readonly TaskAsk[] | undefined) => Object.fromEntries((asks ?? []).filter((ask) => ask.kind === "promise" || ask.key).map((ask) => [ask.id, markOf(ask)]));
+// A staged rename can share the saved ask's id and creation time. Keep both versions until commit.
+const matchSlot = (ask: TaskAsk) => `match:${ask.id}:${ask.changedAt}:${createHash("sha256").update(ask.ask).digest("base64url")}`;
+function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSchema> {
+  const marks: z.input<typeof marksSchema> = {};
+  for (const ask of asks ?? []) {
+    if (ask.kind === "promise" || ask.key) marks[ask.id] = markOf(ask);
+    if (ask.matchKey) marks[matchSlot(ask)] = { at: ask.at, key: ask.matchKey };
+  }
+  return marks;
+}
 
 function readMarks(path: string): PromiseMarks {
   try {
@@ -240,14 +249,16 @@ function readMarks(path: string): PromiseMarks {
 }
 
 function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket {
-  const mark = (ask: TaskAsk) => marks[ask.id]?.at === ask.at ? marks[ask.id] : undefined;
-  if (!packet.asks?.some(mark)) return packet;
+  if (!packet.asks || !Object.keys(marks).length) return packet;
   return { ...packet, asks: packet.asks.map((ask) => {
-    const found = mark(ask);
-    if (!found) return ask;
+    const mark = (slot: string) => marks[slot]?.at === ask.at ? marks[slot] : undefined;
+    const found = mark(ask.id);
+    const matchKey = mark(matchSlot(ask))?.key;
+    if (!found && !matchKey) return ask;
     const filed = { ...ask };
-    if (found.promise && !filed.kind) filed.kind = "promise";
-    if (found.key) filed.key = found.key;
+    if (found?.promise && !filed.kind) filed.kind = "promise";
+    if (found?.key) filed.key = found.key;
+    if (matchKey) filed.matchKey = matchKey;
     return filed;
   }) };
 }
@@ -262,10 +273,17 @@ function writeMarks(path: string, saved: TaskResumePacket): void {
   setMarks(path, { ...Object.fromEntries(kept), ...marksOf(saved.asks) });
 }
 
-/** Once a packet is on disk: only its own asks' marks. */
+/** Once a packet is on disk, keep only marks its reader can still use. */
 function pruneMarks(path: string, packet: TaskResumePacket): void {
-  const kept = Object.entries(readMarks(path)).filter(([id, mark]) => packet.asks?.some((ask) => ask.id === id && ask.at === mark.at));
-  setMarks(path, Object.fromEntries(kept.map(([id, mark]) => [id, rawMark(mark)])));
+  const marks = Object.entries(readMarks(path));
+  if (!marks.length) return;
+  const slots = new Map<string, number>();
+  for (const ask of packet.asks ?? []) {
+    slots.set(ask.id, ask.at);
+    slots.set(matchSlot(ask), ask.at);
+  }
+  const kept = marks.filter(([slot, mark]) => slots.get(slot) === mark.at);
+  setMarks(path, Object.fromEntries(kept.map(([slot, mark]) => [slot, rawMark(mark)])));
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
@@ -281,10 +299,11 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
   const path = taskStatePath(normalized.threadId, dir);
   const marks = marksOf(normalized.asks);
   const asks = normalized.asks?.map((ask) => {
-    if (ask.kind !== "promise" && !ask.key) return ask;
+    if (ask.kind !== "promise" && !ask.key && !ask.matchKey) return ask;
     const plain = { ...ask };
     if (plain.kind === "promise") delete plain.kind;
     delete plain.key;
+    delete plain.matchKey;
     return plain;
   });
   const serialized = serializeBounded(asks ? { ...normalized, asks } : normalized);
@@ -448,6 +467,7 @@ export function taskStateUpdateSchema(clipped: string[]) {
   }).strict()).transform((items) =>
     items.map((item, index) => ({
       ...item,
+      ...(item.ask && item.ask.length > ASK_LIMITS.ask ? { matchKey: askKeyOf(item.ask) } : {}),
       ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
       ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
     })),
