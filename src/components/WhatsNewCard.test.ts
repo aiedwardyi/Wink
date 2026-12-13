@@ -54,6 +54,9 @@ vi.stubGlobal(
     }
     observe(node: Element) {
       this.node = node;
+      if (node.matches("[data-mini-thread]")) {
+        this.see([{ target: node, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
     }
     disconnect() {}
   },
