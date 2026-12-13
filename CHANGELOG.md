@@ -2,6 +2,23 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.332] - 2026-12-14
+
+### Added
+- Wink adds light and dark Astra themes, a redesigned model dial and new picker colors including Sage.
+
+### Changed
+- Precision and Precision Arcade now use the same font as GitHub Dimmed.
+- Wink sends shorter instructions to Claude and tracks costs per turn.
+- Wink allows up to 15 minutes for Node.js tests on Windows.
+
+### Fixed
+- Switching models keeps recent instructions and results from background work.
+- Bots can find audio transcription tools and see only the actions available to them.
+- Codex workspaces follow your Auto setting and still ask for approval in Ask mode.
+- The model picker shows “Limit reached” when you reach your usage limit.
+- Long Codex chats stay responsive while Wink builds a summary.
+
 ## [1.0.331] - 2026-12-12
 
 ### Added
