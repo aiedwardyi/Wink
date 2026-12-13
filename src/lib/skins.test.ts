@@ -223,9 +223,9 @@ describe("skins", () => {
     expect(SKIN_IDS).not.toContain("letelier");
   });
 
-  it("sets Precision in Messenger's font, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
+  it("sets Precision in GitHub Dimmed's font, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
     // The override after the shared block changes the font and nothing else.
-    expect(css).toMatch(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{\s*--font-sans:\s*"Segoe UI Variable"[^;]*;\s*\}/);
+    expect(css).toMatch(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{\s*--font-sans:\s*var\(--font-geist\)[^;]*;\s*\}/);
     expect(sharedBodies("snow-night").find((body) => body.includes("--color-app"))).toMatch(/--font-sans:\s*"Space Grotesk"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
     const scope = '@scope ([data-skin="precision"], [data-skin="precision-arcade"], [data-skin="precision-arcade-light"], [data-skin="snow-night"], [data-skin="precision-dimmed"]) to ([data-skin]) {';
@@ -236,7 +236,7 @@ describe("skins", () => {
     expect(css).toContain(`@media (max-width: 767px) {\n  ${scope}\n    [data-orbit-message-body] {\n      max-width: 96%;`);
   });
 
-  it("gives Precision's English text exactly Messenger's font stack", () => {
+  it("matches GitHub Dimmed on Precision and Precision Arcade and preserves Arcade Light", () => {
     const stack = (id: string) => {
       const own = [`[data-skin="${id}"]`, `:root[data-skin="${id}"]`, `[data-skin="${id}"]:not(:lang(ko))`];
       let best = { weight: 0, value: "" };
@@ -248,9 +248,14 @@ describe("skins", () => {
       return best.value;
     };
     expect(stack("messenger")).toMatch(/^"Segoe UI Variable"/);
-    expect(stack("precision")).toBe(stack("messenger"));
+    expect(stack("github-dimmed")).toContain("var(--font-geist)");
+    expect(stack("precision")).toBe(stack("github-dimmed"));
     expect(stack("precision-arcade")).toBe(stack("precision"));
-    expect(stack("precision-arcade-light")).toBe(stack("precision"));
+    expect(stack("precision-arcade-light")).toBe(stack("messenger"));
+    const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../index.html"), "utf8");
+    for (const skin of ["precision", "precision-arcade"]) {
+      expect(html).toContain('"' + skin + '": "Geist"');
+    }
   });
 
   it("shares Precision's dark palette and keeps both light banner marks readable", () => {
@@ -1909,7 +1914,7 @@ describe("Lagoon and Snow scene themes", () => {
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
-    // Precision alone reads in Messenger's font; Snow Night keeps Space Grotesk.
+    // Precision reads in GitHub Dimmed's font; Snow Night keeps Space Grotesk.
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
       const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && !selector.includes('[data-skin="precision"]:not(:lang(ko))'));
       expect(lists.length).toBeGreaterThan(2);

@@ -3055,13 +3055,16 @@ html:lang(ko) {
   --radius-xl: 18px;
 }
 
-/* Precision reads in Messenger's system face; Snow Night keeps Space Grotesk. */
 [data-skin="messenger"],
-[data-skin="precision-arcade"]:not(:lang(ko)),
-[data-skin="precision-arcade-light"]:not(:lang(ko)),
-[data-skin="precision"]:not(:lang(ko)) {
+[data-skin="precision-arcade-light"]:not(:lang(ko)) {
   --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system,
     BlinkMacSystemFont, "Malgun Gothic", system-ui, sans-serif;
+}
+
+[data-skin="precision-arcade"]:not(:lang(ko)),
+[data-skin="precision"]:not(:lang(ko)) {
+  --font-sans: var(--font-geist) "Inter", -apple-system, "BlinkMacSystemFont", "SF Pro Text",
+    "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
 }
 
 [data-skin="messenger"] [data-orbit-message] [data-orbit-message-content] {
