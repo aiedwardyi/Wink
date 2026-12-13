@@ -85,17 +85,20 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
     assert.equal(code, 0, program);
     assert.equal(response.trim(), String(status), program);
   }
-  await check("direct", "startup", 200);
-  await check("codex", "startup", 200);
-  await check("codex", "PermissionRequest", 200);
-  await check("node.exe ./codex.js", "PermissionRequest", 409);
-  await check("codex", "PermissionRequest", 409, { exe: direct });
-  await check("codex", "PermissionRequest", 409, { unrelated: true });
-  await check("codex", "PermissionRequest", 409, { stale: true });
-  await check("direct", "PermissionRequest", 200, { helper: true });
-  await check("direct", "startup", 200, { respawn: true });
-  await check("codex", "PermissionRequest", 200, { respawn: true });
-  await check("codex", "PermissionRequest", 409, { respawn: true, unrelated: true });
+  // Each check starts three shells; side by side they fit the job's time limit.
+  await Promise.all([
+    check("direct", "startup", 200),
+    check("codex", "startup", 200),
+    check("codex", "PermissionRequest", 200),
+    check("node.exe ./codex.js", "PermissionRequest", 409),
+    check("codex", "PermissionRequest", 409, { exe: direct }),
+    check("codex", "PermissionRequest", 409, { unrelated: true }),
+    check("codex", "PermissionRequest", 409, { stale: true }),
+    check("direct", "PermissionRequest", 200, { helper: true }),
+    check("direct", "startup", 200, { respawn: true }),
+    check("codex", "PermissionRequest", 200, { respawn: true }),
+    check("codex", "PermissionRequest", 409, { respawn: true, unrelated: true }),
+  ]);
 });
 
 test("real Codex finishes a sandboxed read once and sends explicit escalation to the owner", {
