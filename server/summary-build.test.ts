@@ -305,7 +305,7 @@ describe("summary build after settle", () => {
       instanceFor: async () => instance,
       busy: () => false,
       taskRecordText: () => "Goal: build",
-      onGaveUp: (botId, threadId) => build.onSettled(botId, threadId),
+      onGaveUp: (botId, threadId) => build.repairGaveUp(botId, threadId),
       userName: () => "User",
     });
     const build = createSummaryBuild({
@@ -342,6 +342,27 @@ describe("summary build after settle", () => {
     expect(isFallbackSummary(appended[0]!.summary)).toBe(false);
     build.dispose();
     repair.dispose();
+  });
+
+  it("builds after its own run ends when the repair gives up while that run is still ending", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, appended, state, build, sendPrepares } = setup(generateText);
+    threads.set("t", overBudgetThread("a"));
+    threads.get("t")!.push(message("send", "next question"));
+    const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
+    if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+    threads.get("t")!.push(
+      { id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! },
+      ...overBudgetThread("b"),
+    );
+
+    build.onSettled("bot", "t");
+    state.repairGaveUp = true;
+    build.repairGaveUp("bot", "t");
+    await build.idle();
+
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
   });
 
   it("repairs a fallback over @ words in one pass, then builds, so the send makes no call", async () => {

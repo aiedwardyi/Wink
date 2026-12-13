@@ -52,6 +52,8 @@ export interface SummaryWait {
 export interface SummaryBuild {
   /** Call when a 1:1 turn settles; a path under budget returns without a provider call. */
   onSettled(botId: string, threadId: string): void;
+  /** A repair gave its fallback up; build on from it, after this thread's own run if one is still ending. */
+  repairGaveUp(botId: string, threadId: string): void;
   inflight(threadId: string): boolean;
   allowAppend(threadId: string): void;
   /** This native cycle has its summary; a real prompt that moved starts a new cycle. */
@@ -294,6 +296,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     retryLater(botId, threadId);
   };
 
+  const replay = new Map<string, string>();
+
   const pump = () => {
     if (active || disposed) return;
     const at = queue.findIndex((job) => !job.parked);
@@ -307,6 +311,9 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       })
       .finally(() => {
         active = null;
+        const botId = replay.get(current.threadId);
+        replay.delete(current.threadId);
+        if (botId !== undefined) onSettled(botId, current.threadId);
         pump();
       });
   };
@@ -333,6 +340,10 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
 
   return {
     onSettled,
+    repairGaveUp(botId, threadId) {
+      if (active?.threadId === threadId) replay.set(threadId, botId);
+      else onSettled(botId, threadId);
+    },
     allowAppend(threadId) {
       if (active?.threadId === threadId || held.has(threadId) || queue.some((item) => item.threadId === threadId)) graceThreads.add(threadId);
     },

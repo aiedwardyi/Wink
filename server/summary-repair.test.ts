@@ -289,6 +289,29 @@ describe("summary repair queue", () => {
     expect(repair.gaveUp(threads.get("t")!)).toBe(true);
   });
 
+  it("gives up a fallback whose last repair comes back after the chat moved to another branch", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair } = setup(generateText);
+    const original = fallbackThread("a");
+    threads.set("t", original);
+    for (const wait of [0, 10 * MINUTE]) {
+      await vi.advanceTimersByTimeAsync(wait);
+      repair.onSettled("bot", "t");
+      await settle();
+      calls.at(-1)!.reject(new Error("unavailable"));
+      await repair.idle();
+    }
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    repair.onSettled("bot", "t");
+    await settle();
+    threads.set("t", fallbackThread("b"));
+    calls[2]!.resolve("SUMMARY\nrepaired too late");
+    await repair.idle();
+
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(original)).toBe(true);
+  });
+
   it("does nothing for an engine without generateText", async () => {
     const { threads, appended, state, repair } = setup(undefined);
     threads.set("t", fallbackThread("x"));

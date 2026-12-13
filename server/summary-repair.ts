@@ -118,7 +118,11 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       return true;
     }
     held.delete(threadId);
-    if (repairTarget(deps.store.activePath(threadId))?.target.messageId !== targetId) return false;
+    if (repairTarget(deps.store.activePath(threadId))?.target.messageId !== targetId) {
+      // Off the active branch now; with no run left, coming back must not find it reserved forever.
+      if (lastRun(targetId)) giveUp(botId, threadId, targetId);
+      return false;
+    }
     // A note accepted during generation would disappear behind the new boundary.
     if (excluded.size) {
       const pending = deps.excludeIds?.(botId, threadId);
