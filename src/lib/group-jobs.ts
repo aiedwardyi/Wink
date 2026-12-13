@@ -143,7 +143,6 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const asker = entry.asker === undefined ? undefined : roomByName(entry.asker, { me, host, people });
     const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: roomBotPc(bot, input), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
     if (needs?.has(bot.id)) made.state = "waiting";
-    else if (!roomBotReachable(bot, input)) Object.assign(made, { state: "unreachable", since: Math.max(made.since, heard ?? 0) });
     now.push(made);
   };
   for (const entry of working) add(entry, "working");
@@ -156,6 +155,13 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   // newest ask first; of one ask's jobs, the one that started last
   const all = [...jobs.values()].reverse().sort((a, b) => b.line - a.line);
   const active = all.filter((each) => !ENDED.has(each.state));
+  for (const current of [...now, ...active]) {
+    const bot = botOf.get(current.botId);
+    if (bot && !roomBotReachable(bot, input)) {
+      current.state = "unreachable";
+      current.since = Math.max(current.since, heard ?? 0);
+    }
+  }
   const finished = all.filter((each) => ENDED.has(each.state)).slice(0, FINISHED_MAX);
   return [...now, ...[...active, ...finished].map(({ line: _line, ...each }) => each)];
 }
