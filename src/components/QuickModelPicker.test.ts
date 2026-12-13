@@ -10,6 +10,7 @@ import { isDialogActive } from "@/lib/focus-composer";
 import { I18nProvider } from "@/lib/i18n";
 import { modelFamilyAccent } from "@/lib/model-chip";
 import { saveModelPickerView, type ModelPickerView } from "@/lib/model-picker-view";
+import { contrast } from "@/lib/terminal-appearance";
 import type { Action, Bot, InstanceInfo, ModelSelection } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 import { effortFlowTier } from "./QuickModelPicker";
@@ -136,6 +137,29 @@ afterEach(async () => {
 });
 
 describe("Quick picker style", () => {
+  it.each([
+    ["atelier", "#1a1a18", "#004db2", "#b1ceef", "#96c1ee"],
+    ["astra-dark", "#f4f6ff", "#6eb2ff", "#355a8a", "#385d8d"],
+  ])("keeps both %s effort labels readable at peak glow", async (look, ink, accentInk, noteBg, readoutBg) => {
+    await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "max" }, [codex]);
+    await act(async () => triggerBtn().click());
+    const style = document.createElement("style");
+    style.textContent = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    document.body.append(style);
+    const card = quickCard()!;
+    card.dataset.look = look;
+    card.toggleAttribute("data-light", look === "atelier");
+    card.style.setProperty("--color-ink", ink);
+    card.style.setProperty("--quick-accent-ink", accentInk);
+    // Blue Max backgrounds sampled under the note and readout at their respective peaks.
+    for (const [label, background] of [["note", noteBg], ["readout", readoutBg]]) {
+      const text = card.querySelector(`[data-quick-effort-${label}]`)!;
+      const color = getComputedStyle(text).color;
+      expect.soft(contrast(color, background), label).toBeGreaterThanOrEqual(4.5);
+      expect.soft(color, label).toBe(ink);
+    }
+  });
+
   it("shows exactly five Astra efforts and opens a saved Persistent pick on Max", async () => {
     await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "persistent" }, [codex]);
     await act(async () => triggerBtn().click());
