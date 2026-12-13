@@ -5214,6 +5214,7 @@ bus.subscribe((event: RuntimeEvent) => {
           store.setActivity(speakingBot.id, "idle");
           // Channel replies only affect the channel unread state.
         }
+        summaryBuild.onSettled(speaker.botId);
       }
       // after a Stop already cleared the speaker too
       roomLanes.settle(event.threadId);

@@ -50,8 +50,8 @@ export interface SummaryWait {
 }
 
 export interface SummaryBuild {
-  /** Call when a 1:1 turn settles; a path under budget returns without a provider call. */
-  onSettled(botId: string, threadId: string): void;
+  /** A room turn frees the bot without scheduling a build for the room. */
+  onSettled(botId: string, threadId?: string): void;
   /** Build from the resolved chain, after this thread's own run if one is still ending. */
   repairResolved(botId: string, threadId: string): void;
   inflight(threadId: string): boolean;
@@ -96,6 +96,7 @@ interface Ready {
 interface BuildJob {
   botId: string;
   threadId: string;
+  afterRepair: boolean;
   messages: Message[];
   leafId: string | null;
   /** read with `messages`: a queued job can outlast the engine's compaction, and a later size would cancel it */
@@ -135,6 +136,7 @@ export function inlineSummarizer(
 export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const budgets = new Map<string, { runs: number; nextAt: number }>();
   const held = new Map<string, Built>();
+  const afterRepairs = new Map<string, string>();
   const queue: BuildJob[] = [];
   const graceThreads = new Set<string>();
   const nativeBuiltAt = new Map<string, number>();
@@ -201,7 +203,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     retries.add(timer);
   };
 
-  const retryLater = (botId: string, threadId: string) => later(BUILD_RETRY_MS, () => onSettled(botId, threadId));
+  const retryLater = (botId: string, threadId: string) => later(BUILD_RETRY_MS, () => enqueue(botId, threadId));
 
   const unpark = (job: BuildJob) => {
     job.rests = (job.rests ?? 0) + 1;
@@ -225,8 +227,11 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     rest(job);
   };
 
-  const prepare = async ({ botId, threadId, messages, leafId, settledPrompt }: BuildJob, controller: AbortController): Promise<Ready | null> => {
-    if (deps.busy(botId, threadId) && !graceThreads.has(threadId)) return null;
+  const prepare = async ({ botId, threadId, messages, leafId, settledPrompt, afterRepair }: BuildJob, controller: AbortController): Promise<Ready | null> => {
+    if (deps.busy(botId, threadId) && !graceThreads.has(threadId)) {
+      if (afterRepair) afterRepairs.set(threadId, botId);
+      return null;
+    }
     // a build would chain from the fallback and void its repair
     if (!leafId || !eligible(leafId) || (repairTarget(messages) && !deps.repairGaveUp?.(messages))) return null;
     const inputs = await deps.sendInputs(botId, threadId, messages);
@@ -296,8 +301,6 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     retryLater(botId, threadId);
   };
 
-  const replay = new Map<string, string>();
-
   const pump = () => {
     if (active || disposed) return;
     const at = queue.findIndex((job) => !job.parked);
@@ -311,14 +314,13 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       })
       .finally(() => {
         active = null;
-        const botId = replay.get(current.threadId);
-        replay.delete(current.threadId);
-        if (botId !== undefined) onSettled(botId, current.threadId);
+        const botId = afterRepairs.get(current.threadId);
+        if (botId !== undefined) resumeBuilds(botId);
         pump();
       });
   };
 
-  const onSettled = (botId: string, threadId: string) => {
+  const enqueue = (botId: string, threadId: string, afterRepair = false) => {
     if (disposed) return;
     const pending = held.get(threadId);
     if (pending && land(pending)) return;
@@ -334,18 +336,30 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     if (deps.busy(botId, threadId)) return;
     const leafId = deps.store.activeLeaf(threadId);
     if (!eligible(leafId)) return;
-    queue.push({ botId, threadId, messages: deps.store.activePath(threadId), leafId, settledPrompt: deps.store.taskByThread(botId, threadId)?.nativePrompt });
+    queue.push({ botId, threadId, afterRepair, messages: deps.store.activePath(threadId), leafId, settledPrompt: deps.store.taskByThread(botId, threadId)?.nativePrompt });
     pump();
   };
 
+  const resumeBuilds = (botId: string) => {
+    for (const [threadId, owner] of afterRepairs) {
+      if (owner !== botId || active?.threadId === threadId || deps.busy(botId, threadId)) continue;
+      afterRepairs.delete(threadId);
+      enqueue(botId, threadId, true);
+    }
+  };
+
   return {
-    onSettled,
+    onSettled(botId, threadId) {
+      resumeBuilds(botId);
+      if (threadId !== undefined) enqueue(botId, threadId);
+    },
     repairResolved(botId, threadId) {
+      if (disposed) return;
       // A queued job still sees the fallback from before the repair landed.
       const queued = queue.findIndex((job) => job.threadId === threadId && !job.ready);
       if (queued >= 0) queue.splice(queued, 1);
-      if (active?.threadId === threadId) replay.set(threadId, botId);
-      else onSettled(botId, threadId);
+      afterRepairs.set(threadId, botId);
+      resumeBuilds(botId);
     },
     allowAppend(threadId) {
       if (active?.threadId === threadId || held.has(threadId) || queue.some((item) => item.threadId === threadId)) graceThreads.add(threadId);
@@ -398,6 +412,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     dispose() {
       disposed = true;
       queue.length = 0;
+      afterRepairs.clear();
       held.clear();
       graceThreads.clear();
       nativeBuiltAt.clear();

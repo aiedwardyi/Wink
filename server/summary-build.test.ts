@@ -361,6 +361,36 @@ describe("summary build after settle", () => {
     expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
   });
 
+  it.each(["chat", "room", "queued chat"])("builds once after a repair gives up during another %s's turn", async (turn) => {
+    const { threads, appended, state, calls, summarize, build, repair, settle, sendPrepares } = await lastRepair();
+    threads.set("other", [message("u", "next question")]);
+    state.busy = true;
+    calls[2]!.reject(new Error("unavailable"));
+    await repair.idle();
+    await build.idle();
+    expect(summarize).not.toHaveBeenCalled();
+
+    state.busy = false;
+    build.onSettled("another", "other");
+    await build.idle();
+    expect(summarize).not.toHaveBeenCalled();
+    if (turn === "queued chat") {
+      build.onSettled("another", "other");
+      settle("other");
+      state.busy = true;
+      await build.idle();
+      expect(summarize).not.toHaveBeenCalled();
+      state.busy = false;
+    }
+    if (turn === "room") build.onSettled("bot");
+    else settle("other");
+    await build.idle();
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(appended[0]).toMatchObject({ threadId: "t", compaction: { previousCompactionId: "fallback" } });
+    threads.get("t")!.push(message("next", "next question"));
+    expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
+  });
+
   it("builds in the same settle that finds the fallback too large to repair", async () => {
     const generateText = vi.fn(async () => "SUMMARY\nbuilt");
     const threads = new Map<string, Message[]>();
