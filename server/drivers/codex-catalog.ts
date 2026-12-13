@@ -4,7 +4,7 @@
 // can hide it behind Custom. `codex app-server` thread/start takes
 // `model` + `modelProvider` separately; picker ids encode both.
 import type { ChildProcess } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parse } from "smol-toml";
@@ -416,13 +416,10 @@ const cachedModel = z.object({
 });
 
 /** The usable window the Codex CLI records for each of its models. */
-function cachedContextWindows(home: string, account: boolean): Map<string, number> {
+function cachedContextWindows(home: string): Map<string, number> {
   const windows = new Map<string, number>();
   try {
-    const path = join(home, "models_cache.json");
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink() || (account && stat.nlink !== 1)) return windows;
-    for (const entry of cachedModels.parse(JSON.parse(readFileSync(path, "utf8"))).models) {
+    for (const entry of cachedModels.parse(JSON.parse(readFileSync(join(home, "models_cache.json"), "utf8"))).models) {
       const model = cachedModel.safeParse(entry).data;
       if (model) windows.set(model.slug, Math.floor(model.context_window * (model.effective_context_window_percent ?? 100) / 100));
     }
@@ -433,8 +430,8 @@ function cachedContextWindows(home: string, account: boolean): Map<string, numbe
 }
 
 /** Official rows planned on the window Codex really gives them, not the 128k fallback. */
-function withCodexContextWindows(catalog: ModelCatalog, home: string, account = false): ModelCatalog {
-  const windows = cachedContextWindows(home, account);
+function withCodexContextWindows(catalog: ModelCatalog, home: string): ModelCatalog {
+  const windows = cachedContextWindows(home);
   if (!windows.size) return catalog;
   return {
     ...catalog,
@@ -453,9 +450,10 @@ export async function readCodexModelCatalog(
   policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
-  const home = policy?.account?.home ?? codexHome(env);
+  // A model's window is the same on every account, so an added account's home stays unread.
+  const home = codexHome(policy?.account ? { ...env, CODEX_HOME: undefined } : env);
   const official = withCodexContextWindows(
-    advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS, home, Boolean(policy?.account));
+    advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS, home);
   if (policy?.account) return official;
   const mainText = readText(join(home, "config.toml"));
   if (!mainText) return mergeLocalInject(official, env, fetchImpl);

@@ -178,6 +178,13 @@ describe("readCodexModelCatalog", () => {
     expect(window("gpt-6.1-terra")).toBeUndefined();
   });
 
+  it("gives an added account the main home's windows and leaves its own cache unread", async () => {
+    const cache = (window: number) => ({ "models_cache.json": JSON.stringify({ models: [{ slug: "gpt-6.3-astra", context_window: window }] }) });
+    const account = { id: "second", of: "codex", home: join(scratchHome(cache(1_000)), ".codex"), generation: 1 };
+    const catalog = await readCodexModelCatalog({ HOME: scratchHome(cache(272_000)), CODEX_HOME: account.home }, fetch, undefined, { account });
+    expect(catalog.options.find((option) => option.id === "gpt-6.3-astra")?.contextWindow).toBe(272_000);
+  });
+
   it("uses every visible page from the installed Codex app-server catalog", async () => {
     chmodSync(FAKE_CLI, 0o755);
     const catalog = await readCodexModelCatalog(
