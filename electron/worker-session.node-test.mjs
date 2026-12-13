@@ -337,7 +337,10 @@ test("a replacement cannot replay when its hook target cannot be saved", async t
     hostPty(_, local) {
       const child = local();
       child.pid = 200 + f.children.length;
-      if (child.pid === 202) child.kill = () => stopped.resolve();
+      if (child.pid === 202) {
+        child.kill = () => stopped.resolve();
+        child.write = () => stopped.reject(new Error("replayed command with a stale hook target"));
+      }
       return child;
     },
   });
