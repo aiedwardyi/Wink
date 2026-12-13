@@ -924,6 +924,7 @@ const automaticCandidate = (entry: Awaited<ReturnType<typeof registry.describe>>
   driverKind: entry.driverKind,
   defaultModel: entry.models.default,
   providerLoopback: entry.models.providerLoopback,
+  openAIAuthProviders: entry.models.openAIAuthProviders,
   baseUrlLoopback: entry.models.baseUrlLoopback,
   available: entry.snapshot.state === "available",
   authenticated: entry.snapshot.authenticated,
@@ -964,6 +965,7 @@ function liveAutomaticCandidate(instance: ProviderInstance): AutomaticCandidate 
     driverKind: instance.driverKind,
     defaultModel: instance.models.default,
     providerLoopback: instance.models.providerLoopback,
+    openAIAuthProviders: instance.models.openAIAuthProviders,
     baseUrlLoopback: instance.models.baseUrlLoopback,
     available: automaticAvailability.get(instance.instanceId) !== false,
     authenticated: providerSnapshots.get(instance.instanceId)?.authenticated,
@@ -1008,7 +1010,10 @@ async function resolvedBotSelection(
   const preference = prior && sameModelSelection(initial, prior.value) ? prior.preference : initial;
   const saved = purpose === "summary" ? { ...initial } : initial;
   const automatic = saved.mode === "automatic";
-  const route = automatic && automaticRequiresAccess(bot, task) ? await botAccounts.automaticRoute(bot.modelSelection) : undefined;
+  const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
+  // A first automatic chat resolves a bare local model ID to its qualified route before selection.
+  const route = automatic && !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId)
+    ? await botAccounts.automaticRoute(bot.modelSelection) : undefined;
   const preferred = automatic ? automaticBotSelection(bot, task, undefined, route) : undefined;
   let chosen = preferred ? preferred.selection : saved;
   if (!chosen && preferred) {
@@ -1063,16 +1068,10 @@ async function resolvedBotSelection(
   return selection;
 }
 
-/** A first automatic chat must reach a signed-in engine; a chat that already ran keeps its engine. */
-function automaticRequiresAccess(bot: BotRecord, task?: TaskRecord) {
-  const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
-  return !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId);
-}
-
 // route: the saved selection with a bare local model ID resolved to its qualified route.
 function automaticBotSelection(bot: BotRecord, task?: TaskRecord, fallbackId?: string, route?: ModelSelection) {
   const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
-  const requireAccess = automaticRequiresAccess(bot, task);
+  const requireAccess = !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId);
   const current = requireAccess && route ? route : bot.modelSelection;
   const preferredIds = [...new Set([continuityId, current.instanceId, fallbackId].filter(Boolean))];
   const preferred = preferredIds.flatMap((instanceId) => {

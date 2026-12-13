@@ -4,10 +4,10 @@ export type ProviderKind = "local" | "configured";
 export interface ModelDestinations {
   baseUrlLoopback?: boolean;
   providerLoopback?: Record<string, boolean>;
+  openAIAuthProviders?: readonly string[];
 }
 
-/** A missing named provider still binds the selection to that engine, but
- * cannot grant access. Only loopback gets the local label in Connect. */
+/** Missing and sign-in-required providers bind the engine without granting access. */
 export function providerDestination(
   driverKind: string | undefined, id: string, destinations?: ModelDestinations,
 ): { kind: ProviderKind | null; host: string } | null {
@@ -16,6 +16,7 @@ export function providerDestination(
     ? { kind: "local", host: "anthropic" } : null;
   const { host } = route;
   if (host === "openai") return null;
+  if (driverKind === "codex" && destinations?.openAIAuthProviders?.includes(host)) return { kind: null, host };
   const providers = destinations?.providerLoopback;
   if (driverKind === "codex" && providers && Object.hasOwn(providers, host)) {
     return { kind: providers[host] ? "local" : "configured", host };

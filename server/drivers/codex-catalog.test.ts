@@ -261,6 +261,23 @@ base_url = "file:///tmp"
       .toEqual(["llamacpp::qwen", "other::qwen"]);
   });
 
+  it("keeps protected Codex providers bound without granting signed-out access, even for built-in host names", async () => {
+    const home = scratchHome({
+      "config.toml": `
+[model_providers.ollama]
+base_url = "http://127.0.0.1:9188/v1"
+requires_openai_auth = true
+[model_providers.gateway]
+base_url = "https://gateway.invalid/v1"
+requires_openai_auth = false
+`,
+    });
+    const catalog = await readCodexModelCatalog({ HOME: home }, async () => Response.json({ data: [{ id: "qwen" }] }));
+    expect(providerDestination("codex", "ollama::qwen", catalog)).toEqual({ host: "ollama", kind: null });
+    expect(providerDestination("codex", "gateway::qwen", catalog)?.kind).toBe("configured");
+    expect(JSON.stringify(catalog)).not.toContain("://");
+  });
+
   it("appends the configured local model and cached catalog slugs as custom", async () => {
     const home = scratchHome({
       "config.toml": `

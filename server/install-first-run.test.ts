@@ -53,7 +53,7 @@ await import(${JSON.stringify(transport.href)});
 interface BotReceipt { id: string; threadId: string; modelSelection: ModelSelection }
 type InstanceInfo = NonNullable<Parameters<typeof defaultModelSelection>[0]>[number];
 
-type LocalConfig = { providerId: string; configured: boolean; lan?: boolean };
+type LocalConfig = { providerId: string; configured: boolean; lan?: boolean; requiresAuth?: boolean };
 type ClaudeRoute = "bare" | "mixed" | "loopback" | "loopback-mixed" | "loopback-only-url" | "loopback-other-model";
 async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" | "unknown" | ClaudeRoute | LocalConfig, run: (fixture: {
   request: <T>(path: string, method?: string, payload?: unknown) => Promise<T>;
@@ -90,7 +90,8 @@ async function withFreshServer(scenario: "held" | "slow" | "routing" | "cancel" 
     const id = scenario.providerId;
     const host = scenario.lan ? "192.168.1.24" : "127.0.0.1";
     const table = scenario.configured ? `[model_providers.${id}]\nname = "Local Llama"\nbase_url = "http://${host}:9188/v1"` : "";
-    writeFileSync(join(home, ".codex", "config.toml"), `model_provider = "${id}"\nmodel = "qwen"\n${table}`);
+    const auth = scenario.requiresAuth === undefined ? "" : `\nrequires_openai_auth = ${scenario.requiresAuth}`;
+    writeFileSync(join(home, ".codex", "config.toml"), `model_provider = "${id}"\nmodel = "qwen"\n${table}${auth}`);
   }
   mkdirSync(join(home, ".orbit"), { recursive: true });
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances }));
@@ -235,8 +236,36 @@ it.each([
   });
 });
 
-it("sends a saved automatic bot's first question through the configured LAN provider without ChatGPT", { timeout: 45000 }, async () => {
-  await withFreshServer({ providerId: "llamacpp", configured: true, lan: true }, async ({ request, instances, home }) => {
+it("requires ChatGPT for a protected Codex provider before creation and first send", { timeout: 45000 }, async () => {
+  await withFreshServer({ providerId: "llamacpp", configured: true, lan: true, requiresAuth: true }, async ({ request, instances, home }) => {
+    const saved = { mode: "automatic", instanceId: "chosen", model: "llamacpp::qwen" };
+    const rows = await instances();
+    expect(rows.find((row) => row.instanceId === "chosen"))
+      .toMatchObject({ models: { default: saved.model }, snapshot: { authenticated: false } });
+    expect.soft(defaultModelSelection(rows)).toBeNull();
+    const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Saved" });
+    expect.soft(bot.modelSelection).toMatchObject({ instanceId: "", model: "" });
+    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+    const send = () => request(`bots/${bot.id}/messages`, "POST", { text: "first question", threadId: bot.threadId, actedAt: Date.now() });
+    await expect(send()).rejects.toThrow("409");
+    await request("instances/chosen/sign-in", "POST", { device: false });
+    await vi.waitFor(async () => {
+      const ready = await instances();
+      expect(ready.find((row) => row.instanceId === "chosen")?.snapshot.authenticated).toBe(true);
+      expect(defaultModelSelection(ready)).toMatchObject(saved);
+    }, { timeout: 10000 });
+    await send();
+    await vi.waitFor(() => {
+      const { calls } = JSON.parse(readFileSync(join(home, "codex-turn.json"), "utf8"));
+      expect(calls).toContainEqual(expect.objectContaining({
+        method: "thread/start", params: expect.objectContaining({ modelProvider: "llamacpp", model: "qwen" }),
+      }));
+    }, { timeout: 16000 });
+  });
+});
+
+it.each([undefined, false])("sends a saved automatic bot's first question through the configured LAN provider without ChatGPT (requires_openai_auth %s)", { timeout: 45000 }, async (requiresAuth) => {
+  await withFreshServer({ providerId: "llamacpp", configured: true, lan: true, requiresAuth }, async ({ request, instances, home }) => {
     const saved = { mode: "automatic", instanceId: "chosen", model: "llamacpp::qwen" };
     const rows = await instances();
     expect(rows.find((row) => row.instanceId === "chosen")).toMatchObject({

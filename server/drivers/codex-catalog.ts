@@ -252,6 +252,7 @@ interface CodexProvider {
   name?: string;
   baseUrl?: string;
   envKey?: string;
+  requiresOpenAIAuth: boolean;
 }
 
 interface CodexToml {
@@ -279,7 +280,10 @@ function parseCodexToml(text: string): CodexToml {
     .filter(([id]) => PROVIDER_ID.test(id))
     .map(([id, value]) => {
       const fields = tomlTable(value);
-      return { id, name: tomlString(fields.name), baseUrl: tomlString(fields.base_url), envKey: tomlString(fields.env_key) };
+      return {
+        id, name: tomlString(fields.name), baseUrl: tomlString(fields.base_url), envKey: tomlString(fields.env_key),
+        requiresOpenAIAuth: fields.requires_openai_auth === true,
+      };
     });
   return { model: tomlString(config.model), modelProvider: tomlString(config.model_provider), providers };
 }
@@ -553,6 +557,7 @@ export async function readCodexModelCatalog(
     {
       default: configured && seen.has(configured) ? configured : official.default,
       providerLoopback,
+      openAIAuthProviders: main.providers.filter((provider) => provider.requiresOpenAIAuth).map((provider) => provider.id),
       options,
     },
     env,

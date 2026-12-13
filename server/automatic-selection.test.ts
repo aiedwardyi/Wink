@@ -121,6 +121,20 @@ describe("resolveAutomaticSelection", () => {
     expect(resolveAutomaticSelection({ ...input, candidates: [local, claude] })?.instanceId).toBe("claude");
   });
 
+  it("keeps a protected Codex provider bound until its own sign-in is verified", () => {
+    const current = { instanceId: "codex", model: "gateway::qwen" };
+    const codex = candidate("codex", {
+      driverKind: "codex", defaultModel: "ollama::qwen", providerLoopback: { gateway: false, ollama: true },
+      openAIAuthProviders: ["gateway"],
+    });
+    const other = candidate("claude", { driverKind: "claudeAgent", authenticated: true });
+    const pick = (entry: AutomaticCandidate) => resolveAutomaticSelection({ current, candidates: [entry, other], requireAccess: true });
+    expect(pick(codex)).toBeNull();
+    expect(pick({ ...codex, authenticated: false })).toBeNull();
+    expect(pick({ ...codex, authenticated: true, pendingSignIn: true })).toBeNull();
+    expect(pick({ ...codex, authenticated: true })).toMatchObject(current);
+  });
+
   it("never switches a lost provider to a signed-in subscription on the first send", () => {
     const current = { instanceId: "codex", model: "llamacpp::qwen" };
     const claude = candidate("claude", { driverKind: "claudeAgent", authenticated: true });

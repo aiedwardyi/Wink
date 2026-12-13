@@ -119,6 +119,18 @@ describe("ChatView sign-in card follows the account the bot runs on", () => {
     expect(host.querySelector("[data-sign-in-card]")).toBeNull();
   });
 
+  it.each([false, true])("uses Main's sign-in for a protected Codex provider (authenticated %s)", async (authenticated) => {
+    const model = "llamacpp::qwen";
+    const codex = { ...base, instanceId: "codex", driverKind: "codex", displayName: "Codex",
+      snapshot: { ...base.snapshot, authenticated: !authenticated },
+      models: { default: model, options: [], providerLoopback: { llamacpp: false } } };
+    const routed = { ...codex, instanceId: "acct_main", accountOf: "codex", accountMain: true,
+      snapshot: { ...base.snapshot, authenticated },
+      models: { ...codex.models, openAIAuthProviders: ["llamacpp"] } };
+    const { host } = await render({ ...bot, messages: [], modelSelection: { mode: "automatic", instanceId: "codex", model } }, [codex, routed]);
+    expect(!!host.querySelector("[data-sign-in-card] [data-sign-in]")).toBe(!authenticated);
+  });
+
   it("hides the card when the base profile is signed out but Main is signed in", async () => {
     const { host } = await render(bot, [base, main]);
     expect(host.textContent).not.toContain(SIGN_IN);
