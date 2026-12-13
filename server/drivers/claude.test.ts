@@ -4335,6 +4335,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(JSON.parse(readFileSync(dump, "utf8")).argv).not.toContain("--settings");
   });
 
+  it.each(["settings.json", "settings.local.json"])("keeps the skill cap in a subfolder when only its parent has %s", async (file) => {
+    const dump = join(scratch, "cap.json");
+    const cwd = join(scratch, "nested");
+    mkdirSync(cwd);
+    mkdirSync(join(scratch, ".git"));
+    mkdirSync(join(scratch, ".claude"));
+    writeFileSync(join(scratch, ".claude", file), JSON.stringify({ skillListingMaxDescChars: 256 }));
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump, CLAUDE_CONFIG_DIR: join(scratch, "user") }, { skillListingMaxDescChars: 128 });
+    await instance.adapter.sendTurn({ threadId: "t-skill-cap-nested", text: "hi", cwd });
+    await recorder.until((e) => e.type === "turn.completed");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[] };
+    expect(argv).toContain("--settings");
+    expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toMatchObject({ skillListingMaxDescChars: 128 });
+  });
+
   it("adds no setting-sources flag when leanStartup is off", async () => {
     await create();
     const dump = join(scratch, "lean-off.json");

@@ -16,7 +16,7 @@
 //   - the bot's cloud computer (box.ascii.dev) via server/computer-proxy.ts
 //     — screenshot/exec/open_url, the CUA-on-the-box bridge
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import os, { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -388,12 +388,9 @@ function hasOwnDefaultMode(configDir: string, cwd: string): boolean {
 
 function hasOwnSkillDescriptionCap(cwd: string, configDir: string, user: boolean, local: boolean): boolean {
   if (user && readSetting(join(configDir, "settings.json"), skillDescriptionSettings)) return true;
-  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (readSetting(join(dir, ".claude", "settings.json"), skillDescriptionSettings)
-      || (local && readSetting(join(dir, ".claude", "settings.local.json"), skillDescriptionSettings))) return true;
-    // Claude stores project settings at the checkout root even when launched in a subfolder.
-    if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
-  }
+  const project = resolve(cwd, ".claude");
+  return Boolean(readSetting(join(project, "settings.json"), skillDescriptionSettings)
+    || (local && readSetting(join(project, "settings.local.json"), skillDescriptionSettings)));
 }
 
 /** The grants of the launch flags in sendTurn; server/turn-access.test.ts checks them against the real argv. */
