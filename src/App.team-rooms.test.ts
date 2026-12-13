@@ -324,6 +324,8 @@ it("updates joined People in place when the host replaces the Lead", async () =>
 it("shows unreachable bots in joined People and keeps their status current while open", async () => {
   let link: "live" | "offline" = "live";
   let online = ["p-mina", "p-ben"];
+  let waiting: string[] = [];
+  let active = true;
   const summary = joinedView("joined", "live");
   const state = {
     ...summary.state,
@@ -335,7 +337,7 @@ it("shows unreachable bots in joined People and keeps their status current while
   const myBots = [{ id: "local", botId: "nova", working: true }];
   await boot({ route: call => {
     if (call.path === "/api/joined/rooms") return reply({ rooms: [{ ...summary, link, state }] });
-    if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...summary, link, state, online, myBots, entries: [], working: link === "live" ? [{ id: "captain" }, { id: "scout" }] : [] } });
+    if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...summary, link, state, online, myBots, waiting, entries: [], working: link === "live" && active ? [{ id: "captain" }, { id: "scout" }] : [] } });
     return undefined;
   } });
   await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
@@ -358,6 +360,17 @@ it("shows unreachable bots in joined People and keeps their status current while
   link = "live";
   await joinedFrame("r9");
   await vi.waitFor(() => expect(statuses()).toEqual(["Captain", "Scout", "Local"].map(name => [name, "working", "Working"])));
+
+  waiting = ["captain"];
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "waiting", "Needs someone"]));
+  waiting = [];
+  active = false;
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "ended", "Idle"]));
+  active = true;
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "working", "Working"]));
 
   online = ["p-mina"];
   await joinedFrame("r9");

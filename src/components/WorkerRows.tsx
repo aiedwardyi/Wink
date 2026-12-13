@@ -432,12 +432,12 @@ export interface PeopleRosterPerson { id: string; name: string; role?: string; h
 export interface PeopleRosterBot {
   id: string; name: string; avatar: PeopleRosterAvatar;
   title?: string | null; modelText?: string | null; modelAccent?: string;
-  busy: boolean; unreachablePc?: string; isLead: boolean; listed: boolean;
+  status: "working" | "waiting" | "queued" | "idle"; unreachablePc?: string; isLead: boolean; listed: boolean;
 }
 export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "title" | "modelSelection" | "pendingModelSelection" | "hidden">;
-type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live">;
+type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">;
 
 type RosterInputs = {
   name: string; face?: WorkerFace; leadId?: string;
@@ -447,6 +447,7 @@ type RosterInputs = {
 };
 
 export type PeopleRosterIdentity = RosterInputs & {
+  activeIds?: readonly string[]; waitingIds?: readonly string[]; queuedIds?: readonly string[];
   members?: RosterRoom["bots"]; teamBots?: RosterRoom["bots"]; people?: RosterRoom["people"];
   host?: string; meId?: string; meHost?: boolean; live?: boolean; online?: RosterRoom["online"]; localBots?: readonly { id: string }[];
 };
@@ -472,6 +473,7 @@ function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): b
 function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRosterIdentity | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.name !== b.name || a.face !== b.face || a.leadId !== b.leadId || a.host !== b.host || a.meId !== b.meId || a.meHost !== b.meHost || a.t !== b.t) return false;
+  if (!sameOnline(a.activeIds, b.activeIds) || !sameOnline(a.waitingIds, b.waitingIds) || !sameOnline(a.queuedIds, b.queuedIds)) return false;
   if (a.live !== b.live || !sameOnline(a.online, b.online) || !sameRows(a.localBots, b.localBots, (left, right) => left.id === right.id)) return false;
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
   if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name)) return false;
@@ -499,7 +501,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     ...(room.me.host ? [] : [{ id: "host", name: room.host, role: t("teamRoom.host"), here: room.live === true }]),
     ...room.people.filter((person) => person.id !== room.me.id).map((person) => ({ id: person.id, name: person.name, role: undefined, here: online.has(person.id) })),
   ];
-  const bots: PeopleRosterBot[] = room.bots.map((bot) => {
+  const bots = room.bots.map<PeopleRosterBot>((bot) => {
     const known = directory.find((candidate) => candidate.id === bot.id);
     const face = known ?? bot;
     // Same text BotModelLine shows, resolved here: the tab must not subscribe to the store.
@@ -513,7 +515,8 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
       modelText: label && compactSidebarModelLabel(label),
       modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
       unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
-      busy: working.has(bot.id), isLead: bot.id === input.leadId, listed: Boolean(known),
+      status: room.needs?.has(bot.id) ? "waiting" : working.has(bot.id) ? "working" : room.queued?.includes(bot.id) ? "queued" : "idle",
+      isLead: bot.id === input.leadId, listed: Boolean(known),
     };
   }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
   return { name: input.name, face: input.face, people, bots };
@@ -568,7 +571,8 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
               </span>
               {bot.unreachablePc !== undefined
                 ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
-                : <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />}
+                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
+                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
             </div>
           </li>
         ))}

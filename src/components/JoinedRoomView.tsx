@@ -114,13 +114,12 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     here: new Set((myBots ?? []).map((bot) => bot.id)),
     working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
     online,
-    live,
-  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live]);
+    live, needs: new Set(room?.waiting),
+  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live, room?.waiting]);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     lines: joinedJobLines(entries ?? []),
     helpers: room?.helpers,
-    needs: new Set(room?.waiting),
     heard: entries?.at(-1)?.at,
   }), [readMembers, entries, room?.waiting, room?.helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
@@ -128,8 +127,9 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: readMembers().working.map(bot => bot.id), waitingIds: room?.waiting,
     name, face, leadId, members: bots, people, host, meId, meHost, live, online, localBots: myBots, directory: state.bots, instances: state.instances, t,
-  }), [name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
+  }), [readMembers, room?.waiting, name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const hasRoom = Boolean(room);
   const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs, face, readRoster: hasRoom ? readRoster : undefined, rosterIdentity: hasRoom ? rosterIdentity : undefined }), [name, jobs, face, hasRoom, readRoster, rosterIdentity]);

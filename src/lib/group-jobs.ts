@@ -114,7 +114,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   const nameOf = (author: JobLine["author"]) => author.kind === "host" ? host || author.name : people.find((person) => person.id === author.id)?.name ?? author.name;
   const jobs = new Map<string, GroupJob & { askId: string; line: number }>();
   const rowJob = new Map<string, GroupJob>();
-  const newest = new Map<string, GroupJob>();
+  const newest = new Map<string, GroupJob & { line: number }>();
   // who asked: the asked line's author; a bot's line passes on the asker of the job it is part of
   const askerOf = (line: JobLine) => line.author.kind === "bot" ? rowJob.get(line.id)?.asker ?? line.author.name
     : line.author.kind === "host" ? (me.host ? null : nameOf(line.author)) : line.author.id === me.id ? null : nameOf(line.author);
@@ -129,7 +129,8 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const made = jobs.get(`${row.tie}:${bot.id}`) ?? job(asked, bot, "done");
     jobs.set(made.id, made);
     rowJob.set(row.id, made);
-    newest.set(bot.id, made);
+    // A late end for an older request must not replace the current question.
+    if (asked > (newest.get(bot.id)?.line ?? -1)) newest.set(bot.id, made);
     // the turn's last row says how it ended
     const ended = { stoppedBy: undefined, failReason: undefined };
     if (row.end) Object.assign(made, ended, { state: row.end, answerId: undefined, took: undefined, ...askEndWhy(row.end, row.why, { me, host, people }) });

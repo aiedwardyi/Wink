@@ -3,7 +3,6 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "../../server/contracts.ts";
-import { expectBehavior, fragile } from "../../server/testing/fragile.ts";
 import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopped-reply.ts";
 import { turnUnread } from "../../server/turn-reply.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
@@ -27,7 +26,7 @@ const hostSays = (id: string, at: number, text: string, more: Partial<Message> =
 const botSays = (id: string, at: number, bot: { id: string; name: string } | null, text: string, more: Partial<Message> = {}) =>
   ({ id, at, role: "bot", kind: "text", text, ...(bot ? { from: { botId: bot.id, name: bot.name, color: "blue" } } : {}), ...more }) as Message;
 
-fragile("G2 paging in an unrelated cancelled ask leaves the current room question waiting", () => {
+it("G2 paging in an unrelated cancelled ask leaves the current room question waiting", () => {
   const entries: JoinedEntry[] = [
     { seq: 1, id: "old", at: 1, author: ben, text: "@Pixel check the old headline" },
     { seq: 2, id: "j1", at: 2, author: ben, text: "@Pixel pick a headline" },
@@ -39,8 +38,18 @@ fragile("G2 paging in an unrelated cancelled ask leaves the current room questio
   const expanded = jobs(entries);
   expect(expanded.find((job) => job.askId === "old")?.state).toBe("cancelled");
   const current = expanded.find((job) => job.askId === "j1");
-  expectBehavior("G2", current && { state: current.state, target: current.state === "done" ? current.answerId : current.askId },
-    { state: "waiting", target: "j1" }, { state: "done", target: "j2" });
+  expect(current).toMatchObject({ state: "waiting", askId: "j1" });
+  expect(workerJobs(input(joinedJobLines(entries), { needs: new Set([pixel.id]) }))).toEqual([current]);
+});
+
+it("keeps a newer request waiting when an older turn ends late, but respects cancellation of the request itself", () => {
+  const lines = [say("a", 1, ben), say("b", 1, ben), say("reply", 2, pixel, { tie: "b" })];
+  const waiting = (rows: JobLine[]) => workerJobs(input(rows, { needs: new Set([pixel.id]) }));
+  for (const end of ["failed", "cancelled"] as const) {
+    const expanded = [...lines, say("end", 3, pixel, { tie: "a", end })];
+    expect(waiting(expanded)).toEqual(waiting(lines));
+    expect(waiting([...expanded, say("stop", 4, pixel, { tie: "b", end })])).toEqual([]);
+  }
 });
 
 describe("groupJobs: finished jobs from the rows a turn posted", () => {

@@ -1214,30 +1214,34 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;
   const online = room ? room.online ?? NO_ONLINE : undefined;
+  const waitingIds = useMemo(() => {
+    const open = needsYou(group);
+    const requests = open.request ? group.messages.filter(isOpenRequest) : [];
+    return [...new Set([...open.questions, ...requests].flatMap((message) => message.from?.botId ?? []))];
+  }, [group.messages, group.pageHead, group.hasMore]);
+  const queuedIds = group.waitingBotIds;
   const readMembers = useCallback(() => ({
     bots: [...members, ...(room?.teamBots ?? [])],
     people: room?.people ?? [],
     host: hostName,
     me: { id: "host", host: true },
     working: [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
-    online,
-  }), [members, room, hostName, busyBotId, since, online]);
+    online, queued: queuedIds, needs: new Set(waitingIds),
+  }), [members, room, hostName, busyBotId, since, online, queuedIds, waitingIds]);
   const readJobs = useCallback((): GroupJobsInput => {
-    const open = needsYou(group);
     return {
       ...readMembers(),
       lines: hostJobLines(group.messages, hostName),
-      queued: group.waitingBotIds,
       helpers: group.helpers,
-      needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };
   }, [group, hostName, readMembers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: readMembers().working.map(bot => bot.id), waitingIds, queuedIds,
     name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, online, directory: state.bots, instances: state.instances, t,
-  }), [groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
+  }), [readMembers, waitingIds, queuedIds, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
