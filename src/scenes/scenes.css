@@ -65,6 +65,7 @@ main[data-scene="snow"] > [data-chat-scene], [data-mini-scene="snow"]:is([data-l
 [data-skin="night-rain"] > [data-mini-thread] { background: url("./tiles/night-rain.jpg") center / cover; }
 [data-skin="warp"] > [data-mini-thread] { background: url("./tiles/warp.jpg") center / cover; }
 [data-skin="circuit"] > [data-mini-thread] { background: url("./tiles/circuit.jpg") center / cover; }
+main[data-scene="glass-waves"] > [data-chat-scene] { --scene-fallback: url("./tiles/glass-waves.jpg") center / cover; }
 [data-skin="glass-waves"] > [data-mini-thread] { background: url("./tiles/glass-waves.jpg") center / cover; }
 /* A phone's still is its scene's first frame in a phone tile, so the live scene takes over without a jump. */
 @media (orientation: portrait) {
@@ -77,6 +78,7 @@ main[data-scene="snow"] > [data-chat-scene], [data-mini-scene="snow"]:is([data-l
   [data-skin="night-rain"] > [data-mini-thread] { background-image: url("./tiles/night-rain-tall.jpg"); }
   [data-skin="warp"] > [data-mini-thread] { background-image: url("./tiles/warp-tall.jpg"); }
   [data-skin="circuit"] > [data-mini-thread] { background-image: url("./tiles/circuit-tall.jpg"); }
+  main[data-scene="glass-waves"] > [data-chat-scene] { --scene-fallback: url("./tiles/glass-waves-tall.jpg") center / cover; }
   [data-skin="glass-waves"] > [data-mini-thread] { background-image: url("./tiles/glass-waves-tall.jpg"); }
 }
 

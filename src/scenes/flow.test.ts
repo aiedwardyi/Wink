@@ -45,6 +45,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each([glassWaves, samuraiInk, nightRain])("keeps chat readable on graphics loss and redraws on restoration %#", (module) => {
+  scenes = module;
+  layer.setAttribute("data-chat-scene", "");
+  const scene = start();
+  const canvas = layer.querySelector("canvas")!;
+  const loss = new Event("webglcontextlost", { cancelable: true });
+  canvas.dispatchEvent(loss);
+  expect(loss.defaultPrevented).toBe(true);
+  expect(canvas.style.visibility).toBe("hidden");
+  expect(layer.parentElement!.hasAttribute("data-scene-painted")).toBe(false);
+  canvas.dispatchEvent(new Event("webglcontextrestored"));
+  expect(canvas.style.visibility).toBe("");
+  expect(layer.parentElement!.hasAttribute("data-scene-painted")).toBe(true);
+  scene.dispose();
+  const late = new Event("webglcontextlost", { cancelable: true });
+  canvas.dispatchEvent(late);
+  expect(late.defaultPrevented).toBe(false);
+});
+
 describe.each([["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["circuit", circuit], ["glass waves", glassWaves]] as const)("%s", (_, module) => {
   beforeEach(() => void (scenes = module));
 
