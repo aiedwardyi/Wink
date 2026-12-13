@@ -72,11 +72,22 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-          cache: pnpm
+      - name: Enable pinned pnpm
+        id: pnpm
+        run: |
+          corepack enable pnpm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $store = pnpm store path --silent
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "store=$store" >> $env:GITHUB_OUTPUT
+      # Share setup-node's Windows x64 cache with the other jobs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - run: pnpm install --frozen-lockfile
       - name: Run the shard
         run: |
