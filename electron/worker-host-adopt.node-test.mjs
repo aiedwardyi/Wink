@@ -11,6 +11,7 @@ import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers, createReplayPacer, keptNoteText } from "./worker-host-adopt.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { sweepWorkerHostRuntime } from "./worker-host-runtime.mjs";
+import { hostLockReleased } from "./worker-host.test.fixture.mjs";
 import { recoverWorkers } from "./worker-resume.mjs";
 
 const require = createRequire(import.meta.url);
@@ -260,17 +261,22 @@ for (const end of ["kill", "quit"]) {
   });
 }
 
-test("a pane that finished while Wink was closed (host exited after its last kept pane ended) reports as finished, not restarted", { ...windows, timeout: 120_000 }, async (t) => {
+async function finishedPane(t, wrongFirst) {
   const before = await left(t, { count: 1, command: [GONE], typed: null });
   const [gone] = before.panes;
-  await until(() => !alive(before.host));
+  await until(() => !alive(before.host) && hostLockReleased(before.root));
   const second = app(before.root, runtimeRoot);
-  await until(() => second.client.left() === "none");
+  const read = t.mock.method(second.client, "left");
+  if (wrongFirst) {
+    read.mock.mockImplementationOnce(() => wrongFirst);
+    t.mock.method(second.client, "prewarm", async () => false);
+  }
   const warned = [];
   // An after hook would run behind left()'s, whose remove fails on the new host's lock and skips the rest, leaving this client open.
   try {
     // A host that still looks reachable would retry every 30 s; fail with what adoption saw instead.
-    await second.adopt({ warn: (line) => warned.push(String(line)), wait: async () => { throw new Error(`adoption retried: ${second.client.left()} ${warned.join(" | ")}`); } });
+    await second.adopt({ warn: (line) => warned.push(String(line)), wait: async (ms) => { throw new Error(`adoption retried: requested ${ms} ms, ${warned.join(" | ")}`); } });
+    assert.equal(read.mock.callCount(), 1);
     assert.deepEqual([second.notes.map((note) => `${note.bot}: ${note.text}`), second.spawned, record(before.root)], [
       [`bot-0: FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${gone.sessionId.slice(0, 8)}] exit 3, no report: its pane closed with the worker host.`],
       [],
@@ -281,7 +287,15 @@ test("a pane that finished while Wink was closed (host exited after its last kep
     await second.host.dispose();
     second.client.close();
   }
-});
+}
+
+test("a pane that finished while Wink was closed (host exited after its last kept pane ended) reports as finished, not restarted", { ...windows, timeout: 120_000 }, (t) => finishedPane(t));
+
+for (const first of ["unknown", "kept"]) {
+  test(`the finished pane check catches a wrong first "${first}" with no reachable host`, { ...windows, timeout: 120_000 }, async (t) => {
+    await assert.rejects(finishedPane(t, first), /adoption retried: requested 30000 ms, worker host unreachable/);
+  });
+}
 
 test("a kept pane with no record or an unknown owner never becomes a row and is stopped", { ...windows, timeout: 300_000 }, async (t) => {
   const before = await left(t, { count: 3, end: "kill" });
