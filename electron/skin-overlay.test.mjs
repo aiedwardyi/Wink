@@ -282,6 +282,11 @@ describe("skin overlay chrome", () => {
     expect(skinChrome("astra")).toEqual(skinChrome("messenger"));
   });
 
+  it("recovers Astra Dark from browser storage when the preference file is gone", () => {
+    expect(extractOmbSkin(Buffer.from("omb-skin\u0000\u0001astra-dark\u0000"))).toBe("astra-dark");
+    expect(skinThemeSource("astra-dark")).toBe("dark");
+  });
+
   it("round-trips a known skin through the userData preference file", () => {
     const dir = scratch();
     expect(readPersistedSkin(dir)).toBe(null);
