@@ -163,14 +163,18 @@ describe("createUsageBoardClient", () => {
 
   it("reads nothing until subscribed, then full first and by cursor after", async () => {
     const client = make();
+    const observer = vi.fn();
+    const unobserve = client.observe(observer);
     expect(reads).toHaveLength(0);
     const stop = client.subscribe(() => {});
     expect(reads.map((read) => read.cursor)).toEqual([null]);
     reads[0]!.resolve(fresh());
     await flush();
+    expect(observer).toHaveBeenCalledOnce();
     client.frame(43);
     expect(reads.map((read) => read.cursor)).toEqual([null, "fixture-42"]);
     stop();
+    unobserve();
   });
 
   it("shows the last board before the first read, then takes the read whole whatever its revision", async () => {

@@ -6,6 +6,7 @@ export type UsageBoardWindow = {
   usedPercent: number;
   resetsAt: number | null;
   windowMinutes: number | null;
+  otherPoolLeft?: boolean;
 };
 
 // [bucket start in epoch minutes, 5h used %, week used %]; null means no reading in that bucket.
