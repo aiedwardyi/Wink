@@ -61,9 +61,7 @@ describe("night rain", () => {
     Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
       configurable: true,
       value: function (this: HTMLCanvasElement, type: string) {
-        return type === "2d" ? new Proxy({ canvas: this, getImageData: read }, {
-          get: (obj, key) => Reflect.get(obj, key) ?? (() => undefined),
-        }) : gl;
+        return type === "2d" ? { canvas: this, getImageData: read, scale() {}, drawImage() {}, fillRect() {}, save() {}, restore() {} } : gl;
       },
     });
     const rain = (await import("./night-rain")).default;
