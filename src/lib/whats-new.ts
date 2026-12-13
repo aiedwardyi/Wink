@@ -31,6 +31,10 @@ import glassWavesClip from "@/assets/whats-new/1.0.331-glass-waves.mp4";
 import glassWavesLightClip from "@/assets/whats-new/1.0.331-glass-waves-light.mp4";
 import astraClip from "@/assets/whats-new/1.0.331-astra.mp4";
 import astraLightClip from "@/assets/whats-new/1.0.331-astra-light.mp4";
+import settingsThemesClip from "@/assets/whats-new/1.0.332-themes.mp4";
+import settingsThemesLightClip from "@/assets/whats-new/1.0.332-themes-light.mp4";
+import switchModelsClip from "@/assets/whats-new/1.0.332-models.mp4";
+import switchModelsLightClip from "@/assets/whats-new/1.0.332-models-light.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -326,6 +330,26 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
         lightClip: astraLightClip,
         title: { en: "GPT-6.3 Astra", ko: "GPT-6.3 Astra" },
         line: { en: "Choose it from the Codex model list.", ko: "Codex 모델 목록에서 선택해 보세요." },
+        show: "models",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
+  "1.0.332": {
+    title: { en: "New in Wink 1.0.332", ko: "Wink 1.0.332 새 기능" },
+    tiles: [
+      {
+        clip: settingsThemesClip,
+        lightClip: settingsThemesLightClip,
+        title: { en: "Themes", ko: "테마" },
+        line: { en: "Try Astra in Settings and Sage in the model picker.", ko: "설정에서 Astra를, 모델 선택에서 Sage를 만나보세요." },
+        show: { skins: ["astra"] },
+      },
+      {
+        clip: switchModelsClip,
+        lightClip: switchModelsLightClip,
+        title: { en: "Switch models", ko: "모델 전환" },
+        line: { en: "Change models and keep the conversation going.", ko: "모델을 바꿔도 대화는 이어져요." },
         show: "models",
       },
     ],
