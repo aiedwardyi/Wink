@@ -2,7 +2,7 @@ import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
 
-type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from">;
+type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "workerPermission">;
 
 export type WorkerState = "working" | "waiting" | "failed" | "done";
 /** `ended` only comes from client pane liveness, never from the transcript. */
@@ -18,6 +18,7 @@ export type WorkerRun = {
   /** A ProviderMark driver kind, "script", or null when the model names no known provider. */
   provider: string | null;
   state: WorkerState;
+  permission?: boolean;
   at: number;
   latest: { at: number; index: number };
   pane8: string | null;
@@ -116,9 +117,15 @@ type RosterPane = { sessionId: string; label?: string | null; exited?: boolean; 
 export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPane[]) {
   const live = new Set(panes.filter((pane) => !pane.exited).map((pane) => pane.sessionId));
   const changedAt = new Map(panes.flatMap((pane) => (pane.changedAt ? [[pane.sessionId, pane.changedAt] as const] : [])));
+  const shown = runs.map((run) => ({ run, state: shownState(run, live, changedAt) }));
+  const livePanes = new Set(panes.map((pane) => pane.sessionId));
+  const permissionPanes = new Set<string>();
+  for (const { run, state } of shown) {
+    const id = run.permission && state === "waiting" && listedSessionId(run, livePanes);
+    if (id && live.has(id)) permissionPanes.add(id);
+  }
   return {
-    runs: runs.map((run) => ({ run, state: shownState(run, live, changedAt) })),
-    livePanes: new Set(panes.map((pane) => pane.sessionId)),
+    runs: shown, livePanes, permissionPanes,
     endedPanes: new Set(panes.filter((pane) => pane.exited).map((pane) => pane.sessionId)),
     paneLabels: new Map(panes.flatMap((pane) => (pane.label ? [[pane.sessionId, pane.label] as const] : []))),
   };
@@ -150,6 +157,7 @@ const NOTE_SETTLE_MS = 30_000;
 
 /** Live pane and note time of a failed run or a run waiting on one of those alerts. */
 function screenWait(run: WorkerRun, livePanes: Set<string>): { sessionId: string; at: number } | null {
+  if (run.permission) return null;
   const last = run.notes.at(-1);
   if (!last || (run.state !== "failed" && (run.state !== "waiting" || !last.note.alert || !SCREEN_ALERTS.has(last.note.alert.kind)))) return null;
   const sessionId = listedSessionId(run, livePanes);
@@ -240,6 +248,10 @@ export function workerRuns(messages: readonly WorkerMessage[], older: readonly W
     if (message.kind !== "note" || !message.text) return;
     const note = parsePaneNote(message.text);
     if (!note.pane8) return;
+    if (message.workerPermission) {
+      note.permission = message.workerPermission;
+      if (note.permission === "open") note.alert = { kind: "waiting" };
+    }
     const labelled = parseWorkerLabel(note.label);
     // A restart note lists several dead panes, so it is Wink's own row, not its first pane's.
     const nick = note.alert?.kind === "restarted" ? "Wink" : note.nick ?? (paneRun.get(`${botId ?? ""}:${note.pane8}`)?.nick || labelled.nick || note.pane8);
@@ -263,6 +275,11 @@ export function workerRuns(messages: readonly WorkerMessage[], older: readonly W
     const updates = pending.some((event) => event.state === "done" || event.state === "failed") ? pending.filter((event) => !event.launch) : pending;
     run.state = updates.reduce((newest, event) => (event.at > newest.at || (event.at === newest.at && event.index > newest.index) ? event : newest)).state;
     run.notes.sort((a, b) => a.at - b.at);
+    const last = run.notes.findLast(({ note }) => note.permission);
+    if (last?.note.permission === "open" && !pending.some(event => event.resume && event.at >= last.at)) {
+      run.permission = true;
+      run.state = "waiting";
+    }
   }
   return [...runs.values()];
 }

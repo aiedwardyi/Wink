@@ -95,6 +95,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     if (prepared.status !== "ready") throw new Error(prepared.status);
     expect(prepared.compacted).toBe(false);
     const task = store.taskByThread(sender.id, threadId)!;
+    const capture = vi.fn();
     const result = await runDispatch({
       ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
       inlineNotes, holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
@@ -108,7 +109,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: undefined, durableTaskRecordText: "",
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
+      accounts: { snapshot: [] }, workerTurns: { capture, settled() {} },
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       persona: "Verify the delegated work.", cwd: ".", projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
@@ -122,6 +123,9 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(sender.id, threadId, instance, sendTurn.mock.calls.at(-1)![0], undefined);
+    expect(capture.mock.invocationCallOrder[0]).toBeLessThan(sendTurn.mock.invocationCallOrder.at(-1)!);
     const cursor = sendTurn.mock.calls.at(-1)![0].resumeCursor ?? "new-provider-session";
     store.setResumeCursor(sender.id, instanceId, cursor, threadId);
     store.markResumeSeeded(sender.id, threadId, { instanceId, cursor, compactionId: null });

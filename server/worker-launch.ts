@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -13,7 +13,7 @@ import { CODEX_CREDIT_ENV, CODEX_CREDIT_NAME, isCodexCredit, withCodexCredit, ty
 import { CODEX_PANE_ENV, codexConfigArg } from "../electron/codex-pane-env.mjs";
 import type { InstanceConfigMap, ModelCatalog } from "./contracts.ts";
 import type { createSpawnUsage } from "./spawn-usage.ts";
-import type { WorkerTurnResolver } from "./worker-turn.ts";
+import type { WorkerTurn, WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
 import { CODEX_EFFORT_CONFIG, workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
@@ -156,7 +156,7 @@ export function workerCommand(command: string, unmanaged = false, plain?: { envi
   let home: { selector: string; value: string } | undefined;
   for (let match = ENV_PREFIX.exec(rest); match; match = ENV_PREFIX.exec(rest)) {
     if (HOME_SELECTOR.test(match[1])) {
-      if (unmanaged) return { kind: "unmanaged" as const };
+      if (unmanaged && !/\bcodex\b/i.test(rest.slice(match[0].length))) return { kind: "unmanaged" as const };
       if (home || !/^(?:CODEX_HOME|CLAUDE_CONFIG_DIR|GROK_HOME)$/i.test(match[1])) throw new Error("Conflicting worker home override");
       home = { selector: match[1].toUpperCase(), value: match[2].startsWith("'") ? match[2].slice(1, -1).replace(/''/g, "'") : match[2].replace(/^"|"$/g, "") };
     } else environment[match[1].toUpperCase()] = match[2].replace(/^['"]|['"]$/g, "");
@@ -217,14 +217,123 @@ function captureUnrouted(command: Extract<ReturnType<typeof workerCommand>, { ki
   }
 }
 
-function unroutedLaunch(command: ReturnType<typeof workerCommand> | undefined) {
+function unroutedLaunch(command: ReturnType<typeof workerCommand> | undefined, turn?: WorkerTurn, home?: string) {
   if (command?.kind !== "managed") return null;
+  if (command.driver === "codex") {
+    if (command.home) throw new Error("Conflicting worker home override");
+    if (!home) throw new Error("Missing worker home");
+    const { args, ownerDefaults } = codexWorkerArgs(command.args, turn, home);
+    if (ownerDefaults) applyOwnerDefaults(args, home);
+    const executable = command.executable;
+    const session = workerSession(executable, args, {}, { executable, args: sandboxedArgs(command.args) });
+    return { kind: "unrouted" as const, account: { id: command.base, generation: 0 }, executable, args, session,
+      workerSettings: false, command: command.rewritten };
+  }
   const capture = captureUnrouted(command);
   if (!capture && !command.rewritten) return null;
   return { kind: "unrouted" as const, account: { id: command.base, generation: 0 }, args: [], session: undefined, ...capture, command: command.rewritten };
 }
 
 type WorkerAccount = AccountContext & Partial<Pick<AccountRecord, "state">>;
+
+// Older playbooks supplied this switch even for Ask. It is never a grant.
+const sandboxedArgs = (args: string[]) => args.filter(arg => arg !== "--dangerously-bypass-approvals-and-sandbox");
+
+function workerConfig(home: string, file = "config.toml") {
+  try {
+    return parse(readFileSync(join(home, file), "utf8"));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
+    return undefined;
+  }
+}
+
+function checkWorkerProfile(home: string, profile: string) {
+  if (!/^\w[\w.-]*$/.test(profile)) throw new Error("Conflicting worker account selector");
+  const base = workerConfig(home);
+  const selected = workerConfig(home, profile + ".config.toml");
+  if (!base) throw new Error("Conflicting worker permissions");
+  const legacy = Object.entries(base.profiles ?? {}).find(([name]) => name === profile)?.[1];
+  for (const config of [selected, legacy ?? {}]) {
+    if (!config || Object.keys(config).some(key => /^(?:approval_policy|approvals_reviewer|sandbox_.*|windows|permissions|default_permissions|shell_environment_policy|hooks|profiles?)$/i.test(key))) {
+      throw new Error("Conflicting worker permissions");
+    }
+  }
+}
+
+function applyOwnerDefaults(args: string[], home: string) {
+  const config = workerConfig(home);
+  if (!config || config.profile !== undefined || config.permissions !== undefined || config.default_permissions !== undefined) return;
+  if (config.approvals_reviewer !== undefined && config.approvals_reviewer !== "auto_review") return;
+  if (config.approval_policy !== undefined && config.approval_policy !== "on-request") return;
+  if (config.approvals_reviewer === undefined) args.push("-c", "approvals_reviewer='auto_review'");
+  if (config.sandbox_mode === undefined && config.sandbox_workspace_write === undefined) args.push("-c", "sandbox_mode='workspace-write'");
+}
+
+function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unroutedHome?: string) {
+  if (turn?.readOnly) throw new Error("A read-only turn cannot launch a Codex worker");
+  const args = sandboxedArgs(input);
+  const paneSettings = new Set<string>();
+  const auto = turn?.approval === "auto";
+  if (turn?.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
+  let ownerDefaults = auto && !!turn?.ownerAuto;
+  let profile: string | undefined;
+  let readOnlySandbox = false;
+  let never = false;
+  function check(setting: string, value: string) {
+    if (setting === "approval_policy" || setting === "approvals_reviewer") ownerDefaults = false;
+    if (setting === "approval_policy") {
+      if (value === "never" && auto) never = true;
+      else if (value !== "untrusted") throw new Error("Conflicting worker permissions");
+    } else if (setting === "sandbox_mode") {
+      if (value !== "read-only") throw new Error("Conflicting worker permissions");
+      ownerDefaults = false;
+      readOnlySandbox = true;
+    } else if (setting === "approvals_reviewer" && value !== "user") throw new Error("Conflicting worker permissions");
+  }
+  for (let i = 0; i < args.length; i++) {
+    const arg = process.platform === "win32" ? args[i].replaceAll('"', "") : args[i];
+    if (arg === "--" || arg === "--%" || /^(?:--yolo|--approve-for-me|--full-auto|--dangerously-bypass-approvals-and-sandbox)(?:=|$)/.test(arg)) throw new Error("Conflicting worker permissions");
+    if (/^(?:--add-dir|--cd|--remote|--cloud|--worktree)(?:=|$)|^-C/.test(arg)) ownerDefaults = false;
+    if (/^(?:--profile(?:=|$)|-p)/.test(arg)) {
+      if (!unroutedHome || profile !== undefined) throw new Error("Conflicting worker account selector");
+      profile = arg === "-p" || arg === "--profile" ? args[++i] : arg.replace(/^(?:--profile=|-p=?)/, "");
+      checkWorkerProfile(unroutedHome, profile ?? "");
+      continue;
+    }
+    const approval = arg === "-a" || arg === "--ask-for-approval" ? args[i + 1] ?? "" : /^(?:--ask-for-approval=|-a=?)(.*)$/.exec(arg)?.[1];
+    const sandbox = arg === "-s" || arg === "--sandbox" ? args[i + 1] ?? "" : /^(?:--sandbox=|-s=?)(.*)$/.exec(arg)?.[1];
+    if (approval !== undefined) {
+      check("approval_policy", approval);
+      if (!auto) args.splice(i--, arg === "-a" || arg === "--ask-for-approval" ? 2 : 1);
+      continue;
+    }
+    if (sandbox !== undefined) check("sandbox_mode", sandbox);
+    const config = codexConfigArg(arg, args[i + 1]);
+    if (!config) continue;
+    const value = config.value;
+    if (!value?.includes("=") || value.startsWith("-")) throw new Error("Conflicting worker permissions");
+    i += config.count - 1;
+    const key = value.split("=", 1)[0].replace(/['"]/g, "").trim();
+    const choice = value.slice(value.indexOf("=") + 1).trim().replace(/^(['"])(.*)\1$/, "$2");
+    if (/^(?:approval_policy|approvals_reviewer|sandbox_mode)\s*\./.test(key)) throw new Error("Conflicting worker permissions");
+    if (/^(?:default_permissions|permissions|sandbox_workspace_write|windows)(?:\s*\.|$)/i.test(key)) throw new Error("Conflicting worker permissions");
+    check(key, choice);
+    if (!auto && key === "approval_policy") {
+      args.splice(i - config.count + 1, config.count);
+      i -= config.count;
+      continue;
+    }
+    if (CODEX_PANE_ENV.includes(value) && !paneSettings.has(value)) paneSettings.add(value);
+    else if (/^(?:shell_environment_policy|profiles?)(?:\s*\.|$)/i.test(key) || (!unroutedHome && /home|auth|login|provider|profile/i.test(key))) throw new Error("Conflicting worker account selector");
+  }
+  if (never && !readOnlySandbox) throw new Error("Conflicting worker permissions");
+  if (paneSettings.size && paneSettings.size !== CODEX_PANE_ENV.length) throw new Error("Conflicting worker account selector");
+  // Current Codex rejects untrusted. Keep Ask read-only and send escalations to the user.
+  if (!auto) args.push("-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'");
+  if (!args.includes("--no-daemon")) args.push("--no-daemon");
+  return { args, ownerDefaults };
+}
 
 export function createWorkerLaunch(options: {
   enabled(): boolean; resolveWorkerTurn: WorkerTurnResolver; bases(): InstanceConfigMap;
@@ -238,17 +347,11 @@ export function createWorkerLaunch(options: {
   confirmedModel?: ConfirmedModel;
 }) {
   const deps = withCodexCredit(options);
-  const onCredit = (text: string) => {
-    const credit = deps.credit?.();
-    let named = false;
-    try {
-      const command = deps.credit && workerCommand(text);
-      const home = command && command.kind === "managed" && command.driver === "codex" ? command.home?.value : undefined;
-      named = home?.trim().normalize("NFC").toLowerCase() === CODEX_CREDIT_NAME.toLowerCase();
-      if (credit && home !== undefined && (named || canonicalAccountHome(home) === canonicalAccountHome(credit.account.home))) return true;
-    } catch {
-      return false;
-    }
+  const onCredit = (home?: string) => {
+    if (!deps.credit || home === undefined) return false;
+    const credit = deps.credit();
+    const named = home.trim().normalize("NFC").toLowerCase() === CODEX_CREDIT_NAME.toLowerCase();
+    if (credit && (named || canonicalAccountHome(home) === canonicalAccountHome(credit.account.home))) return true;
     if (named) throw new Error("OpenAI credit needs a saved OpenAI key. (OpenAI 크레딧을 쓰려면 저장된 OpenAI 키가 필요합니다.)");
     return false;
   };
@@ -256,21 +359,28 @@ export function createWorkerLaunch(options: {
     const enabled = deps.enabled();
     const plain = enabled || input.resume || input.mode === "send" ? undefined : { environment: input.environment, geminiModels: deps.geminiModels, confirmedModel: deps.confirmedModel };
     let requested: ReturnType<typeof workerCommand> | undefined;
-    try { requested = workerCommand(input.command, input.mode === "send", plain); } catch {}
-    if (!enabled && !input.resume && requested?.kind === "managed" && requested.driver === "codex") {
-      const home = requested.home?.value ?? baseAccount("codex", "codex", input.environment).home;
-      requireCodexPromoAccount(home);
+    try { requested = workerCommand(input.command, input.mode === "send", plain); } catch (error) {
+      if (!input.resume && /\bcodex\b/i.test(input.command)) throw error;
     }
-    if (input.unrouted) return enabled ? null : unroutedLaunch(requested);
-    // Routing is on for the credit alone; every other launch gets the answer an unrouted host gets today.
-    if (!enabled && !input.resume && (input.mode === "send" || !onCredit(input.command))) return deps.credit && process.platform === "win32" && input.mode !== "send" ? unroutedLaunch(requested) : null;
+    if (!input.resume && requested?.kind === "managed" && requested.driver === "codex") {
+      if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
+      if (input.unrouted && enabled) throw new Error("Worker account changed before launch");
+      if (!enabled) {
+        const home = requested.home?.value ?? baseAccount("codex", "codex", input.environment).home;
+        requireCodexPromoAccount(home);
+        if (input.unrouted || !onCredit(requested.home?.value)) return unroutedLaunch(requested, deps.resolveWorkerTurn(input.botId), home);
+      }
+    } else if (!input.resume) {
+      if (input.unrouted) return enabled ? null : unroutedLaunch(requested);
+      if (!enabled) return deps.credit && process.platform === "win32" && input.mode !== "send" ? unroutedLaunch(requested) : null;
+    }
     const resume = input.resume;
     const command = resume ? { ...workerCommand(resume.engine), args: resumeArgs(resume) } : workerCommand(input.command, input.mode === "send");
     if (command.kind !== "managed") return command;
     if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
     const resumedAccount = resume ? await deps.resumeAccount?.(resume.accountId, resume.accountGeneration) : undefined;
     if (resume && (!resumedAccount || resumedAccount.id !== resume.accountId || resumedAccount.generation !== resume.accountGeneration)) throw new Error("Worker account is unavailable or signed out");
-    const turn = resumedAccount ? { instanceId: resumedAccount.id, driverKind: command.driver, account: resumedAccount } : deps.resolveWorkerTurn(input.botId);
+    const turn: WorkerTurn | undefined = resumedAccount ? { instanceId: resumedAccount.id, driverKind: command.driver, account: resumedAccount } : deps.resolveWorkerTurn(input.botId);
     if (!turn) throw new Error("No captured active turn for this worker launch");
     const bases = deps.bases();
     const sameEngine = turn.driverKind === command.driver;
@@ -317,21 +427,11 @@ export function createWorkerLaunch(options: {
     if (args.includes("--")) throw new Error("Conflicting worker account selector");
     let workerSettings = false;
     if (command.driver === "claudeAgent") ({ args, workerSettings } = withoutWorkerSettings(args));
-    if (command.driver === "codex" && !resume?.unrouted) {
-      const paneSettings = new Set<string>();
-      for (let i = 0; i < args.length; i++) {
-        const config = codexConfigArg(args[i], args[i + 1]);
-        if (!config?.value) continue;
-        i += config.count - 1;
-        const { value } = config;
-        const key = value.split("=", 1)[0].trim();
-        if (CODEX_PANE_ENV.includes(value) && !paneSettings.has(value)) paneSettings.add(value);
-        else if (/(?:home|auth|login|provider|profile|^shell_environment_policy(?:\.|$))/i.test(key)) throw new Error("Conflicting worker account selector");
-      }
-      if (paneSettings.size && paneSettings.size !== CODEX_PANE_ENV.length) throw new Error("Conflicting worker account selector");
-    }
+    let ownerDefaults = false;
+    if (command.driver === "codex") ({ args, ownerDefaults } = codexWorkerArgs(args, turn, resume?.unrouted ? account.home : undefined));
     const source = { ...input.environment, ...base.environment, ...command.environment };
-    const template = resume?.template ?? { executable: command.executable, args: [...modelArgs] };
+    const original = resume?.template ?? { executable: command.executable, args: [...modelArgs] };
+    const template = command.driver === "codex" ? { ...original, args: sandboxedArgs(original.args) } : original;
     const session = workerSession(command.executable, args, source, template);
     if (session && resume) session.nativeId = resume.nativeId;
     if (resume?.unrouted) {
@@ -348,7 +448,6 @@ export function createWorkerLaunch(options: {
       // Setting the default directory moves Claude's config from ~/.claude.json to ~/.claude/.claude.json.
       delete policy.env.CLAUDE_CONFIG_DIR;
     }
-    if (command.driver === "codex" && !policy.args.includes("--no-daemon")) policy.args.push("--no-daemon");
     if (!managedEngine) {
       applyCredentialAllowlist(policy.env, []);
       for (const key of Object.keys(policy.env)) if (HOME_SELECTOR.test(key)) delete policy.env[key];
@@ -364,8 +463,10 @@ export function createWorkerLaunch(options: {
     if (nowMain?.id !== main?.id || nowMain?.generation !== main?.generation || !deps.available(account.id, account.generation)
       || (selected && !candidates().some((row) => row.id === selected.id && row.generation === selected.generation && row.home === selected.home))
       || (resume ? !current || current.id !== account.id || current.generation !== account.generation : deps.resolveWorkerTurn(input.botId) !== turn)) throw new Error("Worker account changed before launch");
+    if (command.driver === "codex" && turn.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
     if (creditKey) mkdirSync(join(account.home, "state"), { recursive: true });
     if (managedEngine && account.generation > 0) shareUserSetup(command.driver, account, baseAccount(baseId, command.driver, baseEnvironment).home);
+    if (ownerDefaults) applyOwnerDefaults(policy.args, account.home);
     return { kind: "managed" as const, account: captured, executable: command.executable, args: policy.args,
       environment: policy.env, workerSettings, session, ...(creditKey ? { clearEnv: [CODEX_CREDIT_ENV] } : {}),
       line: mainDown ? [`${command.name} Main is signed out, so this worker uses ${deps.nameOf?.(captured.id, command.name) ?? "your default account"}.`, usage.line].filter(Boolean).join(" ") : usage.line ?? (selected ? `Worker account: ${captured.name}.` : undefined) };

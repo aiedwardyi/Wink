@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { capturedSession, resumeSessionReason, workerSessionAuthorized } from "./worker-session.mjs";
 
@@ -40,6 +41,7 @@ export function createPaneRuns(file) {
     if (!run || prior.has(id) || run.state === state) return;
     run.state = state;
     if (run.session) run.session.lifecycle = state;
+    if (run.helperSession) run.helperSession.lifecycle = state;
     save();
   };
   save();
@@ -68,6 +70,7 @@ export function createPaneRuns(file) {
       for (const [key, value] of Object.entries(worker ?? {})) if (value !== null && value !== undefined) run[key] = value;
       const stored = runs.get(id);
       if (stored?.session && session?.launchGeneration === stored.session.launchGeneration) run.session = { ...stored.session, lifecycle: "running" };
+      if (stored?.helperSession && !session && stored.state !== "ended") run.helperSession = { ...stored.helperSession, lifecycle: "running" };
       // A send after a BLOCKED report is the answer, so it clears the question.
       if (stored && !stored.blocked && Object.keys(run).every((key) => stored[key] === run[key])) return;
       const original = runs.get(session?.recoveredFrom);
@@ -76,16 +79,81 @@ export function createPaneRuns(file) {
       if (original?.recovery && prior.has(original.id)) original.recovery.replacement = id;
       save();
     },
+    // The registry owns helper recovery. Bind its hook before the command is
+    // written to the PTY, without making a resumable session.
+    registerHelperHook(id, session) {
+      const run = runs.get(id);
+      if (!run || run.session || run.helperSession || run.state !== "running") return;
+      run.helperSession = { ...session, template: undefined };
+      save();
+    },
     capture(input, authorization) {
       const run = runs.get(input?.pane);
-      if (prior.has(input?.pane) && (run?.recovery || !workerSessionAuthorized(run?.session?.authHash, authorization))) return false;
+      const field = run?.helperSession ? "helperSession" : "session";
+      if (prior.has(input?.pane) && (run?.recovery || !workerSessionAuthorized(run?.[field]?.authHash, authorization))) return false;
       const session = capturedSession(run, input);
       if (!session) return false;
-      const previous = run.session;
-      run.session = session;
+      const previous = run[field];
+      run[field] = session;
       if (save()) return true;
-      run.session = previous;
+      run[field] = previous;
       return false;
+    },
+    hookTarget(input, authorization) {
+      const run = runs.get(input?.pane);
+      const session = run?.session ?? run?.helperSession;
+      if (session?.engine !== "codex" || run.recovery || !["running", "reported"].includes(run.state)
+        || input.launchGeneration !== session.launchGeneration || !workerSessionAuthorized(session.authHash, authorization)) return null;
+      return session.hookTarget;
+    },
+    permission(input, authorization) {
+      const run = runs.get(input.pane);
+      const session = run?.session ?? run?.helperSession;
+      if (session?.engine !== "codex" || !session.source || !session.nativeId || run.recovery
+        || !workerSessionAuthorized(session.authHash, authorization)
+        || !capturedSession(run, { ...input, source: session.source, transcript_path: null }, true)) return null;
+      const { source, turn, operation, eventId, started } = input;
+      const end = source === "Stop" || source === "Interrupt";
+      const opening = source === "PermissionRequest";
+      if (typeof turn !== "string" || !/^[\w-]{1,128}$/.test(turn)
+        || typeof eventId !== "string" || !/^[\w-]{1,128}$/.test(eventId)
+        || !Number.isSafeInteger(started) || started < run.spawnedAt
+        || (!end && !opening && source !== "PreModelRequest")
+        || (opening && (typeof operation !== "string" || !/^[a-f0-9]{64}$/.test(operation)))) return null;
+      const previous = session.permissions;
+      const state = previous ?? { pending: [], seen: [], outbox: [] };
+      const key = turn + ":" + source + ":" + eventId;
+      if (state.seen.includes(turn) || state.seen.includes(key)) return state;
+      // Background model hooks can overtake either side of a batch. Keep a boundary
+      // even when the corresponding open hasn't reached this host yet.
+      const boundaries = new Map(state.boundaries ?? []);
+      const boundary = boundaries.get(turn);
+      if (!end && boundary !== undefined && (opening ? started < boundary : started <= boundary)) return state;
+      if (end) boundaries.delete(turn);
+      else if (!opening) boundaries.set(turn, started);
+      const pending = opening ? [...state.pending, { turn, operation, eventId, started }]
+        : state.pending.filter(item => item.turn !== turn || (!end && item.started >= started));
+      const seen = end ? [...state.seen.filter(item => !item.startsWith(turn + ":")), turn] : opening ? [...state.seen, key] : state.seen;
+      // A later batch can already be pending when the previous batch settles.
+      // An overlapping wait still covered by the first notification stays folded.
+      const nextBatch = !opening && !end && pending.length < state.pending.length
+        && pending.length > 0 && pending.every(item => item.started >= started)
+        && (state.announcedAt ?? 0) < started;
+      const changed = nextBatch || Boolean(pending.length) !== Boolean(state.pending.length);
+      // Supersede unsent events. A quiet close also covers an open whose acknowledgement was lost.
+      const outbox = changed ? [{ messageId: randomUUID(), waiting: pending.length > 0 }] : state.outbox;
+      const announcedAt = changed ? pending.reduce((first, item) => Math.min(first, item.started), pending[0]?.started) : state.announcedAt;
+      session.permissions = { pending, seen, outbox, announcedAt, boundaries: [...boundaries] };
+      if (save()) return session.permissions;
+      session.permissions = previous;
+      return null;
+    },
+    permissionSent(id, messageId) {
+      const run = runs.get(id);
+      const outbox = (run?.session ?? run?.helperSession)?.permissions?.outbox;
+      if (outbox?.[0]?.messageId !== messageId) return;
+      outbox.shift();
+      save();
     },
     reported: (id) => mark(id, "reported"),
     blocked(id, question) {

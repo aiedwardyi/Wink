@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { handleServerErrorReport } from "./error-report-capture.mjs";
 import { streamMapPanes } from "./map-events.mjs";
 import { loadTerminalBridgeToken } from "./terminal-discovery.mjs";
+import { verifyWorkerHook } from "./worker-hook-peer.mjs";
 
 const BOT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const GRANT_PREFIX = "orbit-terminal-read-v1";
@@ -159,7 +160,7 @@ async function handleUpdate(req, res, updater, token, action) {
 }
 
 /** Private loopback bridge between the Electron terminal host and a scoped MCP proxy. */
-export function createTerminalBridge({ host, updater, errorReports, saveCredential, verify: verifyFactory, profile, token = randomBytes(24).toString("hex"), port = 0 } = {}) {
+export function createTerminalBridge({ host, updater, errorReports, saveCredential, verify: verifyFactory, verifyHook = verifyWorkerHook, profile, token = randomBytes(24).toString("hex"), port = 0 } = {}) {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The host is supplied by the Electron main process.
   if (!host || typeof host.readBot !== "function" || typeof host.sendBot !== "function") throw new Error("Terminal host is required");
   let server;
@@ -185,7 +186,11 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
       if (parsed.pathname === "/v1/terminal/session") {
         if (req.method !== "POST") return json(res, 405, { error: "Method not allowed" });
         try {
-          const captured = host.captureWorkerSession?.(req.headers.authorization, await readJson(req));
+          const input = await readJson(req);
+          const target = host.hookTarget?.(req.headers.authorization, input);
+          const permission = ["PermissionRequest", "PreModelRequest", "Stop", "Interrupt"].includes(input?.source);
+          const verified = !permission && !target || target && await verifyHook(req.socket, target);
+          const captured = verified && host.captureWorkerSession?.(req.headers.authorization, input);
           return json(res, captured ? 200 : 409, { captured: Boolean(captured) });
         } catch (error) {
           return json(res, error?.status === 413 ? 413 : 400, { error: "Invalid worker session" });
