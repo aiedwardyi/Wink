@@ -36,6 +36,8 @@ export interface SummaryBuildDeps {
   store: Pick<Store, "activePath" | "activeLeaf" | "messagesFor" | "appendCompaction" | "taskByThread">;
   sendInputs(botId: string, threadId: string, messages: Message[]): Promise<SendInputs | null | undefined>;
   busy(botId: string, threadId: string): boolean;
+  /** The repair will never replace this chain's fallback, so a build may chain from it. */
+  repairGaveUp?(messages: Message[]): boolean;
   userName(): string;
 }
 
@@ -224,7 +226,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const prepare = async ({ botId, threadId, messages, leafId, settledPrompt }: BuildJob, controller: AbortController): Promise<Ready | null> => {
     if (deps.busy(botId, threadId) && !graceThreads.has(threadId)) return null;
     // a build would chain from the fallback and void its repair
-    if (!leafId || !eligible(leafId) || repairTarget(messages)) return null;
+    if (!leafId || !eligible(leafId) || (repairTarget(messages) && !deps.repairGaveUp?.(messages))) return null;
     const inputs = await deps.sendInputs(botId, threadId, messages);
     if (disposed || controller.signal.aborted || !inputs?.instance.generateText) return null;
     const nativePrompt = inputs.nativeAt && settledPrompt?.cursor === inputs.cursor ? settledPrompt : undefined;

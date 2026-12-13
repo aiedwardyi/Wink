@@ -250,6 +250,45 @@ describe("summary repair queue", () => {
     expect(appended).toEqual([]);
   });
 
+  it("gives up on a fallback too large to repair, and says so", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nrepaired");
+    const { threads, appended, repair } = setup(generateText);
+    threads.set("t", fallbackThread("a", "x".repeat(6_000)));
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+
+    repair.onSettled("bot", "t");
+    await repair.idle();
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(true);
+    expect(repair.gaveUp(fallbackThread("b"))).toBe(false);
+  });
+
+  it("keeps a fallback reserved while its last run can still land", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair } = setup(generateText);
+    threads.set("t", fallbackThread("a"));
+    for (const wait of [0, 10 * MINUTE]) {
+      await vi.advanceTimersByTimeAsync(wait);
+      repair.onSettled("bot", "t");
+      await settle();
+      calls.at(-1)!.reject(new Error("unavailable"));
+      await repair.idle();
+    }
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    repair.onSettled("bot", "t");
+    await settle();
+
+    expect(calls).toHaveLength(3);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+    calls[2]!.reject(new Error("unavailable"));
+    await repair.idle();
+
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(true);
+  });
+
   it("does nothing for an engine without generateText", async () => {
     const { threads, appended, state, repair } = setup(undefined);
     threads.set("t", fallbackThread("x"));

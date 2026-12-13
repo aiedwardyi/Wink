@@ -163,6 +163,21 @@ describe("readCodexModelCatalog", () => {
     );
   });
 
+  it("gives official rows the window the Codex CLI recorded for them", async () => {
+    const home = scratchHome({
+      "models_cache.json": JSON.stringify({ models: [
+        { slug: "gpt-6.3-astra", context_window: 272_000, effective_context_window_percent: 95 },
+        { slug: "gpt-6.2-sol", context_window: 500_000 },
+        { slug: "gpt-6.1-terra", context_window: "large" },
+      ] }),
+    });
+    const catalog = await readCodexModelCatalog({ HOME: home });
+    const window = (id: string) => catalog.options.find((option) => option.id === id)?.contextWindow;
+    expect(window("gpt-6.3-astra")).toBe(258_400);
+    expect(window("gpt-6.2-sol")).toBe(500_000);
+    expect(window("gpt-6.1-terra")).toBeUndefined();
+  });
+
   it("uses every visible page from the installed Codex app-server catalog", async () => {
     chmodSync(FAKE_CLI, 0o755);
     const catalog = await readCodexModelCatalog(

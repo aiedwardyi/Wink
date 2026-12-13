@@ -38,7 +38,7 @@ const requestBlock = valuesBlock(Array.from({ length: 36 }, (_, index) => `reque
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; id: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText, window: WINDOW, nativeAt: undefined as number | null | undefined, nativePrompt: undefined as { last: number; growth: number } | undefined, cursor: "session", record: "Goal: build" };
+  const state = { busy: false, generateText, repairGaveUp: false, window: WINDOW, nativeAt: undefined as number | null | undefined, nativePrompt: undefined as { last: number; growth: number } | undefined, cursor: "session", record: "Goal: build" };
   const store = {
     taskByThread: () => ({ nativePrompt: state.nativePrompt && { cursor: "session", first: 1_000, ...state.nativePrompt } }) as never,
     activePath: (threadId: string) => [...(threads.get(threadId) ?? [])],
@@ -62,6 +62,7 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     store,
     sendInputs,
     busy: () => state.busy,
+    repairGaveUp: () => state.repairGaveUp,
     userName: () => "User",
   });
   const sendPrepares = (threadId: string, userId: string, inline?: { summarize: ((prompt: string) => Promise<string>) | undefined; summaryGrace?: typeof grace }) => {
@@ -255,6 +256,92 @@ describe("summary build after settle", () => {
 
     expect(generateText).not.toHaveBeenCalled();
     expect(appended).toEqual([]);
+  });
+
+  it("builds on from a fallback its repair gave up on, so the next send makes no call", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, appended, state, build, sendPrepares } = setup(generateText);
+    threads.set("t", overBudgetThread("a"));
+    threads.get("t")!.push(message("send", "next question"));
+    const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
+    if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+    threads.get("t")!.push(
+      { id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! },
+      ...overBudgetThread("b"),
+    );
+    state.repairGaveUp = true;
+
+    build.onSettled("bot", "t");
+    await build.idle();
+
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.compaction.previousCompactionId).toBe("fallback");
+    expect(isFallbackSummary(appended[0]!.compaction.summary)).toBe(false);
+    threads.get("t")!.push(message("next", "next question"));
+    const { summarize } = await sendPrepares("t", "next");
+    expect(summarize).not.toHaveBeenCalled();
+  });
+
+  it("builds in the same settle that finds the fallback too large to repair", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const threads = new Map<string, Message[]>();
+    const appended: ContextCompactionV1[] = [];
+    const store = {
+      taskByThread: () => ({}) as never,
+      activePath: (threadId: string) => [...(threads.get(threadId) ?? [])],
+      activeLeaf: (threadId: string) => threads.get(threadId)?.at(-1)?.id ?? null,
+      messagesFor: (threadId: string) => threads.get(threadId) ?? [],
+      appendCompaction: (threadId: string, value: ContextCompactionV1) => {
+        const added: Message = { id: `row-${appended.length}`, at: 10_000, role: "bot", kind: "compaction", compaction: value };
+        threads.get(threadId)!.push(added);
+        appended.push(value);
+        return added;
+      },
+    };
+    const instance = { driverKind: "codex", generateText, textModel: "gpt-6.3-astra", textTimeoutMs: 90_000 };
+    const repair = createSummaryRepair({
+      store,
+      instanceFor: async () => instance,
+      busy: () => false,
+      taskRecordText: () => "Goal: build",
+      onGaveUp: (botId, threadId) => build.onSettled(botId, threadId),
+      userName: () => "User",
+    });
+    const build = createSummaryBuild({
+      store,
+      sendInputs: async () => ({ instance, contextWindow: WINDOW, taskRecordText: "Goal: build" }),
+      busy: () => false,
+      repairGaveUp: (messages) => repair.gaveUp(messages),
+      userName: () => "User",
+    });
+    const long = overBudgetThread("a").map((row) => ({ ...row, text: `${row.text} ${"x".repeat(7_000)}` }));
+    const prepared = await prepareModelContext({
+      messages: [...long, message("send", "next question")],
+      contextWindow: WINDOW,
+      taskRecordText: "Goal: build",
+      excludeIds: new Set(["send"]),
+      summarize: undefined,
+    });
+    if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+    threads.set("t", [
+      ...long,
+      message("send", "next question"),
+      { id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! },
+      ...overBudgetThread("b"),
+    ]);
+
+    build.onSettled("bot", "t");
+    repair.onSettled("bot", "t");
+    await repair.idle();
+    await build.idle();
+
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.previousCompactionId).toBe("fallback");
+    expect(isFallbackSummary(appended[0]!.summary)).toBe(false);
+    build.dispose();
+    repair.dispose();
   });
 
   it("repairs a fallback over @ words in one pass, then builds, so the send makes no call", async () => {

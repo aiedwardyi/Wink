@@ -4,7 +4,7 @@
 // can hide it behind Custom. `codex app-server` thread/start takes
 // `model` + `modelProvider` separately; picker ids encode both.
 import type { ChildProcess } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parse } from "smol-toml";
@@ -408,6 +408,43 @@ export function withCurrentCodexModels(catalog: ModelCatalog): ModelCatalog {
   return { default: currentModel("codex", catalog.default), options };
 }
 
+const cachedModels = z.object({ models: z.array(z.unknown()) });
+const cachedModel = z.object({
+  slug: z.string(),
+  context_window: z.number().int().positive(),
+  effective_context_window_percent: z.number().positive().max(100).optional(),
+});
+
+/** The usable window the Codex CLI records for each of its models. */
+function cachedContextWindows(home: string, account: boolean): Map<string, number> {
+  const windows = new Map<string, number>();
+  try {
+    const path = join(home, "models_cache.json");
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || (account && stat.nlink !== 1)) return windows;
+    for (const entry of cachedModels.parse(JSON.parse(readFileSync(path, "utf8"))).models) {
+      const model = cachedModel.safeParse(entry).data;
+      if (model) windows.set(model.slug, Math.floor(model.context_window * (model.effective_context_window_percent ?? 100) / 100));
+    }
+  } catch {
+    // no cache yet: the rows keep the fallback window
+  }
+  return windows;
+}
+
+/** Official rows planned on the window Codex really gives them, not the 128k fallback. */
+export function withCodexContextWindows(catalog: ModelCatalog, home: string, account = false): ModelCatalog {
+  const windows = cachedContextWindows(home, account);
+  if (!windows.size) return catalog;
+  return {
+    ...catalog,
+    options: catalog.options.map((option) => {
+      const window = option.custom || option.contextWindow ? undefined : windows.get(option.id);
+      return window ? { ...option, contextWindow: window } : option;
+    }),
+  };
+}
+
 /** Local slugs Codex already knows, plus the official cloud rows. */
 export async function readCodexModelCatalog(
   env: Record<string, string | undefined> = process.env,
@@ -416,9 +453,10 @@ export async function readCodexModelCatalog(
   policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
-  const official = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;
+  const home = policy?.account?.home ?? codexHome(env);
+  const official = withCodexContextWindows(
+    advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS, home, Boolean(policy?.account));
   if (policy?.account) return official;
-  const home = codexHome(env);
   const mainText = readText(join(home, "config.toml"));
   if (!mainText) return mergeLocalInject(official, env, fetchImpl);
 

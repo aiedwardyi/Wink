@@ -5,7 +5,7 @@ import {
   type SummaryCallRecord,
   type SummaryCallResult,
 } from "./context-compaction.ts";
-import type { Store } from "./store.ts";
+import type { Message, Store } from "./store.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
 const MAX_REPAIR_RUNS = 3;
@@ -57,12 +57,16 @@ export interface SummaryRepairDeps {
   instanceFor(botId: string, threadId: string): Promise<RepairInstance | null | undefined>;
   busy(botId: string, threadId: string): boolean;
   taskRecordText(threadId: string, contextWindow: number): string;
+  /** The fallback stays: a build may now chain from it. */
+  onGaveUp?(botId: string, threadId: string): void;
   userName(): string;
 }
 
 export interface SummaryRepair {
   /** Call when a 1:1 turn settles; a clean chain returns without a provider call. */
   onSettled(botId: string, threadId: string): void;
+  /** No repair will replace this chain's fallback: it was too large, or its last run ended without one. */
+  gaveUp(messages: Message[]): boolean;
   /** Resolves once the queue is empty. */
   idle(): Promise<void>;
   dispose(): void;
@@ -88,6 +92,13 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   const budgets = new Map<string, { runs: number; nextAt: number }>();
   type Repair = { botId: string; targetId: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
   const held = new Map<string, Repair>();
+  // A run in flight or held can still land, so only a finished last run or a too-large span ends a target.
+  const givenUp = new Set<string>();
+  const giveUp = (botId: string, threadId: string, targetId: string) => {
+    givenUp.add(targetId);
+    deps.onGaveUp?.(botId, threadId);
+  };
+  const lastRun = (targetId: string) => (budgets.get(targetId)?.runs ?? 0) >= MAX_REPAIR_RUNS;
   const queue: Array<{ botId: string; threadId: string }> = [];
   let active: ActiveRun | null = null;
   let timeouts = 0;
@@ -111,7 +122,11 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     // A note accepted during generation would disappear behind the new boundary.
     if (excluded.size) {
       const pending = deps.excludeIds?.(botId, threadId);
-      for (const id of excluded) if (!pending?.has(id)) return false;
+      for (const id of excluded) {
+        if (pending?.has(id)) continue;
+        if (lastRun(targetId)) giveUp(botId, threadId, targetId);
+        return false;
+      }
     }
     deps.store.appendCompaction(threadId, compaction);
     return true;
@@ -159,6 +174,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     if (result.status === "too-large") {
       budgets.set(targetId, { runs: MAX_REPAIR_RUNS, nextAt: Number.POSITIVE_INFINITY });
       console.warn(`[summary-repair] skipped too-large ${JSON.stringify({ botId, threadId, batches: result.batches })}`);
+      giveUp(botId, threadId, targetId);
       return;
     }
     const end = Date.now();
@@ -172,7 +188,9 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       timeouts = 0;
       pausedUntil = end + BREAKER_PAUSE_MS;
     }
-    if (result.status === "ready" && !disposed) land(threadId, { botId, targetId, compaction: result.compaction, excluded });
+    if (disposed) return;
+    if (result.status === "ready") land(threadId, { botId, targetId, compaction: result.compaction, excluded });
+    else if (lastRun(targetId)) giveUp(botId, threadId, targetId);
   };
 
   const pump = () => {
@@ -201,6 +219,10 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       if (active?.threadId === threadId || queue.some((item) => item.threadId === threadId)) return;
       queue.push({ botId, threadId });
       pump();
+    },
+    gaveUp(messages) {
+      const found = repairTarget(messages);
+      return Boolean(found) && givenUp.has(found!.target.messageId);
     },
     async idle() {
       while (active) await active.done;
