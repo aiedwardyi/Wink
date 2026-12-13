@@ -355,6 +355,26 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     ],
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
+  "1.0.333": {
+    title: { en: "New in Wink 1.0.333", ko: "Wink 1.0.333 새 기능" },
+    tiles: [
+      {
+        clip: settingsThemesClip,
+        lightClip: settingsThemesLightClip,
+        title: { en: "Astra theme", ko: "Astra 테마" },
+        line: { en: "A new look for Wink, in light and dark.", ko: "라이트와 다크로 만나는 새 테마." },
+        show: { skins: ["astra"] },
+      },
+      {
+        clip: switchModelsClip,
+        lightClip: switchModelsLightClip,
+        title: { en: "Model picker", ko: "모델 선택" },
+        line: { en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." },
+        show: "models",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
