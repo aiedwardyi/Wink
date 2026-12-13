@@ -4565,7 +4565,8 @@ html:lang(ko) {
 
 @scope ([data-skin="atelier"]) to ([data-skin]) {
   .model-cross-stage, .chart-plot { background-image: none; }
-  .quick-atmo, .quick-head-glow, .quick-deck-glow, .quick-deck-aurora { display: none; }
+  .quick-atmo, .quick-head-glow { display: none; }
+  :scope[data-look="sage"] :is(.quick-deck-glow, .quick-deck-aurora) { display: none; }
 
   [data-orbit-composer-frame] {
     border: 1px solid var(--color-edge);

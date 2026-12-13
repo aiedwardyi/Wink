@@ -1963,10 +1963,13 @@ describe("Lagoon and Snow scene themes", () => {
     }
   });
 
-  it("keeps the Atelier picker backgrounds neutral without changing other looks", () => {
-    const atelier = css.split('@scope ([data-skin="atelier"]) to ([data-skin]) {')[1]?.split("\n}")[0];
-    for (const layer of [".model-cross-stage", ".chart-plot", ".quick-atmo", ".quick-head-glow", ".quick-deck-glow", ".quick-deck-aurora"]) {
-      expect(atelier).toContain(layer);
+  it("keeps the Atelier picker neutral but hides Quick's effort lighting only on Sage", () => {
+    const atelier = css.split('@scope ([data-skin="atelier"]) to ([data-skin]) {')[1]?.split("\n}")[0] ?? "";
+    expect(atelier).toMatch(/\.model-cross-stage,\s*\.chart-plot\s*\{\s*background-image:\s*none/);
+    expect(atelier).toMatch(/\.quick-atmo,\s*\.quick-head-glow\s*\{\s*display:\s*none/);
+    const hidden = [...atelier.matchAll(/([^{}]+)\{[^{}]*display:\s*none\b/g)].map(([, selector]) => selector.trim());
+    for (const layer of [".quick-deck-glow", ".quick-deck-aurora"]) {
+      expect(hidden.filter((selector) => selector.includes(layer))).toEqual([expect.stringContaining('[data-look="sage"]')]);
     }
   });
 
