@@ -7165,8 +7165,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           }
         };
         const running = runningTurnIdByThread.get(threadId);
-        checkDispatch(running);
-        const joined = await joinRunningTurn(live.adapter, input, running);
+        checkDispatch();
+        const joined = running && !interruptedTurnIds.has(running)
+          ? await joinRunningTurn(live.adapter, input, running)
+          : null;
         checkDispatch(joined?.turnId);
         if (joined) {
           captureWorkerTurn();

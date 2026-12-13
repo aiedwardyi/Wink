@@ -324,6 +324,17 @@ describe("joinRunningTurn", () => {
     await expect(joinRunningTurn(engine(true, false).adapter, turn, "turn-late")).resolves.toBeNull();
   });
 
+  it.each([true, false])("lets a new send after Stop fall through to sendTurn while the previous turn exits (session %s)", async holds => {
+    const { adapter, steered } = engine(holds);
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter }, "held");
+    scope.interruptedTurnIds.add("held");
+    await expect(runJoin(scope)).resolves.toBeUndefined();
+    expect(steered).toEqual([]);
+    expect(scope.store.markPaneNotesDelivered).not.toHaveBeenCalled();
+    expect(scope.turnRegistry.started).not.toHaveBeenCalled();
+    expect(scope.interruptedTurnIds.has("held")).toBe(true);
+  });
+
   it("never steers an already cancelled send into a retained session", async () => {
     const { adapter, steered } = engine(true);
     const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter }, "held");
