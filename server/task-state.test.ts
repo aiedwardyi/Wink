@@ -34,7 +34,7 @@ import {
   type TaskResumePacket,
 } from "./task-state.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
-import { taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 const packet = (overrides: Partial<TaskResumePacket> = {}): TaskResumePacket => ({
   v: 1,
@@ -198,6 +198,83 @@ describe("task resume packets", () => {
     expect(settleTaskResumePacket("thread-1", { dir })?.asks?.slice(-2)).toEqual(filed);
   });
 
+  it.each(["lost stage", "failed save", "settled stage"])("recovers the right suffix after a same-time %s", (mode) => {
+    const prefix = "x".repeat(80);
+    const a = prefix + "a";
+    const b = prefix + "b";
+    const change = (book: TaskResumePacket, ask: string, id?: string) => {
+      const result = mergeTaskAsks(book, [{ ask, id, status: "open" }], 100);
+      if ("error" in result) throw new Error(result.error);
+      return { ...book, asks: result.asks, lastAskId: result.lastAskId };
+    };
+    const original = writeTaskResumePacket(change(packet(), a), { dir });
+    const renamed = change(original, b, "A1");
+    const path = join(dir, "thread-1.json");
+    const raw = readFileSync(path, "utf8");
+    if (mode === "failed save") {
+      const write = atomic.writeFileAtomic;
+      vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+        if (file === path) throw new Error("interrupted save");
+        write(file, ...args);
+      });
+      expect(() => writeTaskResumePacket(renamed, { dir })).toThrow("interrupted save");
+    } else {
+      stageTaskResumePacket(renamed, { dir });
+      expect(readFileSync(path + ".staged", "utf8").slice(65)).toBe(raw);
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+      if (mode === "lost stage") rmSync(path + ".staged");
+      else expect(settleTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+    }
+    const restored = readTaskResumePacket("thread-1", { dir })!;
+    expect(readFileSync(path, "utf8")).toBe(raw);
+    const settled = mode === "settled stage";
+    expect(restored).toEqual(settled ? renamed : original);
+    expect(change(restored, settled ? b : a).lastAskId).toBe(1);
+    expect(change(restored, settled ? a : b).lastAskId).toBe(2);
+  });
+
+  it.each([
+    ["write", writeTaskResumePacket],
+    ["stage", stageTaskResumePacket],
+  ] as const)("returns plain rewrites with their saved identities on %s", (_, save) => {
+    const titles = ["a", "b"].map((end) => "x".repeat(80) + end);
+    const updates = titles.map((ask) => ({ ask, status: "open" as const }));
+    const added = mergeTaskAsks(undefined, updates, 100);
+    if ("error" in added) throw new Error(added.error);
+    writeTaskResumePacket(packet({ asks: added.asks, lastAskId: added.lastAskId }), { dir });
+    const plain = JSON.parse(readFileSync(join(dir, "thread-1.json"), "utf8"));
+    const saved = save({ ...plain, nextAction: "Review" }, { dir });
+    expect(saved).toEqual(readTaskResumePacket("thread-1", { dir }));
+    expect(mergeTaskAsks(saved, updates.toReversed(), 101)).toMatchObject({ lastAskId: 2 });
+  });
+
+  it("keeps an identical stage readable if its final marks cannot be committed", () => {
+    const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
+    const edited = { ...original, matchKey: "b".repeat(64) };
+    writeTaskResumePacket(packet({ asks: [original] }), { dir });
+    stageTaskResumePacket(packet({ asks: [edited] }), { dir });
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+      if (file.endsWith(".promises.json")) throw new Error("marks unavailable");
+      write(file, ...args);
+    });
+    expect(() => settleTaskResumePacket("thread-1", { dir })).toThrow("marks unavailable");
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([edited]);
+  });
+
+  it("keeps the new identity if a save lands before the marks are pruned", () => {
+    const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
+    const edited = { ...original, ref: "job-2", matchKey: "b".repeat(64) };
+    writeTaskResumePacket(packet({ asks: [original] }), { dir });
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+      write(file, ...args);
+      if (file === join(dir, "thread-1.json")) throw new Error("after rename");
+    });
+    expect(() => writeTaskResumePacket(packet({ asks: [edited] }), { dir })).toThrow("after rename");
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([edited]);
+  });
+
   it("keeps clipped identities beside the packet and separate across staged edits", () => {
     const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
     const edited = { ...original, changedAt: 300, matchKey: "b".repeat(64) };
@@ -211,7 +288,8 @@ describe("task resume packets", () => {
     const oldMark = z.union([z.number(), z.object({ at: z.number(), key: z.string().length(64), promise: z.literal(true).optional() }).strict()]);
     expect(z.record(z.string(), oldMark).safeParse(JSON.parse(readFileSync(marks, "utf8"))).success).toBe(true);
     const read = () => readTaskResumePacket("thread-1", { dir })?.asks;
-    writeTaskResumePacket({ ...plain, nextAction: "Keep working" }, { dir });
+    const returned = writeTaskResumePacket({ ...plain, nextAction: "Keep working" }, { dir });
+    expect(returned.asks).toEqual([original, promise]);
     expect(read()).toEqual([original, promise]);
     stageTaskResumePacket(packet({ asks: [edited, promise] }), { dir });
     expect(read()).toEqual([edited, promise]);

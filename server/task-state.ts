@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeyOf, askKeySchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, clippedAskTitle, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -263,31 +263,55 @@ function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket
   }) };
 }
 
-const rawMark = (mark: PromiseMarks[string]): z.input<typeof marksSchema>[string] =>
-  !mark.key ? mark.at : mark.promise ? { at: mark.at, key: mark.key, promise: true } : { at: mark.at, key: mark.key };
+// The stage includes its header, so even byte-identical packet bodies have separate marks.
+const versionOf = (raw: string) => `pending:${createHash("sha256").update(raw).digest("base64url")}:`;
 
-/** Before the packet, beside the marks the saved packet still reads, so a failed or cut write loses none of them;
- * a mark whose ask never landed matches no ask's creation time, and the next commit drops it. */
-function writeMarks(path: string, saved: TaskResumePacket): void {
-  const kept = Object.entries(readMarks(path)).map(([id, mark]) => [id, rawMark(mark)]);
-  setMarks(path, { ...Object.fromEntries(kept), ...marksOf(saved.asks) });
+function marksFor(marks: PromiseMarks, raw: string): PromiseMarks {
+  const current: PromiseMarks = {};
+  const prefix = versionOf(raw);
+  for (const [slot, mark] of Object.entries(marks)) {
+    if (slot.startsWith(prefix)) current[slot.slice(prefix.length)] = mark;
+    else if (!slot.startsWith("pending:")) current[slot] ??= mark;
+  }
+  return current;
 }
 
-/** Once a packet is on disk, keep only marks its reader can still use. */
-function pruneMarks(path: string, packet: TaskResumePacket): void {
-  const marks = Object.entries(readMarks(path));
-  if (!marks.length) return;
-  const slots = new Map<string, number>();
-  for (const ask of packet.asks ?? []) {
-    slots.set(ask.id, ask.at);
-    slots.set(matchSlot(ask), ask.at);
+function prepareMarks(path: string, raw: string, saved: TaskResumePacket, staging: boolean) {
+  const committed = fileText(path) ?? "";
+  const header = savedMark(committed);
+  const text = staging ? header + raw : raw;
+  const stored = readMarks(path);
+  const stage = stagedRecord(path, saved.threadId, header);
+  const base = committed ? recordOf(committed, saved.threadId) : null;
+  const prior = base && marked(base, marksFor(stored, committed));
+  const active = stage ? marked(stage.packet, marksFor(stored, stage.text)) : prior;
+  const packet = active?.asks ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks) })) : saved;
+  const next = marksOf(packet.asks);
+  // Identical committed bytes cannot signal a rename. The atomic sidecar replacement commits it.
+  if (staging || text !== committed) {
+    const kept = marksOf(prior?.asks);
+    const occupied = new Set(prior?.asks?.map((ask) => ask.id));
+    const add = (version: string, asks: readonly TaskAsk[] | undefined) => {
+      const prefix = versionOf(version);
+      for (const ask of asks ?? []) {
+        for (const [slot, mark] of Object.entries(marksOf([ask]))) {
+          // Older readers can still see new rows without replacing a saved row's identity.
+          if (!occupied.has(ask.id)) kept[slot] = mark;
+          else if (JSON.stringify(kept[slot]) !== JSON.stringify(mark)) kept[prefix + slot] = mark;
+        }
+        occupied.add(ask.id);
+      }
+    };
+    if (stage && stage.text !== text) add(stage.text, active?.asks);
+    add(text, packet.asks);
+    setMarks(path, kept);
   }
-  const kept = marks.filter(([slot, mark]) => slots.get(slot) === mark.at);
-  setMarks(path, Object.fromEntries(kept.map(([slot, mark]) => [slot, rawMark(mark)])));
+  return { packet, next, text, alreadyStaged: stage?.text === text, superseded: stage && raw === committed && stage.raw !== raw };
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
   const text = Object.keys(marks).length ? JSON.stringify(marks) : "";
+  if (Buffer.byteLength(text, "utf8") > TASK_STATE_READ_MAX_BYTES) throw new Error("task marks exceed the read limit");
   if ((fileText(marksPath(path)) ?? "") === text) return;
   if (text) writeFileAtomic(marksPath(path), text, { mode: 0o600 });
   else rmSync(marksPath(path), { force: true });
@@ -332,16 +356,16 @@ function recordOf(raw: string | null, threadId: ThreadId): TaskResumePacket | nu
 }
 
 /** Names the saved file a record is staged over: any later save changes it, so a staged file that save could not remove reads as stale. */
-function savedMark(path: string): string {
-  return `${createHash("sha256").update(fileText(path) ?? "").digest("hex")}\n`;
+function savedMark(raw: string): string {
+  return `${createHash("sha256").update(raw).digest("hex")}\n`;
 }
 
-function stagedRecord(path: string, threadId: ThreadId): { raw: string; packet: TaskResumePacket } | null {
+function stagedRecord(path: string, threadId: ThreadId, header?: string): { text: string; raw: string; packet: TaskResumePacket } | null {
   const text = fileText(stagedPath(path), TASK_STATE_READ_MAX_BYTES + MARK_BYTES);
-  if (!text || text.slice(0, MARK_BYTES) !== savedMark(path)) return null;
+  if (!text || text.slice(0, MARK_BYTES) !== (header ?? savedMark(fileText(path) ?? ""))) return null;
   const raw = text.slice(MARK_BYTES);
   const packet = recordOf(raw, threadId);
-  return packet && { raw, packet };
+  return packet && { text, raw, packet };
 }
 
 function dropStaged(path: string): void {
@@ -357,11 +381,17 @@ export function writeTaskResumePacket(
   options: TaskStateOptions = {},
 ): TaskResumePacket {
   const { path, serialized, saved } = sealed(packet, options.dir ?? TASK_STATE_DIR);
-  writeMarks(path, saved);
+  return commitPacket(path, serialized, saved);
+}
+
+function commitPacket(path: string, serialized: string, saved: TaskResumePacket): TaskResumePacket {
+  const prepared = prepareMarks(path, serialized, saved, false);
   writeFileAtomic(path, serialized, { mode: 0o600 });
-  dropStaged(path);
-  pruneMarks(path, saved);
-  return saved;
+  // An unchanged header cannot invalidate a different stage. Keep a matching one until its marks land.
+  if (prepared.superseded) unlinkSync(stagedPath(path));
+  setMarks(path, prepared.next);
+  if (!prepared.superseded) dropStaged(path);
+  return prepared.packet;
 }
 
 /** A send's record, on disk before its dispatch but without the fsync; settleTaskResumePacket pays that after.
@@ -371,9 +401,9 @@ export function stageTaskResumePacket(
   options: TaskStateOptions = {},
 ): TaskResumePacket {
   const { path, serialized, saved } = sealed(packet, options.dir ?? TASK_STATE_DIR);
-  writeMarks(path, saved);
-  writeFileSync(stagedPath(path), savedMark(path) + serialized, { mode: 0o600 });
-  return saved;
+  const prepared = prepareMarks(path, serialized, saved, true);
+  if (!prepared.alreadyStaged) writeFileSync(stagedPath(path), prepared.text, { mode: 0o600 });
+  return prepared.packet;
 }
 
 export function settleTaskResumePacket(
@@ -383,10 +413,9 @@ export function settleTaskResumePacket(
   const path = taskStatePath(threadId, options.dir ?? TASK_STATE_DIR);
   if (!existsSync(stagedPath(path))) return null;
   const staged = stagedRecord(path, threadId);
-  if (staged) writeFileAtomic(path, staged.raw, { mode: 0o600 });
+  if (staged) return commitPacket(path, staged.raw, staged.packet);
   dropStaged(path);
-  if (staged) pruneMarks(path, staged.packet);
-  return staged ? marked(staged.packet, readMarks(path)) : null;
+  return null;
 }
 
 export function readTaskResumePacket(
@@ -394,8 +423,11 @@ export function readTaskResumePacket(
   options: TaskStateOptions = {},
 ): TaskResumePacket | null {
   const path = taskStatePath(threadId, options.dir ?? TASK_STATE_DIR);
-  const packet = stagedRecord(path, threadId)?.packet ?? recordOf(fileText(path), threadId);
-  return packet && marked(packet, readMarks(path));
+  const stage = stagedRecord(path, threadId);
+  const raw = stage?.text ?? fileText(path);
+  if (raw === null) return null;
+  const packet = stage?.packet ?? recordOf(raw, threadId);
+  return packet && marked(packet, marksFor(readMarks(path), raw));
 }
 
 export function deleteTaskResumePacket(
@@ -467,8 +499,7 @@ export function taskStateUpdateSchema(clipped: string[]) {
   }).strict()).transform((items) =>
     items.map((item, index) => ({
       ...item,
-      ...(item.ask && item.ask.length > ASK_LIMITS.ask ? { matchKey: askKeyOf(item.ask) } : {}),
-      ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
+      ...(item.ask && item.ask.length > ASK_LIMITS.ask ? clippedAskTitle(item.ask, clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask)) : {}),
       ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
     })),
   );

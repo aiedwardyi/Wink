@@ -100,6 +100,36 @@ describe("task asks", () => {
     expect(result.lastAskId).toBe(2);
   });
 
+  it("keeps an obsolete filing key from closing an ask renamed by ID", () => {
+    const original = "x".repeat(80) + "a";
+    const filed = fileLeftovers(undefined, [{ ask: original }], NOW)!;
+    const renamed = saved(mergeTaskAsks(filed, [{ id: "A1", ask: "Check search", status: "open" }], NOW + 1));
+    const replay = saved(mergeTaskAsks(renamed, [{ ask: original, status: "done" }], NOW + 2));
+    expect(replay.asks).toMatchObject([
+      { id: "A1", ask: "Check search", status: "open" },
+      { id: "A2", status: "done" },
+    ]);
+    expect(asksBlock(renamed.asks, NOW + 2)).toContain("A1 open unchecked");
+    expect(fileLeftovers(renamed, [{ ask: "Check search" }], NOW + 2)).toBeNull();
+    expect(fileLeftovers(renamed, [{ ask: original }], NOW + 2)?.lastAskId).toBe(2);
+  });
+
+  it("ignores supplied identity marks even on direct updates", () => {
+    const original = "x".repeat(80) + "a";
+    const book = saved(mergeTaskAsks(undefined, [{ ask: original, status: "open" }], NOW));
+    const forged = { ask: "Other work", status: "done" as const, matchKey: book.asks[0].matchKey };
+    const replay = saved(mergeTaskAsks(book, [forged], NOW + 1));
+    expect(replay.asks).toMatchObject([{ id: "A1", status: "open" }, { id: "A2", status: "done" }]);
+    expect(replay.asks[1]).not.toHaveProperty("matchKey");
+  });
+
+  it("never treats a legacy ellipsis as a full match after punctuation is stripped", () => {
+    const display = "x".repeat(79) + "…";
+    const legacy = ask(1, { ask: display });
+    const result = saved(mergeTaskAsks({ asks: [legacy] }, [{ ask: display + "?", status: "done" }], NOW));
+    expect(result.asks).toMatchObject([legacy, { id: "A2", status: "done" }]);
+  });
+
   it("matches full titles across filing and ID edits without changing reminders", () => {
     const first = "x".repeat(80) + "a";
     const next = "x".repeat(80) + "b";

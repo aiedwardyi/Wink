@@ -48,10 +48,18 @@ export interface SavedAsks { asks: TaskAsk[]; lastAskId: number }
 export const lastAskIdOf = (book: AskBook | undefined): number =>
   Math.max(book?.lastAskId ?? 0, ...(book?.asks ?? []).map((ask) => Number(ask.id.slice(1))));
 
+// Only the parser can carry a full-title key through clipping. Ignore string fields on raw updates.
+const parsedKey = Symbol("parsed ask key");
+
+export function clippedAskTitle(full: string, ask: string) {
+  const matchKey = askKeyOf(full);
+  return { ask, matchKey, [parsedKey]: matchKey };
+}
+
 export interface TaskAskUpdate {
   id?: string;
   ask?: string;
-  matchKey?: string;
+  [parsedKey]?: string;
   status: (typeof ASK_UPDATE_STATUSES)[number];
   ref?: string;
   /** parked only: the date it comes back */
@@ -92,14 +100,16 @@ export function trimClosed(asks: TaskAsk[]): TaskAsk[] {
   return trimmed;
 }
 
+const clippedTitle = /…[?？]?$/;
+const currentKey = (ask: TaskAsk) => ask.matchKey ?? (clippedTitle.test(ask.ask) ? ask.key : askKeyOf(ask.ask));
+
 function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
   const title = words(text);
   let key = matchKey;
   return asks.find((ask) => {
     if (!isOpenAsk(ask)) return false;
-    if (ask.matchKey) return ask.matchKey === (key ??= askKeyOf(text));
-    if (matchKey) return !ask.kind && (ask.key ?? askKeyOf(ask.ask)) === matchKey;
-    if (ask.key && /…[?？]?$/.test(ask.ask)) return ask.key === (key ??= askKeyOf(text));
+    if (matchKey && ask.kind) return false;
+    if (matchKey || ask.matchKey || clippedTitle.test(ask.ask)) return currentKey(ask) === (key ??= askKeyOf(text));
     return words(ask.ask) === title;
   });
 }
@@ -118,7 +128,8 @@ export function mergeTaskAsks(
     const id = update.id?.trim().toUpperCase();
     const full = update.ask?.trim() ?? "";
     const text = full.length > ASK_LIMITS.ask ? clip(full, ASK_LIMITS.ask) : full;
-    const matchKey = update.matchKey ?? (full !== text ? askKeyOf(full) : undefined);
+    const matchKey = update[parsedKey] ?? (full !== text ? askKeyOf(full) : undefined);
+    const identity = matchKey ?? (clippedTitle.test(text) ? askKeyOf(text) : undefined);
     const target = id
       ? asks.find((ask) => ask.id === id)
       : text ? matchingAsk(asks, text, matchKey) : undefined;
@@ -130,10 +141,11 @@ export function mergeTaskAsks(
     if (parked && !(until > now)) return { error: "A parked ask needs until, the future date it comes back, like 2026-12-01." };
     const status = update.status === "parked" ? "open" : update.status;
     if (target) {
-      if (id && text) {
-        if (matchKey) target.matchKey = matchKey;
-        else if (text !== target.ask) delete target.matchKey;
+      if (id && text && (matchKey || text !== target.ask)) {
         target.ask = text;
+        if (target.key) target.key = identity ?? askKeyOf(text);
+        if (identity) target.matchKey = identity;
+        else delete target.matchKey;
       }
       target.status = status;
       if (parked) target.until = until;
@@ -146,7 +158,7 @@ export function mergeTaskAsks(
     }
     if (!text) return { error: "A new ask needs ask, the user's words in brief; send id to update one." };
     last += 1;
-    asks.push({ id: `A${last}`, ask: text, status, ...(matchKey ? { matchKey } : {}), ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
+    asks.push({ id: `A${last}`, ask: text, status, ...(identity ? { matchKey: identity } : {}), ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
     added.push(`A${last}`);
   }
   const trimmed = trimClosed(asks);
@@ -188,8 +200,8 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   const filedKey = (promise: boolean, key: string) => `${promise ? "promise" : "ask"} ${key}`;
   const keys = new Set(asks.flatMap((filed) => {
     if (isQuestion(filed)) return [];
-    const key = filed.key ?? (/…\??$/.test(filed.ask) ? undefined : askKeyOf(filed.ask));
-    return [key, filed.matchKey].flatMap((value) => value ? [filedKey(isPromise(filed), value)] : []);
+    const key = currentKey(filed);
+    return key ? [filedKey(isPromise(filed), key)] : [];
   }));
   for (const item of left) {
     // a long question keeps its "?" so a later turn still reads it as one
