@@ -433,7 +433,7 @@ function cachedContextWindows(home: string, account: boolean): Map<string, numbe
 }
 
 /** Official rows planned on the window Codex really gives them, not the 128k fallback. */
-export function withCodexContextWindows(catalog: ModelCatalog, home: string, account = false): ModelCatalog {
+function withCodexContextWindows(catalog: ModelCatalog, home: string, account = false): ModelCatalog {
   const windows = cachedContextWindows(home, account);
   if (!windows.size) return catalog;
   return {
