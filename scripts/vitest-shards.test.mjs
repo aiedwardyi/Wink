@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 import { ciShards, overlappingPaths, packShards, timingsFromReports } from "./vitest-shards.mjs";
 
@@ -35,8 +36,10 @@ describe("packShards", () => {
 describe("ciShards", () => {
   it("keeps server, Electron and live shell tests serial and covers every file once", () => {
     const files = Object.keys(timings);
-    const shards = ciShards(files, timings, 14);
-    expect(shards).toHaveLength(14);
+    const { jobs } = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+    const matrix = jobs.vitest.strategy.matrix.shard;
+    const shards = ciShards(files, timings, matrix.length);
+    expect(matrix).toEqual(shards.map((_, i) => i + 1));
     expect(shards.flatMap(shard => shard.files).sort()).toEqual(files.sort());
     const serial = shards.filter(shard => shard.workers === 1).flatMap(shard => shard.files);
     expect(serial).toEqual(expect.arrayContaining(files.filter(file => /^(server|electron)\//.test(file))));
