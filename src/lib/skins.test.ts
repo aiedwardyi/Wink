@@ -105,24 +105,42 @@ describe("skins", () => {
       if (selector.includes('[data-skin="messenger"]')) expect(selector).toContain('[data-skin="astra"]');
     }
     const silk = css.match(/[^{}]+\{[^{}]*dial-silk\.jpg[^{}]*\}/g) ?? [];
-    expect(silk).toHaveLength(1);
-    expect(silk[0]).toContain('[data-skin="astra"]');
-    expect(silk[0]).toContain("[data-orbit-transcript]");
-    expect(silk[0]).not.toContain('[data-skin="messenger"]');
+    expect(silk).toHaveLength(2);
+    for (const id of ["astra", "astra-dark"]) {
+      const rule = silk.find((block) => block.includes(`[data-skin="${id}"]`));
+      expect(rule).toContain("[data-orbit-transcript]");
+      expect(rule).toContain("[data-mini-thread]");
+      expect(rule).not.toContain('[data-skin="messenger"]');
+    }
   });
 
-  it("keeps Astra's worker rows, notes and timestamps on a solid light surface", () => {
+  it("uses the dark hero palette with contrasting speech bubbles on Astra Dark", () => {
+    expect(SKINS).toContainEqual({ id: "astra-dark", name: "Astra Dark" });
+    expect(LIGHT_SKIN_IDS.has("astra-dark")).toBe(false);
+    const color = (name: string) => skinToken("astra-dark", `--color-${name}`);
+    expect(color("app")).toBe("#0b0e19");
+    expect(color("panel")).toBe("#161c2c");
+    expect(color("ink")).toBe("#f4f6ff");
+    expect(contrast(color("bubble-user"), color("panel"))).toBeGreaterThanOrEqual(1.5);
+    for (const surface of ["app", "panel", "bubble-user"]) {
+      for (const ink of ["ink", "ink-secondary", "accent-text"]) {
+        expect(contrast(color(ink), color(surface)), `${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it.each(["astra", "astra-dark"])("keeps worker rows, notes and timestamps on a solid surface in %s", (id) => {
     const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-      .filter(([, selector]) => selector.includes('[data-skin="astra"]'));
+      .filter(([, selector]) => selector.includes(`[data-skin="${id}"]`));
     for (const label of ["[data-worker-run]", "[data-orbit-note]", "button.cursor-default.tabular-nums"]) {
       const body = rules.find(([, selector]) => selector.includes(label))?.[2];
       expect(body, label).toContain("background-color: var(--color-app);");
     }
     const timestamp = rules.find(([, selector]) => selector.includes("button.cursor-default.tabular-nums"))?.[2];
     expect(timestamp).toContain("color: var(--color-ink-secondary);");
-    const app = cssToken("astra", "--color-app")!;
+    const app = cssToken(id, "--color-app")!;
     for (const ink of ["ink", "ink-secondary", "warning", "success", "danger"]) {
-      expect(contrast(cssToken("astra", `--color-${ink}`)!, app), ink).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(cssToken(id, `--color-${ink}`)!, app), ink).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -138,7 +156,7 @@ describe("skins", () => {
     const boxy = css.match(
       /:root\[data-shape="boxy"\]:is\(([\s\S]*?)\)\s*\[data-orbit-message="bot"\][^{]+\{([^}]*)\}/,
     )?.[0] ?? "";
-    const ids = ["precision", "precision-arcade", "precision-arcade-light", "notebook", "messenger", "astra", "community", "community-light", "code-review", "blueprint", "blueprint-gray", "blueprint-charcoal"];
+    const ids = ["precision", "precision-arcade", "precision-arcade-light", "notebook", "messenger", "astra", "astra-dark", "community", "community-light", "code-review", "blueprint", "blueprint-gray", "blueprint-charcoal"];
     for (const id of ids) {
       expect(boxy).toContain(`[data-skin="${id}"]`);
     }

@@ -179,7 +179,7 @@ describe("Picker style strip", () => {
   });
 
   it.each(["dial", "list", "chart"])("%s keeps Tab and Shift+Tab inside the open strip, whichever look is on", async (view) => {
-    for (const look of ["theme", "light", "atelier", "sage"] as const) {
+    for (const look of ["theme", "light", "atelier", "sage", "astra-dark"] as const) {
       savePickerLook(look);
       await mount(view);
       for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
@@ -291,7 +291,7 @@ describe("Picker style strip", () => {
     await altT();
     expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
     await tap('[data-picker-more="look"]');
-    expect(looks().at(-1)).toBe("Sage");
+    expect(looks().slice(4)).toEqual(["Sage", "Astra Dark"]);
     await tap('[data-picker-look="sage"]');
     expect(localStorage.getItem("omb-model-picker-look")).toBe("sage");
     expect(document.querySelector('[data-look="sage"][data-skin="atelier"]')).not.toBeNull();
@@ -300,6 +300,25 @@ describe("Picker style strip", () => {
     await tap('[data-picker-more="look"]');
     await tap('[data-picker-look="atelier"]');
     expect(localStorage.getItem("omb-model-picker-look")).toBe("atelier");
+  });
+
+  it.each(["dial", "quick", "list", "chart"])("applies Astra Dark independently from More looks in %s", async (view) => {
+    localStorage.setItem("omb-skin", "astra");
+    await mount(view);
+    await altT();
+    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
+    await tap('[data-picker-more="look"]');
+    expect(looks().slice(4)).toEqual(["Sage", "Astra Dark"]);
+    await tap('[data-picker-look="astra-dark"]');
+    const picker = document.querySelector(view === "quick" ? "[data-quick-model-picker]" : ".model-cross-backdrop")!;
+    expect(picker.getAttribute("data-look")).toBe("astra-dark");
+    expect(picker.getAttribute("data-skin")).toBe("astra-dark");
+    expect(picker.hasAttribute("data-light")).toBe(false);
+    expect(localStorage.getItem("omb-skin")).toBe("astra");
+    await altT();
+    expect(looks()).toEqual(["Auto", "Dark", "Light", "Astra Dark*"]);
+    await tap('[data-picker-look="theme"]');
+    expect(picker.getAttribute("data-look")).toBe("light");
   });
 
   it("leaves Enter and Space native on a focused tile, and its click closes the strip", async () => {

@@ -60,6 +60,7 @@ const SKIN_CHROME = Object.freeze({
   notebook: Object.freeze({ color: "#ffffff", symbolColor: "#686862" }),
   messenger: Object.freeze({ color: "#f8f9fb", symbolColor: "#606671" }),
   astra: Object.freeze({ color: "#f8f9fb", symbolColor: "#606671" }),
+  "astra-dark": Object.freeze({ color: "#0b0e19", symbolColor: "#c6cfe4" }),
   community: Object.freeze({ color: "#313338", symbolColor: "#b5bac1" }),
   "community-light": Object.freeze({ color: "#ebedef", symbolColor: "#4e5058" }),
   "code-review": Object.freeze({ color: "#ffffff", symbolColor: "#59636e" }),

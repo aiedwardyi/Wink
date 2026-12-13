@@ -89,6 +89,7 @@ export const SKIN_IDS = [
   "warp",
   "circuit",
   "glass-waves",
+  "astra-dark",
 ] as const;
 export type SkinId = (typeof SKIN_IDS)[number];
 
@@ -180,6 +181,7 @@ export const SKINS: readonly Skin[] = [
   { id: "warp", name: "Warp", nameKey: "settings.skin.warp", animated: true },
   { id: "circuit", name: "Circuit", nameKey: "settings.skin.circuit", animated: true },
   { id: "glass-waves", name: "Glass Waves", nameKey: "settings.skin.glassWaves", animated: true },
+  { id: "astra-dark", name: "Astra Dark" },
 ];
 
 /** Must match electron/skin-overlay.cjs; skins.test.ts pins it. */

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { HUD_SKIN_IDS, LIGHT_SKIN_IDS, type SkinId } from "./skins";
 import { trackSetting } from "./usage-stats";
 
-export const PICKER_LOOK_CHOICES = ["theme", "dark", "light", "atelier", "sage"] as const;
+export const PICKER_LOOK_CHOICES = ["theme", "dark", "light", "atelier", "sage", "astra-dark"] as const;
 export type PickerLookChoice = (typeof PICKER_LOOK_CHOICES)[number];
 export type PickerLook = Exclude<PickerLookChoice, "theme">;
 // A new key: looks saved by the old Settings row (omb-picker-look) stay ignored.
@@ -21,15 +21,21 @@ function readPickedLook(): PickerLookChoice {
 let picked = readPickedLook();
 
 export function pickerLook(skin: SkinId): PickerLook {
-  return skin === "atelier" ? "atelier" : LIGHT_SKIN_IDS.has(skin) ? "light" : "dark";
+  if (skin === "atelier" || skin === "astra-dark") return skin;
+  return LIGHT_SKIN_IDS.has(skin) ? "light" : "dark";
+}
+
+export function isLightPickerLook(look: PickerLook): boolean {
+  return look !== "dark" && look !== "astra-dark";
 }
 
 /** The skin whose colors the picker borrows, when not the app's own. */
 export function pickerLookSkin(skin: SkinId, look: PickerLook): SkinId | undefined {
   if (look === "sage") return "atelier";
-  if (look === "atelier") return skin === "atelier" ? undefined : "atelier";
+  if (look === "atelier" || look === "astra-dark") return skin === look ? undefined : look;
   if (look === "light") return LIGHT_SKIN_IDS.has(skin) && skin !== "atelier" ? undefined : "wink-day";
-  return LIGHT_SKIN_IDS.has(skin) ? "wink-black" : HUD_SKIN_IDS.has(skin) ? "precision" : undefined;
+  if (LIGHT_SKIN_IDS.has(skin) || skin === "astra-dark") return "wink-black";
+  return HUD_SKIN_IDS.has(skin) ? "precision" : undefined;
 }
 
 export function shownPickerLook(choice: PickerLookChoice, skin: SkinId): PickerLook {

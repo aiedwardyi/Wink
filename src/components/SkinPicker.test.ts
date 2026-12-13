@@ -101,6 +101,18 @@ describe("featured themes", () => {
     for (const skin of SKINS) expect(nextSkin(skin.id)).not.toBe(id);
   });
 
+  it("adds Astra Dark at the end of the still dark themes under More", async () => {
+    await mount("precision-arcade");
+    expect(names()).not.toContain("Astra Dark");
+    await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    expect(sections().filter((section) => section.title === "Dark").at(-1)?.skins.at(-1)).toBe("astra-dark");
+    const tile = tiles().find((button) => button.dataset.skinTile === "astra-dark")!;
+    expect(tile.querySelector("[data-mini-scene]")).toBeNull();
+    await act(async () => tile.click());
+    expect(readSkin()).toBe("astra-dark");
+    expect(tile.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("switches between Astra and Messenger as separate still Light themes", async () => {
     await mount("precision-arcade");
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());

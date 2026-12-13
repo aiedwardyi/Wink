@@ -144,6 +144,25 @@
   .pss-tiles { gap: 6px; }
   .pss-tile { padding: 4px; gap: 4px; border-radius: 10px; }
   .pss-name { font-size: 11px; }
+  [data-picker-look="astra-dark"] .pss-name { gap: 2px; padding: 0; letter-spacing: -.02em; }
+}
+
+.pss-mini[data-look="astra-dark"] {
+  position: relative;
+  isolation: isolate;
+  --pv-line: #687a9d;
+}
+
+@scope (.model-cross-backdrop[data-look="astra-dark"], .picker-style-host[data-look="astra-dark"]) {
+  .model-cross-header .picker-style-button { background: var(--color-raised); border-color: #687a9d; }
+  .picker-style-strip {
+    --pss-ground: var(--color-panel);
+    --pss-edge: #43516f;
+    --pss-ink: var(--color-ink);
+    --pss-dim: #acbad5;
+    --pss-tile: #687a9d;
+    --pss-on: var(--color-raised);
+  }
 }
 
 @scope (.model-cross-backdrop[data-light], .picker-style-host[data-light]) {

@@ -128,7 +128,7 @@ const faceWarm = { done: false };
 
 // A face's first open pays its first style, layout and code warm-up (about twice a later open); desktop pays it once per page at idle,
 // on a hidden face the picker mounts for one frame. True while that face should be mounted.
-export function useDialWarm(enabled: boolean, open: boolean, light: boolean): boolean {
+export function useDialWarm(enabled: boolean, open: boolean, usesSilk: boolean): boolean {
   const desktop = useMatch(DIAL_QUERY, enabled);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
@@ -140,7 +140,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
         if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
         faceWarm.done = true;
         // Hidden CSS backgrounds fetch without decoding. Warm the cache without retaining the image.
-        if (light) {
+        if (usesSilk) {
           const silk = new Image();
           silk.src = dialSilk;
           silk.decode().catch(() => undefined);
@@ -152,7 +152,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
       clearTimeout(timer);
       if (idle) window.cancelIdleCallback(idle);
     };
-  }, [desktop, open, light]);
+  }, [desktop, open, usesSilk]);
   useEffect(() => {
     if (!warm) return;
     const frame = requestAnimationFrame(() => setWarm(false));
@@ -164,7 +164,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
 export type ModelDialHandle = { key: (event: ReactKeyboardEvent) => boolean };
 
 type ModelDialProps = {
-  surface: "silk" | "atelier" | "sage" | undefined;
+  surface: "silk" | "atelier" | "sage" | "astra-dark" | undefined;
   rows: PickerRow[];
   draft: ModelSelection;
   canCommit: (selection: ModelSelection) => boolean;

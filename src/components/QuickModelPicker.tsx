@@ -8,7 +8,7 @@ import { chipEffortLabel, chipEffortShortLabel, modelFamilyAccent } from "@/lib/
 import { dialPrice, dialScore, dialTier } from "@/lib/model-dial";
 import { effortHeat } from "@/lib/effort-heat";
 import { pickerPrice } from "@/lib/model-index";
-import { pickerLookSkin, type PickerLook } from "@/lib/picker-look";
+import { isLightPickerLook, pickerLookSkin, type PickerLook } from "@/lib/picker-look";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
@@ -255,7 +255,7 @@ export function QuickModelPicker({
   const activeAnimsRef = useRef<Animation[]>([]);
   const [spot, setSpot] = useState<Spot>(() => placeQuickPopover(triggerRef.current));
 
-  const light = look !== "dark";
+  const light = isLightPickerLook(look);
   const borrowedSkin = pickerLookSkin(skin, look);
   const selectedRowIndex = Math.max(0, rows.findIndex((row) => row.instance.instanceId === selection.instanceId));
   const selectedRow = rows[selectedRowIndex];

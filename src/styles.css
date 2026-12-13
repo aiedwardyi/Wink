@@ -3064,8 +3064,41 @@ html:lang(ko) {
   --radius-xl: 18px;
 }
 
+[data-skin="astra-dark"] {
+  color-scheme: dark;
+  --color-app: #0b0e19;
+  --color-panel: #161c2c;
+  --color-raised: #222b40;
+  --color-raised-hover: #303e5d;
+  --color-card: #20283c;
+  --color-inset: #101628;
+  --color-control: #252f47;
+  --color-hairline: #35415b;
+
+  --color-ink: #f4f6ff;
+  --color-ink-secondary: #c6cfe4;
+
+  --color-accent: #78b4ff;
+  --color-accent-border: #83a7ff;
+  --color-accent-text: #9dbbff;
+  --color-focus: #9dbbff;
+  --color-accent-ink: #0b0e19;
+  --color-bubble-user: #29416d;
+
+  --color-success: #68dfa4;
+  --color-danger: #ff8e89;
+  --color-danger-ink: #0b0e19;
+  --color-warning: #ffcb83;
+  --color-scrollbar: #526181;
+  --color-maus-line: #c6cfe4;
+
+  --radius-lg: 12px;
+  --radius-xl: 18px;
+}
+
 [data-skin="messenger"],
 [data-skin="astra"],
+[data-skin="astra-dark"],
 [data-skin="precision-arcade-light"]:not(:lang(ko)) {
   --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system,
     BlinkMacSystemFont, "Malgun Gothic", system-ui, sans-serif;
@@ -3077,12 +3110,12 @@ html:lang(ko) {
     "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
 }
 
-:is([data-skin="messenger"], [data-skin="astra"]) [data-orbit-message] [data-orbit-message-content] {
+:is([data-skin="messenger"], [data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message] [data-orbit-message-content] {
   line-height: 1.55;
   padding: 10px 14px;
 }
 
-:is([data-skin="messenger"], [data-skin="astra"]) [data-orbit-message="bot"] [data-orbit-message-content] {
+:is([data-skin="messenger"], [data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message="bot"] [data-orbit-message-content] {
   background: var(--color-panel);
   border: 1px solid var(--color-hairline);
   border-radius: 18px 18px 18px 4px;
@@ -3094,8 +3127,39 @@ html:lang(ko) {
   color: var(--color-accent-ink);
 }
 
-:is([data-skin="messenger"], [data-skin="astra"]) .chat-md :is(code, pre) {
+:is([data-skin="messenger"], [data-skin="astra"], [data-skin="astra-dark"]) .chat-md :is(code, pre) {
   font-family: "Consolas", "Cascadia Mono", "Malgun Gothic", monospace;
+}
+
+/* The hero's filter belongs to the silk alone, behind the scrolling messages and controls. */
+[data-skin="astra-dark"] [data-orbit-transcript]::before,
+[data-skin="astra-dark"] > [data-mini-thread]::before,
+.model-dial[data-clear-face="astra-dark"]::before,
+:is([data-picker-style="dial"], [data-picker-look]) .pss-mini[data-look="astra-dark"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url("./assets/dial-silk.jpg") center / 100% 100% no-repeat;
+  filter: invert(1) hue-rotate(180deg) brightness(1.5);
+  mix-blend-mode: screen;
+  mask-image: linear-gradient(transparent, #000 28%, #000 63%, transparent 92%);
+}
+
+[data-skin="astra-dark"] [data-orbit-transcript] {
+  background-color: var(--color-app);
+}
+
+[data-skin="astra-dark"] [data-orbit-transcript]::before {
+  opacity: .68;
+}
+
+[data-skin="astra-dark"] [data-orbit-message="user"] [data-orbit-message-content] {
+  background: var(--color-bubble-user);
+  border: 1px solid #526c9f;
+  border-radius: 18px 18px 4px 18px;
+  color: var(--color-ink);
 }
 
 /* Keep both silk edges in view on narrow threads. */
@@ -3108,12 +3172,12 @@ html:lang(ko) {
   background: var(--color-accent);
 }
 
-[data-skin="astra"] > [data-mini-thread] > .bg-card {
+:is([data-skin="astra"], [data-skin="astra-dark"]) > [data-mini-thread] > .bg-card {
   background: var(--color-panel);
 }
 
 /* These labels sit outside the solid bubbles. */
-[data-skin="astra"] [data-orbit-transcript] :is(
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
   [data-worker-run], [data-orbit-note], [data-room-speaker], [data-image-caption],
   [data-message-hover-actions], [data-day-separator], button[aria-expanded].bg-inset\/25,
   [data-run] div.px-3.text-ink-secondary
@@ -3122,24 +3186,24 @@ html:lang(ko) {
 }
 
 @media (hover: hover) {
-  [data-skin="astra"] [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:hover, button:focus-visible) {
+  :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:hover, button:focus-visible) {
     background-color: var(--color-app);
   }
 }
 
 @media (hover: none) {
-  [data-skin="astra"] [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:focus-visible) {
+  :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:focus-visible) {
     background-color: var(--color-app);
   }
 }
 
-[data-skin="astra"] [data-day-separator] {
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-day-separator] {
   width: fit-content;
   margin-inline: auto;
   background-clip: content-box;
 }
 
-[data-skin="astra"] [data-orbit-message] button.cursor-default.tabular-nums {
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message] button.cursor-default.tabular-nums {
   color: var(--color-ink-secondary);
   background-color: var(--color-app);
 }
@@ -4543,6 +4607,7 @@ html:lang(ko) {
   [data-skin="notebook"],
   [data-skin="messenger"],
   [data-skin="astra"],
+  [data-skin="astra-dark"],
   [data-skin="community"],
   [data-skin="community-light"],
   [data-skin="code-review"],
