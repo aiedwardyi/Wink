@@ -290,7 +290,7 @@ const TOOLS = [
   {
     name: "update_task_state",
     description:
-        "Save task state across restarts and model switches. Call after meaningful plan changes, completed milestones, new blockers or artifacts, and before long work. Avoid per-tool updates. Still give a final answer. If the user asks you to stop or wait so they can switch models, set pause_automatic_wakes to true and end the turn.",
+      "Save verified progress across restarts and model switches. Update on milestones, plan changes, blockers, new files and before long work. On a user stop or model-switch pause, set pause_automatic_wakes and end. Still give a final answer.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -314,7 +314,7 @@ const TOOLS = [
           minLength: 1,
           maxLength: 300,
           pattern: "\\S",
-          description: "One concise milestone that is actually complete, at most 300 characters. Omit when nothing new finished.",
+          description: "One verified new milestone, at most 300 characters. Omit if none.",
         },
           next_action: { type: "string", maxLength: 300, pattern: "^$|\\S", description: "The exact next useful action, at most 300 characters. Empty string clears it." },
           pause_automatic_wakes: { type: "boolean", description: "Set true only when the user asks you to stop or pause. Holds worker-report wake-ups until their next message; does not stop workers or end your current turn." },
@@ -346,7 +346,7 @@ const TOOLS = [
         },
         asks: {
           type: "array",
-          description: "The user's asks. Add each new ask without an id in the turn the user makes it; one that matches an open ask merges into it. Send its id with a new status to update it. Close with done or declined, never drop one; park one with until to bring it back on that date. Asks you leave out stay as they are.",
+          description: "Add new asks without an id that turn. Matching open asks merge. Update by id and status. Close with done or declined. Park with until. Omitted asks stay.",
           items: {
             type: "object",
             additionalProperties: false,
@@ -469,13 +469,13 @@ const TOOLS = [
   {
     name: "ask_user",
     description:
-      "Ask the user something you need to keep going: a decision, a preference, missing information, or sign-off before something consequential. It does not pause you: the question shows as a card at the bottom of their chat, your row in their bot list glows, and they get an alert. Their answer arrives as a message from them; an answer to an earlier question starts with Re: and that question. Keep working on anything that does not depend on it; if nothing is left, end your turn. Give choices for quick picks, including yes/no and permission questions, and leave them out for open questions. Earlier unanswered questions stay open on their screen, so never re-ask them; ask the exact same question again only to change it, which replaces the earlier card. Never use it for optional offers like 'want me to...?'.",
+      "Ask for a needed decision, preference, fact or sign-off. Skip optional offers. It does not pause you. Continue independent work and end if blocked. Answers arrive in chat and may quote the question with Re:. Give choices for quick picks including yes/no and permission questions. Omit choices for open questions. Open cards persist. Repeat the exact question only to replace its card.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        question: { type: "string", description: "One short question, 1-2 lines on a phone. Background goes in your message, not here. When closing, repeat the exact question." },
-        close: { type: "boolean", description: "Close your matching open question as answered in chat. Use when the user answered it in their own words; no new card or alert." },
+        question: { type: "string", description: "One short question (1-2 phone lines). Put background in chat. Repeat it exactly to close." },
+        close: { type: "boolean", description: "Close a matching open question the user answered in chat. Sends no new card or alert." },
         answer: { type: "string", description: "Exact words" },
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
@@ -492,7 +492,7 @@ const TOOLS = [
   {
     name: "show_image",
     description:
-      "Show a local image file (PNG, JPEG, GIF, or WebP, up to 10 MiB) in this chat; in a team room everyone there sees it. Use it whenever you create or find an image the user should see, instead of ending with a file path. Returns the image's URL.",
+      "Show a local PNG, JPEG, GIF or WebP up to 10 MiB to everyone in this chat. Use for images the user should see. Returns its URL.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

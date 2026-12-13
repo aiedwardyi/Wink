@@ -1,5 +1,10 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+/** Only typed turns can consume user-only notices and recall. */
+export function turnStartedByUser(opts?: { automationSource?: string; commsDepth?: number; cardContinuation?: boolean }): boolean {
+  return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
+}
+
 
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";

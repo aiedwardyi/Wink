@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
+import { turnStartedByUser } from "./turn-context.ts";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -662,14 +663,13 @@ describe("send path wiring", () => {
     return source.slice(start, end);
   };
   const body = [
-    section("function turnStartedByUser", "\nconst SHOW_IMAGE_GUIDANCE"),
     section("  const recallNotes =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
     "return turnPrompt;",
   ].join("\n");
-  const run = new Function(`${ts.transpileModule(`function run(scope) { with (scope) { ${body} } }`, {
+  const run = new Function("turnStartedByUser", `${ts.transpileModule(`function run(scope) { with (scope) { ${body} } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-  }).outputText}\nreturn run;`)() as (scope: object) => string;
+  }).outputText}\nreturn run;`)(turnStartedByUser) as (scope: object) => string;
 
   const turn = (opts: object | undefined, driverKind = "claudeAgent", notOwner: string[] = [], extra: object = {}) => {
     const take = vi.fn((): string[] => ["[recall]"]);
