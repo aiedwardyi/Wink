@@ -809,6 +809,7 @@ export function TerminalWorkspace({
   };
   const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, exited: item.exited, changedAt: item.changedAt }));
   const chip = rosterChip(workers, roster);
+  const permission = pane !== null && chip.permissionPanes.has(pane);
   const paneOrder = workerPaneOrder(roster, workers);
   useLayoutEffect(() => {
     if (!visible) return;
@@ -858,7 +859,7 @@ export function TerminalWorkspace({
             ) : null}
           </div>
         </div>
-        {bot.busy && <span className="shrink-0 text-[11px] text-accent-text" role="status">{t("terminal.agentWorking")}</span>}
+        {(permission || bot.busy) && <span className="shrink-0 text-[11px] text-accent-text" role="status">{t(permission ? "workers.waiting" : "terminal.agentWorking")}</span>}
         {pane !== null && !webBridge && (
           <button type="button" onClick={() => requestClosePane(pane)} disabled={closingPane === pane} aria-label={t("terminal.closePane")} title={t("terminal.closePane")} className={HEADER_ICON}>
             <SquareX size={18} />

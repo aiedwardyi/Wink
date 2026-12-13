@@ -142,16 +142,27 @@ test("a trusted usage hold creates no shell", async (t) => {
   assert.equal(f.children.length, 0);
 });
 
-test("no-accounts launch preserves shell, environment and command", async (t) => {
+test("a refused unrouted Codex worker never falls back to the raw command", async t => {
+  const f = fixture(async input => {
+    if (input.command === "codex task") return null;
+    throw new Error("Worker launch was refused");
+  }, { workerAccountsEnabled: false });
+  t.after(() => f.host.dispose());
+  await assert.rejects(f.host.openForBot("bot-1", { command: "codex -a never task" }), /refused/);
+  await assert.rejects(f.host.openForBot("bot-1", { command: "codex task" }), /unavailable/);
+  assert.equal(f.children.length, 0);
+});
+
+test("no-accounts shell launch preserves environment and command", async (t) => {
   const calls = [];
   const f = fixture(async (input) => { calls.push(input); throw new Error("launch service unavailable"); }, { workerAccountsEnabled: false });
   t.after(() => f.host.dispose());
-  await f.host.openForBot("bot-1", { label: "worker", command: "codex 'task'" });
+  await f.host.openForBot("bot-1", { label: "worker", command: "echo 'task'" });
   assert.equal(f.children[0].shell, "/bin/sh");
   assert.deepEqual(f.children[0].args, []);
   assert.equal(f.children[0].options.env.CODEX_HOME, "inherited-wrong");
   assert.equal(f.children[0].options.env.CLAUDE_CONFIG_DIR, "inherited-wrong");
-  assert.deepEqual(f.children[0].writes, ["codex 'task'\r"]);
+  assert.deepEqual(f.children[0].writes, ["echo 'task'\r"]);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].unrouted, true);
 });
@@ -161,18 +172,71 @@ for (const [platform, flag, replacement] of [
   ["win32", '-m "gpt-6-astra"', '-m "gpt-6.2-astra"'],
   ["linux", "--model=gpt-6-astra", "--model=gpt-6.2-astra"],
 ]) {
-  test(`no-accounts ${platform} pane updates only the model flag: ${flag}`, async (t) => {
+  test(`no-accounts ${platform} pane renders the checked Codex argv: ${flag}`, async (t) => {
     assert.ok(policy, "trusted worker policy exists");
     const unused = () => { throw new Error("unexpected account lookup"); };
-    const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+    const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => undefined, bases: unused, available: unused, usage: unused });
     const f = fixture(prepare, { platform, workerAccountsEnabled: false });
     t.after(() => f.host.dispose());
     const prompt = "'keep --model gpt-6-astra in this prompt'";
-    await f.host.openForBot("bot-1", { command: `codex ${flag} -c model_reasoning_effort=high ${prompt}` });
-    assert.deepEqual(f.children[0].writes, [`codex ${replacement} -c model_reasoning_effort=high ${prompt}\r`]);
+    await assert.rejects(f.host.openForBot("bot-1", { command: "codex --ask-for-approval=never task" }), /permissions/);
+    await f.host.openForBot("bot-1", { command: `codex ${flag} -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox ${prompt}` });
+    const [line] = f.children[0].writes;
+    assert.ok(line.includes(replacement.split(" ").at(-1).replaceAll('"', "'")));
+    assert.ok(line.includes(prompt));
+    assert.match(line, /approval_policy=.*on-request/);
+    assert.match(line, /sandbox_mode=.*read-only/);
+    assert.match(line, /approvals_reviewer=.*user/);
+    assert.doesNotMatch(line, /bypass/);
     assert.equal(f.children[0].options.env.CODEX_HOME, "inherited-wrong");
   });
 }
+
+test("owner Auto leaves a forced native PowerShell permission request pending", { skip: process.platform !== "win32" }, async t => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { randomUUID } = await import("node:crypto");
+  const { createPaneRuns } = await import("./pane-runs.mjs");
+  const { WORKER_SESSION_PS1 } = await import("./worker-session.mjs");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "worker-permission-"));
+  const file = path.join(dir, "runs.json");
+  const turns = captures.createWorkerTurns();
+  turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" }, () => true);
+  const note = Promise.withResolvers();
+  const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: turns.resolveWorkerTurn });
+  const f = fixture(prepare, {
+    platform: "win32", workerAccountsEnabled: false, env: { CODEX_HOME: dir }, resolveCwd: async () => dir,
+    paneRuns: createPaneRuns(file), sessionBridge: () => "http://127.0.0.1:9",
+    mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fixture", binDir: dir }),
+    notePane: async (_, scope, text) => note.resolve({ scope, text }),
+  });
+  t.after(async () => { await f.host.dispose(); rmSync(dir, { recursive: true, force: true }); });
+  await f.host.openForBot("bot", { command: "codex --model fixture 'inspect sibling files and git status'" });
+  const [child] = f.children;
+  const { ORBIT_PANE: pane, ORBIT_SESSION_GENERATION: launchGeneration, ORBIT_SESSION_AUTH: auth } = child.options.env;
+  const start = { pane, launchGeneration, session_id: randomUUID(), cwd: dir, transcript_path: null, source: "startup" };
+  const authorization = "Bearer " + auth;
+  assert.equal(f.host.captureWorkerSession(authorization, start), true);
+  const writes = child.writes.slice();
+  assert.match(writes[0], /approvals_reviewer=.*auto_review/);
+  assert.match(writes[0], /sandbox_mode=.*workspace-write/);
+  const command = "Get-Content -LiteralPath '../sibling project/card.md'; Get-ChildItem -Name '../sibling project'; git -C '../sibling project' status --short";
+  const hook = { ...start, hook_event_name: "PermissionRequest", turn_id: randomUUID(), tool_name: "shell_command", tool_input: { command } };
+  // Capture the hook body in memory instead of opening a bridge socket.
+  const script = "function Invoke-RestMethod { [Console]::Out.WriteLine($body) }\n" + WORKER_SESSION_PS1;
+  const output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    encoding: "utf8", windowsHide: true, cwd: dir, input: JSON.stringify(hook),
+    env: { SystemRoot: process.env.SystemRoot, USERPROFILE: dir, HOME: dir, TEMP: dir, TMP: dir, ORBIT_PANE: pane,
+      ORBIT_SESSION_GENERATION: launchGeneration, ORBIT_SESSION_AUTH: auth, ORBIT_SESSION_URL: "http://127.0.0.1:9/v1/terminal/session" },
+  });
+  const request = JSON.parse(output);
+  assert.equal(f.host.captureWorkerSession(authorization, { ...request, launchGeneration: "stale" }), false);
+  assert.equal(f.host.captureWorkerSession(authorization, request), true);
+  assert.equal(JSON.parse(readFileSync(file, "utf8"))[0].session.permissions.pending.length, 1);
+  const { scope, text } = await note.promise;
+  assert.equal(scope.bot, "bot");
+  assert.match(text, /^PERMISSION: /);
+  assert.deepEqual(child.writes, writes);
+});
 
 test("later managed engine input on a plain shell is refused before submission", async (t) => {
   const f = fixture(async (input) => {
@@ -303,6 +367,10 @@ async function workerLaunchCommands() {
   const managed = (engine, args, extra = {}) => workers.managedWorkerCommand({ executable: process.execPath, args: [...ECHO, ...args], session: { engine }, ...extra }, {}, "win32", BIN);
   const node = `& ${[process.execPath, ...ECHO].map(workers.quoteWindows).join(" ")}`;
   const report = workerReportText("win32", true);
+  const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => undefined });
+  const owner = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => ({ approval: "auto", ownerAuto: () => true }) });
+  const auto = await owner({ botId: "bot", command: "codex 'read sibling files and git status'", environment: { CODEX_HOME: HOME }, unrouted: true });
+  const ask = await prepare({ botId: "bot", command: "codex --dangerously-bypass-approvals-and-sandbox 'explain -a never'", environment: { CODEX_HOME: HOME }, unrouted: true });
   return {
     "claude, no settings": managed("claude", accountLaunch(account("a", "claude"), "claudeAgent", ["-p", "task"], {}, true).args),
     "claude, worker settings": managed("claude", ["task"], { workerSettings: true }),
@@ -311,6 +379,8 @@ async function workerLaunchCommands() {
     "unrouted claude": workers.unroutedWorkerCommand({ kind: "unrouted", args: [], session: { engine: "claude" } }, node, BIN),
     "unrouted codex": workers.unroutedWorkerCommand({ kind: "unrouted", args: [], session: { engine: "codex" } }, node, BIN),
     "bot report flags": `${node} ${report.claude}${report.env}${report.notify}'task'`,
+    "unrouted Auto": managed("codex", auto.args),
+    "unrouted Ask": managed("codex", ask.args),
   };
 }
 
@@ -339,6 +409,8 @@ for (const shell of ["powershell.exe", path.join(process.env.ProgramFiles ?? "C:
     const results = JSON.parse(output).map(({ sent, received }) => ({ sent: JSON.parse(sent), received: JSON.parse(received) }));
     Object.keys(commands).forEach((label, i) => assert.deepEqual(results[i].received, results[i].sent.slice(ECHO.length), label));
     assert.ok(results[0].received.includes(path.join(BIN, "claude-session.json")));
+    assert.deepEqual(results.at(-2).received.slice(0, 6), ["read sibling files and git status", "--no-daemon", "-c", "approvals_reviewer='auto_review'", "-c", "sandbox_mode='workspace-write'"]);
+    assert.deepEqual(results.at(-1).received.slice(0, 8), ["explain -a never", "-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'", "--no-daemon"]);
   });
 }
 
@@ -362,14 +434,18 @@ test("codex -c values parse as TOML with no double quote for PowerShell 5.1 to s
   const parse = String.raw`import json, sys, tomllib
 print(json.dumps([[k, tomllib.loads("v = " + v)["v"]] for k, v in (a.split("=", 1) for a in json.load(sys.stdin))]))`;
   const parsed = Object.fromEntries(JSON.parse(execFileSync(python, ["-c", parse], { input: JSON.stringify(values), encoding: "utf8", windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } })).map(([key, value], i) => [`${i}:${key}`, value]));
-  const [hooks, state] = Object.values(parsed);
+  const [hooks, permission, post, stop, interrupt, state, sessionAuth, ...other] = Object.values(parsed);
+  assert.equal(sessionAuth, "");
+  assert.ok(values.includes("shell_environment_policy.set.ORBIT_SESSION_AUTH=''"));
+  assert.equal(Object.keys(state).length, 5);
+  for (const group of [permission, post, stop, interrupt]) assert.equal(group[0].hooks[0].command, hooks[0].hooks[0].command);
   const hook = hooks[0].hooks[0];
   assert.equal(hook.command, `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${workers.quoteWindows(`${BIN}/orbit-session.ps1`)}`);
   const identity = JSON.stringify({ event_name: "session_start", hooks: [{ async: false, command: hook.command, timeout: 15, type: "command" }], matcher: hooks[0].matcher });
   assert.deepEqual(Object.values(state)[0], { enabled: true, trusted_hash: `sha256:${createHash("sha256").update(identity).digest("hex")}` });
-  const [notifyArgv] = Object.values(parsed).slice(2);
+  const [notifyArgv] = other;
   assert.match(notifyArgv[5], /\/\.orbit\/bin\/orbit-msg\.ps1$/);
-  assert.deepEqual(Object.values(parsed).slice(2), [
+  assert.deepEqual(other, [
     ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", notifyArgv[5], "--notify", "last-assistant-message"],
     path.join(home("b"), "state"), "chatgpt", "openai",
     path.join(home(CODEX_CREDIT_ID), "state"), "OpenAI credit", "https://api.openai.com/v1", "WINK_OPENAI_CREDIT_KEY", "responses", "openai_credit", ["WINK_OPENAI_CREDIT_KEY"],

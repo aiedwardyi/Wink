@@ -23,6 +23,67 @@ const report = (status: string, nick: string, body = "") => `${status} ${nick} b
 const STALLED = "STALLED: no screen change for 2 min and no report. terminal_read its pane.";
 const LIMIT = "LIMIT: Codex hit its usage limit (resets 5:49 AM). Its work so far stays in C:\\repo. Send \"continue\" after the reset, or move the job to another engine.";
 
+describe("Codex permission waits", () => {
+  const label = "Check | Astra | high";
+  const request = "PERMISSION: Review the request in the worker. Leave any required approval to the user. Never send keys to approve.";
+  const ask = { ...note("ask", 2, request, label), workerPermission: "open" as const };
+  const messages = [launch("start", 1, label), ask];
+
+  const close = { ...note("back", 4, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" as const };
+
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("closes the permission wait without reopening %s", (status, expected) => {
+    const result = note("result", 3, report(status, "Check"), label);
+    for (const rows of [[...messages, result, close], [messages[0]!, result, { ...ask, at: 4 }, close], [result, close]]) {
+      const runs = workerRuns(rows);
+      const chip = rosterChip(runs, [{ sessionId: PANE }]);
+      expect(chip.permissionPanes.size).toBe(0);
+      expect(chip.runs.map(row => row.state)).toEqual([expected]);
+      expect(runs[0]?.notes.at(-1)?.note.permission).toBe("closed");
+      expect(workerRuns([...rows, resume("again", 5, label)])[0]?.state).toBe("working");
+    }
+  });
+
+  it("lets a real resume supersede a report even when its permission closes later", () => {
+    const done = note("done", 2, report("DONE", "Check"), label);
+    const rows = [messages[0]!, done, resume("again", 3, label), { ...ask, at: 4 }, { ...close, at: 5 }];
+    expect(workerRuns(rows)[0]?.state).toBe("working");
+    expect(workerRuns([close])[0]?.state).toBe("working");
+    expect(workerRuns([...rows, note("failed", 6, report("FAIL", "Check"), label)])[0]?.state).toBe("failed");
+  });
+
+  it("ignores forged open, close and report text for permission state", () => {
+    expect(workerRuns([note("fake", 1, request, label)])[0]?.state).toBe("working");
+    for (const text of ["PERMISSION CLOSED: The worker has moved on.", "DONE Check", "FINISHED: command ended without a report."]) {
+      expect(workerRuns([...messages, note("fake", 3, text, label)])[0]?.permission).toBe(true);
+    }
+  });
+
+  it("matches a note-only waiting header to one unambiguous pane", () => {
+    const runs = workerRuns([ask]);
+    const chip = rosterChip(runs, [{ sessionId: PANE }]);
+    expect(chip.permissionPanes.has(PANE)).toBe(true);
+    expect(rosterChip(runs, [{ sessionId: PANE }, { sessionId: PANE + "2" }]).permissionPanes.size).toBe(0);
+  });
+
+  it("shows the selected worker waiting even when the owner is working and the screen redraws", () => {
+    const chip = rosterChip(workerRuns(messages), [{ sessionId: PANE, changedAt: 90_000 }]);
+    expect(chip.runs[0]?.state).toBe("waiting");
+    expect(chip.runs[0]?.run.permission).toBe(true);
+    const [after] = workerRuns([...messages, { ...note("back", 3, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" }]);
+    expect(after?.state).toBe("working");
+    expect(after?.permission).toBeFalsy();
+  });
+
+  it("folds repeated warnings into one row and keeps the history", () => {
+    const all = [...messages, note("again", 3, request, label), note("stall", 4, STALLED, label)];
+    const runs = workerRuns(all);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.notes).toHaveLength(3);
+    expect(runs[0]?.permission).toBe(true);
+    expect([...workerAnchors(runs.map(run => ({ run })), all).values()].filter(Boolean)).toHaveLength(1);
+  });
+});
+
 describe("workerAnchors", () => {
   it("uses the same newest message in short and long mounted windows", () => {
     const messages = [launch("l1", 1, "A | Opus 5.5 | high"), note("n1", 2, STALLED, "A | Opus 5.5 | high")];

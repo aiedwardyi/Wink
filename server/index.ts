@@ -6934,7 +6934,6 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         }
         const live = providerReload.started(threadId, instanceId);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
-        workerTurns.capture(bot.id, threadId, live);
         // Sends during the setup awaits had no provider turn to steer, so they queued; they join here.
         const late: string[] = [];
         const foldLate = (steering = live.adapter.capabilities.queueing === true) => {
@@ -7155,21 +7154,37 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           cwd,
         });
         const deliveryIds = holdNotes ? [] : paneNoteIds;
-        const joined = await joinRunningTurn(live.adapter, input, runningTurnIdByThread.get(threadId));
+        const captureWorkerTurn = () => {
+          workerTurns.capture(bot.id, threadId, live, input, input.attended && turnStartedByUser(opts)
+            ? () => store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id) : undefined);
+        };
+        const checkDispatch = (turnId?: string) => {
+          if (currentTurnEpoch(bot.id) !== epoch || (opts?.sendId && isSendCancelled(opts.sendId))
+            || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {
+            throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
+          }
+        };
+        const running = runningTurnIdByThread.get(threadId);
+        checkDispatch();
+        const joined = running && !interruptedTurnIds.has(running)
+          ? await joinRunningTurn(live.adapter, input, running)
+          : null;
+        checkDispatch(joined?.turnId);
         if (joined) {
-          if (currentTurnEpoch(bot.id) === epoch) store.markPaneNotesDelivered(bot.id, threadId, deliveryIds.at(-1), deliveryIds);
+          captureWorkerTurn();
+          store.markPaneNotesDelivered(bot.id, threadId, deliveryIds.at(-1), deliveryIds);
           disownedTurnIds.delete(joined.turnId);
           turnRegistry.started(joined.turnId, threadId);
           limitWaits.bind(threadId, joined.turnId);
           return joined;
         }
-        if (currentTurnEpoch(bot.id) !== epoch) throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
         trace?.input(currentPrompt, [...turnNotes, notesNotice, memoryNotice], durableTaskRecordText, systemUpdate);
         trace?.assembled(system, input.text);
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
         wordlessReply.dispatched(threadId, turnStartedByUser(opts) || folded.length > 0 || late.length > 0);
         return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {
+          captureWorkerTurn();
           return live.adapter.sendTurn(input);
         });
       });
@@ -8295,7 +8310,7 @@ async function runClaimedGroupMemberTurn(
       }
       const live = providerReload.started(threadId, selection.instanceId);
       if (!live) return Promise.reject(new Error(`${bot.name}'s model is unavailable`));
-      if (!lane) workerTurns.capture(bot.id, threadId, live);
+      if (!lane) workerTurns.capture(bot.id, threadId, live, works ? access : { approval: "ask", readOnly: true });
       pendingInterruptThreads.started(threadId, turnKey, epoch);
       if (cwd) turnCwdByThread.set(threadId, cwd);
       else turnCwdByThread.delete(threadId);

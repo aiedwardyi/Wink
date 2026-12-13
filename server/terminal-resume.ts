@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { latestPaneRun, samePaneRun, workerRuns } from "../src/lib/worker-runs.ts";
+import { latestPaneRun, samePaneRun, unchangedSince, workerRuns } from "../src/lib/worker-runs.ts";
 import { launchNoteFor, reportedSince, submittedAgo, submittedResumeText } from "./launch-note.ts";
 import type { requestCredentials } from "./phone-auth.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
@@ -50,7 +50,7 @@ export async function terminalResumeResponse(
   if (!settled || settled.state === "working" || reportedSince(settled, submittedAt) || store.bot(botId)?.threadId !== threadId) {
     return { status: 200, body: { resumed: false } };
   }
-  if (parsed.data.afterMessageId && settled.messageIds.at(-1) !== parsed.data.afterMessageId) {
+  if (parsed.data.afterMessageId && !unchangedSince(settled, parsed.data.afterMessageId)) {
     return { status: 200, body: { resumed: false } };
   }
   // A report or another resume can arrive while the bridge snapshot is pending.

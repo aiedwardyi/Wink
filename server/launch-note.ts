@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { latestPaneRun, samePaneRun, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { latestPaneRun, noteState, samePaneRun, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { Store } from "./store.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
@@ -51,7 +51,7 @@ export const submittedAgo = z.number().int().min(0).max(60_000).catch(0);
 
 /** A report after the Enter write already answers the follow-up. */
 export function reportedSince(run: WorkerRun | undefined, submittedAt: number): boolean {
-  return run?.notes.some((note) => note.at > submittedAt) === true;
+  return run?.notes.some(({ at, note }) => at > submittedAt && noteState(note) !== null) === true;
 }
 
 type LaunchCommit = {

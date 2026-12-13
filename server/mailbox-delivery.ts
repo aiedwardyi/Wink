@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, readMailboxBody, splitReportPath } from "./mailbox.ts";
+import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
 import type { createMailboxReceipts } from "./mailbox-receipts.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import type { MailboxIdentity } from "./mailbox.ts";
@@ -31,6 +31,15 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   if (!recipient) return { status: 404, body: { error: "no such bot" } };
   const source = { ...recipient };
   const input = parsed.data;
+  if (input.permission) {
+    const proof = req.headers["x-orbit-permission"];
+    const headers = { ...req.headers, authorization: Array.isArray(proof) ? undefined : proof };
+    if (!input.messageId || input.kind || input.queued || !mailboxScope(headers, deps.secret, permissionGrant(input.messageId, input.permission, input.text)).ok) {
+      return { status: 403, body: { error: "invalid host event" } };
+    }
+  } else if (/^\s*PERMISSION(?: CLOSED)?:/i.test(input.text)) {
+    return { status: 400, body: { error: "reserved host note" } };
+  }
   let kind = input.kind;
   let accepted = false;
   const result = await deps.receipts.accept(scope, input.messageId, async key => {
@@ -51,8 +60,11 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     }
     const row: Omit<Message, "id" | "at"> = { role: "bot", kind: "note", text: note, origin: deps.origin };
     if (key) row.mailbox = { key };
+    // Closing a permission wait updates the same row without a second wake or ping.
+    if (input.permission) row.workerPermission = input.permission;
+    if (input.permission === "closed") row.quiet = true;
     const message = deps.store.appendMessage(source.threadId, row);
-    accepted = true;
+    accepted = !row.quiet;
     return { ok: true, id: message.id };
   }, input.kind !== "auto").catch(error => {
     if (error.status === 400) return { error: "empty message" };

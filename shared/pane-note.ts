@@ -19,6 +19,7 @@ export type PaneNote = {
   status: PaneNoteStatus | null;
   /** Wink's own watcher notes; their text is instructions to the bot. */
   alert: PaneNoteAlert | null;
+  permission?: "open" | "closed";
   snag?: z.infer<typeof snagHeaderSchema>;
   /** Where orbit-msg saved the full text of a cut report. */
   reportPath?: string;

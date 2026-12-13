@@ -40,11 +40,14 @@ export function maskMailboxGrants(text) {
 }
 
 /** Posts as the pane itself, so the note takes orbit-msg's route to the teacher. */
-export async function postPaneNote(mailbox, { pane, bot, teacher }, text, fetchImpl = fetch, identity) {
+export async function postPaneNote(mailbox, { pane, bot, teacher }, text, fetchImpl = fetch, identity, permission) {
+  // A pane knows its mailbox grant. Only the host can bind a permission transition to a receipt.
+  const proof = permission ? paneGrant(`orbit-permission-v1:${identity.messageId}:${permission}:${text}`, mailbox.token, pane, bot, teacher) : null;
   const response = await fetchImpl(`${mailbox.url}/api/mailbox`, {
     method: "POST",
-    headers: { authorization: `Bearer ${mailboxGrant(mailbox.token, pane, bot, teacher)}`, "content-type": "application/json", "x-orbit-pane": pane, "x-orbit-bot": bot, "x-orbit-teacher": teacher },
-    body: JSON.stringify({ text, kind: text.startsWith("STALLED:") ? "stall" : undefined, messageId: identity?.messageId, sentAt: identity?.sentAt, queued: identity?.queued }),
+    headers: { authorization: `Bearer ${mailboxGrant(mailbox.token, pane, bot, teacher)}`, "content-type": "application/json", "x-orbit-pane": pane, "x-orbit-bot": bot, "x-orbit-teacher": teacher,
+      ...(proof ? { "x-orbit-permission": "Bearer " + proof } : {}) },
+    body: JSON.stringify({ text, permission, kind: text.startsWith("STALLED:") ? "stall" : undefined, messageId: identity?.messageId, sentAt: identity?.sentAt, queued: identity?.queued }),
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`Mailbox post failed: ${response.status}`);

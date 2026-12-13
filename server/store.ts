@@ -160,6 +160,7 @@ export interface Message {
   /** Saved Markdown picture targets and their immutable attachment filenames. */
   pictures?: Record<string, string>;
   mailbox?: { key: string };
+  workerPermission?: "open" | "closed";
   /** Versioned model-context state. Unknown versions stay intact on disk. */
   compaction?: unknown;
   card?: OptionCardData;

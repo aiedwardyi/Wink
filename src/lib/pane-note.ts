@@ -27,6 +27,7 @@ export function noteText(note: PaneNote, t: Translate, settled = false): string 
     return one ? t("chat.noteStalledOne") : t("chat.noteStalled", { count: note.alert.minutes });
   }
   if (note.alert?.kind === "waiting") return t("chat.noteWaiting");
+  if (note.permission === "closed") return t("workers.working");
   if (note.alert?.kind === "finished") return t("chat.noteFinished");
   if (note.alert?.kind === "restarted") return t("chat.noteRestarted", { panes: note.alert.panes.join(", ") });
   if (note.alert?.kind === "kept") return t("chat.noteKept", { panes: note.alert.panes.join(", ") });
