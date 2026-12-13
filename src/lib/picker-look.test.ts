@@ -48,7 +48,7 @@ describe("model picker look picked in the picker", () => {
   it("lists Theme first and starts on it", async () => {
     storage();
     const { PICKER_LOOK_CHOICES, pickedLook, shownPickerLook } = await import("./picker-look");
-    expect(PICKER_LOOK_CHOICES).toEqual(["theme", "dark", "light", "atelier"]);
+    expect(PICKER_LOOK_CHOICES).toEqual(["theme", "dark", "light", "atelier", "sage"]);
     expect(pickedLook()).toBe("theme");
     const skins: SkinId[] = ["precision", "wink-day", "atelier"];
     expect(skins.map((skin) => shownPickerLook("theme", skin))).toEqual(["dark", "light", "atelier"]);
@@ -67,6 +67,19 @@ describe("model picker look picked in the picker", () => {
     (await import("./picker-look")).savePickerLook("theme");
     expect(values.has("omb-model-picker-look")).toBe(false);
     expect((await import("./picker-look")).pickedLook()).toBe("theme");
+  });
+
+  it("restores Sage without changing the app theme or the old look key", async () => {
+    const values = storage();
+    values.set("omb-skin", "precision-arcade");
+    values.set("omb-picker-look", "dark");
+    const { pickedLook, savePickerLook } = await import("./picker-look");
+    expect(pickedLook()).toBe("theme");
+    savePickerLook("sage");
+    vi.resetModules();
+    expect((await import("./picker-look")).pickedLook()).toBe("sage");
+    expect(values.get("omb-skin")).toBe("precision-arcade");
+    expect(values.get("omb-picker-look")).toBe("dark");
   });
 
   it("keeps the pick for the session when storage is blocked", async () => {

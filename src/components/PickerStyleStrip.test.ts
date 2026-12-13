@@ -179,15 +179,17 @@ describe("Picker style strip", () => {
   });
 
   it.each(["dial", "list", "chart"])("%s keeps Tab and Shift+Tab inside the open strip, whichever look is on", async (view) => {
-    for (const look of ["theme", "light", "atelier"] as const) {
+    for (const look of ["theme", "light", "atelier", "sage"] as const) {
       savePickerLook(look);
       await mount(view);
       for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
       await altT();
-      // The checked look tile is the last stop and the Style button the first; the inert view and unchecked tiles are no stops at all.
+      // More looks is the last stop and the Style button the first; the inert view and unchecked tiles are no stops at all.
       const first = document.querySelector("[data-picker-style-button]");
-      const last = document.querySelector(`[data-picker-look="${look}"]`)!;
-      (last as HTMLElement).focus();
+      const checked = document.querySelector<HTMLElement>(`[data-picker-look="${look}"]`)!;
+      const last = document.querySelector('[data-picker-more="look"]')!;
+      checked.focus();
+      expect([(await press("Tab")).defaultPrevented, document.activeElement === last]).toEqual([true, true]);
       expect([(await press("Tab")).defaultPrevented, document.activeElement === first]).toEqual([true, true]);
       expect([(await press("Tab", { shiftKey: true })).defaultPrevented, document.activeElement === last]).toEqual([true, true]);
       await press("Escape");
@@ -207,7 +209,7 @@ describe("Picker style strip", () => {
       await press("ArrowLeft");
       expect(document.activeElement?.getAttribute("data-picker-look")).toBe("atelier");
       expect((await press("Tab", { shiftKey })).defaultPrevented).toBe(true);
-      expect(document.activeElement).toBe(document.querySelector(shiftKey ? '[data-picker-look="theme"]' : "[data-picker-style-button]"));
+      expect(document.activeElement).toBe(document.querySelector(shiftKey ? '[data-picker-look="theme"]' : '[data-picker-more="look"]'));
       await act(async () => root.unmount());
       document.body.replaceChildren();
     }
@@ -282,6 +284,22 @@ describe("Picker style strip", () => {
     expect(strip()).toBeNull();
     expect(document.activeElement?.closest("[data-model-picker-content]")).not.toBeNull();
     expect(picker()!.querySelector("[inert]")).toBeNull();
+  });
+
+  it.each(["dial", "quick", "list", "chart"])("keeps Sage on the front row after picking it from More looks in %s", async (view) => {
+    await mount(view);
+    await altT();
+    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
+    await tap('[data-picker-more="look"]');
+    expect(looks().at(-1)).toBe("Sage");
+    await tap('[data-picker-look="sage"]');
+    expect(localStorage.getItem("omb-model-picker-look")).toBe("sage");
+    expect(document.querySelector('[data-look="sage"][data-skin="atelier"]')).not.toBeNull();
+    await altT();
+    expect(looks()).toEqual(["Auto", "Dark", "Light", "Sage*"]);
+    await tap('[data-picker-more="look"]');
+    await tap('[data-picker-look="atelier"]');
+    expect(localStorage.getItem("omb-model-picker-look")).toBe("atelier");
   });
 
   it("leaves Enter and Space native on a focused tile, and its click closes the strip", async () => {

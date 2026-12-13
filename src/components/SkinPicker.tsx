@@ -6,7 +6,7 @@
 // drift from what picking it actually does.
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
-import { LIGHT_SKIN_IDS, SKINS, SKIN_CHANGE_EVENT, applySkin, readSkin, readTriedSkins, type SkinId } from "@/lib/skins";
+import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKINS, SKIN_CHANGE_EVENT, applySkin, readSkin, readTriedSkins, type SkinId } from "@/lib/skins";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
@@ -18,9 +18,13 @@ import { startTogether } from "./mini-scene-batch";
 import { Section } from "./SettingsPrimitives";
 import { Fold } from "./Fold";
 
-// Newest release first: the grid opens on these, ahead of the older featured themes. Precision Dimmed stays under More themes.
-const NEW_SKIN_IDS: readonly SkinId[] = ["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze", "dim-sand"];
-const FEATURED_SKIN_IDS: readonly SkinId[] = [...NEW_SKIN_IDS.filter((id) => id !== "precision-dimmed"), "precision-arcade", "precision-arcade-light", "precision", "github-dimmed", "tokyo-night", "terminal", "inkwell", "graphite", "merlot", "wink-day", "notebook", "messenger"];
+// New badges and featured placement are independent. A new release must not grow the front rows.
+const NEW_SKIN_IDS: readonly SkinId[] = ["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
+const FEATURED_SKIN_IDS: readonly SkinId[] = [
+  "glass-waves", "samurai-ink", "warp", "snow",
+  "precision-arcade", "github-dimmed", "tokyo-night", "terminal",
+  "astra", "precision-arcade-light", "atelier", "ledger",
+];
 
 const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
 
@@ -158,7 +162,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
   );
   const [expanded, setExpanded] = useState(false);
   // A theme picked from the open fold stays put until the fold closes, so keyboard focus is not lost.
-  const [picked, setPicked] = useState<SkinId | null>(null);
+  const [openSkin, setOpenSkin] = useState<SkinId | null>(null);
   const moreId = useId();
   const more = useRef<HTMLDivElement>(null);
   const [tried, setTried] = useState(readTriedSkins);
@@ -180,18 +184,24 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
   }, []);
 
   const featured = FEATURED_SKIN_IDS.map((id) => SKINS.find((skin) => skin.id === id)!);
-  if (!FEATURED_SKIN_IDS.includes(active) && active !== picked) {
-    const current = SKINS.find((skin) => skin.id === active);
-    if (current) featured.push(current);
+  // Keep the selected theme in the last slot of its own row. Freeze the order while More is open.
+  const pinned = openSkin ?? active;
+  if (!FEATURED_SKIN_IDS.includes(pinned)) {
+    const current = OFFERED_SKINS.find((skin) => skin.id === pinned);
+    if (current) {
+      const group = (skin: (typeof SKINS)[number]) => skin.animated ? "animated" : LIGHT_SKIN_IDS.has(skin.id) ? "light" : "dark";
+      const slot = featured.findLastIndex((skin) => group(skin) === group(current));
+      if (slot >= 0) featured[slot] = current;
+    }
   }
-  const extra = SKINS.filter((skin) => !featured.includes(skin));
+  const extra = OFFERED_SKINS.filter((skin) => !featured.includes(skin));
   const groups = (skins: typeof SKINS) => [
     { key: "settings.skin.animated", skins: skins.filter((skin) => skin.animated) },
     { key: "settings.skin.dark", skins: skins.filter((skin) => !skin.animated && !LIGHT_SKIN_IDS.has(skin.id)) },
     { key: "settings.skin.light", skins: skins.filter((skin) => !skin.animated && LIGHT_SKIN_IDS.has(skin.id)) },
   ] as const;
 
-  const renderGroups = (items: typeof SKINS, folded = false) => groups(items).filter(({ skins }) => skins.length > 0).map(({ key, skins }) => (
+  const renderGroups = (items: typeof SKINS) => groups(items).filter(({ skins }) => skins.length > 0).map(({ key, skins }) => (
     <Section key={key} title={t(key)}>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {skins.map((skin) => {
@@ -205,7 +215,6 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
               onClick={() => {
                 applySkin(skin.id);
                 setActive(skin.id);
-                setPicked(folded ? skin.id : null);
               }}
               aria-pressed={selected}
               className={cn(
@@ -245,7 +254,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         onClick={() => {
           if (!expanded) trackScreen("settings-more-themes");
           setExpanded(!expanded);
-          setPicked(null);
+          setOpenSkin(expanded ? null : active);
         }}
         className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-hairline/60 px-3 py-2 text-left text-[13px] font-medium text-ink hover:bg-control/50"
       >
@@ -253,7 +262,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         <ChevronDown size={16} className={cn("shrink-0 transition-transform", expanded && "rotate-180")} />
       </button>
       <Fold open={expanded} id={moreId} className="-mt-4" onOpened={() => revealOnOpen(more.current?.querySelector<HTMLElement>("[data-skin-tile]") ?? null)}>
-        <div ref={more} className="flex flex-col gap-4 pt-4">{renderGroups(extra, true)}</div>
+        <div ref={more} className="flex flex-col gap-4 pt-4">{renderGroups(extra)}</div>
       </Fold>
     </div>
   );

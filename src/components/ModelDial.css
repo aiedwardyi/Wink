@@ -401,10 +401,64 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
   @media (hover: hover) { .model-cross-header .model-dial-view button:hover { color: var(--color-ink); } }
 }
 
+@scope (.model-dial[data-clear-face]) {
+  .dial-mark { --claude-eye: #000; }
+  .dial-stage { --dial-tint: color-mix(in srgb, var(--accent) 28%, transparent); }
+  .dial-scene-base { background: none; }
+  .dial-face {
+    border-radius: 50%;
+    background: radial-gradient(closest-side, #eff4ff 61%, #e4eafa 86%, #fbfdff 90%, #eff4ff 95%, #d7e2fa 98%, white);
+    box-shadow: 0 3px 4px #6d80ad45, 0 16px 32px -10px #43578e44, 0 40px 90px -20px #657cdb31, inset 0 0 0 1.5px white, inset 0 -5px 8px #93afe46e;
+  }
+  .dial-chamber path:first-child { fill: #d4ddf1; fill-opacity: 1; }
+  .dial-labring path { stroke: #bcc9e2; stroke-opacity: 1; }
+  .dial-wedge rect { fill-opacity: .42; }
+  .dial-wedge stop { stop-opacity: .16; }
+  .dial-notch path:first-child { fill: #ced9ee; fill-opacity: 1; }
+  .dial-notch[data-lit] .lit { opacity: 1; filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 44%, transparent)); }
+  .dial-tile {
+    background: radial-gradient(circle at 50% 32%, white 12%, #edf2ff 72%);
+    box-shadow: inset 0 1px 1px white, inset 0 0 0 1px #11193914, 0 0 24px #818cf82b, 0 15px 20px -6px #39458038;
+  }
+  .dial-logo .dial-mark { filter: drop-shadow(0 5px 5px var(--dial-tint)); }
+}
+
+/* Atelier keeps the same crisp dial geometry on warm paper. */
+@scope (.model-dial[data-clear-face="atelier"]) {
+  :scope { background: #f1eae0; }
+  .dial-scene-lab { display: none; }
+  .dial-face {
+    background: radial-gradient(closest-side, #fffefa 62%, #f6f2eb 86%, #fffefa 90%, #f7f4ed 95%, #d9d1c3 98%, white);
+    box-shadow: 0 2px 2px #66513c45, 0 17px 32px -15px #60492657, inset 0 0 0 1px white, inset 0 -5px 8px #92795735;
+  }
+  .dial-chamber path:first-child { fill: #e5ddd0; }
+  .dial-labring path { stroke: #ccc3b5; }
+  .dial-notch path:first-child { fill: #dfd6c7; }
+  .dial-tile {
+    background: linear-gradient(white, #fcfaf5);
+    box-shadow: 0 8px 15px -4px #3e2e1e23, 0 1px 2px #3c2f221c, inset 0 0 0 1px white;
+  }
+}
+
+@scope (.model-dial[data-clear-face="sage"]) {
+  :scope { background: radial-gradient(circle, #38574929 .85px, transparent 1px) 0 0 / 20px 20px var(--color-app); }
+  .dial-scene-lab { display: none; }
+  .dial-face {
+    background: radial-gradient(closest-side, #fafdfb 86%, white 89%, #f7fcfa 92%, #dfe8e6 97%, white);
+    box-shadow: 0 0 0 1px #315f5040, 0 0 0 7px #ffffff98, 0 0 0 8px #355e4f40, 0 18px 36px -15px #203f3455;
+  }
+  .dial-chamber path:first-child { fill: #e1ebe8; }
+  .dial-labring path { stroke: #acc2bb; }
+  .dial-notch path:first-child { fill: #c9d7d2; }
+  .dial-tile {
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 0 0 1px #36574925, 0 0 0 6px white, 0 0 0 7px #36574925, 0 6px 24px #22382e1c;
+  }
+}
+
 @scope (.model-dial[data-light]) {
   :scope {
-    --dial-blue: #3594ff;
-    --dial-halo: color-mix(in srgb, var(--dial-blue) 44%, transparent);
     --ink-2: #354561;
     --ink-3: #455472;
     --ink-4: var(--ink-3);
@@ -418,32 +472,13 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
     --dial-near-fade: .97;
     background: white url("../assets/dial-silk.jpg") center top / 100% 80% no-repeat;
   }
-  .dial-stage { --dial-tint: color-mix(in srgb, var(--accent) 28%, transparent); }
-  .dial-stage:not([data-max]) { --accent-ink: #1555ae; }
   :where(.dial-stage:not([data-max])) {
     .dial-shock { background: var(--accent); }
     .dial-link { background: var(--accent); }
     .dial-nub { background: var(--accent-ink); }
-    .dial-card[aria-pressed="true"] .dial-card-badge { background: #ebf4ff; border-color: var(--dial-tint); }
-    .dial-cta { background: #e9f3ff; }
+    .dial-card[aria-pressed="true"] .dial-card-badge { background: color-mix(in srgb, var(--accent) 10%, white); border-color: var(--dial-tint); }
+    .dial-cta { background: color-mix(in srgb, var(--accent) 11%, white); }
   }
-  .dial-scene-base { background: none; }
-  .dial-face {
-    border-radius: 50%;
-    background: radial-gradient(closest-side, #eff4ff 61%, #e4eafa 86%, #fbfdff 90%, #eff4ff 95%, #d7e2fa 98%, white);
-    box-shadow: 0 3px 4px #6d80ad45, 0 16px 32px -10px #43578e44, 0 40px 90px -20px #657cdb31, inset 0 0 0 1.5px white, inset 0 -5px 8px #93afe46e;
-  }
-  .dial-chamber path:first-child { fill: #d4ddf1; fill-opacity: 1; }
-  .dial-labring path { stroke: #bcc9e2; stroke-opacity: 1; }
-  .dial-wedge rect { fill-opacity: .42; }
-  .dial-wedge stop { stop-opacity: .16; }
-  .dial-notch path:first-child { fill: #ced9ee; fill-opacity: 1; }
-  .dial-notch[data-lit] .lit { opacity: 1; filter: drop-shadow(0 0 3px var(--dial-halo)); }
-  .dial-tile {
-    background: radial-gradient(circle at 50% 32%, white 12%, #edf2ff 72%);
-    box-shadow: inset 0 1px 1px white, inset 0 0 0 1px #11193914, 0 0 24px #818cf82b, 0 15px 20px -6px #39458038;
-  }
-  .dial-logo .dial-mark { filter: drop-shadow(0 5px 5px var(--dial-tint)); }
   .dial-stage:not([data-phone]) .dial-wheel { mask-image: linear-gradient(#000 calc(var(--stats) - 8px), transparent 0); }
   .dial-stage:not([data-phone]) .dial-stats { background: white; box-shadow: 0 -8px white, 0 -9px #d7dfed; }
   .dial-card[aria-hidden="true"] { opacity: .92; background: #f2f6ffde; }

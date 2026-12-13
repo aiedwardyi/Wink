@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { catalogs } from "@/lib/i18n-catalog";
 import { PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { saveRainbowBox } from "@/lib/rainbow-box";
-import { SKINS } from "@/lib/skins";
+import { OFFERED_SKINS } from "@/lib/skins";
 import { saveTerminalPopups, terminalPopupsEnabled } from "@/lib/terminal-popups";
 import type { AppSettingsSection } from "@/state/store";
 
@@ -162,11 +162,11 @@ describe("SettingsModal friends chrome", () => {
     const html = markup("themes");
     expect(html).not.toContain(">Skin<");
     expect(html).not.toContain("Applies instantly and is remembered");
-    const featured = ["Glass Waves", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Precision Arcade", "Precision", "GitHub Dimmed", "Tokyo Night", "Terminal", "Inkwell", "Graphite", "Merlot", "Bronze", "Lagoon Night", "Snow Night", "Dim Sand", "Precision Arcade Light", "Lagoon", "Snow", "Wink Day", "Notebook", "Messenger"];
+    const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow", "Precision Arcade", "GitHub Dimmed", "Tokyo Night", "Terminal", "Astra", "Precision Arcade Light", "Atelier", "Ledger"];
     for (const name of featured) {
       expect(html).toContain(`>${name}<`);
     }
-    expect(html).toContain(`More themes (${SKINS.length - featured.length})`);
+    expect(html).toContain(`More themes (${OFFERED_SKINS.length - featured.length})`);
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('data-skin="catppuccin-frappe"');
     expect(html).not.toContain('data-skin="servo-gray"');
@@ -212,10 +212,10 @@ describe("SettingsModal friends chrome", () => {
     const general = markup("general");
     expect(general).not.toContain("Skin");
     expect(general).not.toContain("Applies instantly and is remembered");
-    expect(general).not.toContain('data-skin="inkwell"');
+    expect(general).not.toContain('data-skin="github-dimmed"');
     const themes = markup("themes");
     expect(themes).not.toContain(">Skin<");
-    expect(themes).toContain('data-skin="inkwell"');
+    expect(themes).toContain('data-skin="github-dimmed"');
   });
 
   it("hides terminal controls without changing saved alerts", () => {
@@ -427,10 +427,10 @@ describe("SettingsModal friends chrome", () => {
     expect(dark).toBeGreaterThan(animated);
     expect(light).toBeGreaterThan(dark);
     const ids = (part: string) => [...part.matchAll(/data-skin="([a-z-]+)"/g)].map(([, id]) => id);
-    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"]);
-    expect(ids(html.slice(dark, light))).toEqual(["bronze", "precision-arcade", "precision", "github-dimmed", "tokyo-night", "terminal", "inkwell", "graphite", "merlot"]);
-    expect(ids(html.slice(light))).toEqual(["dim-sand", "precision-arcade-light", "wink-day", "notebook", "messenger"]);
-    expect(ids(html)).toHaveLength(24);
+    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "warp", "snow"]);
+    expect(ids(html.slice(dark, light))).toEqual(["precision-arcade", "github-dimmed", "tokyo-night", "terminal"]);
+    expect(ids(html.slice(light))).toEqual(["astra", "precision-arcade-light", "atelier", "ledger"]);
+    expect(ids(html)).toHaveLength(12);
   });
 
 

@@ -164,7 +164,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
 export type ModelDialHandle = { key: (event: ReactKeyboardEvent) => boolean };
 
 type ModelDialProps = {
-  light: boolean;
+  surface: "silk" | "atelier" | "sage" | undefined;
   rows: PickerRow[];
   draft: ModelSelection;
   canCommit: (selection: ModelSelection) => boolean;
@@ -197,7 +197,7 @@ function Odometer({ value, int, dec }: { value: number | undefined; int: number;
   );
 }
 
-export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
+export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
   const { t } = useI18n();
   const phone = useMatch(`${PHONE_DIAL_QUERY}, ${NARROW_DIAL_QUERY}`, true);
   const models = pickerModels(rows);
@@ -213,7 +213,7 @@ export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, hand
   const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
   const labLocked = rows[lab] ? locked(rows[lab]!) : false;
   const pickable = canCommit(draft);
-  const accent = (row?: PickerRow) => light && !max ? "var(--dial-blue)" : modelFamilyAccent(row?.instance.driverKind);
+  const accent = (row?: PickerRow) => modelFamilyAccent(row?.instance.driverKind);
   const step = 360 / Math.max(count, 1);
   const labStep = 360 / Math.max(rows.length, 1);
   const names = models.map((model) => {
@@ -487,7 +487,7 @@ export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, hand
   };
 
   return (
-    <div ref={stageRef} className="model-dial" data-light={light || undefined}>
+    <div ref={stageRef} className="model-dial" data-light={surface === "silk" || undefined} data-clear-face={surface}>
       <div ref={stage} className="dial-stage" style={stageStyle} data-max={max || undefined} data-phone={phone || undefined}>
         {sized && <>
         <div className="dial-layer dial-scene" aria-hidden>
