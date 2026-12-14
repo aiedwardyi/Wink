@@ -404,11 +404,11 @@ export function ChartDetails({
           <select
             aria-label={t("model.choose")}
             data-mi-model
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            className="absolute inset-0 h-full w-full cursor-pointer bg-panel text-ink opacity-0"
             value={model.model}
             onChange={(e) => onPick(rows.find((row) => row.model === e.currentTarget.value)!.dot)}
           >
-            {rows.map((row) => <option key={row.model} value={row.model}>{row.label}</option>)}
+            {rows.map((row) => <option key={row.model} value={row.model} className="bg-panel text-ink">{row.label}</option>)}
           </select>
         </div>
         <div data-mi-callout={active.key} aria-live="polite" aria-atomic="true" className="shrink-0 text-right tabular-nums">

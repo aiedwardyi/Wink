@@ -331,6 +331,14 @@ describe("promo price on the cost tab", () => {
 });
 
 describe("score vs cost", () => {
+  it("pairs the native model menu and its options with the theme's panel and ink colors", () => {
+    const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
+    expect(select.options.length).toBeGreaterThan(0);
+    for (const item of [select, ...select.options]) {
+      expect([...item.classList]).toEqual(expect.arrayContaining(["bg-panel", "text-ink"]));
+    }
+  });
+
   it("shows the model rank only for its best effort and highlights the selected series", () => {
     const model = host.querySelector<HTMLSelectElement>("[data-mi-model]")!;
     act(() => {
