@@ -8,14 +8,15 @@ import os from "node:os";
 import { dirname, join } from "node:path";
 import { isMainThread } from "node:worker_threads";
 
-import { checkBinary, isLiveRoot } from "./live-host.mjs";
+import { checkBinary, checkHome, isLiveRoot } from "./live-host.mjs";
 
 const { HOME: home, TRIAL_PORT: port, TRIAL_CODEX: binary } = process.env;
 const root = dirname(home);
 const tools = join(root, "tools");
 if (!process.permission || process.permission.has("fs.write", root) ||
     process.permission.has("fs.read", root) || process.permission.has("fs.write", tools) ||
-    !isLiveRoot(root) || home !== join(root, "home") || process.cwd() !== join(home, "work")) {
+    !isLiveRoot(root) || home !== join(root, "home") || process.cwd() !== join(home, "work") ||
+    process.env.CODEX_HOME !== join(home, "codex") || process.env.CODEX_SQLITE_HOME !== join(home, "codex", "state")) {
   throw new Error("Missing live trial boundary");
 }
 
@@ -80,7 +81,7 @@ const spawn = cp.ChildProcess.prototype.spawn;
 const children = new Set();
 const serving = process.env.TRIAL_SERVER === "1";
 const envPairs = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "SystemRoot",
-  "PATH", "CODEX_HOME", "DO_NOT_TRACK", "CI", "NO_COLOR"].map(key => key + "=" + process.env[key]);
+  "PATH", "CODEX_HOME", "CODEX_SQLITE_HOME", "DO_NOT_TRACK", "CI", "NO_COLOR"].map(key => key + "=" + process.env[key]);
 envPairs.push("GIT_CEILING_DIRECTORIES=" + home, "GIT_TERMINAL_PROMPT=0");
 cp.ChildProcess.prototype.spawn = function (options) {
   const [file, ...args] = options.args;
@@ -90,6 +91,7 @@ cp.ChildProcess.prototype.spawn = function (options) {
     deny("provider mode");
   }
   checkBinary(tools, binary);
+  checkHome(join(home, "codex"));
   audit(version ? "codex version" : "codex app-server");
   const result = spawn.call(this, {
     ...options, envPairs, cwd: join(home, "work"), detached: false, windowsHide: true,

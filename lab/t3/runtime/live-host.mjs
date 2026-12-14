@@ -1,29 +1,71 @@
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 const scratch = resolve(import.meta.dirname, "../../../.omb-scratch");
 const invalid = () => new Error("Expected a staged Codex provider");
 
-function directory(path, only) {
-  if (!lstatSync(path).isDirectory() || realpathSync.native(path) !== path) throw invalid();
-  if (only) {
-    const entries = readdirSync(path);
-    if (entries.length !== 1 || entries[0] !== only) throw invalid();
+export const config = [
+  'cli_auth_credentials_store = "file"',
+  'forced_login_method = "chatgpt"',
+  "check_for_update_on_startup = false",
+  "project_root_markers = []",
+  "[analytics]", "enabled = false",
+  "[feedback]", "enabled = false", "",
+].join("\n");
+
+export function directory(path, entries) {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory() || realpathSync.native(path) !== path) throw invalid();
+  if (entries) {
+    const names = readdirSync(path);
+    if (names.length !== entries.length || names.some(name => !entries.includes(name))) throw invalid();
   }
+  return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
+}
+
+function identity(stat) {
+  if (!stat.isFile() || stat.nlink !== 1n) throw invalid();
+  return [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join("/");
+}
+
+function file(path) {
+  const id = identity(lstatSync(path, { bigint: true }));
+  if (realpathSync.native(path) !== path) throw invalid();
+  return id;
+}
+
+export function checkHome(path) {
+  directory(path);
+  const names = readdirSync(path);
+  if (names.some(name => !["config.toml", "auth.json", "state"].includes(name))) throw invalid();
+  const settings = join(path, "config.toml");
+  const id = file(settings);
+  if (!readFileSync(settings).equals(Buffer.from(config))) throw invalid();
+  if (names.includes("state")) {
+    const state = join(path, "state");
+    directory(state);
+    for (const name of readdirSync(state)) file(join(state, name));
+  }
+  const auth = names.includes("auth.json") ? file(join(path, "auth.json")) : undefined;
+  return { id, auth };
+}
+
+function binaryDigest(tools, binaryPath) {
+  const digest = basename(dirname(binaryPath));
+  if (!/^[a-f0-9]{64}$/.test(digest) || binaryPath !== join(tools, digest, "codex.exe")) throw invalid();
+  return digest;
 }
 
 // The parent stages a trusted Windows x64 release under its published SHA-256.
 export function checkBinary(tools, binaryPath) {
-  const digest = basename(dirname(binaryPath));
-  const folder = join(tools, digest);
-  if (!/^[a-f0-9]{64}$/.test(digest) || binaryPath !== join(folder, "codex.exe")) throw invalid();
-  directory(tools, digest);
-  directory(folder, "codex.exe");
-  const stat = lstatSync(binaryPath);
-  if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(binaryPath) !== binaryPath) throw invalid();
+  const digest = binaryDigest(tools, binaryPath);
+  directory(tools, [digest]);
+  directory(dirname(binaryPath), ["codex.exe"]);
+  const id = file(binaryPath);
   const fd = openSync(binaryPath, "r");
   try {
+    if (identity(fstatSync(fd, { bigint: true })) !== id) throw invalid();
     const buffer = Buffer.alloc(1024 * 1024);
     const count = readSync(fd, buffer);
     const pe = buffer.readUInt32LE(0x3c);
@@ -34,7 +76,8 @@ export function checkBinary(tools, binaryPath) {
     }
     const hash = createHash("sha256").update(buffer.subarray(0, count));
     for (let n; (n = readSync(fd, buffer));) hash.update(buffer.subarray(0, n));
-    if (hash.digest("hex") !== digest) throw invalid();
+    if (hash.digest("hex") !== digest || file(binaryPath) !== id) throw invalid();
+    return id;
   } finally {
     closeSync(fd);
   }
@@ -56,18 +99,10 @@ export function liveProvider(root, provider) {
       typeof binaryPath !== "string") throw invalid();
   const tools = join(root, "tools");
   directory(scratch);
-  directory(root, "tools");
-  checkBinary(tools, binaryPath);
+  const digest = binaryDigest(tools, binaryPath);
   return {
-    binaryPath, model, tools,
+    binaryPath, model, tools, digest,
     guard: join(import.meta.dirname, "live-host-guard.mjs"),
     validator: import.meta.filename,
-    config: [
-      'cli_auth_credentials_store = "file"',
-      "check_for_update_on_startup = false",
-      "project_root_markers = []",
-      "[analytics]", "enabled = false",
-      "[feedback]", "enabled = false", "",
-    ].join("\n"),
   };
 }

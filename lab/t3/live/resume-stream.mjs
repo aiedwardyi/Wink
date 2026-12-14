@@ -9,8 +9,9 @@ function key(value) {
     value.isWellFormed() && !/[\x00-\x1f\x7f]/.test(value);
 }
 
-function checkThread(thread, { threadId, projectId, createdAt }) {
+function checkThread(thread, { threadId, projectId, createdAt, runtimeMode }) {
   check(thread.id === threadId && thread.projectId === projectId &&
+    (runtimeMode === undefined || thread.runtimeMode === runtimeMode) &&
     thread.deletedAt === null && thread.archivedAt === null &&
     thread.createdAt === createdAt);
 }

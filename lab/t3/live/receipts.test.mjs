@@ -40,6 +40,33 @@ test("a lost reply leaves the original draft and no second dispatch after reopen
   }
 });
 
+test("legacy receipts replay without guessing a native owner and new bindings are immutable", t => {
+  const root = fresh(t);
+  const db = new DatabaseSync(join(root, "receipts.sqlite"));
+  db.exec(`CREATE TABLE receipts (threadId TEXT, messageId TEXT, key TEXT UNIQUE, payload TEXT,
+    runId TEXT, delivery TEXT, PRIMARY KEY (threadId, messageId)) STRICT`);
+  const { threadId, messageId, ...data } = draft;
+  db.prepare("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?)")
+    .run(threadId, messageId, "legacy", JSON.stringify(data), reply.runId, reply.delivery);
+  db.close();
+  const store = createReceipts({ root });
+  try {
+    const scope = { threadId, projectId: "project", t3ThreadId: "native", t3MessageId: "input" };
+    assert.deepEqual(store.reserve(draft).receipt, reply);
+    assert.equal(store.hasBinding(threadId), false);
+    assert.equal(store.accepted(scope).size, 0);
+    const { key } = store.reserve({ ...draft, messageId: "next" });
+    store.accept(threadId, "next", key, reply, scope);
+    assert.equal(store.hasBinding(threadId), true);
+    assert.throws(() => store.accept(threadId, "next", key, reply, { ...scope, t3MessageId: "other" }), /Conflicting/);
+    assert.throws(() => store.accepted({ ...scope, projectId: "other" }), /scope/);
+    assert.throws(() => store.accepted({ ...scope, t3ThreadId: "other" }), /scope/);
+    assert.equal(store.accepted(scope).get(reply.runId).messageId, "input");
+  } finally {
+    store.close();
+  }
+});
+
 test("competing processes exit without closing after only one new reservation", async t => {
   const root = fresh(t);
   const entry = new URL("./receipts.mjs", import.meta.url).href;

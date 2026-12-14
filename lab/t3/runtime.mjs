@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { bindConsent } from "./live/bind-consent.mjs";
 import { activeSnapshot, prepareMessage, receipt, restore, sameSelection, scopeFor, select,
   validateLive, validId } from "./live/route.mjs";
 import { stopForChat, withCommands } from "./runtime/control.mjs";
@@ -42,6 +43,9 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   }
 
   async function shutdown() {
+    for (const thread of threads.values()) {
+      for (const state of thread.runs.values()) thread.consent?.finish(state);
+    }
     await Promise.allSettled([...threads.values()].map(thread => thread.pending));
     streams?.close();
     try {
@@ -61,11 +65,10 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       const snapshot = thread.projection?.read(runId);
       if (!snapshot && !error) continue;
       const events = error ? [{ type: "error", text: error.message }] : observe(state, snapshot);
+      const active = !error && (live?.onProjection || thread.consent) && activeSnapshot(state, snapshot);
+      thread.consent?.observe(state, active);
       if (state.finished || error) thread.runs.delete(runId);
-      if (live?.onProjection && !error) {
-        const active = activeSnapshot(state, snapshot);
-        if (active) live.onProjection(active, scopeFor(thread, state));
-      }
+      if (active) live.onProjection?.(active, scopeFor(thread, state));
       for (const event of events) {
         onEvent({ threadId: thread.winkId, messageId: state.winkId, runId,
           attemptId: state.attemptId, attemptOrdinal: state.ordinal, ...event });
@@ -99,9 +102,13 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
 
   function getThread(threadId) {
     if (!threads.has(threadId)) {
-      threads.set(threadId, {
+      const thread = {
         winkId: threadId, key: randomUUID(), runs: new Map(), receipts: new Map(), pending: Promise.resolve(),
-      });
+      };
+      if (live?.onConsent && typeof server.control === "function") {
+        thread.consent = bindConsent(thread, server, live.onConsent, ready);
+      }
+      threads.set(threadId, thread);
     }
     return threads.get(threadId);
   }
@@ -126,15 +133,35 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   async function reconnect(thread) {
     if (thread.id || !live?.resume) return;
     const mapping = await live.resume.registry.lookup(thread.winkId);
-    if (mapping == null) return;
+    if (mapping == null) {
+      // A lost registry cannot authorize a second launch for a previously bound receipt.
+      if (live.receipts.hasBinding?.(thread.winkId)) throw new Error("Missing T3 receipt mapping");
+      return;
+    }
     if (mapping.threadId !== thread.winkId || mapping.projectId !== projectId) {
       throw new Error("Unexpected T3 resume scope");
     }
     const route = claim(thread, mapping.t3ThreadId);
-    const restored = await restore(live.resume, route, tools, streams, () => publish(thread));
+    const restored = await restore(live.resume, route, tools, streams, () => publish(thread), live);
+    const runs = live.receipts.accepted?.(route) ?? new Map();
+    for (const [runId, state] of runs) {
+      const snapshot = restored.projection.read(runId);
+      const run = snapshot?.run;
+      if (!run || run.threadId !== route.t3ThreadId || run.id !== runId) {
+        throw new Error("Missing accepted T3 run");
+      }
+      // Prime the stream cursor without playing historical text through onEvent again.
+      observe(state, snapshot);
+      if (run.userMessageId !== state.messageId && !state.owner) throw new Error("Unexpected resumed T3 input");
+      if (!["starting", "running", "waiting", "queued", "preparing"].includes(run.status)) {
+        runs.delete(runId);
+      }
+    }
     ready();
     await live.resume.onResume?.(restored.projection, route);
-    Object.assign(thread, restored, { scope: route, id: route.t3ThreadId });
+    ready();
+    Object.assign(thread, restored, { scope: route, id: route.t3ThreadId, runs });
+    publish(thread);
   }
 
   async function resume(threadId) {
@@ -150,7 +177,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     return result;
   }
 
-  async function dispatch(thread, request, clientRequestId) {
+  async function dispatch(thread, request, clientRequestId, requesterId) {
     ready();
     const { threadId, messageId, engine, model, mode, effort } = request;
     const modelSelection = live ? await select(live, { instanceId: engine, model, effort })
@@ -171,8 +198,15 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (!thread.id) {
       const id = await launch(thread.key, modelSelection);
       const route = claim(thread, id);
-      await live?.resume?.registry.bind(route);
-      thread.projection = await streams.watch(id, () => publish(thread));
+      if (live?.resume) {
+        await live.resume.registry.bind(route);
+        // Pin the generation and cursor before the first send, including a cold first reconnect.
+        const restored = await restore(live.resume, route, tools, streams, () => publish(thread), live);
+        if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
+        thread.projection = restored.projection;
+      } else {
+        thread.projection = await streams.watch(id, () => publish(thread));
+      }
       thread.scope = route;
       thread.id = id;
     } else if (!sameSelection(thread.selection, modelSelection)) {
@@ -190,14 +224,16 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const result = receipt(sent);
     const { runId, delivery } = result;
     const previous = thread.runs.get(runId);
+    thread.consent?.finish(previous);
     thread.runs.set(runId, { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
-      attemptId: previous?.attemptId, ordinal: previous?.ordinal });
-    if (live) await live.receipts.accept(threadId, messageId, clientRequestId, result);
+      attemptId: previous?.attemptId, ordinal: previous?.ordinal, requesterId, instanceId: engine });
+    if (live) await live.receipts.accept(threadId, messageId, clientRequestId, result,
+      { ...thread.scope, t3MessageId: sent.messageId });
     ready();
     return result;
   }
 
-  async function send(request) {
+  async function send(request, requesterId = undefined) {
     ready();
     check(request, live);
     const { threadId, messageId, text, engine, model, mode, effort } = request;
@@ -214,7 +250,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     entry.promise = thread.pending.then(async () => {
       thread.steering = mode === "steer";
       try {
-        return await dispatch(thread, input, entry.key);
+        return await dispatch(thread, input, entry.key, requesterId);
       } finally {
         thread.steering = false;
         publish(thread);
@@ -228,11 +264,22 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     return entry.promise;
   }
 
+  async function respond(target, decision) {
+    ready();
+    const thread = threads.get(target?.threadId);
+    return thread?.consent?.respond(target, decision) ?? "unavailable";
+  }
+
   async function stop(target) {
     const { threadId, runId, pending } = target;
     ready();
     const thread = threads.get(threadId);
-    if (!thread?.runs.has(runId)) throw new Error("Unknown or finished T3 run");
+    const state = thread?.runs.get(runId);
+    if (!state) throw new Error("Unknown or finished T3 run");
+    if (thread.consent && (!pending || state.winkId === target.messageId)) {
+      state.stopping = true;
+      thread.consent.finish(state);
+    }
     if (pending) {
       return server.control(socket => withCommands(socket, command =>
         stopForChat(thread, target, pending, command)));
@@ -253,7 +300,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
     streams = await subscribe(server, failed);
-    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }) };
+    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }),
+      ...(live?.onConsent && typeof server.control === "function" && { respond }) };
     if (!server.access) return runtime;
     if (browser !== true) throw new Error("Unexpected T3 browser access");
     await server.access.session();

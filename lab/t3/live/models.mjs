@@ -110,3 +110,8 @@ export function toT3Selection(selection) {
   if (effort === undefined) return { instanceId, model };
   return { instanceId, model, options: [{ id: validated.get(selection), value: effort }] };
 }
+
+export function modelSelector(instances) {
+  if (!catalogs.has(instances) || !instances.length) throw new TypeError("Expected a nonempty T3 catalog");
+  return input => toT3Selection(selectModel(instances, input));
+}

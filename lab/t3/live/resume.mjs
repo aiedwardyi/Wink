@@ -110,7 +110,7 @@ export async function resumeThread({ threadId, projectId, registry, streams, onC
       throw new Error("Historical T3 thread mismatch");
     }
     if (latestRunId !== null) id(latestRunId);
-    const target = { threadId: mapping.t3ThreadId, projectId, createdAt, latestRunId };
+    const target = { threadId: mapping.t3ThreadId, projectId, createdAt, latestRunId, runtimeMode: detail.runtimeMode };
     const recovery = recoverProjection(target, history.sequence, previous, sequence => {
       if (tracks.get(threadId) !== track || !track.active) throw new Error("Inactive T3 watch");
       checkpoint(mapping, createdAt, sequence);

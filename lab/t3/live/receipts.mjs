@@ -35,21 +35,25 @@ function identity(value, name) {
   }
 }
 
-function payload({ text, engine, model, mode, effort }) {
+function payload({ text, engine, model, mode, effort }, select) {
   if (typeof text !== "string" || !text.trim()) throw new TypeError("Invalid text");
-  if (engine !== "codex" && engine !== "acp") throw new TypeError("Invalid engine");
+  identity(engine, "engine");
+  if (select !== undefined) {
+    const choice = select({ instanceId: engine, model, effort });
+    if (choice?.instanceId !== engine || choice.model !== model) throw new TypeError("Invalid receipt selection");
+  } else if (engine !== "codex" && engine !== "acp") throw new TypeError("Invalid engine");
   if (mode !== "queue" && mode !== "steer") throw new TypeError("Invalid mode");
   identity(model, "model");
   if (effort !== undefined) identity(effort, "effort");
   return JSON.stringify({ text, engine, model, mode, effort });
 }
 
-export function createReceipts({ root }) {
+export function createReceipts({ root, select }) {
   const path = checkRoot(root);
   const db = new DatabaseSync(path, { timeout: 5000 });
   let closed = false;
   try {
-    db.exec("PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL;");
+    db.exec("PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
     const objects = db.prepare("SELECT type, name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all();
     if (objects.some(row => row.type !== "table" || row.name !== "receipts")) {
       throw new Error("Unexpected receipts database");
@@ -62,11 +66,17 @@ export function createReceipts({ root }) {
         payload TEXT NOT NULL,
         runId TEXT,
         delivery TEXT,
+        binding TEXT,
         PRIMARY KEY (threadId, messageId),
         CHECK ((runId IS NULL) = (delivery IS NULL))
       ) STRICT
     `);
+    if (!db.prepare("PRAGMA table_info(receipts)").all().some(row => row.name === "binding")) {
+      db.exec("ALTER TABLE receipts ADD COLUMN binding TEXT");
+    }
+    db.exec("COMMIT");
   } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
     db.close();
     throw error;
   }
@@ -95,7 +105,7 @@ export function createReceipts({ root }) {
 
   function reserve(request) {
     const { threadId, messageId } = request;
-    const data = payload(request);
+    const data = payload(request, select);
     return update(threadId, messageId, row => {
       if (!row) {
         const key = randomUUID();
@@ -110,19 +120,52 @@ export function createReceipts({ root }) {
     });
   }
 
-  function accept(threadId, messageId, key, { runId, delivery }) {
+  function accept(threadId, messageId, key, { runId, delivery }, scope) {
     identity(key, "key");
     identity(runId, "runId");
     if (!["started", "queued", "steered", "restarted"].includes(delivery)) throw new TypeError("Invalid delivery");
+    let binding = null;
+    if (scope) {
+      const { projectId, t3ThreadId, t3MessageId } = scope;
+      if (scope.threadId !== threadId) throw new Error("Unmatched receipt scope");
+      for (const value of [projectId, t3ThreadId, t3MessageId]) identity(value, "receipt scope");
+      binding = JSON.stringify({ projectId, t3ThreadId, t3MessageId });
+    }
     return update(threadId, messageId, row => {
       if (!row || row.key !== key) throw new Error("Unmatched receipt");
       if (row.runId === null) {
-        db.prepare("UPDATE receipts SET runId = ?, delivery = ? WHERE key = ?").run(runId, delivery, key);
-      } else if (row.runId !== runId || row.delivery !== delivery) {
+        db.prepare("UPDATE receipts SET runId = ?, delivery = ?, binding = ? WHERE key = ?")
+          .run(runId, delivery, binding, key);
+      } else if (row.runId !== runId || row.delivery !== delivery || (binding && row.binding !== binding)) {
         throw new Error("Conflicting receipt");
       }
       return Object.freeze({ runId, delivery });
     });
+  }
+
+  function hasBinding(threadId) {
+    identity(threadId, "threadId");
+    ready();
+    return !!db.prepare("SELECT 1 FROM receipts WHERE threadId = ? AND binding IS NOT NULL LIMIT 1").get(threadId);
+  }
+
+  function accepted({ threadId, projectId, t3ThreadId }) {
+    identity(threadId, "threadId");
+    ready();
+    const rows = db.prepare(`SELECT runId, delivery, messageId, binding FROM receipts
+      WHERE threadId = ? AND runId IS NOT NULL ORDER BY rowid`).all(threadId);
+    const latest = new Map();
+    for (const { runId, delivery, messageId, binding } of rows) {
+      if (binding === null) {
+        latest.delete(runId);
+        continue;
+      }
+      const saved = JSON.parse(binding);
+      if (saved.projectId !== projectId || saved.t3ThreadId !== t3ThreadId) throw new Error("Unmatched receipt scope");
+      identity(saved.t3MessageId, "native message");
+      latest.set(runId, { runId, delivery, winkId: messageId, messageId: saved.t3MessageId, threadId: t3ThreadId });
+    }
+    return latest;
   }
 
   function pending(threadId) {
@@ -139,5 +182,5 @@ export function createReceipts({ root }) {
     closed = true;
   }
 
-  return { reserve, accept, pending, close };
+  return { reserve, accept, accepted, hasBinding, pending, close };
 }

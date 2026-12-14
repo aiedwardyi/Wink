@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { resolve } from "node:path";
 import test from "node:test";
 
 import { openT3 } from "../runtime.mjs";
 import { startServer } from "../runtime/host.mjs";
+import { bindLive } from "./bind.mjs";
+import { catalog } from "./models.mjs";
 
 test("explicit live mode never falls through to the scripted host", async () => {
   for (const live of [null, {}, false, { startServer, provider, select, receipts: ledger() }]) {
@@ -44,22 +48,25 @@ function ledger() {
   };
 }
 
-function harness(t) {
+function harness(t, cwd = "isolated") {
   const calls = [];
   const events = [];
   const changes = new Map();
   const projectId = "project";
-  const cwd = "isolated";
-  const state = { closed: 0, events, changes };
+  const state = { closed: 0, events, changes, commands: [], createdAt: new Date(0).toISOString() };
   const inputs = name => calls.filter(call => call.name === name).map(call => call.arguments);
   function reply(name, args) {
     const { threadId, modelSelection, runId } = args;
     switch (name) {
       case "t3_project_list": return { projects: [{ workspaceRoot: cwd, id: projectId }] };
-      case "t3_thread_launch": return { projectId, threadId: "native-" + inputs(name).length, modelSelection };
-      case "t3_thread_read": return { thread: { threadId, projectId, runtimeMode: "approval-required" } };
+      case "t3_thread_launch":
+        state.selection = modelSelection;
+        return { projectId, threadId: "native-" + inputs(name).length, modelSelection };
+      case "t3_thread_read": return { thread: { threadId, projectId, runtimeMode: "approval-required",
+        createdAt: state.createdAt, latestRunId: state.run?.id ?? null, archived: false,
+        providerInstanceId: state.selection.instanceId, model: state.selection.model } };
       case "t3_thread_configure": return modelSelection ? { sequence: 3 }
-        : { threadId, modelSelection: select({ ...request, instanceId: request.engine }) };
+        : { threadId, runtimeMode: "approval-required", modelSelection: state.selection };
       case "t3_thread_send": return { threadId, runId: "run-" + inputs(name).length,
         messageId: "msg-" + inputs(name).length, delivery: "started" };
       case "t3_thread_interrupt": return { runId, status: "interrupt_requested" };
@@ -85,13 +92,21 @@ function harness(t) {
       if (_tag !== "Request") return;
       const { threadId } = payload;
       let sequence = 0;
+      const chunk = values => this.onmessage({ data: JSON.stringify({ _tag: "Chunk", requestId: id, values }) });
       const update = (runs = [], attempts = [], turnItems = []) => {
-        const projection = { thread: { id: threadId }, runs, attempts, turnItems, nodes: [], providerTurns: [] };
+        const projection = { thread: { id: threadId, projectId, createdAt: state.createdAt,
+          runtimeMode: "approval-required", archivedAt: null, deletedAt: null, ...state.snapshotThread },
+          runs, attempts, turnItems, nodes: [], providerTurns: [] };
         const values = [{ kind: "snapshot", snapshotSequence: ++sequence, projection }];
-        this.onmessage({ data: JSON.stringify({ _tag: "Chunk", requestId: id, values }) });
+        if (payload.requestCompletionMarker) values.push({ kind: "synchronized" });
+        chunk(values);
+      };
+      state.emit = (...rows) => {
+        chunk(rows.map(([type, payload]) => ({ kind: "event", sequence: ++sequence, event: { threadId, type, payload } })));
+        return sequence;
       };
       changes.set(threadId, update);
-      update();
+      update(state.run ? [state.run] : [], state.attempt ? [state.attempt] : [], state.items);
     }
     close() {}
   };
@@ -101,6 +116,23 @@ function harness(t) {
       assert.equal(root, cwd);
       assert.deepEqual(options, { provider, browser: options.browser });
       return { origin: "http://127.0.0.1:5090", cwd, closed: new Promise(() => {}),
+        control(use) {
+          const socket = {
+            send(raw) {
+              const frame = JSON.parse(raw);
+              state.commands.push(frame);
+              const sequence = state.answer(frame.payload);
+              this.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: frame.id,
+                exit: { _tag: "Success", value: { sequence } } }) });
+            },
+            close() {},
+          };
+          queueMicrotask(() => {
+            state.beforeOpen?.();
+            socket.onopen();
+          });
+          return use(socket);
+        },
         access: options.browser && { session() {} }, close() { state.closed++; } };
     },
   };
@@ -111,6 +143,211 @@ function harness(t) {
   }
   return { live, open, inputs, state };
 }
+
+function durable(t, instanceId) {
+  const root = mkdtempSync(resolve(".omb-scratch/t3-live-"));
+  const trial = harness(t, root);
+  const { live } = trial;
+  const instances = catalog([{ instanceId, driver: "codex", enabled: true, installed: true,
+    status: "ready", auth: { status: "unknown" }, models: [
+      { slug: "alpha", name: "Alpha", isCustom: false, capabilities: { optionDescriptors: [
+        { type: "select", id: "reasoningEffort", options: [{ id: "low" }] },
+      ] } },
+    ] }]);
+  assert.throws(() => bindLive({ root, instances: structuredClone(instances) }), /catalog/);
+  function connect() {
+    Object.assign(live, bindLive({ root, instances }));
+  }
+  connect();
+  t.after(() => {
+    live.close();
+    rmSync(root, { recursive: true });
+  });
+  return { ...trial, reconnect() { live.close(); connect(); } };
+}
+
+test("a catalog instance can be reserved without admitting an unknown instance or model", async t => {
+  const { open, live, inputs } = durable(t, request.engine);
+  const runtime = await open();
+  assert.equal(runtime.respond, undefined);
+  for (const patch of [{ engine: "codex" }, { model: "other" }, { effort: "high" }]) {
+    await assert.rejects(runtime.send({ ...request, ...patch }));
+    assert.throws(() => live.receipts.reserve({ ...request, ...patch }));
+  }
+  assert.deepEqual(live.receipts.pending("wink"), []);
+  await runtime.send(request);
+  assert.equal(inputs("t3_thread_send").length, 1);
+});
+
+test("a cold reopen joins the durable registry, snapshot and accepted receipt", async t => {
+  const { open, live, reconnect, state, inputs } = durable(t, "codex");
+  const input = { ...request, engine: "codex" };
+  const first = await open();
+  const accepted = await first.send(input);
+  const route = first.scope("wink");
+  await first.close();
+  reconnect();
+  state.run = { threadId: route.t3ThreadId, id: accepted.runId, userMessageId: "msg-1",
+    rootNodeId: "node", activeAttemptId: "attempt", status: "running" };
+  state.attempt = { id: "attempt", runId: accepted.runId, rootNodeId: "node", attemptOrdinal: 1, status: "running" };
+  const item = { id: "answer", threadId: route.t3ThreadId, runId: accepted.runId, nodeId: "node", ordinal: 1,
+    type: "assistant_message", messageId: "answer-1", text: "partial" };
+  state.items = [item];
+  const seen = [];
+  live.resume.onResume = projection => seen.push(projection.read(accepted.runId).run);
+  const next = await open();
+  assert.deepEqual(await next.resume("wink"), route);
+  assert.deepEqual(seen, [state.run]);
+  assert.deepEqual(await next.send(input), accepted);
+  assert.equal(next.scope("wink", accepted.runId).attemptId, "attempt");
+  assert.deepEqual(state.events, []);
+  state.emit(["turn-item.updated", { ...item, text: "partial answer" }]);
+  assert.deepEqual(state.events.map(({ type, messageId, text }) => [type, messageId, text]),
+    [["delta", "first", " answer"]]);
+  await next.stop({ threadId: "wink", runId: accepted.runId });
+  assert.equal(inputs("t3_thread_interrupt")[0].threadId, route.t3ThreadId);
+  state.emit(["run.updated", { ...state.run, status: "interrupted" }],
+    ["run-attempt.updated", { ...state.attempt, status: "interrupted" }]);
+  assert.equal(state.events.at(-1).type, "interrupted");
+  assert.equal(next.scope("wink", accepted.runId), undefined);
+  assert.equal(inputs("t3_thread_launch").length, 1);
+  assert.equal(inputs("t3_thread_send").length, 1);
+  await next.send({ ...input, messageId: "second" });
+  assert.deepEqual(inputs("t3_thread_send").map(entry => entry.threadId), [route.t3ThreadId, route.t3ThreadId]);
+});
+
+test("a receipt cannot claim a different native message or launch over a missing mapping", async t => {
+  const { open, reconnect, state, inputs, live } = durable(t, request.engine);
+  const first = await open();
+  await first.send(request);
+  await first.close();
+  reconnect();
+  state.run = { threadId: "native-1", id: "run-1", userMessageId: "other",
+    rootNodeId: "node", activeAttemptId: null, status: "queued" };
+  const next = await open();
+  await assert.rejects(next.send(request), /input/);
+  await next.close();
+  reconnect();
+  live.receipts.accept("missing", "first", live.receipts.reserve({ ...request, threadId: "missing" }).key,
+    { runId: "other", delivery: "started" }, { threadId: "missing", projectId: "project",
+      t3ThreadId: "lost", t3MessageId: "native-message" });
+  const last = await open();
+  await assert.rejects(last.send({ ...request, threadId: "missing", messageId: "new" }), /mapping/);
+  assert.equal(inputs("t3_thread_launch").length, 1);
+  assert.equal(inputs("t3_thread_send").length, 1);
+});
+
+test("a lost send reply stays uncertain on the original native thread after reopening both stores", async t => {
+  const { open, reconnect, state, inputs, live } = durable(t, request.engine);
+  state.respond = (name, args, result) => {
+    if (name === "t3_thread_send") throw new Error("Lost reply");
+    return result;
+  };
+  const first = await open();
+  await assert.rejects(first.send(request), /Lost reply/);
+  await first.close();
+  reconnect();
+  const next = await open();
+  await assert.rejects(next.send(request), /uncertain/);
+  assert.equal(live.receipts.pending("wink")[0].key, inputs("t3_thread_send")[0].clientRequestId);
+  assert.equal(inputs("t3_thread_launch").length, 1);
+  assert.equal(inputs("t3_thread_send").length, 1);
+});
+
+test("the first reconnect rejects foreign scope, changed generation and unvetted configuration before sending", async t => {
+  const { open, reconnect, state, inputs, live } = durable(t, request.engine);
+  const first = await open();
+  await first.send(request);
+  await first.close();
+  reconnect();
+  const next = await open();
+  const second = { ...request, messageId: "second" };
+  for (const patch of [{ threadId: "foreign" }, { projectId: "foreign" }, { archived: true }, { readOnly: true },
+    { runtimeMode: "full-access" }, { latestRunId: undefined }, { latestRunId: " " }, { createdAt: "invalid" },
+    { createdAt: new Date(1).toISOString() }, { providerInstanceId: "unknown" }, { model: "unknown" }]) {
+    state.respond = (name, args, result) => name === "t3_thread_read"
+      ? { thread: { ...result.thread, ...patch } } : result;
+    await assert.rejects(next.send(second), /target|mismatch|selection/);
+  }
+  for (const patch of [{ threadId: "foreign" }, { runtimeMode: "full-access" },
+    { modelSelection: { ...state.selection, options: [{ id: "other", value: "low" }] } }]) {
+    state.respond = (name, args, result) => name === "t3_thread_configure" ? { ...result, ...patch } : result;
+    await assert.rejects(next.send(second), /selection|options/);
+  }
+  assert.deepEqual(live.receipts.pending("wink"), []);
+  assert.equal(inputs("t3_thread_launch").length, 1);
+  assert.equal(inputs("t3_thread_send").length, 1);
+});
+
+test("a foreign snapshot or missing latest run never attaches to the durable route", async t => {
+  const { open, reconnect, state, inputs, live } = durable(t, request.engine);
+  const first = await open();
+  await first.send(request);
+  await first.close();
+  for (const patch of [{ id: "other" }, { projectId: "other" }, { createdAt: new Date(1).toISOString() },
+    { runtimeMode: "full-access" }, null]) {
+    reconnect();
+    live.resume.onResume = () => assert.fail("unexpected attachment");
+    state.snapshotThread = patch;
+    if (!patch) state.respond = (name, args, result) => name === "t3_thread_read"
+      ? { thread: { ...result.thread, latestRunId: "missing" } } : result;
+    const next = await open();
+    await assert.rejects(next.resume("wink"), /history/);
+    await next.close();
+  }
+  assert.equal(inputs("t3_thread_send").length, 1);
+});
+
+test("only a projected approval on the initiating page and latest attempt can reach control", async t => {
+  const { open, live, state } = durable(t, request.engine);
+  const notices = [];
+  live.onConsent = (event, scope) => notices.push({ event, scope });
+  const runtime = await open();
+  const { runId } = await runtime.send(request, "page");
+  const threadId = runtime.scope("wink").t3ThreadId;
+  const providerInstanceId = request.engine;
+  function ask(ordinal, instance = providerInstanceId) {
+    const rootNodeId = "node-" + ordinal;
+    const providerTurnId = "turn-" + ordinal;
+    const activeAttemptId = "attempt-" + ordinal;
+    const run = { threadId, id: runId, activeAttemptId, userMessageId: "msg-1", rootNodeId,
+      providerInstanceId: instance, status: "waiting" };
+    const attempt = { id: activeAttemptId, runId, rootNodeId, providerInstanceId: instance, providerTurnId,
+      attemptOrdinal: ordinal, status: "running" };
+    const item = { threadId, runId, nodeId: rootNodeId, providerTurnId, ordinal, id: "item-" + ordinal,
+      type: "approval_request", requestKind: "command", requestId: "ask-" + ordinal, status: "waiting" };
+    state.emit(["run.updated", run], ["run-attempt.updated", attempt], ["turn-item.updated", item]);
+    state.answer = () => state.emit(["turn-item.updated", { ...item, status: "completed" }]);
+    return notices.at(-1)?.scope;
+  }
+  ask(1, "foreign");
+  assert.equal(notices.length, 0);
+  const target = ask(1);
+  const decision = { requestId: "ask-1", behavior: "allow" };
+  assert.equal(notices[0].event.type, "request.opened");
+  for (const field of Object.keys(target)) {
+    assert.equal(await runtime.respond({ ...target, [field]: "foreign" }, decision), "unavailable");
+  }
+  assert.equal(await runtime.respond(target, { ...decision, requestId: "invented" }), "unavailable");
+  assert.equal(await runtime.respond(target, { ...decision, behavior: "answer" }), "unavailable");
+  state.beforeOpen = () => ask(2);
+  assert.equal(await runtime.respond(target, decision), "unavailable");
+  state.beforeOpen = undefined;
+  assert.equal(await runtime.respond(target, decision), "unavailable");
+  assert.equal(state.commands.length, 0);
+  const latest = notices.at(-1).scope;
+  const allow = { ...decision, requestId: "ask-2" };
+  assert.equal(await runtime.respond(latest, allow), "allowed-once");
+  assert.equal(await runtime.respond(latest, allow), "unavailable");
+  const [frame] = state.commands;
+  assert.equal(frame.tag, "orchestration.dispatchCommand");
+  assert.deepEqual(frame.payload, { type: "runtime-request.respond", commandId: frame.id, threadId,
+    requestId: "ask-2", decision: "accept" });
+  const last = ask(3);
+  await runtime.stop({ threadId: "wink", runId });
+  assert.equal(await runtime.respond(last, { ...decision, requestId: "ask-3" }), "unavailable");
+  assert.equal(state.commands.length, 1);
+});
 
 test("without live dependencies the guarded scripted catalog and receipts stay local", async t => {
   const { inputs } = harness(t);
@@ -270,10 +507,10 @@ function resumeWith(routes, onResume) {
     async resumeThread({ registry, threadId, projectId, streams, onChange, validate }) {
       const mapping = registry.lookup(threadId);
       assert.equal(mapping.projectId, projectId);
-      assert.equal(validate(mapping), true);
-      assert.equal(validate({ ...mapping, threadId: "other" }), false);
+      assert.equal(validate(mapping).threadId, mapping.t3ThreadId);
+      assert.throws(() => validate({ ...mapping, threadId: "other" }), /mapping/);
       const projection = await streams.watch(mapping.t3ThreadId, onChange);
-      return { t3ThreadId: mapping.t3ThreadId, projection };
+      return { ...mapping, projection };
     },
     onResume,
   };

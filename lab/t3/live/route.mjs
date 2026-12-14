@@ -10,7 +10,7 @@ export function validateLive(live) {
       typeof live.resume.registry.bind !== "function" || typeof live.resume.resumeThread !== "function")) {
     throw new TypeError("Invalid live resume dependencies");
   }
-  for (const callback of [live.prepare, live.onProjection, live.resume?.onResume]) {
+  for (const callback of [live.prepare, live.onProjection, live.onConsent, live.resume?.onResume]) {
     if (callback !== undefined && typeof callback !== "function") throw new TypeError("Invalid live callback");
   }
 }
@@ -83,18 +83,35 @@ export function activeSnapshot(state, { run, attempt, items }) {
  * @param {{registry: object, resumeThread: Function, onResume?: OnResume}} resume
  * @param {ThreadScope} scope
  */
-export async function restore({ registry, resumeThread }, scope, tools, streams, onChange) {
+export async function restore({ registry, resumeThread }, scope, tools, streams, onChange, live) {
   const { threadId, projectId, t3ThreadId } = scope;
   const { thread } = await tools.call("t3_thread_read", { threadId: t3ThreadId, limit: 1 });
-  if (thread?.threadId !== t3ThreadId || thread.projectId !== projectId || thread.runtimeMode !== "approval-required") {
+  if (thread?.threadId !== t3ThreadId || thread.projectId !== projectId || thread.runtimeMode !== "approval-required" ||
+      thread.archived !== false || thread.readOnly !== undefined || typeof thread.createdAt !== "string" ||
+      !Number.isFinite(Date.parse(thread.createdAt)) || !(thread.latestRunId === null || validId(thread.latestRunId))) {
     throw new Error("Unexpected T3 resume target");
   }
-  const validate = mapping => mapping?.threadId === threadId && mapping.projectId === projectId &&
-    mapping.t3ThreadId === t3ThreadId;
-  const result = await resumeThread({ threadId, projectId, registry, streams, onChange, validate });
-  if (result?.t3ThreadId !== t3ThreadId || typeof result.projection?.read !== "function" ||
-      typeof result.projection.through !== "function") throw new Error("Invalid resumed T3 projection");
   const current = await tools.call("t3_thread_configure", { threadId: t3ThreadId });
-  if (current.threadId !== t3ThreadId || !current.modelSelection) throw new Error("Missing resumed T3 selection");
-  return { projection: result.projection, selection: current.modelSelection };
+  const { providerInstanceId: instanceId, model, createdAt, latestRunId, runtimeMode } = thread;
+  const selection = current.modelSelection;
+  if (current.threadId !== t3ThreadId || current.runtimeMode !== runtimeMode || !selection ||
+      selection.instanceId !== instanceId || selection.model !== model ||
+      (selection.options !== undefined && (!selection.options || typeof selection.options !== "object")) ||
+      (Array.isArray(selection.options) && selection.options.length > 1)) {
+    throw new Error("Unexpected resumed T3 selection");
+  }
+  const [effort] = Object.values(options(selection));
+  const expected = await select(live, { instanceId, model, effort });
+  if (!sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
+  const validate = mapping => {
+    if (mapping?.threadId !== threadId || mapping.projectId !== projectId || mapping.t3ThreadId !== t3ThreadId) {
+      throw new Error("Unexpected T3 resume mapping");
+    }
+    return { threadId: t3ThreadId, projectId, createdAt, latestRunId, runtimeMode };
+  };
+  const result = await resumeThread({ threadId, projectId, registry, streams, onChange, validate });
+  if (result?.threadId !== threadId || result.projectId !== projectId || result.t3ThreadId !== t3ThreadId ||
+      typeof result.projection?.read !== "function" ||
+      typeof result.projection.through !== "function") throw new Error("Invalid resumed T3 projection");
+  return { projection: result.projection, selection: expected };
 }
