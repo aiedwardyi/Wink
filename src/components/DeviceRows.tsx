@@ -57,15 +57,20 @@ export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00
 
 /** The picker's other PCs; this one leads the page as This PC. */
 export function YourPcs() {
+  return <PcList roster={useDevices(true, true, true, false)} />;
+}
+
+export function PcList({ roster, mobile = false }: { roster: ReturnType<typeof useDevices>; mobile?: boolean }) {
   const { t } = useI18n();
-  const [devices, reload, known, loads] = useDevices(true, true, true, false);
+  const [devices, reload, known, loads] = roster;
+  const title = t(mobile ? "settings.devices.otherPcs" : "chrome.devices");
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<{ name: string; code?: string } | null>(null);
   const others = devices.filter((device) => !device.current);
-  if (!known) return <DevicesSection title={t("chrome.devices")} data-your-pcs=""><PendingRow /></DevicesSection>;
+  if (!known) return <DevicesSection title={title} data-your-pcs=""><PendingRow /></DevicesSection>;
   const deviceWindow = window.ogb?.deviceWindow;
   const open = (host: string, name: string, relayHost?: string) => {
     if (!deviceWindow) return leaveFor(`https://${host}/`);
@@ -92,7 +97,7 @@ export function YourPcs() {
     : null;
   if (!others.length) return failure;
   return (
-    <DevicesSection title={t("chrome.devices")} data-your-pcs="" after={<>
+    <DevicesSection title={title} data-your-pcs="" after={<>
       {failure}
       <Presence open={asking}>
         {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.devices.removePcTitle", { name: removing?.name ?? "" })} body={t("settings.devices.removePcBody")}

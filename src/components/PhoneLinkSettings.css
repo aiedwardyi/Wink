@@ -1,0 +1,92 @@
+[data-mobile-devices].usage-sections {
+  gap: 21px;
+  margin-top: -3px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  font-size: 15px;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+[data-mobile-devices] h3 { font-size: 16px; line-height: 1.38; }
+[data-mobile-devices] [data-this-pc] h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 10px;
+}
+[data-mobile-devices] [data-this-pc] h3::before {
+  content: "";
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-success);
+}
+
+[data-mobile-devices] .usage-group {
+  background: var(--color-card);
+  border-color: var(--color-hairline);
+  border-radius: var(--radius-2xl);
+}
+[data-mobile-devices] .usage-group [data-account-row] { padding: 13px 14px; border-color: var(--color-hairline); }
+[data-mobile-devices] .usage-account-head { align-items: center; column-gap: 10px; }
+[data-mobile-devices] :is([data-this-pc], [data-other-ways]) .usage-account-head { display: block; }
+[data-mobile-devices] .usage-account-identity { display: block; font: inherit; font-weight: 600; }
+[data-mobile-devices] [data-device-name] { align-items: center; gap: 10px; overflow-wrap: anywhere; }
+[data-mobile-devices] .usage-email {
+  overflow: visible;
+  margin-top: 5px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+[data-mobile-devices] [data-account-row]:has([aria-controls="phone-pairing"]) .usage-email { margin-top: 9px; }
+[data-mobile-devices] [data-signed-in] .usage-account-identity { font-size: 14px; }
+[data-mobile-devices] [data-signed-in] .usage-email { font-size: 12px; margin-top: 2px; }
+[data-mobile-devices] .usage-control { height: auto; }
+[data-mobile-devices] .usage-control button,
+[data-mobile-devices] .device-action {
+  height: auto;
+  min-width: 66px;
+  min-height: 38px;
+  padding: 7px 11px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: var(--radius-lg);
+  corner-shape: round;
+}
+[data-mobile-devices] .device-action {
+  min-height: 44px;
+  color: var(--color-accent-text);
+  font-weight: 500;
+}
+[data-mobile-devices] .device-action:not([aria-controls="phone-pairing"]),
+[data-mobile-devices] [data-signed-in] button { border-color: var(--color-hairline); }
+[data-mobile-devices] .device-action::after,
+[data-mobile-devices] .usage-control button::after { inset: 0; }
+[data-mobile-devices] button:focus-visible { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
+[data-mobile-devices] .device-disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding-top: 13px;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-accent-text);
+}
+[data-mobile-devices] .device-disclosure[aria-expanded="true"] svg { rotate: 180deg; }
+[data-mobile-devices] [aria-controls="device-find"] { padding-block: 13px 10px; }
+[data-mobile-devices] [aria-controls="device-find"][aria-expanded="false"] { margin-bottom: -10px; }
+[data-mobile-devices] [data-other-ways] { margin-top: -15px; }
+[data-mobile-devices] [data-other-ways] .device-disclosure { padding: 13px 14px 13px 0; }
+[data-mobile-devices] [data-other-ways] .usage-group { margin-top: 0; }
+[data-mobile-devices] [data-open-code] > div { flex-direction: column-reverse; gap: 11px; }
+[data-mobile-devices] [data-room-code-hint] { padding: 0; font-size: 14px; line-height: 1.45; }
+[data-mobile-devices] [data-team-room-code] { padding: 8px 10px; }
+[data-mobile-devices] [data-team-room-code] > span:empty { display: none; }
+[data-mobile-devices] [data-room-code-text] { font-size: 18px; font-weight: 600; letter-spacing: 2px; text-align: left; }
+[data-mobile-devices] [data-team-room-code] button { font-size: 14px; min-height: 38px; }
