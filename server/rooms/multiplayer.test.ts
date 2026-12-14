@@ -691,6 +691,26 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnAccess(undefined, { autoApprove: false }, false, true, ask!.id)).toEqual({ approval: "ask", readOnly: true });
   });
 
+  it("holds a silent lane hand-off to its ask and every request that ask took along", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, sora.id, true);
+    const mina = addPerson(room, "Mina", ["Wink"]);
+    const lead = hostedSend(group, said(sora), "@Wink chart Q3").ask!;
+    hostedSend(group, said(mina), "@Wink and the old charts");
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    // the lane turn called hand_off and showed no words: nothing is published and the ask ends with its end line
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, store.messagesFor(group.threadId).length, lead.id)).toBe(false);
+    expect(botEntries().find((entry) => entry.askId === lead.id)).toMatchObject({ askEnd: "failed", replyToId: lead.entryId });
+    // the queued hand-off runs with no authority, on its ask's chain
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+    setPersonWorks(room, mina.id, true);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+    const raw = new DatabaseSync(join(DATA_DIR, "rooms.db"));
+    raw.prepare("DELETE FROM people WHERE id = ?").run(mina.id);
+    raw.close();
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+  });
+
   it("holds an @mention hop to every request its chain's ask took along", () => {
     const room = group.hosted.roomId;
     setPersonWorks(room, sora.id, true);

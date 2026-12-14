@@ -367,7 +367,7 @@ export function failTeammateAskTurn(roomId: string, threadId: string, botId: str
   for (const ask of teammateAsks(roomId, threadId, botId)) void endAsk(ask.id, "failed");
 }
 
-function writeEnd(ask: RoomAsk, end: AskEnd, text: string, why?: AskWhy): void {
+function writeEnd(ask: RoomAsk, end: AskEnd, text: string, why?: AskWhy, requestIds?: string[]): void {
   if (peopleOnlyRoom(ask.roomId)) return;
   const { store } = need();
   const group = store.groupByThread(ask.threadId);
@@ -378,6 +378,7 @@ function writeEnd(ask: RoomAsk, end: AskEnd, text: string, why?: AskWhy): void {
     askId: ask.id,
     askEnd: end,
     ...(why ? { askWhy: why } : {}),
+    ...(requestIds ? { requestIds } : {}),
     ...(ask.grant ? { grant: ask.grant } : {}),
     clean: ask.clean,
   };
@@ -395,7 +396,8 @@ const endLine = (ask: RoomAsk, end: AskEnd) => askEndLine(end, botName(ask));
 export function settleAsk(id: string, answered: boolean): RoomAsk | null {
   const ask = askById(id);
   if (!ask || !moveAsk(id, "running", answered ? "done" : "failed")) return null;
-  if (!answered) writeEnd(ask, "failed", endLine(ask, "failed"));
+  // a silent turn's hand-off follows this line, so it names every request the turn took along, as an answer does
+  if (!answered) writeEnd(ask, "failed", endLine(ask, "failed"), undefined, askRequests(ask));
   endRiders(id, answered);
   return ask;
 }
