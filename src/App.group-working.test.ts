@@ -16,6 +16,7 @@ import { configureRoomDoor, type RoomDoorDeps } from "../server/rooms/door.ts";
 import { onDoorStreamsChanged, onlinePeople, openDoorStream, setTeamBotsWorking, teamBotsWorking } from "../server/rooms/door-streams.ts";
 import { GuestClient } from "../server/rooms/guest-client.ts";
 import { saveJoined } from "../server/rooms/joined.ts";
+import { resetOfflineJobsForTests } from "@/lib/use-offline-jobs";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "", groups: [] as Group[] }));
 const renderPeople = vi.hoisted(() => vi.fn());
@@ -156,6 +157,7 @@ afterEach(async () => {
   localStorage.clear();
   store.dispatch = null;
   store.groups = [];
+  resetOfflineJobsForTests();
 });
 
 import { peopleThread } from '@/lib/show-pane'

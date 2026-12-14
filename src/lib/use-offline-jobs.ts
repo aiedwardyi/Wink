@@ -56,6 +56,8 @@ function pendingJobs(view: Room | null | undefined, last?: Pending) {
 // Outside the view, which remounts on every chat switch; an app reload still forgets it.
 const remembered = new Map<string, Pending>();
 
+export const resetOfflineJobsForTests = () => remembered.clear();
+
 /** Remember only remote work seen in this room, independent of whether Workers is open. */
 export function useOfflineJobs(view: Room | null | undefined) {
   const key = !view ? undefined : "roomId" in view ? `joined:${view.roomId}` : view.id;
