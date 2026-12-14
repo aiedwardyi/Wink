@@ -49,6 +49,7 @@ import {
 } from "./task-state.ts";
 import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
 import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
+import { FailedTaskReads } from "./task-read-memory.ts";
 import { viewTaskState } from "./task-view.ts";
 import {
   botAvatarChoiceSchema,
@@ -816,6 +817,7 @@ export class Store {
   private heldThreads: () => Iterable<string> = () => [];
   /** Crash marks a start could not write because the record would not read; each is written at that thread's next read. */
   private crashMarks = new Map<string, { botId: string; turnsAtWrite: number }>();
+  private failedTaskReads = new FailedTaskReads();
   private taskPackets = new Map<string, TaskResumePacket | null>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
@@ -2336,7 +2338,7 @@ export class Store {
   private repairRoomTaskPacketOwner(group: GroupRecord, threadId: string): TaskResumePacket | null {
     if (!this.taskPackets.has(threadId)) {
       try {
-        this.taskPackets.set(threadId, readTaskResumePacket(threadId));
+        this.taskPackets.set(threadId, this.readTaskRecord(threadId));
       } catch (error) {
         // writes nothing: the next read of this thread runs the repair again
         console.error(`task state: owner repair for ${threadId} waits for its record to read`, error);
@@ -2372,6 +2374,11 @@ export class Store {
     }
   }
 
+  /** The disk read of a record; one that failed throws again without a read for a few seconds. */
+  private readTaskRecord(threadId: string): TaskResumePacket | null {
+    return this.failedTaskReads.read(threadId, () => readTaskResumePacket(threadId));
+  }
+
   taskPacket(threadId: string): TaskResumePacket | null {
     const crash = this.crashMarks.get(threadId);
     if (crash) {
@@ -2386,7 +2393,7 @@ export class Store {
     if (!this.taskPackets.has(threadId)) {
       // an unknown thread may be a trashed bot's, so its null is not cached past a restore
       if (!this.botByThread(threadId) && !this.groupByThread(threadId)) return null;
-      this.taskPackets.set(threadId, readTaskResumePacket(threadId));
+      this.taskPackets.set(threadId, this.readTaskRecord(threadId));
     }
     const packet = this.taskPackets.get(threadId);
     if (!packet) return null;
@@ -2419,7 +2426,7 @@ export class Store {
 
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
   private savePacket(packet: TaskResumePacket, opts: { staged?: boolean; settle?: boolean } = {}, seen: readonly TaskAsk[] = []): TaskResumePacket {
-    const before = this.taskPackets.has(packet.threadId) ? this.taskPackets.get(packet.threadId) : readTaskResumePacket(packet.threadId);
+    const before = this.taskPackets.has(packet.threadId) ? this.taskPackets.get(packet.threadId) : this.readTaskRecord(packet.threadId);
     const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);

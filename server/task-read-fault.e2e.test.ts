@@ -171,7 +171,14 @@ it("answers a room line and stops working when another of its tasks will not rea
 
 it("brings every record back once it reads, and the send goes through", async () => {
   for (const threadId of [held.threadId, room.threadId, tasked.oldThreadId]) rmSync(join(faults, threadId));
-  const { bots, groups } = await list();
+  // a failed read is not tried again for a few seconds
+  let bots: any[] = [];
+  let groups: any[] = [];
+  await waitFor(async () => {
+    ({ bots, groups } = await list());
+    return [bots.find((row) => row.id === held.id).tasks.find((task: any) => task.threadId === held.threadId), groups.find((row) => row.id === room.id),
+      groups.find((row) => row.id === tasked.id).tasks.find((task: any) => task.threadId === tasked.oldThreadId)].every((row) => row.taskState !== undefined);
+  }, "the records to read again");
   expect(bots.find((row) => row.id === held.id).tasks.find((task: any) => task.threadId === held.threadId).taskState).toMatchObject({ threadId: held.threadId, botId: held.id });
   expect(groups.find((row) => row.id === room.id).taskState).toMatchObject({ threadId: room.threadId });
   expect(groups.find((row) => row.id === tasked.id).tasks.find((task: any) => task.threadId === tasked.oldThreadId).taskState).toMatchObject({ threadId: tasked.oldThreadId });

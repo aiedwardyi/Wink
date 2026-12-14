@@ -5,7 +5,7 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSy
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { postAskUser } from "./ask-user.ts";
 import * as atomic from "./atomic.ts";
@@ -19,6 +19,8 @@ import { _resetSteerQueue, drainSteeredMessages, queueSteeredMessage } from "./s
 import { closeJoinedDb, roomTaskThreads, setMyRoomBotTurn } from "./rooms/joined.ts";
 import { asksNudge } from "./task-asks.ts";
 import { agentRoster, Store, titleFromMessage, type BotRecord, type StoreChange } from "./store.ts";
+import { shutdownStampsForClose } from "./task-recovery-flush.ts";
+import { viewTaskState } from "./task-view.ts";
 import { nextWinkAvatar } from "../shared/bot-avatar.ts";
 import * as taskState from "./task-state.ts";
 import { readTaskResumePacket, TASK_STATE_DIR, type TaskResumePacket } from "./task-state.ts";
@@ -55,19 +57,20 @@ const taskPacket = (
   ...overrides,
 });
 
-// a thread's record, stage and marks fail to read, as on a disk read error, until the returned undo runs
-const unreadableTaskRecord = (threadId: string) => {
+// a thread's record, stage and marks fail to read, as on a disk read error or a lasting hold, until the returned undo
+// runs; its reads() counts the reads of that record tried so far
+const unreadableTaskRecord = (threadId: string, code: "EIO" | "EBUSY" = "EIO") => {
   const read = fs.readFileSync as (...args: unknown[]) => unknown;
   const prefix = join(TASK_STATE_DIR, `${threadId}.`);
   const fault = vi.spyOn(fs, "readFileSync").mockImplementation(((path: unknown, ...rest: unknown[]) => {
-    if (typeof path === "string" && path.startsWith(prefix)) throw Object.assign(new Error(`EIO: i/o error, read '${path}'`), { code: "EIO" });
+    if (typeof path === "string" && path.startsWith(prefix)) throw Object.assign(new Error(`${code}: read failed '${path}'`), { code });
     return read(path, ...rest);
   }) as never);
   syncBuiltinESMExports();
-  return () => {
+  return Object.assign(() => {
     fault.mockRestore();
     syncBuiltinESMExports();
-  };
+  }, { reads: () => fault.mock.calls.filter(([path]) => typeof path === "string" && path.startsWith(prefix)).length });
 };
 
 // what older builds seeded into a new chat; old chats still hold it
@@ -936,6 +939,11 @@ describe("Store", () => {
   });
 
   describe("a task record that cannot be read", () => {
+    // a failed read is not tried again for a few seconds; this moves the clock past that
+    const passHold = () => vi.setSystemTime(Date.now() + 5_000);
+    beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+    afterEach(() => vi.useRealTimers());
+
     it("starts after a crash and marks that record at its next read", () => {
       const store = new Store(selection);
       const held = store.createBot();
@@ -958,6 +966,7 @@ describe("Store", () => {
 
       expect(readFileSync(join(TASK_STATE_DIR, `${held.threadId}.json`), "utf8")).toBe(raw);
       expect(recovered.taskPacket(other.threadId)).toMatchObject({ flushReason: "crash", updatedAt: 456 });
+      passHold();
       expect(recovered.taskPacket(held.threadId)).toMatchObject({ flushReason: "crash", updatedAt: 123 });
       expect(new Store(selection).taskPacket(held.threadId)).toMatchObject({ flushReason: "crash", updatedAt: 123 });
     });
@@ -986,6 +995,7 @@ describe("Store", () => {
       expect(events).toEqual(["group"]);
       expect(readFileSync(file, "utf8")).toBe(raw);
       expect(new Store(selection).group(room.id)?.memberIds).toEqual([replacement.id]);
+      passHold();
       expect(cold.taskPacket(room.threadId)).toEqual({ ...saved, botId: replacement.id });
     });
 
@@ -1010,6 +1020,42 @@ describe("Store", () => {
       expect(restarted.taskPacket(room.threadId)).toEqual({ ...saved, botId: replacement.id });
     });
 
+    it("pays one waited read, not one per view, while a record stays held, and shows it intact a short time after it reads", () => {
+      const store = new Store(selection);
+      const bot = store.createBot();
+      const saved = store.writeTaskPacket(taskPacket(bot.id, bot.threadId))!;
+      const cold = new Store(selection);
+      const view = () => viewTaskState(bot.threadId, (threadId) => cold.taskPacket(threadId));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const waits = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+      const held = unreadableTaskRecord(bot.threadId, "EBUSY");
+      try {
+        for (let frame = 0; frame < 20; frame++) expect(view()).toBeUndefined();
+        expect({ reads: held.reads(), waits: waits.mock.calls.length }).toEqual({ reads: 6, waits: 5 });
+        // a writer, and close, still get the failure, never "no record", and touch no disk for it
+        expect(() => cold.taskPacket(bot.threadId)).toThrow(/EBUSY/);
+        expect(shutdownStampsForClose({ bots: cold.bots, groups: cold.groups, packetFor: (threadId) => cold.taskPacket(threadId) })).toEqual([]);
+        expect({ reads: held.reads(), waits: waits.mock.calls.length }).toEqual({ reads: 6, waits: 5 });
+        expect(log.mock.calls.filter(([line]) => String(line).includes("not read again for"))).toHaveLength(1);
+
+        passHold();
+        for (let frame = 0; frame < 20; frame++) expect(view()).toBeUndefined();
+        expect({ reads: held.reads(), waits: waits.mock.calls.length }).toEqual({ reads: 12, waits: 10 });
+      } finally {
+        held();
+      }
+      try {
+        expect(() => cold.taskPacket(bot.threadId)).toThrow(/EBUSY/);
+        passHold();
+        expect(view()).toEqual(saved);
+        expect(cold.taskPacket(bot.threadId)).toEqual(saved);
+        expect(readTaskResumePacket(bot.threadId)).toEqual(saved);
+      } finally {
+        waits.mockRestore();
+        log.mockRestore();
+      }
+    });
+
     it("leaves that chat's asks out of another chat's turn and brings them back once it reads", () => {
       const store = new Store(selection);
       const bot = store.createBot();
@@ -1030,6 +1076,7 @@ describe("Store", () => {
       }
 
       expect(elsewhere).toEqual(["add dark mode to settings"]);
+      passHold();
       expect(cold.otherChatAsks(bot.id, third.threadId, new Set()).map((row) => row.ask).sort()).toEqual(["add dark mode to settings", "make the header smaller on phone"]);
     });
   });
