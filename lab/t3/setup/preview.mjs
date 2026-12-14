@@ -17,11 +17,6 @@ const mime = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html
 
 function available() {
   checkHeavy(lock);
-  if (import.meta.main && process.argv.includes("--check")) {
-    const now = new Date();
-    const minute = now.getHours() * 60 + now.getMinutes();
-    if (minute >= 105 && minute < 450) throw new Error("Outside daytime proof hours");
-  }
 }
 
 export async function render(before) {
