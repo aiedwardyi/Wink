@@ -8539,7 +8539,7 @@ async function runClaimedGroupMemberTurn(
   // Do not clear busy or start the next member on that same thread early.
   if (outcome === "stalled" && authority) void endAsk(authority, "failed", undefined, "stalled");
   if (outcome === "stalled" || outcome === "timed_out") return false;
-  const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId);
+  const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, chainAsk);
   if (outcome === "settled" && !group.dm) writeRoomEcho(store, store.bot(bot.id) ?? bot, group, threadId, messagesAtStart, userName, dispatchedInstructionId);
   if (outcome === "settled" && handedOff && !isCancelled?.()) {
     queueBusyRoomMember(groupId, threadId, bot, 0, new Set(), laneHandoffNote(group.name, handedOff.asker, handedOff.ask), undefined, dispatchedInstructionId, rootId, undefined, authority ?? true, asked);

@@ -244,6 +244,21 @@ describe("teamBotSend", () => {
     expect(asksWork(handoff())).toBe(true);
   });
 
+  it("asks as the owner of every bot a chain of host bots passed on the way", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, people.sora.id, true);
+    const juno = addTeamBot(room, people.jun.id, "Juno", "blue", ["Wink", "위키", "스타줌"]);
+    const request = appendRoomEntry(room, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Juno have Wink check the minutes" });
+    const handoff = teamBotSend(group, people.jun, juno, "@Wink please check the minutes", request.id);
+    const answer = appendRoomEntry(room, { author: { kind: "bot", id: wink, name: "Wink" }, text: "@위키 take a look", replyToId: handoff.id, requestIds: [handoff.id] });
+    const hop = appendRoomEntry(room, { author: { kind: "bot", id: group.memberIds.find((id) => id !== wink)!, name: "위키" }, text: "@스타줌 check the minutes", turnRootId: request.id, requestIds: [answer.id] });
+    said("@Wink checked", hop.id);
+    const checked = () => asks().filter((ask) => ask.asker.id === people.sora.id);
+    expect(asksWork(checked())).toBe(false);
+    setPersonWorks(room, people.jun.id, true);
+    expect(asksWork(checked())).toBe(true);
+  });
+
   it("starts no turn from a picture's caption", async () => {
     mkdirSync(DATA_DIR, { recursive: true });
     const path = join(DATA_DIR, "chart.png");

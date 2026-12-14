@@ -1,6 +1,7 @@
 // Whether a room line may start a writable turn: every request on its way, and
 // the owner of every bot that passed it on, may make bots work here.
 import { joinedEntries, joinedEntry, joinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
+import { roomTurnRoot } from "./turn-root.ts";
 
 export type ChainLine = Pick<JoinedEntry, "seq" | "id" | "seat" | "replyToId" | "turnRootId" | "requestIds"> & { author: { kind: string; id: string; owner?: string } };
 
@@ -37,8 +38,9 @@ export function chainWorks<T extends ChainLine>(line: T, chain: Chain<T>): boole
     const hosted = chain.hosted(entry);
     const asked = (hosted && entry.requestIds ? entry.requestIds : [entry.turnRootId ?? entry.replyToId ?? ""]).map((id) => chain.line(id));
     if (!asked.length || asked.some((request) => !request || request.seq >= entry.seq)) return false;
-    // an older host names no requests: its answer may have taken along anyone's line since
-    if (hosted && !entry.requestIds && entry.replyToId && chain.between(asked[0]!, entry).some((other) => other.author.kind !== "bot" || !chain.hosted(other))) return false;
+    // an older host names no requests: its answer may have taken along anyone's line since, and its hop may have passed another bot
+    const passed = (other: T) => (entry.replyToId ? other.author.kind !== "bot" || !chain.hosted(other) : other.author.kind === "bot" && roomTurnRoot(other, (id) => chain.line(id)) === asked[0]!.id);
+    if (hosted && !entry.requestIds && chain.between(asked[0]!, entry).some(passed)) return false;
     return asked.every((request) => walk(request!, entry.seq, viaHost || hosted));
   };
   return walk(line, Infinity, false);

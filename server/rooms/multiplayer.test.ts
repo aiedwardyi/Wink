@@ -951,6 +951,30 @@ describe("the answer", () => {
     expect(old().at(-1)?.entry).not.toHaveProperty("turnRootId");
   });
 
+  it("links a chained hop to the answer that started its chain", () => {
+    const fresh = viewer(true);
+    const relay = store.patchBot(store.createBot().id, { name: "Relay" })!;
+    const { ask } = hostedSend(group, said(sora), "@Wink have Relay check it");
+    expect(startAsk(ask!.id)).toBe(true);
+    let since = store.messagesFor(group.threadId).length;
+    botRow("@Relay check it");
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, ask!.id);
+    const answer = botEntries().at(-1)!;
+    since = store.messagesFor(group.threadId).length;
+    store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Checked.", from: { botId: relay.id, name: "Relay", color: "teal" } });
+    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, ask!.entryId, ask!.id);
+    expect(botEntries().at(-1)).toMatchObject({ text: "Checked.", turnRootId: ask!.entryId, requestIds: [answer.id] });
+    expect(fresh().filter((frame) => frame.kind === "entry").at(-1)!.entry).toMatchObject({ requestIds: [answer.id] });
+    const run = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
+    let publish: ts.CallExpression | undefined;
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText(index) === "publishTurnAnswer") publish ??= node;
+      ts.forEachChild(node, visit);
+    };
+    visit(run);
+    expect(publish!.arguments.at(-1)!.getText(index)).toBe("chainAsk");
+  });
+
   it("keeps an ask's own end line out of the answer that follows it", async () => {
     hostedSend(group, { kind: "host" }, "@Wink hi");
     const since = store.messagesFor(group.threadId).length;

@@ -654,6 +654,20 @@ describe("a room bot's @ to this PC's bot", () => {
     expect((await start(answer()))[5]).toBe(false);
   });
 
+  it("walks a host bots' chain hop by hop to the teammate's bot that started it, and starts read-only from an older host's hop past a bot", async () => {
+    const relay = { kind: "bot" as const, id: "b2", name: "Relay" };
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }, { id: "b2", name: "Relay", color: "teal" }], teamBots: [PETE, MINI] });
+    setJoinedWorks(ROOM, "host", true);
+    const request = line({ kind: "host", id: "host", name: "Edward" }, "@Mini have EdBot check the minutes", now());
+    const handoff = line(mini, "@EdBot please check the minutes", { ...now(), replyToId: request.id });
+    const answer = line(edbot, "@Relay take a look", { ...now(), replyToId: handoff.id, requestIds: [handoff.id] });
+    const hop = (extra: Partial<JoinedEntry> = { requestIds: [answer.id] }) => line(relay, "@Pete-Coder check the minutes", { ...now(), turnRootId: request.id, ...extra });
+    expect((await start(hop()))[5]).toBe(true);
+    setJoinedWorks(ROOM, "p2", true);
+    expect((await start(hop()))[5]).toBe(false);
+    expect((await start(hop({})))[5]).toBe(true);
+  });
+
   it("keeps a hand-off from this PC's read-only turn read-only at its next bot", async () => {
     const two = { id: "tb-CCCCCCCCCCCCCCCC", name: "Pete-Two", color: "", owner: ME.id };
     setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, two, MINI] });
