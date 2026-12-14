@@ -169,6 +169,18 @@ it("answers a room line and stops working when another of its tasks will not rea
   }, "the room reply with an unreadable task");
 }, 60_000);
 
+it("refuses an edit of an earlier message before it is saved instead of leaving it unanswered", async () => {
+  const source = (await list()).bots.find((row) => row.id === held.id).messages.find((row: any) => row.role === "user" && row.text === "plan the launch");
+  const edited = await api("POST", `/api/bots/${held.id}/messages/${source.id}/edit`, { text: "plan the launch week" });
+  expect(edited.status).toBeGreaterThanOrEqual(400);
+  const row = (await list()).bots.find((candidate) => candidate.id === held.id);
+  expect(row.messages.map((message: any) => message.text)).not.toContain("plan the launch week");
+  const asked = row.messages.filter((message: any) => message.role === "user" && message.kind === "text");
+  expect(asked.map((message: any) => message.text)).toEqual(["plan the launch"]);
+  expect(asked.every((message: any) => replied(row.messages, message.text))).toBe(true);
+  expect(row.busy).toBeFalsy();
+}, 60_000);
+
 it("brings every record back once it reads, and the send goes through", async () => {
   for (const threadId of [held.threadId, room.threadId, tasked.oldThreadId]) rmSync(join(faults, threadId));
   // a failed read is not tried again for a few seconds

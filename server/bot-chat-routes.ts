@@ -587,6 +587,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!source || source.role !== "user" || source.kind !== "text") {
         return json(res, 404, { error: "only user messages can be edited" });
       }
+      // read the task record before the edit is saved, as a send does: one that will not read refuses the edit
+      // instead of leaving the edited message without a reply
+      taskPacketForWrite(bot.threadId);
       if (!instanceForBot(bot)) {
         return json(res, 409, {
           error: `provider instance "${bot.modelSelection.instanceId}" is unavailable - pick another model in settings`,
