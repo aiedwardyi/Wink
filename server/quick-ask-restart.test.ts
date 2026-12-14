@@ -11,6 +11,8 @@ const STATEMENT = "the header should be blue";
 const HANDOFF = "what changed in the last commit?";
 const QUESTION = "what port is in the server config?";
 const selection = { instanceId: "claude", model: "opus", effort: "max" as const };
+// what the release before takenBy saved on a line the bot took: the bot's own reaction
+const OLD_MARKS = ["👍", "🫡", "🔥"];
 
 let close: Array<() => void> = [];
 afterEach(() => {
@@ -90,25 +92,39 @@ async function boot() {
 
 type Life = Awaited<ReturnType<typeof boot>>;
 const settle = (life: Life, threadId: string, text: string, state: "handoff" | "answer") =>
-  vi.waitFor(() => expect(state === "handoff" ? life.row(threadId, text)?.quick?.state : life.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")).toBeTruthy());
+  vi.waitFor(() => (state === "handoff" ? expect(life.row(threadId, text)?.quick?.state).toBe("handoff") : expect(life.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")).toBeTruthy()));
 
-it.each([
+const CASES = [
   ["a statement and a question the helper handed off, taken by the bot in its chat", "direct"],
+  ["the bot's own reply after the lines it took", "reply"],
   ["a handed-off question folded into the first turn after the restart", "fold"],
   ["a handed-off question still queued, dispatched later as its own turn", "waiting"],
-] as const)("answers once after a restart: %s", async (_label, kind) => {
+] as const;
+
+it.each([
+  ...CASES.map(([label, kind]) => [label, kind, false] as const),
+  ...CASES.map(([label, kind]) => [`${label}, in a store saved by the release that marked them with a reaction`, kind, true] as const),
+])("answers once after a restart: %s", async (_label, kind, upgraded) => {
   const before = await boot();
   const bot = before.store.createBot({ name: `restart-${kind}` }, { seedMessages: false });
   const threadId = bot.threadId;
   before.store.appendMessage(threadId, { role: "user", kind: "text", text: "build the settings page" });
-  const direct = kind === "direct";
+  const direct = kind === "direct" || kind === "reply";
   before.store.setActivity(bot.id, "working", direct ? threadId : `room-${kind}`);
   if (direct) expect((await before.send(bot.id, { text: STATEMENT })).data.steered).toBe(true);
   else expect((await before.send(bot.id, { text: ORDER })).data.quick).toBe(true);
   expect((await before.send(bot.id, { text: HANDOFF })).data.quick).toBe(true);
   await settle(before, threadId, HANDOFF, "handoff");
   if (direct) expect(before.row(threadId, HANDOFF)).toMatchObject({ steered: true });
+  if (kind === "reply") before.store.appendMessage(threadId, { role: "bot", kind: "text", text: "The parser changed." });
   if (kind === "waiting") expect((await before.send(bot.id, { text: "save the summary", deliver: "after" })).data.queued).toBe(true);
+  const owned = before.store.activePath(threadId).filter((m) => m.takenBy === bot.id);
+  expect(owned).toHaveLength(2);
+  const oldMarks = upgraded ? owned.map((_m, at) => ({ emoji: OLD_MARKS[at]!, by: bot.id })) : [];
+  if (upgraded) owned.forEach((m, at) => {
+    before.store.patchRow(threadId, m.id, { takenBy: undefined });
+    before.store.toggleReaction(threadId, m.id, oldMarks[at]!.emoji, bot.id);
+  });
   await before.end();
 
   const after = await boot();
@@ -122,7 +138,8 @@ it.each([
   else expect(after.dispatched.filter((turn) => turn.threadId === threadId).map((turn) => [turn.prompt, turn.folded])).toEqual([[ORDER, kind === "fold" ? [HANDOFF] : []]]);
   const taken = after.row(threadId, HANDOFF)!;
   expect(taken).toBeDefined();
-  expect(taken.reactions ?? []).toEqual([]);
+  expect(taken.takenBy).toBe(upgraded ? undefined : bot.id);
+  expect(taken.reactions ?? []).toEqual(upgraded ? [oldMarks[1]] : []);
 
   expect((await after.send(bot.id, { text: QUESTION })).data.quick).toBe(true);
   await settle(after, threadId, QUESTION, "answer");
@@ -139,6 +156,6 @@ it.each([
     expect(later.map((turn) => turn.prompt)).toEqual([ORDER, HANDOFF]);
     expect(later[1]!.id).toBe(taken.id);
   }
-  expect(after.store.activePath(threadId).flatMap((m) => m.reactions ?? [])).toEqual([]);
+  expect(after.store.activePath(threadId).flatMap((m) => m.reactions ?? [])).toEqual(oldMarks);
   await after.end();
 });

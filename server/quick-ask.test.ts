@@ -888,6 +888,30 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(replied(h)).not.toContain(statement.id);
   });
 
+  it("keeps who took a line on the server, out of a replayed receipt", async () => {
+    const h = harness({ consumed: true });
+    const sent = { text: STATEMENT, sendId: "send-quick-0000000031" };
+    expect((await h.send(sent)).data).toMatchObject({ steered: true });
+    const line = h.rows().find((row) => row.role === "user" && row.text === STATEMENT)!;
+    expect(line.takenBy).toBe(h.bot.id);
+    const retry = await h.send(sent);
+    expect(retry.data).toMatchObject({ steered: true, message: { id: line.id } });
+    expect(retry.data.message).not.toHaveProperty("takenBy");
+  });
+
+  it("covers no line an older build marked as taken, and still covers an unmarked one", async () => {
+    const h = harness({ consumed: true });
+    const account = await waitedSend(h, ACCOUNT);
+    const old = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: STATEMENT, steered: true });
+    h.store.toggleReaction(h.bot.threadId, old.id, "🫡", h.bot.id);
+    h.store.toggleReaction(h.bot.threadId, account.id, "👍", "user");
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(helperInput(h, 0).earlier).toEqual([ACCOUNT.replace(/\s+/g, " ")]);
+    expect(replied(h)).not.toContain(old.id);
+    expect(h.rows().find((row) => row.id === old.id)).not.toHaveProperty("takenBy");
+  });
+
   it("covers no ask the helper handed to the bot, since the bot took it", async () => {
     const h = harness({ consumed: true });
     h.ask.mockImplementationOnce(async (): Promise<QuickResult> => ({ route: "handoff", ms: 2 }));
