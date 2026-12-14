@@ -611,6 +611,69 @@ describe("a room bot's @ to this PC's bot", () => {
     expect((await ask(edbot, { replyToId: mina.id })).readOnly).toBe(false);
   });
 
+  it("takes no work from a host bot that could only read for the person it answered", async () => {
+    const state: JoinedState = { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina", works: false }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] };
+    setJoinedState(ROOM, state);
+    setJoinedWorks(ROOM, "host", true);
+    setJoinedWorks(ROOM, "p2", true);
+    const mina = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder chart Q3", now());
+    const answer = () => line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id });
+    expect((await start(answer()))[5]).toBe(true);
+    setJoinedState(ROOM, { ...state, version: 3, people: [ME, { id: "p2", name: "Mina", works: true }] });
+    expect((await start(answer()))[5]).toBe(false);
+  });
+
+  it("keeps a hand-off from this PC's read-only turn read-only at its next bot", async () => {
+    const two = { id: "tb-CCCCCCCCCCCCCCCC", name: "Pete-Two", color: "", owner: ME.id };
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, two, MINI] });
+    saveMyRoomBot(ROOM, two.id, "local-two");
+    deps.bot = (botId) => ({ id: botId, name: botId });
+    setJoinedWorks(ROOM, "host", true);
+    const request = line({ kind: "host", id: "host", name: "Edward" }, "@Mini have Pete-Coder fix the plan", now());
+    const handoff = line(mini, "@Pete-Coder fix the plan", { ...now(), replyToId: request.id });
+    expect((await start(handoff))[5]).toBe(true);
+    const next = await start(line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "@Pete-Two apply the fix", { ...now(), replyToId: handoff.id }));
+    expect([next[0], next[5]]).toEqual(["local-two", true]);
+  });
+
+  it.each<[string, Partial<JoinedState>]>([
+    ["its starter leaves", { people: [ME, { id: "p2", name: "Mina" }] }],
+    ["the sending bot's owner leaves", { people: [ME, { id: "p3", name: "Joon" }] }],
+    ["the sending bot leaves the roster", { teamBots: [PETE] }],
+  ])("starts a waiting hand-off read-only once %s", async (_left, change) => {
+    const state: JoinedState = { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }, { id: "p3", name: "Joon" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] };
+    setJoinedState(ROOM, state);
+    setJoinedWorks(ROOM, "p2", true);
+    setJoinedWorks(ROOM, "p3", true);
+    let busy = true;
+    Object.assign(deps, { busy: () => busy });
+    const turns = new MyRoomBotTurns(deps);
+    const request = line({ kind: "person", id: "p3", name: "Joon" }, "@Mini have Pete-Coder chart Q3", now());
+    turns.heard(ROOM, line(mini, "@Pete-Coder chart Q3", { ...now(), replyToId: request.id }));
+    await settle();
+    expect(turns.turn(ROOM, PETE.id)).toEqual({ waiting: true });
+    setJoinedState(ROOM, { ...state, version: 3, ...change });
+    busy = false;
+    await turns.settled("private-task", true);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([true]);
+  });
+
+  it("starts read-only from a line whose owner, seat or links the room can't vouch for", async () => {
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", hostSeats: ["p9", "p2"], me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] });
+    setJoinedWorks(ROOM, "host", true);
+    setJoinedWorks(ROOM, "p2", true);
+    const request = line({ kind: "host", id: "host", name: "Edward" }, "@EdBot have Pete-Coder tidy up", now());
+    const early = line(edbot, "@Pete-Coder go ahead", { ...now(), turnRootId: "later" });
+    line({ kind: "host", id: "host", name: "Edward" }, "@EdBot tidy up", { ...now(), id: "later" });
+    for (const entry of [
+      line({ kind: "bot", id: MINI.id, name: MINI.name }, "@Pete-Coder go ahead", { ...now(), replyToId: request.id }),
+      line({ kind: "host", id: "host", name: "Edward" }, "@Pete-Coder go ahead", { ...now(), seat: "p2" }),
+      early,
+      line(edbot, "@Pete-Coder go ahead", { ...now(), turnRootId: request.id, replyToId: request.id }),
+    ]) expect((await start(entry))[5]).toBe(true);
+  });
+
   it("never wakes for a self-tag, a reply, someone else's bot, a stale line or a line with no bot tag", async () => {
     const turns = new MyRoomBotTurns(deps);
     const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "@Pete-Coder noted", now());

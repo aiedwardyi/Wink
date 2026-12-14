@@ -9,6 +9,7 @@ import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
 import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
+import { memberLineWorks } from "./member-access.ts";
 import { collabLine, REACH_LINE } from "./multiplayer.ts";
 import { roomTurnRoot } from "./turn-root.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
@@ -241,14 +242,11 @@ export class MyRoomBotTurns {
       ].flatMap(([name, owner]) => (owner ? [`${JSON.stringify(name)} (${JSON.stringify(owner)})`] : []));
       const me = JSON.stringify(room.me.name);
       const works = joinedWorks(roomId);
-      // a line from one of the host's PCs asks as the host
-      const may = (id: string) => id === room.me.id || works.has(state.hostSeats?.includes(id) ? "host" : id);
       const sender = senderId(entry);
-      // a bot's line asks as its owner and as whoever started its request
       const find = (id: string) => joinedEntry(roomId, id);
       const rootId = entry.author.kind === "bot" ? roomTurnRoot(entry, find) : undefined;
       const root = rootId ? find(rootId) : null;
-      const readOnly = entry.author.kind === "bot" ? !root || !may(senderId(root)) || !may(entry.author.owner ?? "host") : !may(sender);
+      const readOnly = !memberLineWorks(roomId, room.me.id, state, entry);
       if (readOnly && !this.deps.readOnlyTurns(local.id, threadId)) {
         const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id);
         setMyRoomBotTurn(roomId, bot.id, threadId, posted.ok ? posted.value.seq : entry.seq);
