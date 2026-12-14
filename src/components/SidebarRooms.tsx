@@ -32,7 +32,8 @@ export function useSidebarRooms() {
       defaultResponder: { kind: "everyone" }, ...layout[room.roomId],
     };
   }), [rooms, layout, t]);
-  const merged = useMemo(() => ({ ...state, groups: [...state.groups, ...groups] }), [state, groups]);
+  const allGroups = useMemo(() => [...state.groups, ...groups], [state.groups, groups]);
+  const merged = useMemo(() => ({ ...state, groups: allGroups }), [state, allGroups]);
   const patch = useCallback<typeof dispatch>((action) => {
     const id = action.type === "patchGroup" ? joinedRoomIdOf(action.groupId) : null;
     if (id && action.type === "patchGroup") {
