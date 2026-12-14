@@ -46,8 +46,7 @@ const QUESTION = "what port is in the server config?";
 const ANSWER: QuickResult = { route: "answer", text: "Port 8787.", usage: { input: 100, output: 10, cachedInput: 90 }, ms: 5 };
 
 const REPORT_Q = "the build is broken on windows, it crashes at start. did you change the config?";
-const SEEN = /^\[Wink note, automated, not from the person\. The person saw your reaction on the message below/;
-const MARKS = ["👍", "🫡", "🔥"];
+const SEEN = /^\[Wink note, automated, not from the person\. Write no separate acknowledgement for the message below/;
 
 // lets the turn's fake work run out after release: the file's one wait
 const releaseAndSettle = async (release: () => void, ready?: () => void) => {
@@ -114,7 +113,7 @@ function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean;
   return { bot, store, steer, ask, usage, startTurn, send, stop, rows, settled, release };
 }
 
-// A bot that acks each steered send unless the note with it says its mark or a fast reply covers it.
+// A bot that acks each steered send unless the note with it says to answer in its reply or a fast reply covers it.
 function mainAcks(h: ReturnType<typeof harness>) {
   h.steer.mockImplementation(async (_threadId, text, consumed) => {
     consumed?.(true);
@@ -126,17 +125,7 @@ function mainAcks(h: ReturnType<typeof harness>) {
 const quiet = (h: ReturnType<typeof harness>) => releaseAndSettle(h.release);
 const botLines = (h: ReturnType<typeof harness>) => h.rows().filter((row) => row.role === "bot" && row.kind === "text").map((row) => row.text);
 const marks = (h: ReturnType<typeof harness>, text: string) => h.rows().find((row) => row.role === "user" && row.text === text)?.reactions ?? [];
-function marked(h: ReturnType<typeof harness>, text: string) {
-  const [mark, ...rest] = marks(h, text);
-  expect(rest).toEqual([]);
-  expect(mark?.by).toBe(h.bot.id);
-  expect(MARKS).toContain(mark?.emoji);
-}
-// the bot took its mark back with its react tool, so the send has no ack yet
-const unmark = (h: ReturnType<typeof harness>, text: string) => {
-  const row = h.rows().find((message) => message.role === "user" && message.text === text)!;
-  for (const mark of row.reactions ?? []) h.store.toggleReaction(h.bot.threadId, row.id, mark.emoji, mark.by);
-};
+const unmarked = (h: ReturnType<typeof harness>, text: string) => expect(marks(h, text)).toEqual([]);
 
 describe("quick route", () => {
   it("sends to an idle bot exactly as without the router", async () => {
@@ -185,13 +174,13 @@ describe("quick route", () => {
     expect(h.steer.mock.calls[0]![1]).toContain(NOTE_LINE);
   });
 
-  it.each(["merge both", "squash both", "also update the docs when you are done", "2", "둘 다 머지해줘", "PR 머지해줘", "npm install 다시 해볼까?", "merge 2번", "fix the header color"])("marks an order with no line beside it: %s", async (text) => {
+  it.each(["merge both", "squash both", "also update the docs when you are done", "2", "둘 다 머지해줘", "PR 머지해줘", "npm install 다시 해볼까?", "merge 2번", "fix the header color"])("steers an order with no line beside it: %s", async (text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Merging PR 12 and PR 14 now.", ms: 4 } });
     await h.send({ text });
     await quiet(h);
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.rows().at(-1)).toMatchObject({ role: "user", text, steered: true });
-    marked(h, text);
+    unmarked(h, text);
     expect(botLines(h)).toEqual([]);
     expect(h.steer).toHaveBeenCalledOnce();
     expect(h.steer.mock.calls[0]![1]).toMatch(SEEN);
@@ -199,7 +188,7 @@ describe("quick route", () => {
 
 
 
-  it.each(["merge both", "squash both", "둘 다 머지해줘"])("gives a mid-turn order one mark, even when its send is replayed: %s", async (text) => {
+  it.each(["merge both", "squash both", "둘 다 머지해줘"])("steers a mid-turn order once, even when its send is replayed: %s", async (text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "I take that to mean the first two.", ms: 4 } });
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "PRs 12, 14 and 15 are ready. Which should I merge?" });
     mainAcks(h);
@@ -210,7 +199,7 @@ describe("quick route", () => {
     expect(h.steer).toHaveBeenCalledOnce();
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.rows().filter((row) => row.text === text)).toHaveLength(1);
-    marked(h, text);
+    unmarked(h, text);
     expect(botLines(h)).toEqual(["PRs 12, 14 and 15 are ready. Which should I merge?"]);
   });
 
@@ -227,23 +216,23 @@ describe("quick route", () => {
     expect(botLines(h)).toEqual([answer]);
   });
 
-  it("marks a polite order about earlier items, never posting the helper's guess", async () => {
+  it("steers a polite order about earlier items, never posting the helper's guess", async () => {
     const h = harness({ consumed: true, result: { route: "answer", text: "I take that to mean the first two.", ms: 1 } });
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "There are three commits in this PR." });
     mainAcks(h);
     expect((await h.send({ text: "Can you squash the two commits?" })).status).toBe(202);
     await quiet(h);
     expect(h.ask).not.toHaveBeenCalled();
-    marked(h, "Can you squash the two commits?");
+    unmarked(h, "Can you squash the two commits?");
     expect(botLines(h)).toEqual(["There are three commits in this PR."]);
   });
 
-  it("leaves the question beside a marked order owed", async () => {
+  it("leaves the question beside a steered order owed", async () => {
     const h = harness({ consumed: true });
     const text = "Check the release notes. Which reviewer owns the launch checklist?";
     await h.send({ text });
     expect(h.ask).not.toHaveBeenCalled();
-    marked(h, text);
+    unmarked(h, text);
     expect(botLines(h)).toEqual([]);
     h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "The notes are ready." });
     expect(turnLeftovers(h.rows())).toEqual([{ ask: "Which reviewer owns the launch checklist?", held: true }]);
@@ -253,10 +242,10 @@ describe("quick route", () => {
     "plz do disk cleanup for pokkey while ur at it",
     "ask me questions now if you have any, and tell me what ambitious goals we changed for tonights eval",
     "둘 다 머지해줘",
-  ])("tells the bot once that its mark acks a mid-turn order and its reply answers it: %s", async (text) => {
+  ])("tells the bot once that its reply answers a mid-turn order: %s", async (text) => {
     const h = harness({ consumed: true });
     await h.send({ text });
-    marked(h, text);
+    unmarked(h, text);
     const prompts = h.steer.mock.calls.map((call) => call[1]);
     expect(prompts.join("\n")).not.toMatch(/You already sent the person|No fast reply reached/);
     expect(prompts.filter((prompt) => SEEN.test(prompt))).toHaveLength(1);
@@ -281,17 +270,17 @@ describe("quick route", () => {
     expect(turnLeftovers(h.rows())).toEqual([]);
   });
 
-  it("leaves a marked question alone when the helper has no reply", async () => {
+  it("hands a question to the bot alone when the helper has no reply", async () => {
     const h = harness({ result: { route: "handoff", ms: 3 } });
     await h.send({ text: "Does it support Windows, please?" });
     const count = h.rows().length;
     await h.settled();
     expect(h.steer).toHaveBeenCalledOnce();
     expect(h.rows()).toHaveLength(count);
-    marked(h, "Does it support Windows, please?");
+    unmarked(h, "Does it support Windows, please?");
   });
 
-  it.each(["still busy", "turn finished", "task switched"])("owes no ack line for a marked report with a question: %s", async (state) => {
+  it.each(["still busy", "turn finished", "task switched"])("owes no ack line for a steered report with a question: %s", async (state) => {
     const text = REPORT_Q;
     const h = harness();
     const own = h.bot.threadId;
@@ -306,13 +295,12 @@ describe("quick route", () => {
     const rows = h.store.messagesFor(own);
     expect(rows.filter((row) => row.text === text)).toHaveLength(1);
     expect(rows.filter((row) => row.role === "bot" && row.kind === "text")).toEqual([]);
-    expect(rows.find((row) => row.text === text)?.reactions).toEqual([{ emoji: expect.any(String), by: h.bot.id }]);
+    unmarked(h, text);
   });
 
   it("owes no ack for a steered send after a Stop", async () => {
     const h = harness();
     await h.send({ text: REPORT_Q });
-    unmark(h, REPORT_Q);
     await h.stop();
     await quiet(h);
     expect(h.steer).toHaveBeenCalledTimes(1);
@@ -330,7 +318,7 @@ describe("quick route", () => {
     expect(h.steer.mock.calls.map((call) => call[1])).not.toContainEqual(expect.stringMatching(SEEN));
   });
 
-  it("tells the bot its mark on a steered send acks it", async () => {
+  it("tells the bot to answer a steered send in its reply", async () => {
     const h = harness({ result: { route: "answer", text: "Got it, that goes in next.", ms: 4 } });
     await h.send({ text: "switched to the new branch" });
     expect(h.steer.mock.calls[0]![1]).toMatch(SEEN);
@@ -359,7 +347,7 @@ describe("quick route", () => {
     expect(run.mock.calls[0]![2]).toContain(text);
   });
 
-  it.each([["Yes, Windows is supported.", true], ["Settings page is done.", true], ["Settings page is done.", false]])("asks nothing more of the bot for a marked send under its final reply %j, and runs it once if unread, read: %s", async (final, read) => {
+  it.each([["Yes, Windows is supported.", true], ["Settings page is done.", true], ["Settings page is done.", false]])("asks nothing more of the bot for a steered send under its final reply %j, and runs it once if unread, read: %s", async (final, read) => {
     const text = REPORT_Q;
     const h = harness({ consumed: true });
     const drops: Array<(taken: boolean) => void> = [];
@@ -468,7 +456,7 @@ describe("quick route", () => {
     expect(h.steer.mock.calls[0]![1]).toContain(QUESTION);
     expect(h.steer.mock.calls[0]![1]).toMatch(SEEN);
     expect(h.rows()).toHaveLength(count);
-    marked(h, QUESTION);
+    unmarked(h, QUESTION);
     expect(h.rows().at(-1)).toMatchObject({ steered: true, quick: { state: "handoff" } });
   });
 
@@ -635,13 +623,13 @@ describe("quick route", () => {
     expect(run).toHaveBeenCalledExactlyOnceWith(h.bot.id, own, QUESTION, expect.objectContaining({ text: QUESTION }), [expect.any(String)]);
   });
 
-  it.each(["merge both", "squash both"])("marks an order sent while the bot works in another chat, then queues it: %s", async (text) => {
+  it.each(["merge both", "squash both"])("queues an order sent while the bot works in another chat: %s", async (text) => {
     const h = harness({ result: { route: "answer", text: "I take that to mean the first two.", ms: 4 } });
     h.store.setActivity(h.bot.id, "working", "room-thread");
     await h.send({ text });
     h.release();
-    await vi.waitFor(() => expect(marks(h, text)).toHaveLength(1));
-    marked(h, text);
+    await vi.waitFor(() => expect(h.rows().find((row) => row.text === text)?.quick?.state).toBe("handoff"));
+    unmarked(h, text);
     expect(botLines(h)).toEqual([]);
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.steer).not.toHaveBeenCalled();
@@ -885,7 +873,7 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(replied(h).filter((id) => id === account.id)).toHaveLength(1);
   });
 
-  it("covers no line the bot marked", async () => {
+  it("covers no line the bot took", async () => {
     const h = harness({ consumed: true });
     await h.send({ text: STATEMENT });
     await h.send({ text: GITHUB });
@@ -897,12 +885,12 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(replied(h)).not.toContain(statement.id);
   });
 
-  it("covers no ask the helper handed to the bot, since the bot marked it", async () => {
+  it("covers no ask the helper handed to the bot, since the bot took it", async () => {
     const h = harness({ consumed: true });
     h.ask.mockImplementationOnce(async (): Promise<QuickResult> => ({ route: "handoff", ms: 2 }));
     await h.send({ text: "what changed in the last commit?" });
     await vi.waitFor(() => expect(h.rows().at(-1)?.quick?.state).toBe("handoff"));
-    marked(h, "what changed in the last commit?");
+    unmarked(h, "what changed in the last commit?");
     await h.send({ text: GITHUB });
     await h.settled();
     expect(helperInput(h, 1).earlier).toBeUndefined();
@@ -919,11 +907,11 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
   });
 
-  it("covers nothing with a marked order, and leaves the waited line for the next reply", async () => {
+  it("covers nothing with a steered order, and leaves the waited line for the next reply", async () => {
     const h = harness({ consumed: true });
     const account = await waitedSend(h, ACCOUNT);
     await h.send({ text: "merge both" });
-    marked(h, "merge both");
+    unmarked(h, "merge both");
     expect(botLines(h)).toEqual([]);
     await h.send({ text: GITHUB });
     await h.settled();
@@ -1340,7 +1328,7 @@ describe("predicates skip quick rows", () => {
   });
 });
 
-// One voice per mid-turn send: a line the bot takes gets its mark, and only a question the chat settles gets a fast reply.
+// One voice per mid-turn send: a line the bot takes gets its reply, and only a question the chat settles gets a fast reply.
 describe("one voice per mid-turn send", () => {
   const OWED_LINE = /No fast reply reached the person/;
   const settle = quiet;
@@ -1350,46 +1338,42 @@ describe("one voice per mid-turn send", () => {
     "the header should be blue",
     "switched to the new branch",
     "i know ur working, but its odd, im testing the sidekick thing but it doesnt seem like our feature works",
-  ])("marks a statement the bot took right away, with no fast reply: %s", async (text) => {
+  ])("steers a statement the bot took right away, with no fast reply: %s", async (text) => {
     const h = harness({ consumed: true, result: { route: "answer", text: "So the header goes blue.", ms: 4 } });
     expect((await h.send({ text })).data.steered).toBe(true);
-    const first = marks(h, text);
     await settle(h);
     expect(botLines(h)).toEqual([]);
-    marked(h, text);
-    expect(first).toHaveLength(1);
+    unmarked(h, text);
     expect(h.ask).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
     expect(prompts(h)[0]).toMatch(SEEN);
     expect(prompts(h)[0]).toContain(text);
   });
 
-  it.each(["merge both", "fix the header color", "둘 다 머지해줘", "Can you squash the two commits?"])("marks an order the bot took, with no holding line: %s", async (text) => {
+  it.each(["merge both", "fix the header color", "둘 다 머지해줘", "Can you squash the two commits?"])("steers an order the bot took, with no holding line: %s", async (text) => {
     const h = harness({ consumed: true });
     expect((await h.send({ text })).data.steered).toBe(true);
-    const first = marks(h, text);
     await settle(h);
     expect(botLines(h)).toEqual([]);
-    marked(h, text);
-    expect(first).toHaveLength(1);
+    unmarked(h, text);
     expect(h.ask).not.toHaveBeenCalled();
     expect(prompts(h)).toHaveLength(1);
     expect(prompts(h)[0]).toMatch(SEEN);
   });
 
-  it("gives two statements sent back to back two marks and no fast reply", async () => {
+  it("steers two statements sent back to back with no fast reply", async () => {
     const h = harness({ consumed: true, result: { route: "answer", text: "Blue header, bigger logo.", ms: 4 } });
     await h.send({ text: "the header should be blue" });
     await h.send({ text: "the logo should be bigger" });
     await settle(h);
     expect(botLines(h)).toEqual([]);
-    marked(h, "the header should be blue");
-    marked(h, "the logo should be bigger");
+    unmarked(h, "the header should be blue");
+    unmarked(h, "the logo should be bigger");
     expect(h.ask).not.toHaveBeenCalled();
     expect(prompts(h).join("\n")).not.toMatch(OWED_LINE);
   });
 
-  it("answers a question after a marked statement without covering the statement", async () => {
+  it("answers a question after a steered statement without covering the statement", async () => {
     const h = harness({ consumed: true });
     await h.send({ text: "the header should be blue" });
     await h.send({ text: QUESTION });
@@ -1412,17 +1396,17 @@ describe("one voice per mid-turn send", () => {
     expect(botLines(steered)).toEqual(["Yes, it supports Windows."]);
   });
 
-  it.each([QUESTION, "Does it support Windows, please?"])("marks a question the helper hands off, with no holding line or owed ack: %s", async (text) => {
+  it.each([QUESTION, "Does it support Windows, please?"])("steers a question the helper hands off, with no holding line or owed ack: %s", async (text) => {
     const h = harness({ consumed: true, result: { route: "handoff", ms: 3 } });
     await h.send({ text });
     await settle(h);
     expect(botLines(h)).toEqual([]);
-    marked(h, text);
+    unmarked(h, text);
     expect(prompts(h).some((prompt) => prompt.includes(text) && SEEN.test(prompt))).toBe(true);
     expect(prompts(h).join("\n")).not.toMatch(OWED_LINE);
   });
 
-  it("queues no owed ack for a marked send after its turn ended", async () => {
+  it("queues no owed ack for a steered send after its turn ended", async () => {
     const h = harness({ consumed: true, result: { route: "handoff", ms: 3 } });
     await h.send({ text: "Does it support Windows, please?" });
     h.store.setActivity(h.bot.id, "idle");
@@ -1430,13 +1414,13 @@ describe("one voice per mid-turn send", () => {
     expect(_queuedCount(h.bot.threadId)).toBe(0);
   });
 
-  it("marks an order queued while the bot works in another chat, with no holding line", async () => {
+  it("queues an order sent while the bot works in another chat, with no holding line", async () => {
     const h = harness({ result: { route: "answer", text: "I take that to mean the first two.", ms: 4 } });
     h.store.setActivity(h.bot.id, "working", "room-thread");
     await h.send({ text: "merge both" });
     await settle(h);
     expect(botLines(h)).toEqual([]);
-    marked(h, "merge both");
+    unmarked(h, "merge both");
     h.store.setActivity(h.bot.id, "idle");
     const run = vi.fn();
     drainSteeredMessages(h.store, run);
@@ -1466,12 +1450,12 @@ describe("one voice per mid-turn send", () => {
     REPORT_Q,
     "when u got time read this real quick to see if it'll help us with ci https://example.com/ci-cost",
     `${"i went through the settings page and the layout looks off in a few places. ".repeat(3)}which file holds the grid?`,
-  ])("gives a report or long send with a question the bot's mark and its one reply, no fast reply: %s", async (text) => {
+  ])("gives a report or long send with a question the bot's one reply, no fast reply: %s", async (text) => {
     const h = harness({ consumed: true });
     mainAnswers(h);
     expect((await h.send({ text })).data.steered).toBe(true);
     await settle(h);
-    marked(h, text);
+    unmarked(h, text);
     expect(h.ask).not.toHaveBeenCalled();
     expect(botLines(h)).toEqual(["Main answer"]);
   });
@@ -1516,14 +1500,5 @@ describe("one voice per mid-turn send", () => {
     await settle(h);
     expect(h.rows().filter((row) => row.role === "user" && row.text === text)).toHaveLength(1);
     expect(marks(h, text)).toEqual([]);
-  });
-
-  it("picks the mark in code: thumbs up by default, then the salute and the fire", async () => {
-    const { ON_IT_REACTIONS, onItReaction } = await import("./quick-ask.ts");
-    expect(ON_IT_REACTIONS.map(([emoji]) => emoji)).toEqual(MARKS);
-    expect(onItReaction(0)).toBe("👍");
-    expect(onItReaction(0.59)).toBe("👍");
-    expect(onItReaction(0.6)).toBe("🫡");
-    expect(onItReaction(0.99)).toBe("🔥");
   });
 });
