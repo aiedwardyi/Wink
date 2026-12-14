@@ -438,8 +438,10 @@ function permissionTimeline(messages: Message[], firstId: string, deliveredId?: 
     const events = workerEventsByPath.get(messages);
     if (!events && !needsHistory && deliveredId === undefined) break;
     const before = events?.findIndex(event => event.id === firstId) ?? -1;
-    if (!events || before < 0) return workerTimeline(messages, i);
-    return workerTimeline(events.slice(0, before).concat(recent.reverse()), before);
+    // A delayed open can arrive after its authenticated completion was delivered.
+    const prior = events && before >= 0 ? events.slice(0, before) : messages.slice(0, i).filter(message =>
+      message.kind === "launch" || message.workerPermission || (message.kind === "note" && message.workerSessionId));
+    return workerTimeline(prior.concat(recent.reverse())).filter(event => event.index >= prior.length);
   }
   return workerTimeline(recent.reverse());
 }

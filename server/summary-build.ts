@@ -47,6 +47,7 @@ function coveredQuotes(plan: CompactionNeeded, messages: Message[], excludeIds?:
   return indices.length ? { indices, excluded, value: digest(lines) } : undefined;
 }
 
+type SendInstance = Pick<ProviderInstance, "generateText" | "textTimeoutMs"> & Partial<Pick<ProviderInstance, "driverKind">>;
 type BuildInstance = Pick<ProviderInstance, "driverKind" | "generateText" | "textModel" | "textTimeoutMs">;
 
 /** What the next send would hand prepareModelContext for this path. */
@@ -106,7 +107,7 @@ export interface SummaryBuild {
   /** Waits within the inline deadline, or preserves the build for a safe grace turn. */
   settle(
     threadId: string,
-    instance: Pick<ProviderInstance, "generateText" | "textTimeoutMs">,
+    instance: SendInstance,
     capMs: number,
     summarizes: () => boolean,
     options?: { sendId?: string; grace?: SummarySend; onWait?: (wait: SummaryWait) => void },
@@ -194,11 +195,13 @@ export function inlineDeadlineMs(instance: Pick<ProviderInstance, "textTimeoutMs
 
 /** The send's inline summarizer after waiting on a build: the wait comes out of the engine's deadline, and too little left means the deterministic fallback with no call. */
 export function inlineSummarizer(
-  instance: Pick<ProviderInstance, "generateText" | "textTimeoutMs">,
+  instance: SendInstance,
   waitedMs: number,
   ownsSend?: () => boolean,
 ): ((prompt: string) => Promise<string>) | undefined {
-  if (!instance.generateText) return undefined;
+  // Codex can require many batches. Keep the last good summary and recent turns
+  // in the deterministic fallback, then repair it after the turn settles.
+  if (!instance.generateText || instance.driverKind === "codex") return undefined;
   const remaining = inlineDeadlineMs(instance, waitedMs) ?? 0;
   if (waitedMs > 0 && remaining < INLINE_FLOOR_MS) return undefined;
   return async (prompt) => {
@@ -718,7 +721,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
         return 0;
       }
       let waited = 0;
-      if (current && pending?.holdForReplay && (!canWait || !current.canShare?.(instance, options?.grace))) {
+      const incompatible = current && pending?.holdForReplay && (!canWait || !current.canShare?.(instance, options?.grace));
+      if (current && (instance.driverKind === "codex" || incompatible)) {
         current.controller.abort();
       } else if (current) {
         const cap = setTimeout(() => current.controller.abort(), capMs);

@@ -288,7 +288,7 @@ describe("joinRunningTurn", () => {
     const workerTurns = createWorkerTurns();
     const scope = {
       bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, joinRunningTurn, turnStartedByUser,
-      folded: [], late: [], notOwnerChats: () => new Set(),
+      folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
       epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],

@@ -299,6 +299,37 @@ afterEach(() => {
 });
 
 describe("native send path", () => {
+  it.each([false, true])("dispatches Codex without waiting on slow summaries (building %s)", async building => {
+    const h = codexReplay(75_000, 145_000, 5_000, { history: fillers(1, 9) });
+    let finish!: (value: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    h.generateText.mockImplementation(() => pending);
+    if (building) {
+      h.build.onSettled("bot", THREAD);
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(h.generateText).toHaveBeenCalledOnce();
+    }
+    h.bot.busy = true;
+    const started = Date.now();
+    const sent = vi.fn();
+    const send = h.send("save the new plan", true).then(result => { sent(); return result; });
+    await vi.advanceTimersByTimeAsync(0);
+    try {
+      expect(sent).toHaveBeenCalledOnce();
+      expect(Date.now()).toBe(started);
+    } finally {
+      finish("SUMMARY\nslow harbor decisions");
+    }
+    const { prepared } = await send;
+    await h.build.idle();
+    expect(h.generateText).toHaveBeenCalledTimes(building ? 1 : 0);
+    expect(prepared.status).toBe("ready");
+    expect(compaction.isFallbackSummary(prepared.compaction.summary)).toBe(true);
+    expect(prepared.compaction.summary).toContain("The harbor plan is approved.");
+    expect(h.appended.map(row => row.compaction)).toEqual([prepared.compaction]);
+    expect(compaction.repairTarget(h.rows)?.good?.messageId).toBe("saved");
+  });
+
   it("holds replay checks without retaining the covered text or previous summary", async () => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.rows[0]!.text = "covered harbor record ".repeat(5_000);
@@ -1223,7 +1254,7 @@ describe("native send path", () => {
     expect(h.generateText).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])("uses the build when a late send overflows Codex replay after saving typed values (finished: %s)", async (finished) => {
+  it.each([true, false])("keeps typed values on late Codex overflow and uses only a finished build (finished: %s)", async (finished) => {
     const h = codexReplay(110_000, 142_000, 50_000);
     h.rows[2] = message("t0-u", "Send it to crew@example.test");
     let finish!: (text: string) => void;
@@ -1237,9 +1268,14 @@ describe("native send path", () => {
     const requestText = "x".repeat(9_000);
     expect(compaction.estimateContextTokens([{ text: requestText }])).toBeGreaterThan(replayRoom);
     const sending = overflow(requestText);
-    if (!finished) finish("SUMMARY\nthe harbor decisions");
     const compacted = await sending;
-    expect(compacted.compaction).toBeUndefined();
+    if (finished) expect(compacted.compaction).toBeUndefined();
+    else {
+      expect(compaction.isFallbackSummary(compacted.compaction.summary)).toBe(true);
+      finish("SUMMARY\nlate decisions");
+      await h.build.idle();
+      expect(h.appended).toHaveLength(0);
+    }
     expect(compacted.transcript[0].text).toContain("crew@example.test");
     expect(h.generateText).toHaveBeenCalledOnce();
   });
@@ -1496,7 +1532,10 @@ describe("native send path", () => {
       const { prepared, summarySkipped } = await h.send();
       expect(summarySkipped).toBe(false);
       expect(prepared.compaction).toBeDefined();
-      expect(h.generateText).toHaveBeenCalled();
+      if (driverKind === "codex") {
+        expect(h.generateText).not.toHaveBeenCalled();
+        expect(compaction.isFallbackSummary(prepared.compaction.summary)).toBe(true);
+      } else expect(h.generateText).toHaveBeenCalled();
     });
 
     it("leaves an estimate under budget alone", async () => {

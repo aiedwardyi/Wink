@@ -89,6 +89,16 @@ function open(): DatabaseSync {
       BEGIN
         INSERT INTO worker_steps VALUES (new.thread_id, new.rowid) ON CONFLICT DO NOTHING;
       END;
+    CREATE TRIGGER IF NOT EXISTS worker_turn_end_insert AFTER INSERT ON messages
+      WHEN new.kind = 'note' AND json_extract(new.json, '$.queuedReport.turnEnded') = 1
+      BEGIN
+        INSERT INTO worker_steps VALUES (new.thread_id, new.rowid) ON CONFLICT DO NOTHING;
+      END;
+    CREATE TRIGGER IF NOT EXISTS worker_turn_end_update AFTER UPDATE ON messages
+      WHEN new.kind = 'note' AND json_extract(new.json, '$.queuedReport.turnEnded') = 1
+      BEGIN
+        INSERT INTO worker_steps VALUES (new.thread_id, new.rowid) ON CONFLICT DO NOTHING;
+      END;
     CREATE TRIGGER IF NOT EXISTS worker_step_delete AFTER DELETE ON messages BEGIN
       DELETE FROM worker_steps WHERE thread_id = old.thread_id AND position = old.rowid;
     END;

@@ -81,7 +81,7 @@ it("resolves only a unique non-main prefix on resume", async () => {
   const sessionId = "0f3c9a1e-full";
   const pane = { sessionId, main: false };
   const read = (prefix: string, panes: typeof pane[]) => launchNoteFor(ACCESS, "bot", prefix, true, bridge({ sessionId, panes }));
-  expect(await read("0f3c9a1e", [pane])).toEqual({ text: expect.stringContaining("Session: " + sessionId) });
+  expect(await read("0f3c9a1e", [pane])).toEqual({ sessionId, text: expect.stringContaining("Session: " + sessionId) });
   expect(await read("0f3c9a1", [pane])).toHaveProperty("error");
   expect(await read("0f3c9a1e", [pane, { sessionId: "0f3c9a1e-other", main: false }])).toHaveProperty("error");
   expect(await read("0f3c9a1e", [{ ...pane, main: true }])).toEqual({ error: "main terminal" });

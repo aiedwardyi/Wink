@@ -28,6 +28,13 @@ function section(from: string, to: string) {
   return source.slice(start, end);
 }
 const ownership = section("  const latencySendId = opts?.sendId", "  await startupTiming.waitFor(");
+const earlyFold = section("  const folded = ownsSend()", "  if (folded.length)");
+const lateFold = section("          const queued = foldPeerQueuedSends(", "          if (!queued.length)");
+const runFold = new Function("scope", "batch", `with (scope) {
+  if (batch === "late") { ${lateFold} return queued; }
+  ${earlyFold}
+  return folded;
+}`);
 const dispatch = section("        const prepareInput = () => {", "\n      });\n      bindInterruptedTurn");
 const run = new Function("scope", ts.transpile(`with (scope) { return (async () => {
   ${ownership}
@@ -79,16 +86,17 @@ function fixture(routed = false) {
     overhead: 0, system: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
     approval: "auto", readOnly: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
+    foldedOwners: Array<() => boolean>(),
     currentTurnEpoch: () => 1, epoch: 1, isUnattended: () => false, isSendCancelled, notOwnerChats: () => new Set<string>(),
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),
     turnRegistry: { started: noop }, limitWaits: { bind: noop }, holdNotes: false, paneNoteIds: [], trace: null, cwd: undefined,
     turnCwdByThread: new Map(), wordlessReply: { dispatched: noop },
     paneDeliveries: { dispatch: (_bot: string, _thread: string, _ids: string[], send: () => Promise<TurnStartResult>) => send() },
   };
-  const fold = () => {
-    const mark = queueMark();
-    queueSteeredMessage(id, threadId, text);
-    return foldPeerQueuedSends(store, id, threadId, mark, true);
+  const fold = (batch: "folded" | "late", sendId?: string) => {
+    const claimMark = queueMark();
+    queueSteeredMessage(id, threadId, text, { sendId });
+    scope[batch].push(...runFold({ ...scope, claimMark, foldPeerQueuedSends, ownsSend: () => true, instance: scope.live, steering: true }, batch));
   };
   const reply = async (ids?: { sendId: string; queueId: string }) => {
     type RouteDeps = Parameters<typeof createBotChatRoutes>[0];
@@ -113,22 +121,83 @@ function fixture(routed = false) {
 
 it.each(["folded", "late"] as const)("carries an owner reply in the %s batch through a report and a fresh provider", async batch => {
   const { scope, launch, fold } = fixture(batch === "late");
-  scope[batch] = fold();
+  fold(batch);
   scope.runningTurnIdByThread.set(scope.threadId, "retained");
   await expect(run(scope)).resolves.toEqual({ turnId: "retained" });
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   scope.workerTurns.settled(scope.threadId);
+  scope.foldedOwners.length = 0;
   scope.runningTurnIdByThread.clear();
   scope.live = provider("replacement", "claudeAgent");
-  scope[batch] = fold();
+  scope[batch] = [];
+  fold(batch);
   await expect(run(scope)).resolves.toEqual({ turnId: "fresh" });
   expect(scope.live.adapter.sendTurn).toHaveBeenCalledOnce();
   expect(scope.workerTurns.resolveWorkerTurn(scope.bot.id)?.instanceId).toBe("replacement");
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   scope.workerTurns.settled(scope.threadId);
+  scope.foldedOwners.length = 0;
   scope[batch] = [];
   await run(scope);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+});
+
+for (const batch of ["folded", "late"] as const) {
+  it.each([
+    ["sendId", "before"], ["queueId", "before"], ["sendId", "after"], ["queueId", "after"],
+  ] as const)(`checks the ${batch} reply's %s when cancelled %s capture`, async (key, when) => {
+    const { scope, fold, launch } = fixture(batch === "late");
+    fold(batch, crypto.randomUUID());
+    const row = scope.store.activePath(scope.threadId).at(-1)!;
+    const cancel = () => expect(cancelSteeredMessage(scope.bot.id, row[key]!)).toMatchObject({ cancelled: true });
+    if (when === "before") {
+      scope.runningTurnIdByThread.set(scope.threadId, "retained");
+      scope.live.adapter.steer.mockImplementation(async () => { cancel(); return true; });
+      await expect(run(scope)).resolves.toEqual({ turnId: "retained" });
+      await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+    } else {
+      await run(scope);
+      await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+      cancel();
+      await expect(launch()).rejects.toThrow(/permissions changed/);
+    }
+  });
+}
+
+it.each(["folded", "late"] as const)("keeps the remaining %s reply until both are cancelled", async remaining => {
+  const { scope, fold, launch } = fixture();
+  fold("folded", crypto.randomUUID());
+  fold("late");
+  const [early, late] = scope.store.activePath(scope.threadId);
+  const ids = [early!.sendId!, late!.queueId!];
+  if (remaining === "folded") ids.reverse();
+  expect(cancelSteeredMessage(scope.bot.id, ids[0]!)).toMatchObject({ cancelled: true });
+  await run(scope);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+  expect(cancelSteeredMessage(scope.bot.id, ids[1]!)).toMatchObject({ cancelled: true });
+  await expect(launch()).rejects.toThrow(/permissions changed/);
+});
+
+it("keeps the initiating owner edit when a folded reply is cancelled", async () => {
+  const { scope, fold, launch } = fixture();
+  const userMessage = scope.store.appendMessage(scope.threadId, { role: "user", kind: "text", text });
+  Object.assign(scope.opts, { cardContinuation: false, paneNoteWake: false, userMessage });
+  const sendId = crypto.randomUUID();
+  fold("late", sendId);
+  await run(scope);
+  expect(cancelSteeredMessage(scope.bot.id, sendId)).toMatchObject({ cancelled: true });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+});
+
+it("allows a new live reply after every folded reply was cancelled before capture", async () => {
+  const { scope, fold, launch, reply } = fixture();
+  const sendId = crypto.randomUUID();
+  fold("folded", sendId);
+  expect(cancelSteeredMessage(scope.bot.id, sendId)).toMatchObject({ cancelled: true });
+  await run(scope);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+  await reply();
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
 it("authorizes a live report only after the typed reply lands and rechecks revocation", async () => {
@@ -186,7 +255,7 @@ it.each([
 
 it("rejects launch after Stop even before the provider settles", async () => {
   const { scope, launch, fold } = fixture();
-  scope.folded = fold();
+  fold("folded");
   await run(scope);
   scope.currentTurnEpoch = () => 2;
   await expect(launch()).rejects.toThrow(/permissions changed/);
@@ -200,7 +269,7 @@ it.each(["ask", "unattended", "peer", "room", "scheduled", "guest", "groupReply"
   if (mode === "peer") Object.assign(scope.opts, { commsDepth: 1 });
   if (mode === "room") scope.notOwnerChats = () => new Set([scope.threadId]);
   if (mode === "scheduled") Object.assign(scope.opts, { automationSource: "schedule" });
-  scope.late = fold();
+  fold("late");
   await run(scope);
   await reply();
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
@@ -210,7 +279,7 @@ it.each(["sendId", "queueId", "epoch", "stale"])("rejects a joined owner send in
   const { scope, fold } = fixture();
   const userMessage = { sendId: "sent", queueId: "queued" };
   Object.assign(scope.opts, { userMessage });
-  scope.late = fold();
+  fold("late");
   scope.runningTurnIdByThread.set(scope.threadId, "retained");
   scope.live.adapter.steer.mockImplementation(async () => {
     if (mode === "epoch") scope.currentTurnEpoch = () => 2;
@@ -229,7 +298,7 @@ it.each(["sendId", "queueId"] as const)("rechecks a cancelled %s before delayed 
   const { scope, launch, fold } = fixture();
   const userMessage = { sendId: "sent", queueId: "queued" };
   Object.assign(scope.opts, { userMessage });
-  scope.folded = fold();
+  fold("folded");
   await run(scope);
   markSendCancelled(userMessage[key]);
   await expect(launch()).rejects.toThrow(/permissions changed/);
@@ -237,7 +306,7 @@ it.each(["sendId", "queueId"] as const)("rechecks a cancelled %s before delayed 
 
 it.each([true, false])("resamples delivery and owner access when a steer falls through (attended = %s)", async attended => {
   const { scope, launch, fold } = fixture();
-  scope.late = fold();
+  fold("late");
   scope.runningTurnIdByThread.set(scope.threadId, "retained");
   scope.live.adapter.steer.mockImplementation(async () => {
     scope.store.appendMessage(scope.threadId, {
@@ -255,4 +324,32 @@ it.each([true, false])("resamples delivery and owner access when a steer falls t
   expect(input.text.split("PERMISSION: Review")).toHaveLength(2);
   expect(input.resumeFallback?.text.split("PERMISSION: Review")).toHaveLength(2);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(attended ? auto : ask) });
+});
+
+it.each([0, 1])("keeps the remaining accepted reply when live reply %i is cancelled", async cancelled => {
+  const { scope, launch, reply } = fixture(true);
+  await run(scope);
+  const ids = ["live-first-owner", "live-second-owner"].map(sendId => ({
+    sendId, queueId: queueSteeredMessage(scope.bot.id, scope.threadId, text, { sendId, after: true }).id,
+  }));
+  for (const entry of ids) await reply(entry);
+  const cancel = (index: number) => expect(cancelSteeredMessage(scope.bot.id, ids[index]!.queueId)).toMatchObject({ cancelled: true });
+  cancel(cancelled);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+  cancel(1 - cancelled);
+  await expect(launch()).rejects.toThrow(/permissions changed/);
+});
+
+it("keeps a later accepted steer after cancelling a folded reply", async () => {
+  const { scope, launch, reply, fold } = fixture(true);
+  const folded = crypto.randomUUID();
+  fold("folded", folded);
+  await run(scope);
+  const sendId = "live-after-folded";
+  const queueId = queueSteeredMessage(scope.bot.id, scope.threadId, text, { sendId, after: true }).id;
+  await reply({ sendId, queueId });
+  markSendCancelled(folded);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+  markSendCancelled(sendId);
+  await expect(launch()).rejects.toThrow(/permissions changed/);
 });

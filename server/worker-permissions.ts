@@ -12,54 +12,57 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
   );
   const report = db.prepare(
     "SELECT rowid AS position, json, json_extract(json, '$.workerSessionId') AS session, " +
-    "json_extract(json, '$.from.botId') AS owner, at FROM messages INDEXED BY messages_worker_reports " +
-    `WHERE thread_id = ? AND rowid <= ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 1`,
+    "json_extract(json, '$.from.botId') AS owner, instr(text, 'DONE ') AS completion, at FROM messages INDEXED BY messages_worker_reports " +
+    `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`,
   );
   const position = db.prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?");
   const cursorOf = (id: string) => {
     const result = position.get(threadId, id)?.cursor;
     return typeof result === "number" ? result : undefined;
   };
+  function* reportPages(from: number, end: number) {
+    while (from > end) {
+      const rows = report.all(threadId, from, end);
+      yield* rows;
+      if (rows.length < 64) return;
+      from = Number(rows.at(-1)!.position) - 1;
+    }
+  }
   const seen = new Set<number>();
   const reports = new Map<string, number>();
   let cursor = cursorOf(leaf);
-  let candidate = cursor === undefined ? undefined : report.get(threadId, cursor);
-  let event = cursor === undefined ? undefined : step.get(threadId, cursor);
+  const completed = new Map<string, number>();
   while (cursor !== undefined) {
-    if (candidate && Number(candidate.position) > cursor) candidate = report.get(threadId, cursor);
-    if (mode === "reports" && !candidate) break;
-    if (event && Number(event.position) > cursor) event = step.get(threadId, cursor);
-    const row = candidate && (!event || Number(candidate.position) > Number(event.position)) ? candidate : event;
-    if (!row || typeof row.position !== "number" || typeof row.json !== "string" || seen.has(row.position)) break;
-    seen.add(row.position);
-    // Only skip linear rows. A report that is also a branch jump must be
-    // followed even when a newer report already represents its session.
-    if (row === candidate) {
+    const event = step.get(threadId, cursor);
+    const end = Number(event?.position ?? 0);
+    // One indexed range per linear stretch. Only a step may jump to another branch.
+    for (const row of reportPages(cursor, end)) {
       const key = JSON.stringify([row.owner, row.session]);
-      if (sessionId ? row.session !== sessionId : (reports.get(key) ?? -1) >= Number(row.at)) {
-        cursor = row.position - 1;
-        continue;
-      }
+      if (sessionId && row.session !== sessionId) continue;
+      const needed = mode === "permissions" && row.completion && (completed.get(key) ?? -1) < Number(row.at);
+      if (!sessionId && !needed && ((reports.get(key) ?? -1) >= Number(row.at) || reports.size >= WORKER_STATUS_LIMIT)) continue;
+      const message = rowToMessage({ json: String(row.json) });
+      if (message.verify || message.roomEcho) continue;
+      const time = reportTime(message);
+      if (time === undefined) continue;
+      if (needed && parsePaneNote(message.text!).status === "done") completed.set(key, time);
+      if (reports.size < WORKER_STATUS_LIMIT || reports.has(key)) reports.set(key, message.at);
+      yield message;
+      if (mode === "reports" && reports.size >= WORKER_STATUS_LIMIT) return;
     }
-    const message = rowToMessage({ json: row.json });
-    if (message.role === "bot" && !message.verify && !message.roomEcho) {
-      if (reportTime(message) !== undefined) {
-        const key = JSON.stringify([message.from?.botId ?? null, message.workerSessionId]);
-        if (sessionId || reports.has(key) || reports.size < WORKER_STATUS_LIMIT) {
-          reports.set(key, message.at);
-          yield message;
-        }
-      } else if (message.kind === "launch" || message.workerPermission) yield message;
-    }
-    if (mode !== "queued" && reports.size >= WORKER_STATUS_LIMIT) candidate = undefined;
-    cursor = message.parentId === undefined ? row.position - 1 : message.parentId ? cursorOf(message.parentId) : undefined;
+    if (!event || typeof event.json !== "string" || seen.has(end)) break;
+    seen.add(end);
+    const message = rowToMessage({ json: event.json });
+    if (message.role === "bot" && !message.verify && !message.roomEcho &&
+      (reportTime(message) !== undefined || message.kind === "launch" || message.workerPermission)) yield message;
+    cursor = message.parentId === undefined ? end - 1 : message.parentId ? cursorOf(message.parentId) : undefined;
   }
 }
 
 function reportTime(message: Message) {
   if (message.kind !== "note" || !message.workerSessionId || message.workerPermission || message.queuedReport?.historical || !message.text) return;
   const note = parsePaneNote(message.text);
-  if (note.status && note.pane8 === message.workerSessionId.slice(0, 8)) return message.queuedReport?.sentAt ?? message.at;
+  if ((note.status || message.queuedReport?.turnEnded) && note.pane8 === message.workerSessionId.slice(0, 8)) return message.queuedReport?.sentAt ?? message.at;
 }
 
 /** A queued report can arrive after the pane has already accepted a follow-up. */

@@ -135,13 +135,13 @@ function keyed(row: Statement, plan: string[] | undefined): boolean {
   const reads = (plan ?? []).filter((detail) => /^(SCAN|SEARCH) (\w+)/.test(detail) && names.has(/^(?:SCAN|SEARCH) (\w+)/.exec(detail)![1]!));
   if (!plan || !reads.length) return false;
   // These exact predicates are materialized by the partial indexes. Require
-  // a single indexed seek and a one-row limit, with no residual JSON filter.
+  // one indexed seek and a bounded page, with no residual JSON filter.
   const predicate = sql.split(" WHERE ")[1];
   if (reads.length === 1 && plan.length === 1) {
     if (predicate === "thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1"
       && /^SEARCH messages USING (?:COVERING )?INDEX messages_wait \(thread_id=\?\)$/.test(reads[0]!)) return true;
-    if (predicate === `thread_id = ? AND rowid <= ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 1`
-      && /^SEARCH messages USING (?:COVERING )?INDEX messages_worker_reports \(thread_id=\? AND rowid<\?\)$/.test(reads[0]!)) return true;
+    if (predicate === `thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`
+      && /^SEARCH messages USING (?:COVERING )?INDEX messages_worker_reports \(thread_id=\? AND rowid>\? AND rowid<\?\)$/.test(reads[0]!)) return true;
   }
   if (reads.every((detail) => /^SEARCH \w+ USING (?:COVERING )?(?:INDEX|PRIMARY KEY)\b.* \(thread_id=\? AND (?:id|<expr>)=\?\)$/.test(detail))) return true;
   const where = sql.split(/\bWHERE\b/i).slice(1).join(" WHERE ");

@@ -2,7 +2,7 @@ import { UserTagScanner, unwrapUserTags } from "../shared/user-tags.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
-import { foldQueuedSends } from "./steer-queue.ts";
+import { foldQueuedSends, isSendCancelled } from "./steer-queue.ts";
 import type { Message, Store } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
@@ -53,13 +53,20 @@ export function beginPeerUserReply(botId: string, threadId: string, prompt: stri
   };
 }
 
-export function foldPeerQueuedSends(store: Store, botId: string, threadId: string, since: number, steering: boolean): string[] {
+export function foldPeerQueuedSends(
+  store: Store, botId: string, threadId: string, since: number, steering: boolean, owners?: Array<() => boolean>,
+): string[] {
   if (hasPeerWatch(threadId) && !steering) return [];
   const rows: Message[] = [];
   const prompts = foldQueuedSends(store, botId, threadId, since, rows, steering);
   return prompts.map((prompt, index) => {
+    const row = rows[index]!;
+    if (owners) {
+      const { sendId, queueId } = row;
+      owners.push(() => !isSendCancelled(sendId) && !isSendCancelled(queueId));
+    }
     const input = beginPeerUserReply(botId, threadId, prompt);
-    if (input) input.accept(rows[index]!);
+    if (input) input.accept(row);
     return input?.prompt ?? prompt;
   });
 }
