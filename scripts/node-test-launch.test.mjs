@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -38,6 +38,13 @@ it("forwards CLI fixture input, output and failure status through hidden pipes",
   expect(result.status, result.stderr).toBe(7);
   expect(result.stdout).toBe("request");
   expect(result.stderr).toBe("diagnostic");
+});
+
+it("keeps the CLI fixture status when the child exits without reading its input", () => {
+  const result = spawnSync(process.execPath, ["-e", `
+    require("./test/fixtures/windows/forward.cjs")(process.execPath, ["-e", "process.exitCode = 7"]);
+  `], { windowsHide: true, input: "x".repeat(4 << 20), encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(7);
 });
 
 it.runIf(process.platform === "win32")("hides Vitest's drive probe and worker before native spawn", () => {
@@ -100,6 +107,32 @@ it("hides isolated test children before launch and reports a failing assertion",
     const pids = [...result.stdout.matchAll(/ok \d+ - isolated (\d+)/g)].map((m) => m[1]);
     expect(new Set(pids).size).toBe(2);
     expect(pids).not.toContain(String(result.pid));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps the runner hook out of isolated tests from a linked folder or a spaced flag", () => {
+  const dir = mkdtempSync(join(tmpdir(), "node test link "));
+  try {
+    const real = join(dir, "real");
+    const link = join(dir, "link");
+    mkdirSync(real);
+    copyFileSync(new URL("./node-test-windows.cjs", import.meta.url), join(real, "node-test-windows.cjs"));
+    symlinkSync(real, link, "junction");
+    const file = join(real, "case.cjs");
+    writeFileSync(file, `
+      require("node:test")("isolated", () => {
+        require("node:assert/strict").deepEqual(process.execArgv.filter((arg) => /node-test-windows|^-r$|^--require$/.test(arg)), []);
+      });
+    `);
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    delete env.NODE_TEST_CONTEXT;
+    for (const [cwd, flags] of [[dir, [`--require=${join(link, "node-test-windows.cjs")}`]], [real, ["-r", "./node-test-windows.cjs"]], [real, ["--require", "./node-test-windows.cjs"]]]) {
+      const result = spawnSync(process.execPath, ["--test", ...flags, "--test-reporter=tap", file], { cwd, env, windowsHide: true, encoding: "utf8" });
+      expect.soft(result.status, `${flags.join(" ")}\n${result.stdout}${result.stderr}`).toBe(0);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
