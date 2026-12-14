@@ -39,6 +39,12 @@ describe("ui kit gate", () => {
     ["keys", 'export const A = ({ key }) => <kbd>{`Alt+${key}`}</kbd>;', tsx],
     ["dispatch", "export const A = () => { const { dispatch } = useStore(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
     ["dispatch", "export const A = () => <button onClick={() => useStore().dispatch({ type: \"x\" })} />;", tsx],
+    ["has", '.pane .tab:not(:has(.close:focus-visible)) > [role="tab"] > * { translate: none; }', css],
+    ["has", ".pane:has(.tab[data-open]) :not(.x)::after { opacity: 0; }", css],
+    // Split so Tailwind, which scans the whole repo, never compiles these into the app's CSS: one such rule restyles the whole side pane.
+    ["has", `export const A = () => <p className="${"group-has"}-[[data-open]]/card:hidden" />;`, tsx],
+    ["has", `export const A = () => <p className="${"peer-has"}-checked:block" />;`, tsx],
+    ["has", `export const A = () => <p className="[.card:has([data-open])${"_*"}]:hidden" />;`, tsx],
   ])("rejects a hand-rolled %s: %s", (rule, source, file) => {
     expect(uiKitHits(file, source).map((hit) => hit.rule)).toEqual([rule]);
   });
@@ -73,6 +79,10 @@ describe("ui kit gate", () => {
     ['export const A = () => <button {...{ "aria-keyshortcuts": "Alt+U" }} />;', tsx],
     ["export const A = () => { const dispatch = useStoreDispatch(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
     ["export const A = () => { const { state, dispatch } = useStore(); return <button disabled={state.busy} onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
+    ['.pane:has(.tab[data-open]:first-child) > .frame { border-top-left-radius: 12px; }', css],
+    ['.pane .tab:not(:has(.close:focus-visible)) > [role="tab"] { --label-translate: none; }', css],
+    [":scope:has(.chart) { background: var(--color-app); }", css],
+    ['export const A = () => <p className="in-[[data-card]:has([data-open])]:hidden has-[[data-open]]:flex-wrap" />;', tsx],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });
