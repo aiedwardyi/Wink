@@ -290,10 +290,12 @@ export function dropRanks(keys: string[], moved: string, ranks: Record<string, s
 export function sidebarDropPatches(
   rows: SidebarRows, tier: string[], from: string, section: string | undefined, original?: string,
 ) {
-  const ranks = rows.sectionRanks ? dropRanks(tier, from, sidebarRanks(rows), original) : {};
+  const current = sidebarRanks(rows);
+  const ranks = rows.sectionRanks ? dropRanks(tier, from, current, original) : {};
   const patches = new Map<string, { rank?: string; section?: string }>();
   for (const [key, rank] of Object.entries(ranks)) patches.set(key, { rank });
-  if (section !== undefined) patches.set(from, { ...patches.get(from), section });
+  // A section-only patch would drop a rank still queued from an earlier drag.
+  if (section !== undefined) patches.set(from, { ...(rows.sectionRanks && { rank: current[from] }), ...patches.get(from), section });
   return patches;
 }
 

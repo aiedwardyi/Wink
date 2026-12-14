@@ -420,3 +420,17 @@ it("keeps old hosts on local order without a rank write", async () => {
   expect(page.rows()).toEqual(["c", "a", "b"]);
   expect(page.writes).toEqual([]);
 });
+
+it("keeps the queued rank when a second quick drag crosses into another section", async () => {
+  const rows = [
+    { ...ranked[0]!, rank: "M" },
+    { ...ranked[1]!, rank: "A", section: "Work" },
+    { ...ranked[2]!, rank: "8", section: "Next" },
+  ];
+  const page = await mount({ rows });
+  await page.drag("a", "b");
+  await page.drag("a", "c");
+  await page.flush("a");
+  expect(page.writes.filter(({ path }) => path === "/api/bots/a")).toEqual([{ path: "/api/bots/a", body: { section: "Next", rank: "5" } }]);
+  expect(page.rows()).toEqual(["b", "a", "c"]);
+});
