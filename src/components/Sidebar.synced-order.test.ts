@@ -7,6 +7,7 @@ import { forgetJoinedRoom } from "@/lib/joined-rooms";
 import { loadJoinedRoomLayout } from "@/lib/sidebar-order";
 import { readSnapshotCache, SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 import { saveSidebarOrder } from "@/lib/sidebar-preferences";
+import type { JoinedView } from "@/lib/team-rooms";
 import { StoreProvider, useStore } from "@/state/store";
 import { Sidebar } from "./Sidebar";
 
@@ -52,8 +53,8 @@ async function mount(options: {
     }
     if (path === "/api/joined/rooms" && options.joined) {
       await options.joined;
-      return Response.json({ rooms: (options.rooms ?? ["room"]).map((roomId) => ({
-        roomId, status: "joined", link: "live", state: { roomName: "Joined" },
+      return Response.json({ rooms: (options.rooms ?? ["room"]).map((roomId): JoinedView => ({
+        roomId, status: "joined", link: "live", me: { id: "me", name: "Me" }, state: { roomName: "Joined", host: "Host", people: [] },
       })) });
     }
     if (path === "/api/sidebar/seed" || init?.method === "PATCH") {
