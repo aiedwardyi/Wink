@@ -178,7 +178,8 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     if (!lost.question) {
       const reply = lastReply?.get(bot.id);
       if (reply !== undefined && after(reply)) continue;
-      add(lost, "unreachable");
+      // its last update is the last line heard while it was here, not when it started
+      add({ ...lost, since: Math.max(lost.since ?? 0, lost.heard ?? 0) }, "unreachable");
       continue;
     }
     // A later answer or cancellation cannot inherit the old question.

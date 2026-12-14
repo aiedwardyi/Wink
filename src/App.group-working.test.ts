@@ -664,3 +664,19 @@ it('host peer row stays when the line it was lost at is summarized or deleted',a
  await delta({room:roomWith(false,false),messages:[ask,previous,next,{...previous,id:'latest',at:ask.at+4,replyToId:'now',roomEntryId:'e-latest'}]})
  expect(rows().find(r=>r[0]==='live:peer')).toBeUndefined()
 })
+it('host unreachable row counts its last update from when the bot was last heard',async()=>{
+ motion()
+ const started=Date.now()-40*60_000
+ const room=(here:boolean)=>({...roomWith(here,false),working:here?[{id:'peer',since:started}]:[]})
+ const ask={...line('ask',{id:'host',kind:'host',name:'Host'},'Task'),at:started}
+ const note={id:'prog',role:'bot',kind:'text',at:Date.now()-5*60_000-1000,text:'Halfway there',author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},roomEntryId:'e-prog',turnLineId:'ask'}
+ await startHost([{...groupA,messages:[ask,note],room:room(true)}])
+ await hot()
+ await delta({room:room(false)})
+ const meta=()=>$('[data-group-job="live:peer"] [data-job-meta]')?.textContent
+ trace('heard-lost',meta())
+ expect(meta()).toBe('last update 5 min ago')
+ await delta({room:room(false),messages:[ask,note,{...line('later',{id:'host',kind:'host',name:'Host'},'Anyone?'),at:Date.now()}]})
+ trace('heard-later-line',meta())
+ expect(meta()).toBe('last update 5 min ago')
+})
