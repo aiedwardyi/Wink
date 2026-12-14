@@ -6,6 +6,34 @@ import { expect, it } from "vitest";
 
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
+it("loads the Windows guard before Vitest resolves its config and forks workers", () => {
+  for (const name of ["test:watch", "test:fragile", "broker:test"]) {
+    expect.soft(scripts[name]).toMatch(/^node --require=\.\/scripts\/node-test-windows\.cjs /);
+  }
+});
+
+it.runIf(process.platform === "win32")("hides Vitest's drive probe and worker before native spawn", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vitest launch "));
+  try {
+    const entry = join(dir, "vitest.mjs");
+    writeFileSync(entry, `
+      import { channel } from "node:diagnostics_channel";
+      for (const file of ["cmd.exe", process.execPath]) {
+        const child = { spawn(options) { if (!options.windowsHide) throw Error("unhidden " + file); } };
+        channel("child_process").publish({ process: child });
+        child.spawn({ file, args: [file], windowsHide: false });
+      }
+    `);
+    const flags = scripts["test:watch"].split(" ").filter((arg) => arg.startsWith("--require="));
+    const result = spawnSync(process.execPath, [...flags, entry], {
+      windowsHide: true, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("uses the windowless Node test launcher in every test and smoke group", () => {
   const groups = Object.entries(scripts).filter(([, command]) => /(?:^|\s)--test(?:\s|$)|\.node-test\.mjs/.test(command));
   expect(groups.length).toBeGreaterThan(0);

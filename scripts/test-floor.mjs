@@ -43,6 +43,7 @@ export function isTargetedRun(args) {
 
 export function vitestArguments(vitestBin, summaryFile, cliArgs) {
   return [
+    "--require=./scripts/node-test-windows.cjs",
     vitestBin,
     "run",
     ...cliArgs,

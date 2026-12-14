@@ -40,7 +40,7 @@ Three layers:
 Some suites boot the real server: `server/index.test.ts` and the others that import `server/index.ts`. They are the slow part of the suite. To run only the files you touched:
 
 ```powershell
-pnpm exec vitest run server/foo.test.ts src/lib/bar.test.ts
+node scripts/test-floor.mjs server/foo.test.ts src/lib/bar.test.ts
 node --test --require=./scripts/node-test-windows.cjs electron/foo.node-test.mjs
 ```
 

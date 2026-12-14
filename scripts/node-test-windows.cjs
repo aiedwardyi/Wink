@@ -1,5 +1,8 @@
-// node --test captures spawn before preloads run and starts one piped Node process per file.
-if (process.execArgv.includes("--test") && process.env.NODE_TEST_CONTEXT === undefined) {
+const vitest = /[\\/](?:vitest|test-fragile)\.mjs$/.test(process.argv[1]);
+const nodeTest = process.execArgv.includes("--test") && process.env.NODE_TEST_CONTEXT === undefined;
+
+// Vite probes mapped drives before loading the config. Both runners capture spawn before test setup.
+if (nodeTest || (vitest && process.platform === "win32")) {
   const { subscribe } = require("node:diagnostics_channel");
   const { resolve } = require("node:path");
   const preload = process.execArgv.find((arg) =>
@@ -8,7 +11,9 @@ if (process.execArgv.includes("--test") && process.env.NODE_TEST_CONTEXT === und
   subscribe("child_process", ({ process: child }) => {
     const spawn = child.spawn;
     child.spawn = function (options) {
-      if (options.file === process.execPath && options.env?.NODE_TEST_CONTEXT === "child-v8") {
+      if (vitest) {
+        options.windowsHide = true;
+      } else if (options.file === process.execPath && options.env?.NODE_TEST_CONTEXT === "child-v8") {
         if (process.platform === "win32") options.windowsHide = true;
         // Keep the runner hook out of test files, their forks and their coverage.
         const index = options.args.indexOf(preload);

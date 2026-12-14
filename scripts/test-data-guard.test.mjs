@@ -97,7 +97,7 @@ it("protects both profiles when Vitest skips setupFiles", () => {
     expect(preflight.stdout.trim()).toBe(home);
 
     const result = spawnSync(process.execPath, [
-      "node_modules/vitest/vitest.mjs", "run", "--config", config,
+      "--require=./scripts/node-test-windows.cjs", "node_modules/vitest/vitest.mjs", "run", "--config", config,
       "server/verify-site.test.ts", "companion/test/devices.test.ts",
       "-t", "streams to the app and the user's bots|issues a token that authenticates",
     ], options);
