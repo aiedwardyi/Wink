@@ -225,3 +225,31 @@ test("a failed receipt leaves the run stoppable without authorizing approval", a
   assert.equal(state.opens, 0);
   await runtime.stop(scope);
 });
+
+test("chat answers a question once, with answers for exactly its ids", async t => {
+  const { runtime, state, item, project, scope } = await setup(t);
+  const asked = { ...item, id: "question", requestId: "input", type: "user_input_request", requestKind: undefined,
+    prompt: undefined, questions: [{ id: "choice", header: "Confirm", question: "Continue?" }] };
+  const events = [];
+  const activities = connectActivities({ command: runtime.approve });
+  state.observe = (snapshot, current) => activities.observe(snapshot, current, frame => events.push(frame.event));
+  project(item, asked);
+  const answer = { type: payload.type, commandId: "command", threadId: "native", requestId: "input" };
+  for (const answers of [{ choice: "" }, { other: "Yes" }, { choice: "Yes", other: "No" }, {}, ["Yes"]]) {
+    await assert.rejects(runtime.approve({ ...answer, answers }, scope), JSON.stringify(answers));
+  }
+  for (const bad of [{ ...answer, answers: { choice: "Yes" }, decision: "accept" }, { ...answer, decision: "accept" },
+    { ...answer, threadId: "other", answers: { choice: "Yes" } }, { ...payload, answers: { choice: "Yes" }, decision: undefined }]) {
+    await assert.rejects(runtime.approve(bad, scope), JSON.stringify(bad));
+  }
+  assert.equal(state.opens, 0);
+  const result = activities.respond("phone", { requestId: "input", behavior: "answer", message: "Yes" });
+  await setImmediate();
+  assert.equal(state.frames.length, 1);
+  assert.deepEqual(state.frames[0].payload, { ...answer, commandId: state.frames[0].id, answers: { choice: "Yes" } });
+  project(item, { ...asked, status: "completed" });
+  assert.equal(await result, "answered");
+  project(item, asked);
+  await assert.rejects(runtime.approve({ ...answer, commandId: "again", answers: { choice: "Yes" } }, scope));
+  assert.equal(state.frames.length, 1);
+});

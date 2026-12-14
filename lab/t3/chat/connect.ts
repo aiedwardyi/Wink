@@ -21,7 +21,8 @@ type Projection = {
   items: Record<string, unknown>[];
 };
 type Permission = {
-  type: "runtime-request.respond"; commandId: string; threadId: string; requestId: string; decision: "accept" | "decline";
+  type: "runtime-request.respond"; commandId: string; threadId: string; requestId: string;
+  decision?: "accept" | "decline"; answers?: Record<string, string>;
 };
 type Runtime = Awaited<ReturnType<OpenT3>> & {
   scope: (thread: string, run?: string) => Partial<Scope> | undefined;

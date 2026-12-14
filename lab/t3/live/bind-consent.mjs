@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { answered } from "../compare/native-approval.ts";
 import { createConsent } from "./consent.mjs";
 import { activeSnapshot, scopeFor, validId } from "./route.mjs";
 
@@ -60,13 +61,13 @@ export function bindConsent(thread, server, publish, ready) {
 
   async function send(payload, target) {
     const sequence = await server.control(socket => dispatch(socket, payload, () =>
-      current(target, payload.requestId, payload.decision)));
+      current(target, payload.requestId, payload.decision, payload.answers)));
     await thread.projection.through(sequence);
     ready();
     return sequence;
   }
 
-  function current(target, requestId, decision = undefined) {
+  function current(target, requestId, decision = undefined, answers = undefined) {
     ready();
     if (thread.steering || !target || !isDeepStrictEqual(target, pending.get(requestId))) return false;
     const state = thread.runs.get(target.runId);
@@ -74,9 +75,10 @@ export function bindConsent(thread, server, publish, ready) {
         !isDeepStrictEqual(target, { ...scopeFor(thread, state), requesterId: state.requesterId })) return false;
     const snapshot = thread.projection.read(target.runId);
     return snapshot && activeSnapshot(state, snapshot)?.items.some(item =>
-      item.type === "approval_request" && item.requestId === requestId && item.status === "waiting" &&
-      item.providerTurnId === snapshot.attempt.providerTurnId && (decision === undefined || item.options === undefined ||
-        (Array.isArray(item.options) && item.options.some(option => option?.decision === decision))));
+      item.requestId === requestId && item.status === "waiting" && item.providerTurnId === snapshot.attempt.providerTurnId &&
+      (item.type === "user_input_request" ? answered(item.questions, answers)
+        : item.type === "approval_request" && answers === undefined && (decision === undefined || item.options === undefined ||
+          (Array.isArray(item.options) && item.options.some(option => option?.decision === decision)))));
   }
 
   function finish(state) {
@@ -107,14 +109,15 @@ export function bindConsent(thread, server, publish, ready) {
 
   // Chat owns the prompt and decision. Use the local consent observer only to track outstanding requests.
   async function approve(payload, scope) {
-    const { type, commandId, threadId, requestId, decision } = payload ?? {};
-    const command = { type, commandId, threadId, requestId, decision };
+    const { type, commandId, threadId, requestId, decision, answers } = payload ?? {};
+    const command = answers === undefined ? { type, commandId, threadId, requestId, decision }
+      : { type, commandId, threadId, requestId, answers: structuredClone(answers) };
     const target = pending.get(requestId);
     if (type !== "runtime-request.respond" || !validId(commandId) || threadId !== thread.id ||
-        (decision !== "accept" && decision !== "decline") || !isDeepStrictEqual(command, payload) ||
+        (answers === undefined && decision !== "accept" && decision !== "decline") || !isDeepStrictEqual(command, payload) ||
         !target || claimed.has(target) || !Object.keys(target).every(key => scope[key] === target[key]) ||
         scope.providerInstanceId !== thread.runs.get(target.runId)?.instanceId ||
-        !current(target, requestId, decision)) throw new Error("T3 approval unavailable");
+        !current(target, requestId, decision, answers)) throw new Error("T3 approval unavailable");
     claimed.add(target);
     const revoked = Promise.withResolvers();
     deciding.set(target, revoked.reject);

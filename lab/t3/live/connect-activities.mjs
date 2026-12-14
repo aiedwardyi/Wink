@@ -120,12 +120,15 @@ export function connectActivities({ command, helpers }) {
 
   async function respond(page, decision) {
     const ask = requests.get(decision.requestId);
-    if (!ask || ask.owner.requesterId !== page || decision.message !== undefined) return "unavailable";
-    return consent.respond(ask.owner, { requestId: decision.requestId, behavior: decision.behavior });
+    if (!ask || ask.owner.requesterId !== page) return "unavailable";
+    const { requestId, behavior, message } = decision;
+    return consent.respond(ask.owner, message === undefined ? { requestId, behavior } : { requestId, behavior, message });
   }
 
   function replay(write, page) {
-    for (const { frame, owner } of requests.values()) if (owner.requesterId === page) write(frame);
+    for (const { frame, owner } of requests.values()) {
+      if (owner.requesterId === page && frame.event.requestType !== "question") write(frame);
+    }
   }
 
   return { observe, respond, replay, finish, close: () => finish(active?.scope.runId) };

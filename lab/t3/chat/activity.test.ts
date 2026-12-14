@@ -101,7 +101,7 @@ function fixture(root: string) {
       };
     },
     async command({ requestId, decision }) {
-      commands.push([requestId, decision]);
+      commands.push([requestId, String(decision)]);
       project(items.map(item => item.requestId === requestId
         ? { ...item, status: decision === "accept" ? "completed" : "cancelled" } : item));
       return commands.length;
