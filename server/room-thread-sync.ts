@@ -1,6 +1,7 @@
 // Room threads ride chat sync v2 under the scope `room-<groupId>`, with the
 // room's own thread ids. Bot ids inside rows travel as sync ids. Team rooms
 // stay on their host.
+import { syncedRow } from "./line-taker.ts";
 import { applySyncedRows, withMessageTransaction } from "./message-db.ts";
 import { localIdForSyncId } from "./profile-sync.ts";
 import { UNTITLED_TASK, type GroupRecord, type Message, type Store, type StoreChange } from "./store.ts";
@@ -82,7 +83,7 @@ export function createRoomThreads(host: RoomThreadsHost) {
             record.createdAt = metadata.createdAt;
           } else if (change.kind === "row") {
             // SAFETY: The sync engine validates each row before adding a change page.
-            const message = structuredClone(change.value as Message);
+            const message = syncedRow(structuredClone(change.value as Message), store.row(threadId, (change.value as Message).id));
             const exists = db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id);
             if (!applySyncedRows(threadId, [message], undefined, db)) continue;
             events.push(exists ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });

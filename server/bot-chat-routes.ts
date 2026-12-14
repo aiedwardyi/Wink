@@ -15,13 +15,14 @@ import type { PrepareFocus, ProviderInstance, RequestOutcome } from "./contracts
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { noteSendLocale } from "./memory-import-offer.ts";
+import { withoutTaker } from "./line-taker.ts";
 import { callLinesSinceLastUserTurn, parseCallTag } from "./live-call.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
 import type { QueuePressure } from "./queue-pressure.ts";
-import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, takeLine, trackQuickAsk, withoutTaker, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
+import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, takeLine, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
 import { composeUserTurnPrompt, promptWithReply, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";

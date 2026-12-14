@@ -70,12 +70,6 @@ const covering = new Set<string>();
 const OLD_MARKS: ReadonlySet<string> = new Set(["👍", "🫡", "🔥"]);
 const takenByBot = (row: Message, botId: string) =>
   row.takenBy !== undefined ? row.takenBy === botId : Boolean(row.reactions?.some((mark) => mark.by === botId && OLD_MARKS.has(mark.emoji)));
-/** The row a client or another device gets: who took a line is a local bot id, kept on this server. */
-export function withoutTaker(row: Message): Message {
-  if (row.takenBy === undefined) return row;
-  const { takenBy: _takenBy, ...shown } = row;
-  return shown;
-}
 /** The bot answers this line in its own reply; saved on the row, so no fast reply covers it, before or after a restart. */
 export function takeLine(store: Pick<Store, "patchRow">, threadId: string, botId: string, line: Message): void {
   if (line.takenBy !== botId) store.patchRow(threadId, line.id, { takenBy: botId });

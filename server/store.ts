@@ -9,6 +9,7 @@ import { z } from "zod";
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import type { BotHooks } from "./bot-hooks.ts";
 import { TrashList } from "./bot-trash.ts";
+import { syncedRow, syncedRows } from "./line-taker.ts";
 import { indexMailRow, rebuildMailIndex } from "./mail-index.ts";
 import type { UsageWaitView } from "./limit-wait-store.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
@@ -2498,6 +2499,7 @@ export class Store {
     const t = this.thread(threadId);
     const receipts = new Map(t.messages.filter(message => message.mailbox).map(message => [message.id, message.mailbox]));
     messages = messages.map(message => receipts.has(message.id) ? { ...message, mailbox: receipts.get(message.id) } : message);
+    messages = syncedRows(messages, t.messages);
     const before = new Map(t.messages.map((m) => [m.id, JSON.stringify(m)]));
     mdb.replaceThread(threadId, messages, activeLeafId);
     this.threads.reset(threadId, messages);
@@ -2590,7 +2592,7 @@ export class Store {
             task.createdAt = metadata.createdAt;
           } else if (change.kind === "row") {
             // SAFETY: The sync engine validates each row before adding a change page.
-            const message = structuredClone(change.value as Message);
+            const message = syncedRow(structuredClone(change.value as Message), this.row(threadId, (change.value as Message).id));
             const exists = db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id);
             if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
             indexMailRow(task, message);
