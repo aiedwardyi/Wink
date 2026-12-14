@@ -325,3 +325,31 @@ it.each([true, false])("resamples delivery and owner access when a steer falls t
   expect(input.resumeFallback?.text.split("PERMISSION: Review")).toHaveLength(2);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(attended ? auto : ask) });
 });
+
+it.each([0, 1])("keeps the remaining accepted reply when live reply %i is cancelled", async cancelled => {
+  const { scope, launch, reply } = fixture(true);
+  await run(scope);
+  const ids = ["live-first-owner", "live-second-owner"].map(sendId => ({
+    sendId, queueId: queueSteeredMessage(scope.bot.id, scope.threadId, text, { sendId, after: true }).id,
+  }));
+  for (const entry of ids) await reply(entry);
+  const cancel = (index: number) => expect(cancelSteeredMessage(scope.bot.id, ids[index]!.queueId)).toMatchObject({ cancelled: true });
+  cancel(cancelled);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+  cancel(1 - cancelled);
+  await expect(launch()).rejects.toThrow(/permissions changed/);
+});
+
+it("keeps a later accepted steer after cancelling a folded reply", async () => {
+  const { scope, launch, reply, fold } = fixture(true);
+  const folded = crypto.randomUUID();
+  fold("folded", folded);
+  await run(scope);
+  const sendId = "live-after-folded";
+  const queueId = queueSteeredMessage(scope.bot.id, scope.threadId, text, { sendId, after: true }).id;
+  await reply({ sendId, queueId });
+  markSendCancelled(folded);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+  markSendCancelled(sendId);
+  await expect(launch()).rejects.toThrow(/permissions changed/);
+});

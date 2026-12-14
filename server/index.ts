@@ -7323,12 +7323,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         let input = preparedInput.input;
         const typed = turnStartedByUser(opts) || folded.length > 0 || late.length > 0;
         const captureWorkerTurn = () => {
-          const hasOwnerInput = () => turnStartedByUser(opts) || foldedOwners.some(current => current());
-          const ownerAtCapture = hasOwnerInput();
-          // A report without owner input can still gain it through a later live steer.
           workerTurns.capture(bot.id, threadId, live, input,
-            () => ownsSend() && (!ownerAtCapture || hasOwnerInput()) && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
-            { typed: ownerAtCapture, ownerChat: !notOwnerChats().has(threadId), opts });
+            () => ownsSend() && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
+            { typed: turnStartedByUser(opts), foldedOwners, ownerChat: !notOwnerChats().has(threadId), opts });
         };
         const checkDispatch = (turnId?: string) => {
           if (!ownsSend() || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {

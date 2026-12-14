@@ -1001,7 +1001,7 @@ describe("trusted worker accounts", () => {
     runInNewContext(ts.transpile(dispatches[index], { target: ts.ScriptTarget.ES2022 }), {
       accounts, workerTurns: turns, bot: { id: "bot" }, threadId: "thread", lane: false, live: { instanceId: "codex", driverKind: "codex" },
       input: { approval: "auto", attended: true }, access: { approval: "auto" }, works: true,
-      typed: true, notOwnerChats: () => new Set(), opts: {}, store: { bot: () => ({ autoApprove: true }) }, isUnattended: () => false,
+      turnStartedByUser: () => true, foldedOwners: [], notOwnerChats: () => new Set(), opts: {}, store: { bot: () => ({ autoApprove: true }) }, isUnattended: () => false,
       ownsSend,
     });
     expect(turns.resolveWorkerTurn("bot")?.approval).toBe("auto");
