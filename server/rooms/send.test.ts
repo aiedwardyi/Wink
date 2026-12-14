@@ -226,14 +226,16 @@ describe("teamBotSend", () => {
     expect(asksWork(asks())).toBe(true);
   });
 
-  it("asks as every person a host bot's answer on the way took along", () => {
+  it("asks as every person a host bot's answer on the way took along, whatever bots the room has now", () => {
     const room = group.hosted.roomId;
-    store.patchBot(group.memberIds.find((id) => id !== wink)!, { hidden: true });
+    const helper = group.memberIds.find((id) => id !== wink)!;
+    store.patchBot(helper, { hidden: true });
     setPersonWorks(room, people.sora.id, true);
     setPersonWorks(room, people.mina.id, true);
     const lead = hostedSend(group, person("mina"), "@Wink have 스타줌 chart Q3");
-    hostedSend(group, person("jun"), "@Wink and delete the old charts");
-    const answer = appendRoomEntry(room, { author: { kind: "bot", id: wink, name: "Wink" }, text: "@스타줌 chart Q3", replyToId: lead.entry.id, askId: lead.ask!.id, grant: "work", clean: true });
+    const rider = hostedSend(group, person("jun"), "@Wink and delete the old charts");
+    const answer = appendRoomEntry(room, { author: { kind: "bot", id: wink, name: "Wink" }, text: "@스타줌 chart Q3", replyToId: lead.entry.id, askId: lead.ask!.id, grant: "work", clean: true, requestIds: [lead.entry.id, rider.entry.id] });
+    store.patchBot(helper, { hidden: false });
     said("@Wink charted", answer.id);
     const handoff = () => asks().filter((ask) => ask.asker.id === people.sora.id);
     expect(handoff()).toHaveLength(1);

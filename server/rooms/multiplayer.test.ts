@@ -277,6 +277,20 @@ describe("a teammate's line in a shared bot group", () => {
     expect([askById(lead.id)!.state, askById(second.id)!.state]).toEqual(["cancelled", "failed"]);
   });
 
+  it("names on its answer every request a turn took along, a rider that ended alone too", async () => {
+    const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
+    const joon = addPerson(group.hosted.roomId, "Joon", ["Wink"]);
+    const lead = hostedSend(group, said(sora), "one").ask!;
+    const first = hostedSend(group, said(mina), "two").ask!;
+    const second = hostedSend(group, said(joon), "three").ask!;
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    expect(await endAsk(first.id, "cancelled")).toBe(true);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("all three");
+    publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, lead.id);
+    expect(botEntries().at(-1)).toMatchObject({ text: "all three", replyToId: lead.entryId, requestIds: [lead.entryId, first.entryId, second.entryId] });
+  });
+
   it("ends a rider whose teammate is gone by the time the turn starts", async () => {
     const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
     const lead = hostedSend(group, said(sora), "one").ask!;

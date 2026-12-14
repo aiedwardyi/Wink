@@ -10,7 +10,7 @@ import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, roomEntry, roomPeople, RoomError, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, recentRoomEntries, roomEntry, roomPeople, RoomError, type RoomGrant, type RoomPerson } from "./db.ts";
 import { chainWorks } from "./member-access.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
@@ -75,6 +75,8 @@ const NEXT: Record<AskState, readonly AskState[]> = {
 let deps: RoomAskDeps | null = null;
 /** A running ask's riders: queued asks to the same only bot that its one turn answers too. */
 const riding = new Map<string, string[]>();
+/** The lines of every rider a running ask's turn started with, one that ended alone too. */
+const took = new Map<string, string[]>();
 
 export function configureRoomAsks(next: RoomAskDeps | null): void {
   deps = next;
@@ -259,8 +261,11 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = []): boolean {
     if (gone || !moveAsk(rider.id, "queued", "running")) return false;
     cancelQueuedAsk(rider.id);
     return true;
-  }).map((rider) => rider.id);
-  if (started.length) riding.set(id, started);
+  });
+  if (started.length) {
+    riding.set(id, started.map((rider) => rider.id));
+    took.set(id, started.map((rider) => rider.entryId));
+  }
   return true;
 }
 
@@ -268,8 +273,12 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = []): boolean {
 function endRiders(id: string, answered: boolean): void {
   const riders = riding.get(id);
   riding.delete(id);
+  took.delete(id);
   for (const rider of riders ?? []) settleAsk(rider, answered);
 }
+
+/** Every request a running ask's turn answers: its own line, then each rider's. */
+export const askRequests = (ask: RoomAsk) => [ask.entryId, ...(took.get(ask.id) ?? [])];
 
 /** A native step may run only inside a running ask; stopping denies. */
 export function askAllowsRequest(id: string): boolean {
@@ -308,12 +317,7 @@ function chainWorksHere(ask: RoomAsk, people: readonly RoomPerson[]): boolean {
     may: (id) => id === "host" || Boolean(people.find((person) => person.id === id)?.works),
     hosted: ({ author }) => !author.owner,
     hostOff: () => false,
-    riders: (answer, request) => soleBot(ask.threadId)
-      ? roomAsks(ask.roomId, Object.keys(NEXT) as AskState[]).flatMap((other) => {
-        const line = other.botId === answer.author.id ? roomEntry(ask.roomId, other.entryId) : null;
-        return line && line.seq > request.seq && line.seq < answer.seq ? [line] : [];
-      })
-      : [],
+    between: (after, before) => recentRoomEntries(ask.roomId, before.seq - after.seq - 1, before.seq).filter((line) => line.seq > after.seq),
   });
 }
 

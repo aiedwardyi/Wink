@@ -1054,6 +1054,14 @@ describe("bots in two homes hand work to each other", () => {
     home.c.stop();
   });
 
+  it("tells a teammate's PC which requests a host bot's answer took along, as a field on its line", async () => {
+    const home = await homes(() => "Booked.", () => "Done.");
+    const { entry } = hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando book Mapo");
+    await until(() => joinedEntries(home.roomId, 100).some((line) => line.text === "Booked."));
+    expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Booked.", requestIds: [entry.id] });
+    home.c.stop();
+  });
+
   it("tells a teammate's PC who stopped an ask, as a field beside today's words", async () => {
     const home = await homes(() => "", () => "Done.");
     hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando deploy");

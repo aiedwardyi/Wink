@@ -2,7 +2,7 @@
 // asked, and the one room entry each finished turn leaves for every viewer.
 import { lineWords } from "../replies.ts";
 import type { Message, Store } from "../store.ts";
-import { askById, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
+import { askById, askRequests, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { appendRoomEntry, committedRoomText, roomBotReplies, roomEntry, roomPeople } from "./db.ts";
 import { broadcastDoorEntry } from "./door-streams.ts";
 import { alertHostMention } from "./send.ts";
@@ -85,7 +85,7 @@ export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessa
   const entry = appendRoomEntry(group.hosted.roomId, {
     author: { kind: "bot", id: bot.id, name: bot.name },
     text,
-    ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean } : { turnRootId }),
+    ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean, requestIds: askRequests(ask) } : { turnRootId }),
     ...(end ? { askEnd: end } : {}),
   });
   if (ask) settleAsk(ask.id, true);

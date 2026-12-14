@@ -94,6 +94,7 @@ const entrySchema = z.object({
   text: z.string().max(20_000),
   replyToId: id.optional(),
   turnRootId: id.optional(),
+  requestIds: z.array(id).max(1_000).optional().catch(undefined),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
   askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
