@@ -1,16 +1,12 @@
 // Turning banked token/cost figures into something a header chip can show.
 // Pure, so the numbers can be tested without the components.
 import type { RateLimitWindow } from "../../server/contracts.ts";
+import { hasFiniteCost, windowExpired } from "../../shared/usage-limits.ts";
 import type { MessageKey } from "./i18n-catalog";
 import type { Translate } from "./i18n";
 import type { Bot, TaskUsage } from "@/state/store";
 
 const EMPTY_USAGE: TaskUsage = { input: 0, output: 0, costUsd: null, turns: 0 };
-
-/** True when a stored cost is a real number (not null, NaN, or Infinity). */
-export function hasFiniteCost(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
 
 /** Sum a set of usages; cost stays null until any of them has one. */
 export function sumUsage(items: Array<TaskUsage | undefined>): TaskUsage {
@@ -101,28 +97,6 @@ export function windowKind(id: string, windowMinutes?: number): WindowKind {
  * an account in overage really is past 100. */
 export function percentUsed(usedPercent: unknown): number | null {
   return hasFiniteCost(usedPercent) ? Math.max(0, Math.round(usedPercent)) : null;
-}
-
-/** True when the provider gave a reset time and it has passed: the fill
- * level was read before the reset, so it no longer describes the window. */
-export function windowExpired(resetsAt: number | null | undefined, now = Date.now()): boolean {
-  return hasFiniteCost(resetsAt) && resetsAt <= now;
-}
-
-export function modelLimitReached(
-  windows: readonly Pick<RateLimitWindow, "id" | "usedPercent" | "resetsAt" | "otherPoolLeft">[] | undefined,
-  model: string,
-  now: number,
-): boolean {
-  return windows?.some(({ id, usedPercent, resetsAt, otherPoolLeft }) => {
-    if (!Number.isFinite(usedPercent) || usedPercent < 100 || windowExpired(resetsAt, now)) return false;
-    // Antigravity reports the fullest pool and flags room in Gemini Models.
-    if (otherPoolLeft && model.startsWith("gemini-")) return false;
-    // Codex prefixes separate buckets (spark:five_hour) with their limit id.
-    const [pool, window] = id.split(":", 2);
-    if (window !== undefined) return model === pool || model.endsWith(`-${pool}`);
-    return !id.startsWith("seven_day_") || model.includes(id.slice(10));
-  }) === true;
 }
 
 /** Used percent for display. A passed reset makes the last fill history. */

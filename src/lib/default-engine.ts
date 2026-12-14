@@ -3,7 +3,7 @@
 import type { ModelCatalog, ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
 import { providerDestination } from "../../shared/local-models.ts";
 import { hasEngineAccess, isRetiredEngineKind } from "../../shared/model-selection.ts";
-import { modelLimitReached } from "./usage.ts";
+import { modelLimitReached } from "../../shared/usage-limits.ts";
 
 type EngineStatus = { state: string; authenticated?: boolean };
 type DefaultEngineCandidate = {
