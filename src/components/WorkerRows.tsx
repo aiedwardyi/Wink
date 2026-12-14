@@ -87,7 +87,7 @@ function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; 
   );
 }
 
-function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
+export function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
   const { t } = useI18n();
   const effort = run.model && run.effort ? chipEffortLabel(run.effort, t) : "";
   const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";

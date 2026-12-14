@@ -3,6 +3,7 @@ import "./storage";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatView } from "@/components/ChatView";
+import T3Chat from "@/components/T3Chat";
 import { CommandPalette } from "@/components/CommandPalette";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
@@ -55,7 +56,8 @@ function WinkChat() {
   if (winkMode === "wink") return (
     <WinkShell labMode={winkMode}>
       <>
-        <ChatView bot={bot} focusComposerBlocked={palette} findBlocked={palette} />
+        {import.meta.env.WINK_T3 ? <T3Chat bot={bot} focusComposerBlocked={palette} findBlocked={palette} /> :
+          <ChatView bot={bot} focusComposerBlocked={palette} findBlocked={palette} />}
         <CommandPalette onOpenChange={setPalette} />
       </>
     </WinkShell>
