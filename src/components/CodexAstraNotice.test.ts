@@ -77,6 +77,19 @@ it("calls the install bridge once, keeps Update disabled with the install state,
   expect(openEngineInstall).toHaveBeenCalledTimes(1);
 });
 
+it.each(["en", "ko"] as const)("shows no ready line or Update while the updated Codex is signed out, then one ready line once signed in in %s", async (locale) => {
+  localStorage.setItem("omb-locale", locale);
+  const signedOut = { ...codex("0.177.3"), snapshot: { state: "available" as const, authenticated: false, version: "0.177.3" } };
+  mockState = { bots: [], instances: [signedOut] };
+  const el = await render(notice(CODEX_ASTRA_UPDATE));
+  const ready = translate(locale, "chat.engineReady", { name: "Codex" });
+  expect(el.textContent).not.toContain(ready);
+  expect(el.querySelector("button")).toBeNull();
+  mockState = { bots: [], instances: [codex("0.177.3")] };
+  await render(notice(CODEX_ASTRA_UPDATE));
+  expect(el.textContent!.split(ready)).toHaveLength(2);
+});
+
 it("shows one plain line and Update again when the install fails", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const openEngineInstall = vi.fn(async () => { throw new Error("install failed"); });

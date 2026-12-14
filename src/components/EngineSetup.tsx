@@ -184,7 +184,7 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
     ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
   const button = !ready && command;
-  const line = ready && instance ? <><Check size={12} className="shrink-0 text-success" />{t("chat.engineReady", { name: instance.displayName })}</>
+  const line = ready && instance && engineReady(instance) ? <><Check size={12} className="shrink-0 text-success" />{t("chat.engineReady", { name: instance.displayName })}</>
     : failed ? t("engines.didntFinish") : null;
   return (
     <ChatGuide text={t("chat.codexAstraUpdate")}>
