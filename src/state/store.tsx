@@ -30,12 +30,12 @@ import { currentCall, turnCompleted } from "@/lib/call";
 import { queueCancelled } from "@/lib/live-call/active";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
 import { speaker } from "@/lib/tts";
+import { createRankSaves, initialRanks } from "./sidebar-ranks";
 import { preferredStartupSelectionId } from "@/lib/sidebar-order";
-import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { loadReplyStyle } from "@/lib/reply-style";
 import { nextTurnOrigins, turnOriginRow } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
-import { createBotPatchQueue } from "./bot-patch-queue";
+import { createBotPatchQueue, isRankMove } from "./bot-patch-queue";
 import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
@@ -379,6 +379,8 @@ export function reducer(state: AppState, action: Action): AppState {
         hydrated: true,
         botsUnreadable: Boolean(action.botsUnreadable),
         createdSections: action.createdSections ?? [],
+        sectionRanks: action.sectionRanks,
+        sidebarHostId: action.sidebarHostId,
         acceptedSends,
         dismissedTaskRecovery: {
           ...hydrated.dismissedTaskRecovery,
@@ -387,7 +389,9 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
     case "createdSections":
-      return { ...state, createdSections: action.names };
+      return { ...state, createdSections: action.names, sectionRanks: action.sectionRanks ?? state.sectionRanks };
+    case "sectionRank":
+      return { ...state, sectionRanks: { ...state.sectionRanks, [action.id]: action.rank } };
     case "olderMessages": {
       const focus = state.focusMessage;
       if (action.focusNonce !== undefined && (focus?.nonce !== action.focusNonce || focus.consumed || focus.threadId !== action.threadId)) return state;
@@ -1154,6 +1158,7 @@ export function reducer(state: AppState, action: Action): AppState {
 
 function saveSnapshotCache(state: AppState): void {
   writeSnapshotCache({
+    sidebarHostId: state.sidebarHostId, sectionRanks: state.sectionRanks, createdSections: state.createdSections,
     bots: state.bots.map((b) => ({ ...b, messages: cachedTail(previewMessages(b)) })),
     groups: state.groups.map((g) => ({ ...g, messages: cachedTail(g.messages) })),
     selectedId: state.selectedId,
@@ -1168,7 +1173,8 @@ function withCachedSnapshot(state: AppState): AppState {
   noteCacheLoaded(cached !== null);
   if (!cached) return state;
   const { profile, ...snapshot } = cached;
-  return { ...state, ...snapshot, cachedProfile: profile };
+  const rows = { ...state, ...snapshot, cachedProfile: profile };
+  return rows.sectionRanks ? rows : { ...rows, ...initialRanks(rows) };
 }
 
 export const initialState: AppState = {
@@ -1291,6 +1297,7 @@ const StoreContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
   reconnectLive: () => void;
+  originalRank: (key: string) => string | undefined;
   /** Commit any debounced profile edits before an operation reads the bot. */
   flushBotPatches: (botId: string) => Promise<void>;
   /** `passive` re-probes without starting WSL; true allows WSL; default reads the last check. */
@@ -1507,15 +1514,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const errorBanner = useMemo(() => createErrorBanner((message) => rawDispatch({ type: "error", message })), []);
   useEffect(() => () => errorBanner.dispose(), [errorBanner]);
 
+  const rankSaves = useMemo(() => createRankSaves(stateRef.current.sidebarHostId), []);
+  useEffect(rankSaves.mount, [rankSaves]);
   const botPatchQueue = useMemo(
     () =>
       createBotPatchQueue({
         send: async (botId, patch, signal) => {
-          const result: { bot: BotAnnouncement } = await api(`/api/bots/${botId}`, {
+          const result: { bot: BotAnnouncement } = await rankSaves.send("bot:" + botId, patch.rank, () => api(`/api/bots/${botId}`, {
             method: "PATCH",
             body: JSON.stringify(patch),
             signal,
-          });
+          }));
           return result.bot;
         },
         reconcile: async (botId, signal) => {
@@ -1523,11 +1532,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return result.bots.find((candidate) => candidate.id === botId) ?? null;
         },
         onAuthoritative: (bot, optimisticOverlay) => {
-          rawDispatch({ type: "botPatched", bot: { ...bot, ...optimisticOverlay } });
+          rawDispatch({ type: "botPatched", bot: { ...bot, ...rankSaves.overlay("bot:" + bot.id, bot), ...optimisticOverlay } });
         },
         onError: errorBanner.show,
       }),
-    [errorBanner],
+    [errorBanner, rankSaves],
   );
 
   useEffect(() => {
@@ -1618,6 +1627,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // A queued message or a bot is still real until the server confirms deletion.
       // All other actions keep their existing optimistic behavior.
       trackAction(action, stateRef.current);
+      if (action.type === "updateBot" && (action.patch.rank || action.patch.section !== undefined)) {
+        rankSaves.start("bot:" + action.botId, action.patch, botBeforeUpdate);
+      }
       if (action.type !== "cancelQueued" && action.type !== "deleteBot") rawDispatch(action);
       switch (action.type) {
         case "olderMessages": {
@@ -2150,6 +2162,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           void holdReload(sending);
           break;
         }
+        case "sectionRank":
+          rankSaves.start(action.id, action);
+          void rankSaves.send(action.id, action.rank, () => api("/api/bots/sections", {
+            method: "PATCH", body: JSON.stringify({ id: action.id, rank: action.rank }),
+          })).catch(showError);
+          break;
         case "patchGroup":
           {
             const previous = stateRef.current.groups.find((group) => group.id === action.groupId);
@@ -2168,9 +2186,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               setSaveStatus(action.groupId, "saving");
             }
             const lastBulletin = () => bulletin && generation === groupBulletinGeneration.current.get(action.groupId);
-            api(`/api/groups/${action.groupId}`, {
-              method: "PATCH",
-              body: JSON.stringify(action.patch),
+            const key = "group:" + action.groupId;
+            rankSaves.start(key, action.patch, previous);
+            rankSaves.send(key, action.patch.rank, () => {
+              // A section-only edit can retire a drop while it waits for an earlier reply.
+              if (isRankMove(action.patch) && action.patch.section !== undefined &&
+                rankSaves.overlay(key)?.section !== action.patch.section) return Promise.resolve({});
+              return api(`/api/groups/${action.groupId}`, {
+                method: "PATCH",
+                body: JSON.stringify(action.patch),
+              });
             })
               .then((body: { group?: Group }) => {
                 if (action.patch.bulletin !== undefined) bulletinSaved(action.groupId, action.patch.bulletin);
@@ -2181,7 +2206,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 groupPatchSettledGeneration.current.set(action.groupId, generation);
                 groupPatchFallback.current.delete(action.groupId);
                 groupPatchLatestSuccess.current.delete(action.groupId);
-                if (body.group) rawDispatch({ type: "groupPatched", group: body.group });
+                if (body.group && !isRankMove(action.patch)) {
+                  rawDispatch({ type: "groupPatched", group: body.group });
+                }
               })
               .catch((error) => {
                 if (lastBulletin()) setSaveStatus(action.groupId, "idle");
@@ -2193,7 +2220,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 groupPatchLatestSuccess.current.delete(action.groupId);
                 if (fallback) {
                   const saved = latest ? Object.fromEntries(Object.keys(fallback).filter((key) => key in latest).map((key) => [key, latest[key as keyof Group]])) : {};
-                  rawDispatch({ type: "groupPatched", group: { ...fallback, ...saved, id: action.groupId } });
+                  rawDispatch({ type: "groupPatched", group: { ...fallback, ...saved, ...rankSaves.overlay(key), id: action.groupId } });
                 }
                 showError(error);
               });
@@ -2351,7 +2378,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
     return wrapped;
-  }, [botPatchQueue, errorBanner]);
+  }, [botPatchQueue, errorBanner, rankSaves]);
 
   useEffect(() => {
     const target = pendingNotificationSwitch.current;
@@ -2530,15 +2557,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         rehydrateRequested = false;
         if (!snapshot) throw new Error("Chat snapshot unavailable");
         appliedSnapshot = { ...snapshot, groups: snapshot.groups ?? [] };
-        const { bots, groups } = snapshot;
+        const ranked = rankSaves.hydrate(snapshot, api);
+        const { bots, groups } = ranked;
         rawDispatch({
           type: "hydrate",
-          bots,
-          groups: groups ?? [],
+          ...ranked,
           botsUnreadable: snapshot.botsUnreadable,
-          createdSections: snapshot.createdSections,
           queued: snapshot.queued,
-          sidebarOrder: loadSidebarOrder(),
         });
         retryAvatars();
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
@@ -2731,7 +2756,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           rawDispatch({
             type: "botPatched",
-            bot: { ...bot, ...botPatchQueue.overlayFor(bot.id) },
+            bot: { ...bot, ...rankSaves.overlay("bot:" + bot.id, bot, true), ...botPatchQueue.overlayFor(bot.id) },
           });
           break;
         }
@@ -2748,7 +2773,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }).catch(() => {});
           }
           // every group frame is a full snapshot, so a missing pinnedCwd means not pinned
-          rawDispatch({ type: "groupPatched", group: { pinnedCwd: undefined, ...group } });
+          rawDispatch({ type: "groupPatched", group: { pinnedCwd: undefined, ...group, ...rankSaves.overlay("group:" + group.id, group, true) } });
           break;
         }
         // the harness decided this was worth interrupting for; the toggle
@@ -2863,7 +2888,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "deleteBot", botId: frame.botId });
           break;
         case "bots.sections":
-          rawDispatch({ type: "createdSections", names: frame.createdSections });
+          rawDispatch({ type: "createdSections", names: frame.createdSections, sectionRanks: frame.sectionRanks && rankSaves.sections(frame.sectionRanks) });
           break;
         case "bots.order":
           // A saved order is the truth: a failure handler or refetch still in flight is now stale.
@@ -3073,6 +3098,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [ringKey, dispatch]);
 
+  useEffect(() => {
+    if (state.hydrated && state.sidebarHostId) void rankSaves.recover(state.sidebarHostId, dispatch);
+  }, [state.hydrated, state.sidebarHostId, state.snapshots, rankSaves, dispatch]);
+
+  useEffect(() => {
+    if (rankSaves.takeCacheChange()) saveSnapshotCache(stateRef.current);
+  });
+
   // Phone browsers discard hidden tabs; the reload paints this instead of the
   // full-screen connecting state while the live snapshot loads.
   useEffect(() => {
@@ -3107,8 +3140,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [botPatchQueue],
   );
   const value = useMemo(
-    () => ({ state, dispatch, reconnectLive, flushBotPatches, refreshInstances, instancesVersion, turnOrigin }),
-    [state, dispatch, reconnectLive, flushBotPatches, refreshInstances, turnOrigin],
+    () => ({ state, dispatch, originalRank: rankSaves.original, reconnectLive, flushBotPatches, refreshInstances, instancesVersion, turnOrigin }),
+    [state, dispatch, rankSaves, reconnectLive, flushBotPatches, refreshInstances, turnOrigin],
   );
   return (
     <StoreContext.Provider value={value}>
