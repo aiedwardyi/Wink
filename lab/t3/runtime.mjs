@@ -229,7 +229,6 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const result = receipt(sent);
     const { runId, delivery } = result;
     const previous = thread.runs.get(runId);
-    thread.consent?.finish(previous);
     // Keep Stop available immediately, but bind approval authority only after the receipt is durable.
     const state = { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
       attemptId: previous?.attemptId, ordinal: previous?.ordinal, instanceId: engine };

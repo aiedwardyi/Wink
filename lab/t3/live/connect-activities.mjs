@@ -104,6 +104,7 @@ export function connectActivities({ command, helpers }) {
     }
     if (active.scope.runId !== scope.runId || active.root !== run.rootNodeId ||
         active.scope.attemptId !== scope.attemptId || active.scope.requesterId !== scope.requesterId) return;
+    active.scope = scope;
     // Consent needs all rows, including duplicate IDs and edits at the same timestamp.
     consent.observe(snapshot, active.owner);
     active.events.observe(snapshot, active.scope);
