@@ -97,6 +97,18 @@ test("browser RPC writes and thread subscriptions stay on the assigned thread", 
   assert.equal(action("queued-run.start", { runId: "run:thread:b:ordinal:2" }), true);
   assert.equal(action("queued-run.start", { runId: "run:thread:a:ordinal:2" }), false);
   assert.equal(action("queued-run.start", {}), false);
+  const edit = (overrides: object) => action("queued-run.edit", {
+    runId: "run:thread:b:ordinal:2", text: "Edit", attachments: [],
+    context: { version: 1, records: [] }, modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    ...overrides,
+  });
+  assert.equal(edit({}), true);
+  assert.equal(edit({ context: undefined }), true);
+  for (const context of [null, {}, { version: 2, records: [] }, { version: 1, records: [{}] },
+    { version: 1, records: [], ref: "hidden" }]) assert.equal(edit({ context }), false);
+  assert.equal(edit({ attachments: [{}] }), false);
+  assert.equal(edit({ runId: "run:thread:a:ordinal:2" }), false);
+  assert.equal(edit({ modelSelection: { instanceId: "unknown", model: "gpt-5.4" } }), false);
   const send = (extra: object) => allowed("orchestration.dispatchCommand", {
     type: "message.dispatch", threadId: "b", attachments: [], dispatchMode: { type: "start_immediately" }, ...extra,
   });

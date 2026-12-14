@@ -92,9 +92,14 @@ function command(payload: Row, threadId: string, profiles?: InstanceInfo[]) {
     case "queued-run.reorder":
       return keys("runId", "beforeRunId") && run(payload.runId) &&
         (payload.beforeRunId === null || run(payload.beforeRunId));
-    case "queued-run.edit":
-      return keys("runId", "text", "attachments", "modelSelection") && run(payload.runId) &&
+    case "queued-run.edit": {
+      // The native editor includes an empty v1 context even for plain text.
+      const { context } = payload;
+      const plain = context === undefined || (record(context) && only(context, "version", "records") &&
+        context.version === 1 && Array.isArray(context.records) && context.records.length === 0);
+      return keys("runId", "text", "attachments", "modelSelection", "context") && plain && run(payload.runId) &&
         typeof payload.text === "string" && (payload.attachments === undefined || noFiles) && model();
+    }
     case "message.dispatch": {
       const mode = payload.dispatchMode;
       if (!keys("messageId", "text", "attachments", "modelSelection", "createdBy", "creationSource",

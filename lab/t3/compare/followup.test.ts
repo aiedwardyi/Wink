@@ -38,3 +38,51 @@ test("T3 sends a correction now and takes a separate task next, with keyboard or
     },
   });
 });
+
+test("queued controls edit, remove or deliver the pending message without touching the active draft", { timeout: 90000 }, async () => {
+  await withShared({
+    mountInner, chatOptions: { sidebar: true },
+    async drive({ page }) {
+      const { send, queue, button } = controls(page);
+      const editor = page.getByTestId("composer-editor");
+      await button(/^Dismiss$/).click();
+      const item = page.getByLabel(/Queued message 1 of 1/);
+      await send("Draft the report for Friday.");
+      await latest(page, "Checking the schedule.");
+      await queue("Omit this one.");
+      await button(/^Edit queued message$/).click();
+      await page.getByText("Editing in the composer", { exact: true }).waitFor();
+      await editor.press("Control+a");
+      await page.keyboard.insertText("Omit this revision.");
+      await button(/^Update queued message$/).click();
+      await item.getByText("Omit this revision.", { exact: true }).waitFor();
+      await button(/^Remove queued message$/).click();
+      await item.waitFor({ state: "hidden" });
+      await button("Stop generation").waitFor();
+      console.log("Editing and removing a queued item leaves the original task running");
+      for (const method of ["click", "empty composer shortcut"]) {
+        if (method !== "click") {
+          await send("Draft the report for Friday.");
+          await button("Stop generation").waitFor();
+        }
+        const result = page.getByText("The report is due Monday.", { exact: true });
+        const prior = await result.count();
+        await queue("Use Monday instead.");
+        const promote = button(/^Send now/).and(page.locator("button:enabled"));
+        await promote.waitFor();
+        assert.equal(await promote.isEnabled(), true);
+        if (method === "click") await promote.click();
+        else {
+          assert.equal((await editor.innerText()).trim(), "");
+          await editor.press("Control+Enter");
+        }
+        await item.waitFor({ state: "hidden" });
+        await result.nth(prior).waitFor();
+        await button("Stop generation").waitFor({ state: "hidden" });
+        assert.equal(await result.count(), prior + 1);
+        assert.equal(await page.getByText(/reply Omit this/).count(), 0);
+        console.log(method, "turned the queued correction into one steer");
+      }
+    },
+  });
+});
