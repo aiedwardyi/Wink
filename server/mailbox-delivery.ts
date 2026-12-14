@@ -32,6 +32,14 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   if (!recipient) return { status: 404, body: { error: "no such bot" } };
   const source = { ...recipient };
   const input = parsed.data;
+  if (input.turnEnded) {
+    const proof = req.headers["x-orbit-permission"];
+    const headers = { ...req.headers, authorization: Array.isArray(proof) ? undefined : proof };
+    if (!input.messageId || input.sentAt === undefined || input.permission || input.kind ||
+      !mailboxScope(headers, deps.secret, permissionGrant(input.messageId, `turn-end:${input.sentAt}`, input.text)).ok) {
+      return { status: 403, body: { error: "invalid host event" } };
+    }
+  }
   if (input.permission) {
     const proof = req.headers["x-orbit-permission"];
     const headers = { ...req.headers, authorization: Array.isArray(proof) ? undefined : proof };
@@ -63,11 +71,11 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     if (key) row.mailbox = { key };
     // Only a scoped, deduplicated outbox report can be older than its receipt.
     // The hint cannot grant a resume, change a permission, or date a row in the future.
-    if (key && kind === "report" && input.queued && input.sentAt !== undefined) {
+    if (key && ((kind === "report" && input.queued) || input.turnEnded) && input.sentAt !== undefined) {
       const now = Date.now();
       if (input.sentAt >= now - MAILBOX_RECEIPT_WINDOW_MS && input.sentAt <= now) {
         const historical = supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, input.sentAt);
-        row.queuedReport = { sentAt: input.sentAt, historical: historical || undefined };
+        row.queuedReport = { sentAt: input.sentAt, historical: historical || undefined, turnEnded: input.turnEnded };
         // Deliver the receipt, but do not retire the host's current command.
         if (historical) kind = undefined;
       }

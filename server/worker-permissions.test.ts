@@ -27,6 +27,16 @@ const close: Message = {
 };
 const read = (id: string) => workerPermissions(id, storedHead(id) ?? null);
 
+it("preserves plain Codex turn endings on a cold branch without retiring a resumed turn", () => {
+  const session = "abc00001-first";
+  const end: Message = { ...ask, id: "end", at: 8, workerPermission: undefined, workerSessionId: session,
+    text: "[pane abc00001] [Check] **PASS** static review only", queuedReport: { sentAt: 3, turnEnded: true } };
+  replaceThread("codex-end", [start, end], end.id);
+  expect(workerRuns(read("codex-end"))[0]?.state).toBe("done");
+  replaceThread("codex-resumed", [start, { ...resume, parentId: start.id }, { ...end, parentId: resume.id }], end.id);
+  expect(read("codex-resumed")).toEqual([]);
+});
+
 const late: Message = { id: "late", role: "bot", kind: "launch", at: 3, parentId: ask.id, text: "Launched Check\nSession: abc00001-first" };
 const check = { ...ask, text: "[pane abc00001] [Check] PERMISSION: Review" };
 const back = { ...close, at: 4, parentId: late.id, text: "[pane abc00001] [Check] PERMISSION CLOSED: Done" };

@@ -62,7 +62,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
 function reportTime(message: Message) {
   if (message.kind !== "note" || !message.workerSessionId || message.workerPermission || message.queuedReport?.historical || !message.text) return;
   const note = parsePaneNote(message.text);
-  if (note.status && note.pane8 === message.workerSessionId.slice(0, 8)) return message.queuedReport?.sentAt ?? message.at;
+  if ((note.status || message.queuedReport?.turnEnded) && note.pane8 === message.workerSessionId.slice(0, 8)) return message.queuedReport?.sentAt ?? message.at;
 }
 
 /** A queued report can arrive after the pane has already accepted a follow-up. */

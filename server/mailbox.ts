@@ -23,6 +23,7 @@ const mailboxScopeSchema = z.object({ pane: id, bot: id, teacher: id });
 /** `report` is orbit-msg --report; `auto` is an engine hook; `stall` is the watcher. Absent is a plain note. */
 export const mailboxPostSchema = z.object({
   permission: z.enum(["open", "closed"]).optional(),
+  turnEnded: z.literal(true).optional(),
   text: z.string(), kind: z.enum(["report", "auto", "stall"]).optional(),
   messageId: z.string().uuid().optional(), sentAt: z.number().int().min(0).max(8.64e15).optional(), queued: z.literal(true).optional(),
 });

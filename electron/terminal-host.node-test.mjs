@@ -3085,7 +3085,7 @@ test("turn-end watcher preserves the original mailbox identity", async (t) => {
   const pane = await f.host.openForBot("bot-1", { label: "AGENT", command: "codex go" });
   f.host.attendBot("bot-1", pane.sessionId, "auto", "all green", identity);
   await f.advance(90_000);
-  assert.deepEqual(posts, [{ text: "all green", ...identity }]);
+  assert.deepEqual(posts, [{ text: "all green", ...identity, turnEnded: true }]);
 });
 
 test("turn-end note waits 90 seconds and is delivered once", async (t) => {

@@ -83,7 +83,7 @@ export interface Message {
   workerSessionId?: string | null;
   workerPermission?: "open" | "closed";
   workerPermissionSettled?: true;
-  queuedReport?: { sentAt: number; historical?: true };
+  queuedReport?: { sentAt: number; historical?: true; turnEnded?: true };
   /** Versioned model-context state. Unknown versions stay intact on disk. */
   compaction?: unknown;
   card?: OptionCardData;

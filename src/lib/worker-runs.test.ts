@@ -32,6 +32,26 @@ describe("Codex permission waits", () => {
 
   const close = { ...note("back", 4, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" as const };
 
+  it("distinguishes a Codex turn ending from an ordinary progress note", () => {
+    const start = messages[0]!;
+    const progress = { ...note("plain", 8, "**PASS** static review only", label), workerSessionId: PANE };
+    const end = { ...progress, queuedReport: { sentAt: 5, turnEnded: true as const } };
+    const state = (rows: Parameters<typeof workerRuns>[0]) => latestPaneRun(workerRuns(rows), PANE)?.state;
+    expect(state([start, progress])).toBe("working");
+    expect(state([start, { ...ask, workerSessionId: PANE }, end])).toBe("waiting");
+    expect(state([start, { ...end, workerSessionId: OTHER }])).toBe("working");
+    expect(state([start, { ...end, workerSessionMatch: "inferred" }])).toBe("working");
+    expect(state([start, { ...end, workerSessionMatch: "ambiguous" }])).toBe("working");
+    expect(state([start, { ...end, workerSessionId: PANE.slice(0, 8) + OTHER.slice(8) }])).toBe("working");
+    expect(state([start, { ...end, text: note("stall", 8, STALLED, label).text }])).not.toBe("done");
+    expect(state([start, ask, close, end])).toBe("done");
+    expect(state([start, end, { ...ask, at: 7, workerSessionId: PANE }])).toBe("waiting");
+    expect(state([start, resume("next", 6, label), end])).toBe("working");
+    expect(state([start, { ...end, queuedReport: { ...end.queuedReport, historical: true } }])).toBe("working");
+    expect(state([start, { ...end, text: note("fail", 8, report("FAIL", "Check"), label).text }])).toBe("failed");
+    expect(latestPaneRun(workerRuns([], workerProjection([start, end])), PANE)?.state).toBe("done");
+  });
+
   it.each(["Progress", report("DONE", "Earlier")])("clears a paged wait after %s without its launch", text => {
     const prior = note("prior", 1, text, null);
     const resumed = resume("resume", 3, label);

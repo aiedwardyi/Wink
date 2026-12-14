@@ -413,6 +413,8 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     if (message.role !== "bot" || message.verify || message.roomEcho) return;
     const launch = message.kind === "launch" ? parseWorkerLaunch(message) : undefined;
     const note = message.kind === "note" && message.text ? parsePaneNote(message.text) : undefined;
+    const turnEnded = message.queuedReport?.turnEnded && !message.workerSessionMatch && message.workerSessionId && note?.pane8 === message.workerSessionId.slice(0, 8);
+    if (turnEnded && note && !note.status && !note.alert && !note.snag && !message.workerPermission) note.status = "done";
     if (note?.status && message.queuedReport?.historical && !message.workerPermission) {
       // Keep the delivered note with the current run without changing its status.
       note.status = null;
@@ -437,7 +439,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     }
     // Only an authenticated completion can retire a wait. Do not infer
     // permission changes from a label, a prefix or a historical delivery.
-    if (scoped && note.status === "done") {
+    if (scoped && note.status === "done" && !turnEnded) {
       const times = completions.get(pane) ?? new Map<string, number>();
       times.set(sessionId, Math.max(times.get(sessionId) ?? 0, row.at));
       completions.set(pane, times);
