@@ -20,6 +20,7 @@ import { AccountNameEditor, type SavedAccountName } from "./AccountNameEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
 import { engineChecking, useEngineSignIn } from "./EngineSetup";
+import { SETUP_ACTION, SignInActions, SignInStep } from "./SignInStep";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { ACCOUNT_ROW, AccountGroup, OrderFailed } from "./UsageDesk";
@@ -49,22 +50,23 @@ export function ConnectionRow({ mark, label, actions, children }: { mark?: React
 }
 
 /** Usage's account row head: the name line, the address under it, one control on the right. */
-export function AccountHead({ name, email, control }: { name: ReactNode; email?: ReactNode; control?: ReactNode }) {
+export function AccountHead({ name, email, control, setup }: { name: ReactNode; email?: ReactNode; control?: ReactNode; setup?: boolean }) {
   return (
-    <div data-account-head="" className="usage-account-head">
+    <div data-account-head="" className={setup ? "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" : "usage-account-head"}>
       <div className="usage-account-identity min-w-0">
         <div className="flex min-w-0 items-center gap-2">{name}</div>
-        {email && <span data-account-email="" className="usage-email min-w-0 break-words">{email}</span>}
+        {email && <span data-account-email="" className={cn("usage-email min-w-0 break-words", setup && "order-last w-full pt-1")}>{email}</span>}
       </div>
-      {control && <div className="usage-control flex h-[22px] items-center justify-end gap-2 whitespace-nowrap text-[12px] text-ink-secondary">{control}</div>}
+      {control && <div className={cn("usage-control flex items-center justify-end gap-2 whitespace-nowrap text-[12px] text-ink-secondary", setup ? "ml-auto h-8" : "h-[22px]")}>{control}</div>}
     </div>
   );
 }
 
-export function SignInRow({ instance, mark, name, after, head, onUpdated, extra, beforeSignIn }: {
+export function SignInRow({ instance, mark, name, after, head, onUpdated, extra, beforeSignIn, primary = true }: {
   instance: InstanceInfo; mark?: ReactNode; name?: ReactNode; after?: ReactNode;
   /** Another way to connect, beside Sign In. */
   extra?: ReactNode;
+  primary?: boolean;
   /** Runs before the sign-in starts; false stops it. */
   beforeSignIn?: () => Promise<boolean>;
   /** Draws the line as an account row's head instead: it places the sign-in controls and the status text, and the steps fold under it. */
@@ -72,30 +74,23 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
   onUpdated?: (instance: InstanceInfo) => void;
 }) {
   const { t } = useI18n();
-  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated);
-  const status = waiting ? t(capture.code ? "engines.enterCode" : "engines.finishInBrowser")
-    : failed ? t(failed) : "";
-  const steps = waiting && (capture.code || capture.inputGeneration || failed);
+  const signIn = useEngineSignIn(instance, onUpdated);
+  const { connected, loading, computerOnly, waiting, failed, capture, busy, start } = signIn;
+  const status = waiting ? t(signIn.instruction) : failed ? t(failed) : "";
   const line = !loading && (connected ? t("connections.connected") : status || t("accounts.signedOut"));
-  const actions = <>{loading || connected ? null : computerOnly ? <span data-computer-only="">{t("engines.signInFromComputer")}</span> : waiting ? <>
-    {capture.url && <a href={capture.url} target="_blank" rel="noreferrer" className={STRONG_BUTTON}>{t(deviceFlow ? "engines.openLink" : "engines.openAgain")}</a>}
-    <button type="button" onClick={() => void cancel()} disabled={busy} className={ROW_BUTTON}>{t("engines.cancel")}</button>
-  </> : <>{extra}<button type="button" disabled={busy} onClick={() => void (beforeSignIn ? beforeSignIn().then((go) => { if (go) return start(); }) : start())} className={STRONG_BUTTON}>{t("engines.signIn")}</button></>}</>;
-  const detail = (name && status || steps) && <>
+  const actions = loading || connected ? null : computerOnly ? <span data-computer-only="">{t("engines.signInFromComputer")}</span>
+    : waiting ? <SignInActions signIn={signIn} />
+      : <>{extra}<button type="button" disabled={busy} onClick={() => void (beforeSignIn ? beforeSignIn().then((go) => { if (go) return start(); }) : start())}
+        className={primary ? SETUP_ACTION : STRONG_BUTTON}>{t("engines.signIn")}</button></>;
+  const detail = (name && status || waiting && (capture.code || capture.inputGeneration || failed)) && <>
     {name && status && <span>{status}</span>}
-    {waiting && capture.code && <code className="select-all break-all font-mono text-[14px] text-ink">{capture.code}</code>}
-    {waiting && capture.inputGeneration && <form className="flex flex-wrap items-center gap-x-3 gap-y-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
-      <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}
-        aria-label={t("accounts.loginCode")} placeholder={t("accounts.loginCode")} autoComplete="off" maxLength={4096}
-        className="h-8 min-w-0 flex-1 basis-56 rounded border border-hairline bg-control px-2 text-ink [@media(pointer:coarse)]:h-11" />
-      <button type="submit" disabled={busy || !loginCode} className={cn(STRONG_BUTTON, "ml-auto")}>{t("accounts.submitCode")}</button>
-    </form>}
-    {waiting && failed && <span>{t(failed)}</span>}
+    {waiting && <SignInStep key={instance.instanceId} signIn={signIn} />}
+    {waiting && failed && <span role="alert" className="text-danger">{t(failed)}</span>}
   </>;
   if (head) return (
     <div aria-live="polite">
       {head(actions, line)}
-      <Fold open={Boolean(detail)} keep><div className="flex min-w-0 flex-col items-stretch gap-2 pt-2">{detail}</div></Fold>
+      <Fold open={Boolean(detail)}><div className="flex min-w-0 flex-col items-stretch gap-2 pt-2">{detail}</div></Fold>
     </div>
   );
   return (
@@ -172,16 +167,16 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
     onClick={toggleMenu} className={ROW_BUTTON}><Ellipsis size={14} aria-hidden="true" /></button>;
   const control = draining ? <span role="status">{t("accounts.removing")}</span> : checking ? <span aria-live="polite">{t("engines.checking")}</span>
     : phone ? more : controls;
-  const head = (slot: ReactNode, email: ReactNode) => <AccountHead control={slot} email={email} name={<>
+  const head = (slot: ReactNode, email: ReactNode) => <AccountHead setup={signInRow} control={slot} email={email} name={<>
     {editing && named ? <AccountNameEditor id={account.instanceId} nickname={name?.nickname ?? null} inline
       onSaved={(next) => setSaved({ ...next, revision: version.current })} onClose={closeEditor} />
       : <button ref={inlineNameButton} type="button" data-edit-name="" disabled={!canName || busy} onClick={() => { inlineEditor.current = true; setEditing(true); }}
-        data-account-email-name={fromEmail === undefined ? undefined : ""} className="min-w-0 max-w-full truncate text-left">{fromEmail ?? name?.name}</button>}
+        data-account-email-name={fromEmail === undefined ? undefined : ""} className={cn("min-w-0 max-w-full text-left", signInRow ? "[overflow-wrap:anywhere]" : "truncate")}>{fromEmail ?? name?.name}</button>}
   </>} />;
   return (
     <div data-connection-account={account.instanceId} data-account-row={account.instanceId} tabIndex={-1} {...(reorder && reorderable(t("usage.desk.reorder", { name: name?.name ?? account.displayName })))} className={ACCOUNT_ROW}>
       {/* A signed-out row keeps a signed-in row's shape: its status where the address goes, Sign In beside Remove (desktop) or the menu (phone). */}
-      {signInRow ? <SignInRow instance={account} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && removable && remove}{signIn}{phone && (canName || removable) && more}</>, status) : undefined} />
+      {signInRow ? <SignInRow instance={account} primary={!removable} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && removable && remove}{signIn}{phone && (canName || removable) && more}</>, status) : undefined} />
         : head(control, !checking && label)}
       {named?.codexPromo && <p className="pb-2 text-[12px] text-ink-secondary">{t("usage.desk.codexPromo")}</p>}
       <Fold open={menu} id={`${id}-actions`} onOpened={() => revealOnOpen(actions.current)}>

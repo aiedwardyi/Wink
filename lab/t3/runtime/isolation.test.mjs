@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, mkdtemp, readFile, readdir } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import { openT3 } from "../runtime.mjs";
+
+const scratch = resolve(".omb-scratch");
+const fresh = () => mkdtemp(join(scratch, "isolated trial-"));
+
+function probe(root, args) {
+  const child = spawnSync(process.execPath, args, {
+    cwd: root, windowsHide: true, timeout: 5000, encoding: "utf8",
+    env: { HOME: root, USERPROFILE: root, TMP: root, TEMP: root, APPDATA: root, LOCALAPPDATA: root,
+      PATH: root, SystemRoot: process.env.SystemRoot },
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, "");
+}
+
+test("the import has no startup or filesystem side effects", async () => {
+  const root = await fresh();
+  const entry = new URL("../runtime.mjs", import.meta.url).href;
+  probe(root, ["--permission", "--allow-fs-read=" + resolve(import.meta.dirname, ".."),
+    "--input-type=module", "-e", "await import(" + JSON.stringify(entry) + ")"]);
+  assert.deepEqual(await readdir(root), []);
+});
+
+test("the preload rejects outbound sockets, DNS, alternate binds, child commands and parent reads", async () => {
+  const root = await fresh();
+  const guard = join(root, "guard.cjs");
+  await copyFile(join(import.meta.dirname, "guard.cjs"), guard);
+  probe(root, ["--permission", "--allow-fs-read=" + root, "--allow-fs-write=" + root, "--require", guard,
+    "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { lookup } from "node:dns";
+      import { Socket, createServer } from "node:net";
+      import { spawnSync } from "node:child_process";
+      import { readdirSync } from "node:fs";
+      const blocked = { code: "EACCES" };
+      assert.throws(() => new Socket().connect(0, "127.0.0.1"), blocked);
+      assert.throws(() => lookup("localhost", () => {}), blocked);
+      assert.throws(() => createServer().listen(0, "127.0.0.1"), blocked);
+      assert.throws(() => spawnSync("trial-negative-control"), blocked);
+      assert.throws(() => readdirSync(".."), { code: "ERR_ACCESS_DENIED" });
+      await assert.rejects(fetch("http://127.0.0.1:0/"), blocked);
+    `]);
+});
+
+test("isolated homes, revoked sessions, closed listener and no surviving fixture", { timeout: 60000 }, async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const root = await fresh();
+  const partial = Promise.withResolvers();
+  const server = await openT3({ root, onEvent(e) {
+    if (e.type === "delta") partial.resolve();
+    if (e.type === "error") partial.reject(new Error(e.text));
+  } });
+  t.after(() => server.close());
+  const file = name => join(root, "t3/userdata", name);
+  const info = JSON.parse(await readFile(file("server-runtime.json"), "utf8"));
+  assert.equal(info.serverVersion, "0.1.16");
+  assert.equal(info.origin, "http://127.0.0.1:" + info.port);
+  assert.ok(info.port > 0);
+  const { providerInstances } = JSON.parse(await readFile(file("settings.json"), "utf8"));
+  assert.deepEqual(Object.keys(providerInstances).filter(k => providerInstances[k].enabled).sort(), ["acp", "codex"]);
+  assert.equal(providerInstances.codex.config.homePath, join(root, "codex"));
+  assert.equal(providerInstances.acp.config.commandPath, join(root, "bin/acp.exe"));
+  assert.ok((await readdir(file("secrets"))).includes("server-signing-key.bin"));
+  const request = { threadId: "t", messageId: "m", mode: "queue", text: "hold", engine: "codex", model: "gpt-5.4" };
+  const [one, two] = await Promise.all([server.send(request), server.send(request)]);
+  assert.deepEqual(one, two);
+  await partial.promise;
+  await Promise.all([server.close(), server.close()]);
+  await assert.rejects(readFile(file("server-runtime.json")), { code: "ENOENT" });
+  const port = createServer().listen(info.port, "127.0.0.1");
+  await once(port, "listening");
+  port.close();
+  await once(port, "close");
+  const audit = await readFile(join(root, "isolation.log"), "utf8");
+  assert.ok(audit.includes("guard " + info.pid));
+  assert.deepEqual(audit.match(/^listen .*$/gm), ["listen 127.0.0.1 " + info.port]);
+  const records = (await readFile(join(root, "fixture.ndjson"), "utf8")).trim().split("\n").map(row => JSON.parse(row));
+  assert.equal(records.filter(row => row.method === "turn/start").length, 1);
+  for (const pid of new Set(records.map(row => row.pid))) {
+    assert.equal(records.findLast(row => row.pid === pid).method, "exit");
+  }
+  const db = new DatabaseSync(file("statev2.sqlite"), { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM auth_sessions WHERE revoked_at IS NULL").get().n, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM orchestration_v2_projection_runs").get().n, 1);
+  } finally {
+    db.close();
+  }
+});

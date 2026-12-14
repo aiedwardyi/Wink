@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { observe, threadProjection } from "./projection.mjs";
+
+function snapshot(number, messageId, text, status = "running") {
+  const rootNodeId = "node-" + number;
+  const activeAttemptId = "try-" + number;
+  return {
+    run: { threadId: "thread", id: "reused", status, userMessageId: messageId, rootNodeId, activeAttemptId },
+    attempt: { runId: "reused", id: activeAttemptId, attemptOrdinal: number, rootNodeId, status },
+    items: [
+      { type: "user_message", messageId, rootNodeId, ordinal: 1 },
+      { type: "assistant_message", id: "answer-" + number, text, rootNodeId, ordinal: 2 },
+    ],
+  };
+}
+
+test("a steering restart keeps the run ID but suppresses the previous attempt and its late terminal", () => {
+  const state = { threadId: "thread", runId: "reused", messageId: "new", delivery: "restarted" };
+  const stale = snapshot(1, "old", "wrong", "completed");
+  const current = snapshot(2, "new", "A");
+  current.items.push(...stale.items);
+  assert.deepEqual(observe(state, stale), []);
+  assert.deepEqual(observe(state, current), [{ type: "delta", text: "A" }]);
+  assert.deepEqual(observe(state, current), []);
+  assert.deepEqual(observe(state, stale), []);
+  assert.deepEqual(observe(state, snapshot(1, "new", "wrong", "completed")), []);
+  assert.deepEqual(observe(state, snapshot(2, "old", "wrong", "completed")), []);
+  const done = snapshot(2, "new", "AB", "completed");
+  assert.deepEqual(observe(state, done), [{ type: "delta", text: "B" }, { type: "done", text: "AB" }]);
+  assert.deepEqual(observe(state, done), []);
+});
+
+test("steering in place excludes text that preceded this message", () => {
+  const state = { threadId: "thread", runId: "reused", messageId: "steer", delivery: "steered" };
+  const before = snapshot(1, "original", "earlier");
+  assert.deepEqual(observe(state, before), []);
+  before.items.push({ type: "user_message", rootNodeId: "node-1", inputIntent: "steer", messageId: "steer", ordinal: 3 });
+  assert.deepEqual(observe(state, before), []);
+  before.items.push({ type: "assistant_message", rootNodeId: "node-1", id: "after", text: "later", ordinal: 4 });
+  assert.deepEqual(observe(state, before), [{ type: "delta", text: "later" }]);
+});
+
+
+test("live deltas use the provider turn root before a child node exists and ignore replay", () => {
+  const projection = threadProjection("thread");
+  const apply = (sequence, type, payload) => projection.update([{
+    kind: "event", sequence, event: { type, threadId: "thread", payload },
+  }]);
+  const state = { threadId: "thread", runId: "reused", messageId: "new", delivery: "restarted" };
+  const { run, attempt } = snapshot(2, "new", "ok");
+  apply(6, "run.updated", run);
+  apply(7, "run-attempt.created", attempt);
+  apply(8, "provider-turn.updated", { id: "turn", nodeId: run.rootNodeId });
+  const item = { id: "answer", threadId: "thread", type: "assistant_message", nodeId: "child",
+    providerTurnId: "turn", runId: run.id, text: "ok", ordinal: 2 };
+  apply(9, "turn-item.updated", item);
+  assert.deepEqual(observe(state, projection.read(run.id)), [{ type: "delta", text: "ok" }]);
+  apply(9, "turn-item.updated", { ...item, text: "ok duplicate" });
+  apply(5, "run.updated", { ...run, status: "completed" });
+  apply(10, "provider-turn.updated", { id: "late", nodeId: "node-1" });
+  apply(11, "turn-item.updated", { ...item, id: "stale", providerTurnId: "late", text: "old", ordinal: 3 });
+  assert.deepEqual(observe(state, projection.read(run.id)), []);
+});
+
+
+test("a delayed terminal cannot finalize a still-running replacement attempt", () => {
+  const state = { threadId: "thread", runId: "reused", messageId: "new", delivery: "steered" };
+  const current = snapshot(2, "new", "latest");
+  assert.deepEqual(observe(state, current), [{ type: "delta", text: "latest" }]);
+  current.run.status = "completed";
+  assert.deepEqual(observe(state, current), []);
+  current.attempt.status = "completed";
+  assert.deepEqual(observe(state, current), [{ type: "done", text: "latest" }]);
+});

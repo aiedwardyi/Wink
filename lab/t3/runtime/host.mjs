@@ -1,0 +1,174 @@
+import { spawn } from "node:child_process";
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { executable, verifyExecutable } from "./release.mjs";
+
+async function freePort() {
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  server.close();
+  await once(server, "close");
+  return port;
+}
+
+async function prepare(root) {
+  if (typeof root !== "string" || !/^[a-z]:[\\/]/i.test(root) || /["*?\r\n]/.test(root)) {
+    throw new Error("Expected an absolute local workspace");
+  }
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Requires Windows x64");
+  root = resolve(root);
+  const parent = dirname(root);
+  if (await realpath(parent) !== parent) throw new Error("Linked workspace parent");
+  try {
+    await mkdir(root);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  if ((await lstat(root)).isSymbolicLink() || await realpath(root) !== root || (await readdir(root)).length) {
+    throw new Error("Expected an empty disposable workspace");
+  }
+  await verifyExecutable();
+  await mkdir(join(root, "work"));
+  for (const dir of ["bin", "codex", "app", "local", "tmp", "t3/userdata"]) {
+    await mkdir(join(root, dir), { recursive: true });
+  }
+  for (const name of ["guard.cjs", "codex.mjs", "acp.mjs"]) {
+    await copyFile(join(import.meta.dirname, name), join(root, name));
+  }
+  const binaryPath = join(root, "bin", "codex.exe");
+  await writeFile(binaryPath, "", { flag: "wx" });
+  const providerInstances = {};
+  for (const driver of ["claude", "cursor", "fx", "opencode", "antigravity", "kiro", "pi", "muse", "acpRegistry"]) {
+    providerInstances[driver] = { driver, enabled: false };
+  }
+  const commandPath = join(root, "bin", "acp.exe");
+  await writeFile(commandPath, "", { flag: "wx" });
+  providerInstances.acp = {
+    driver: "acpRegistry", enabled: true, config: { source: "local", commandPath, customModels: ["scripted"] },
+  };
+  providerInstances.codex = {
+    driver: "codex", enabled: true, config: { binaryPath, homePath: join(root, "codex") },
+  };
+  await writeFile(join(root, "t3/userdata/settings.json"), JSON.stringify({
+    providerInstances, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
+    defaultRuntimeMode: "approval-required", defaultModelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  }));
+  return root;
+}
+
+function environment(root, port) {
+  const opts = [
+    "--permission", "--allow-worker", "--allow-addons",
+    '--allow-fs-read="C:/Program Files/T3Code/policy.json"',
+    '--require="' + join(root, "guard.cjs") + '"',
+    '--allow-fs-read="' + dirname(executable) + '"',
+    '--allow-fs-read="' + root + '"', '--allow-fs-write="' + root + '"',
+  ];
+  return {
+    SystemRoot: process.env.SystemRoot, PATH: join(root, "bin"), HOME: root, USERPROFILE: root,
+    APPDATA: join(root, "app"), LOCALAPPDATA: join(root, "local"), TEMP: join(root, "tmp"),
+    TMP: join(root, "tmp"), CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"),
+    T3CODE_HOST: "127.0.0.1", T3CODE_PORT: String(port), T3CODE_NO_BROWSER: "true",
+    T3CODE_HOME: join(root, "t3"), T3CODE_TELEMETRY_ENABLED: "false", T3CODE_PORT_DISCOVERY: "0",
+    DO_NOT_TRACK: "1", CI: "1", NO_COLOR: "1", NODE_OPTIONS: opts.join(" ").replaceAll("\\", "/"),
+    TRIAL_NODE: process.execPath, TRIAL_PORT: String(port),
+  };
+}
+
+export async function startServer(root) {
+  root = await prepare(root);
+  const port = await freePort();
+  const env = environment(root, port);
+  const cwd = join(root, "work");
+  const state = join(root, "t3/userdata/server-runtime.json");
+  const origin = "http://127.0.0.1:" + port;
+
+  function run(args, serving = false) {
+    const child = spawn(executable, args, {
+      cwd, windowsHide: true, stdio: ["pipe", serving ? "ignore" : "pipe", "ignore"],
+      env: serving ? {
+        ...env, TRIAL_SERVER: "1", NODE_OPTIONS: env.NODE_OPTIONS + " --allow-net --allow-child-process",
+      } : env,
+    });
+    let out = "";
+    child.stdout?.on("data", data => { out += data; });
+    const closed = new Promise(finish => {
+      child.once("error", () => finish(-1));
+      child.once("close", finish);
+    });
+    const failure = () => new Error("T3 " + (serving ? "startup" : args[0]) + " failed");
+    return { child, closed, failure, output: () => out.trim() };
+  }
+
+  async function command(args) {
+    const cli = run(args);
+    const timer = setTimeout(() => cli.child.kill(), 15000);
+    try {
+      const code = await cli.closed;
+      if (code !== 0) throw cli.failure();
+      return cli.output();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const version = await command(["--version"]);
+  if (version !== "t3 v0.1.16") throw new Error("Unexpected T3 version " + version.slice(0, 80));
+  const issue = async (...args) => {
+    const json = await command(["auth", "session", "issue", "--scope", "orchestration:read",
+      "--ttl", "1h", "--json", ...args]);
+    try {
+      const { token, sessionId } = JSON.parse(json);
+      if (token && sessionId) return { token, sessionId };
+    } catch {}
+    throw new Error("Invalid local T3 session response");
+  };
+  const revoke = session => command(["auth", "session", "revoke", session.sessionId]);
+  const observer = await issue();
+  const client = await issue("--subject", "mcp-client", "--scope", "orchestration:operate")
+    .catch(async error => { await revoke(observer); throw error; });
+  const server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
+    "--auto-bootstrap-project-from-cwd"], true);
+  async function close() {
+    server.child.stdin.end();
+    const kill = setTimeout(() => server.child.kill(), 8000);
+    try {
+      const code = await server.closed;
+      if (code !== 0 && code !== 130) throw new Error("T3 did not close cleanly");
+    } finally {
+      clearTimeout(kill);
+      try {
+        await revoke(client);
+      } finally {
+        await revoke(observer);
+      }
+    }
+  }
+  try {
+    const until = Date.now() + 20000;
+    while (Date.now() < until) {
+      if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) throw server.failure();
+      const data = await readFile(state, "utf8").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (data) {
+        const info = JSON.parse(data);
+        if (info.pid !== server.child.pid || info.origin !== origin || info.serverVersion !== "0.1.16") {
+          throw new Error("Unexpected T3 server identity");
+        }
+        return { origin, token: client.token, readToken: observer.token, close, closed: server.closed, cwd };
+      }
+      await delay(40);
+    }
+    throw server.failure();
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
