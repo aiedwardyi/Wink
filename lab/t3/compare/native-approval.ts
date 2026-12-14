@@ -28,7 +28,7 @@ function button(data: string | Buffer, threadId: string) {
 }
 
 // One non-empty answer for each asked question, and nothing else.
-function answered(questions: unknown, answers: unknown) {
+export function answered(questions: unknown, answers: unknown) {
   if (!Array.isArray(questions) || !questions.length || !record(answers) ||
       Object.keys(answers).length !== questions.length) return false;
   return questions.every(question => {

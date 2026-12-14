@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { answered } from "../compare/native-approval.ts";
+
 const kinds = new Set(["command", "file-read", "file-change", "mcp-elicitation", "permission"]);
 const validId = value => typeof value === "string" && value.trim().length > 0;
 const key = scope => JSON.stringify([scope.threadId, scope.runId]);
@@ -13,7 +15,18 @@ function owns(state, scope) {
   return state?.owner.attemptId === scope.attemptId && state.owner.requesterId === scope.requesterId;
 }
 
+// Wink shows several questions as one card with the first question's choices and one answer.
+function questions(item) {
+  const list = item.questions;
+  if (!Array.isArray(list) || !list.length || new Set(list.map(question => question?.id)).size !== list.length ||
+      !list.every(question => validId(question?.id) && validId(question.question ?? question.header) &&
+        (question.options === undefined || (Array.isArray(question.options) &&
+          question.options.every(option => validId(option?.label)))))) return undefined;
+  return list;
+}
+
 function prompt(item) {
+  if (item.type === "user_input_request") return item.questions?.map(question => question.question ?? question.header).join(" · ");
   const summary = [item.appName, item.title, item.prompt, item.reason].filter(validId).join("\n");
   return summary || item.requestKind;
 }
@@ -91,7 +104,7 @@ export function createConsent({ command, publish }) {
 
     const current = new Map();
     for (const item of items) {
-      if (item.type !== "approval_request" || item.threadId !== threadId || item.runId !== runId ||
+      if ((item.type !== "approval_request" && item.type !== "user_input_request") || item.threadId !== threadId || item.runId !== runId ||
           item.rootNodeId !== state.root || !validId(item.requestId) || !validId(item.id) ||
           (attempt.providerTurnId != null && attempt.providerTurnId !== item.providerTurnId)) continue;
       current.set(item.requestId, current.has(item.requestId) ? null : item);
@@ -100,10 +113,11 @@ export function createConsent({ command, publish }) {
     for (const ask of state.pending.values()) {
       const item = current.get(ask.requestId);
       if (item?.id !== ask.itemId || item.nodeId !== ask.nodeId || item.requestKind !== ask.tool ||
+          item.type !== ask.type || JSON.stringify(item.questions) !== ask.questions ||
           prompt(item) !== ask.summary || item.providerTurnId !== ask.providerTurnId ||
           offered(item, "accept") !== ask.allow || offered(item, "decline") !== ask.deny) {
         settle(state, ask);
-      } else if (ask.behavior && item.status === (ask.behavior === "allow" ? "completed" : "cancelled")) {
+      } else if (ask.behavior && item.status === (ask.behavior === "deny" && !ask.list ? "cancelled" : "completed")) {
         ask.projected = true;
       } else if (item.status !== "waiting" || ask.projected) {
         settle(state, ask);
@@ -121,27 +135,34 @@ export function createConsent({ command, publish }) {
         continue;
       }
       seen.set(address, state);
-      if (item?.status !== "waiting" || !kinds.has(item.requestKind)) continue;
+      const list = item?.type === "user_input_request" ? questions(item) : undefined;
+      if (item?.status !== "waiting" || !(item.type === "user_input_request" ? list : kinds.has(item.requestKind))) continue;
       const ask = {
         owner: state.owner, requestId, itemId: item.id, nodeId: item.nodeId, providerTurnId: item.providerTurnId,
         tool: item.requestKind, summary: prompt(item), allow: offered(item, "accept"), deny: offered(item, "decline"),
+        type: item.type, questions: JSON.stringify(item.questions), list,
       };
       state.pending.set(requestId, ask);
-      emit(ask, { type: "request.opened", requestType: "permission", tool: ask.tool, summary: ask.summary });
+      emit(ask, list
+        ? { type: "request.opened", requestType: "question", summary: ask.summary,
+          choices: (list[0].options ?? []).slice(0, 5).map(option => option.label) }
+        : { type: "request.opened", requestType: "permission", tool: ask.tool, summary: ask.summary });
     }
   }
 
   async function respond(scope, decision) {
-    if (!valid(scope) || !decision || Object.keys(decision).length !== 2 ||
-        !Object.hasOwn(decision, "requestId") || !Object.hasOwn(decision, "behavior")) {
+    if (!valid(scope) || !decision || !Object.hasOwn(decision, "requestId") || !Object.hasOwn(decision, "behavior")) {
       return "unavailable";
     }
-    const { requestId, behavior } = decision;
+    const { requestId, behavior, message } = decision;
     const state = runs.get(key(scope));
-    if (!owns(state, scope) || finished.has(attemptKey(scope)) ||
-        (behavior !== "allow" && behavior !== "deny")) return "unavailable";
+    if (!owns(state, scope) || finished.has(attemptKey(scope))) return "unavailable";
     const ask = state.pending.get(requestId);
-    if (!ask || ask.behavior || !ask[behavior]) return "unavailable";
+    const size = Object.keys(decision).length;
+    const answers = ask?.list && size === 3 && Object.hasOwn(decision, "message") &&
+      (behavior === "answer" || behavior === "deny") ? Object.fromEntries(ask.list.map(({ id }) => [id, message])) : undefined;
+    if (!ask || ask.behavior || (ask.list ? !answered(ask.list, answers)
+      : size !== 2 || (behavior !== "allow" && behavior !== "deny") || !ask[behavior])) return "unavailable";
 
     ask.behavior = behavior;
     ask.closed = Promise.withResolvers();
@@ -150,7 +171,8 @@ export function createConsent({ command, publish }) {
       // The host waits through the dispatch sequence and observes the projection before returning it.
       sequence = await Promise.race([ask.closed.promise, command({
         type: "runtime-request.respond", commandId: randomUUID(),
-        threadId: ask.owner.threadId, requestId, decision: behavior === "allow" ? "accept" : "decline",
+        threadId: ask.owner.threadId, requestId,
+        ...(answers ? { answers } : { decision: behavior === "allow" ? "accept" : "decline" }),
       })]);
     } catch {
       // A lost receipt cannot establish who answered.
@@ -159,7 +181,7 @@ export function createConsent({ command, publish }) {
     const confirmed = Number.isSafeInteger(sequence) && sequence >= 0 && ask.projected === true;
     settle(state, ask, confirmed);
     if (!confirmed) return "unavailable";
-    return behavior === "allow" ? "allowed-once" : "rejected";
+    return { allow: "allowed-once", answer: "answered", deny: "rejected" }[behavior];
   }
 
   return { observe, respond, finish };

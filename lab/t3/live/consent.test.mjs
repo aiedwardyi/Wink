@@ -304,3 +304,68 @@ test("a new active ID retires stale prompts before its attempt row arrives", asy
   observe(read({ ...item, requestId: "next" }), next);
   assert.deepEqual(events.map(({ event }) => event.requestId), ["ask", "ask", "next"]);
 });
+
+function asked(options) {
+  const { read, item } = fixture();
+  const question = { ...item, type: "user_input_request", requestKind: undefined, prompt: undefined, reason: undefined,
+    questions: [{ id: "choice", header: "Confirm", question: "Continue?", options }, { id: "second", header: "Pick" }] };
+  return { read, item, question };
+}
+const reply = { requestId: "ask", behavior: "answer", message: "Yes" };
+
+test("a waiting question opens as Wink's question and takes one answer for every id", async () => {
+  const { read, question } = asked(["A", "B", "C", "D", "E", "F"].map(label => ({ label, description: label + "." })));
+  const { observe, respond, events, commands } = setup(() => {
+    observe(read({ ...question, status: "completed" }), scope);
+    return 4;
+  });
+  observe(read(question), scope);
+  const opened = events[0].event;
+  assert.deepEqual([opened.type, opened.requestType, opened.tool, opened.summary, opened.choices],
+    ["request.opened", "question", undefined, "Continue? · Pick", ["A", "B", "C", "D", "E"]]);
+  assert.equal(await respond(scope, reply), "answered");
+  assert.deepEqual(commands, [{ type: "runtime-request.respond", commandId: commands[0].commandId,
+    threadId: "thread", requestId: "ask", answers: { choice: "Yes", second: "Yes" } }]);
+  assert.deepEqual([events[1].event.type, events[1].event.behavior, events[1].event.source],
+    ["request.resolved", "answer", "user"]);
+  observe(read(question), scope);
+  assert.equal(await respond(scope, reply), "unavailable");
+  assert.equal(commands.length, 1);
+});
+
+test("dismissing a question answers it with the dismissal text", async () => {
+  const { read, question } = asked();
+  const { observe, respond, events, commands } = setup(() => {
+    observe(read({ ...question, status: "completed" }), scope);
+    return 4;
+  });
+  observe(read(question), scope);
+  assert.equal(events[0].event.choices.length, 0);
+  assert.equal(await respond(scope, { ...reply, behavior: "deny", message: "Dismissed by user." }), "rejected");
+  assert.deepEqual(commands[0].answers, { choice: "Dismissed by user.", second: "Dismissed by user." });
+  assert.deepEqual([events[1].event.behavior, events[1].event.source], ["deny", "user"]);
+});
+
+test("a question takes only one written answer, and an approval never takes one", async () => {
+  const { read, item, question } = asked();
+  const { observe, respond, commands } = setup();
+  observe(read(question, { ...item, id: "approval", requestId: "approval" }), scope);
+  for (const bad of [{ requestId: "ask", behavior: "allow" }, { requestId: "ask", behavior: "answer" },
+    { ...reply, message: "  " }, { ...reply, message: 1 }, { ...reply, extra: true }, { ...reply, requestId: "other" },
+    { requestId: "approval", behavior: "answer", message: "Yes" }, { requestId: "approval", behavior: "allow", message: "Yes" }]) {
+    assert.equal(await respond(scope, bad), "unavailable", JSON.stringify(bad));
+  }
+  assert.equal(await respond({ ...scope, requesterId: "desktop" }, reply), "unavailable");
+  observe(read({ ...question, status: "completed" }, { ...item, id: "approval", requestId: "approval" }), scope);
+  assert.equal(await respond(scope, reply), "unavailable");
+  assert.equal(commands.length, 0);
+});
+
+test("questions Wink cannot show never open", () => {
+  const { read, question } = asked();
+  for (const questions of [undefined, [], [{ header: "No id" }], [{ id: "blank" }], [{ id: "bad", question: "Pick", options: [{}] }]]) {
+    const { observe, events } = setup();
+    observe(read({ ...question, questions }), scope);
+    assert.deepEqual(events, [], JSON.stringify(questions));
+  }
+});
