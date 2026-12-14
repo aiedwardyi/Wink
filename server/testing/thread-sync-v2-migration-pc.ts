@@ -51,6 +51,7 @@ async function dispatch({ id, method, args }: { id: number; method: string; args
           rows: scanThreadRows(scope.threadId, 0, 1024).messages,
           variants: db.prepare("SELECT json FROM sync_v2_frontier WHERE thread = ?").all(scope.threadId).map((row) => JSON.parse(String(row.json))),
           snapshot: db.prepare("SELECT json FROM sync_v2_snapshot WHERE thread = ?").all(scope.threadId).map((row) => JSON.parse(String(row.json))),
+          packets: db.prepare("SELECT json FROM sync_v2_packets WHERE thread = ?").all(scope.threadId).map((row) => JSON.parse(String(row.json))),
           state: engine.state(scope), progress: migration.progress(scope),
         };
         break;

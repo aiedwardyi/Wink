@@ -1,4 +1,4 @@
-// A line the bot took before a restart stays the bot's after it: the server's modules load fresh, as in a new process.
+// A line the bot took stays the bot's after a restart or another device's synced copy: the server's modules load fresh, as in a new process.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
@@ -158,4 +158,45 @@ it.each([
   }
   expect(after.store.activePath(threadId).flatMap((m) => m.reactions ?? [])).toEqual(oldMarks);
   await after.end();
+});
+
+it.each(["v1", "v2"] as const)("answers a handed-off question once after chat sync %s brings in another device's copy", async (sync) => {
+  const life = await boot();
+  const bot = life.store.createBot({ name: `sync-${sync}` }, { seedMessages: false });
+  const threadId = bot.threadId;
+  const first = life.store.appendMessage(threadId, { role: "user", kind: "text", text: "build the settings page" });
+  life.store.setActivity(bot.id, "working", `room-${sync}`);
+  expect((await life.send(bot.id, { text: ORDER })).data.quick).toBe(true);
+  expect((await life.send(bot.id, { text: HANDOFF })).data.quick).toBe(true);
+  await settle(life, threadId, HANDOFF, "handoff");
+  expect((await life.send(bot.id, { text: "save the summary", deliver: "after" })).data.queued).toBe(true);
+  const handed = life.row(threadId, HANDOFF)!;
+  expect(handed.takenBy).toBe(bot.id);
+  // what another device holds: no copy carries who took a line
+  const copies = life.store.messagesFor(threadId).map(({ takenBy: _takenBy, ...row }) => row);
+  const liked = (row: Message): Message => ({ ...row, reactions: [...(row.reactions ?? []), { emoji: "👍", by: "user" }] });
+  const likedId = sync === "v1" ? first.id : handed.id;
+  if (sync === "v1") {
+    const task = life.store.taskByThread(bot.id, threadId)!;
+    life.store.adoptSyncedTask(bot.id, task, copies.map((row) => row.id === likedId ? liked(row) : row), life.store.activeLeaf(threadId));
+  } else {
+    life.store.applySyncChanges(bot.id, threadId, [{ cursor: 1, kind: "row", rowId: likedId, value: liked(copies.find((row) => row.id === likedId)!), conflict: false }]);
+  }
+  expect(life.store.row(threadId, likedId)?.reactions).toEqual([{ emoji: "👍", by: "user" }]);
+  expect(life.row(threadId, HANDOFF)?.takenBy).toBe(bot.id);
+
+  expect((await life.send(bot.id, { text: QUESTION })).data.quick).toBe(true);
+  await settle(life, threadId, QUESTION, "answer");
+  const asked = life.inputs.find((input) => input.text === QUESTION)!;
+  expect(asked.earlier ?? []).toEqual([]);
+  const answer = life.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")!;
+  expect(answer.quick?.covers ?? []).toEqual([]);
+  for (let turn = 0; turn < 2; turn++) {
+    life.store.setActivity(bot.id, "idle");
+    life.drain();
+  }
+  const turns = life.dispatched.filter((turn) => turn.threadId === threadId);
+  expect(turns.map((turn) => turn.prompt)).toEqual([ORDER, HANDOFF]);
+  expect(turns[1]!.id).toBe(handed.id);
+  await life.end();
 });
