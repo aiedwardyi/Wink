@@ -991,7 +991,7 @@ const automaticSaves = new WeakMap<ModelSelection, { threadId: string; preferenc
 
 /** A bot saved on a model Wink replaced moves to the replacement before the send, with one plain line in its chat. */
 async function resolvedBotSelection(
-  bot: BotRecord, task?: TaskRecord, purpose: "send" | "summary" = "send", canSave?: () => boolean,
+  bot: BotRecord, task?: TaskRecord, purpose: "send" | "summary" = "send", canSave?: () => boolean, lane = false,
 ): Promise<ModelSelection & { current?(): boolean }> {
   const initial = bot.modelSelection;
   const prior = automaticSaves.get(initial);
@@ -1033,6 +1033,8 @@ async function resolvedBotSelection(
     return { ...selection, current };
   }
   if (canSave?.() === false) return selection;
+  // Auto may resume the room on a different engine from the bot's own turn.
+  if (lane) requireRoomLane(registry.get(selection.instanceId));
   const live = store.bot(bot.id);
   if (!live || !sameModelSelection(live.modelSelection, saved)) return selection;
   const line = !kind || selection.model === saved.model ? null
@@ -5865,8 +5867,11 @@ startupTiming.mark("boot.lanes");
  * the driver reports the thread free, so a stale one can only ever be
  * corrected to "free" — never invented. */
 const dispatchedThreads = new Map<string, string>();
-store.holdThreads(() => dispatchedThreads.values());
 const roomLanes = createRoomLanes();
+store.holdThreads(function* () {
+  yield* dispatchedThreads.values();
+  yield* roomLanes.threads();
+});
 const laneHandoffs = createLaneHandoffs();
 
 /** The turn on threadId is the bot's room lane turn, which runs beside the bot's own turn. */
@@ -5930,6 +5935,10 @@ function claimRoomLane(botId: string, threadId: string): boolean {
 const BOT_BUSY = "BOT_BUSY";
 const busyRejection = (message: string) => Object.assign(new Error(message), { status: 409, code: BOT_BUSY });
 const isBusyRejection = (error: unknown) => (error as { code?: unknown } | null)?.code === BOT_BUSY;
+
+function requireRoomLane(instance: ProviderInstance | null): void {
+  if (instance?.adapter.capabilities.laneTurns !== true) throw Object.assign(busyRejection("the room needs the bot's own turn"), { main: true });
+}
 
 const groupTaskResumes = new Map<string, {
   groupId: string;
@@ -6107,8 +6116,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (latencySendId) ensureChatLatency({ sendId: latencySendId, threadId });
   // Accepted: ownership and the task exist. Announce here so a busy peer
   // (askBotAndWait) never clears a live wait that is not being replaced.
-  markChatLatency({ sendId: latencySendId, threadId }, "turn.dispatch");
-  broadcast({ kind: "turn.dispatch", threadId, createdAt: new Date().toISOString() });
+  const announceDispatch = () => {
+    markChatLatency({ sendId: latencySendId, threadId }, "turn.dispatch");
+    broadcast({ kind: "turn.dispatch", threadId, createdAt: new Date().toISOString() });
+  };
+  if (!lane) announceDispatch();
   const commsDepth = opts?.commsDepth ?? 0;
   // a task takes its name from the first thing the user asked it to do —
   // never from a peer's opening line
@@ -6119,7 +6131,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // A claimed wait has already chosen its Main. Task continuity still points
   // at the exhausted engine until this turn actually starts.
   const selection = opts?.runOn === "cloud" ? bot.modelSelection : opts?.limitWaitId
-    ? botAccounts.resolve(bot, automaticRequirements(bot)) : await resolvedBotSelection(bot, task, "send", ownsSend);
+    ? botAccounts.resolve(bot, automaticRequirements(bot)) : await resolvedBotSelection(bot, task, "send", ownsSend, lane);
   if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
   // A nested turn's caller holds its instance until the reply lands, so
   // waiting here would deadlock a pending reload (ask_bot times out at 4m).
@@ -6130,6 +6142,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const instance = opts?.runOn === "cloud"
     ? registry.instances().find((candidate) => candidate.driverKind === "boxAgent") ?? null
     : registry.get(selection.instanceId);
+  if (lane) {
+    requireRoomLane(instance);
+    announceDispatch();
+  }
   if (!instance) {
     throw Object.assign(
       new Error(
@@ -7136,6 +7152,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         checkPreparation();
         const live = providerReload.started(threadId, instanceId, seed);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
+        if (lane) requireRoomLane(live);
         // Sends during the setup awaits had no provider turn to steer, so they queued; they join here.
         const late: string[] = [];
         const foldLate = (steering = live.adapter.capabilities.queueing === true) => {

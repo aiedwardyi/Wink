@@ -105,7 +105,12 @@ beforeAll(async () => {
     environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: prompts, ...environment },
     config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" },
   });
-  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: instance(), signedOut: instance({ FAKE_CLAUDE_SIGNED_OUT: SIGNED_OUT }) } }));
+  const codex = {
+    driver: "codex",
+    environment: { FAKE_CODEX_MODE: "resume", FAKE_CODEX_TURN_LOG: join(home, "codex.ndjson"), FAKE_CODEX_MESSAGES: JSON.stringify([{ text: "Room answer" }]) },
+    config: { cli: `"${process.execPath}" "${join(SERVER_DIR, "testing", "fake-codex-app-server.ts")}"` },
+  };
+  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: instance(), signedOut: instance({ FAKE_CLAUDE_SIGNED_OUT: SIGNED_OUT }), codex } }));
   const port = await freePortBlock([0, 1]);
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["--import", HOOK, join(SERVER_DIR, "index.ts")], {
@@ -129,13 +134,39 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
-  for (const name of ["one1", "lane1", "one2", "own2", "one4", "l4a", "l4b", "one9"]) if (holds) open(name);
+  for (const name of ["one1", "lane1", "one2", "own2", "one4", "l4a", "l4b", "one9", "privateAuto"]) if (holds) open(name);
   child?.kill();
   await new Promise<void>((resolve) => (!child || child.exitCode !== null ? resolve() : child.once("close", () => resolve())));
   removeTestData(home);
 });
 
 describe("a joined room's mention while the bot's own turn runs", () => {
+  it("waits when Auto would resume the room on an engine without lane turns", async () => {
+    const bot = await newBot("Lee");
+    const select = async (modelSelection: Record<string, string>) => {
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection })).status).toBe(200);
+    };
+    const selection = async () => (await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id).modelSelection;
+    const starts = (text: string) => ndjson(join(home, "codex.ndjson")).filter((row) => row.text.includes(text)).length;
+    await select({ instanceId: "codex", model: "gpt-fake-default", mode: "pinned" });
+    const room = await joinRoom(bot, "LeeBot");
+    const first = await hear(room, TEAMMATE, "@LeeBot first question");
+    await poll(() => answers(room)).toEqual([first]);
+    expect(starts("first question")).toBe(1);
+    await select({ instanceId: "claude", model: "claude-opus-5-5", mode: "automatic" });
+    await holdOneOnOne(bot, "privateAuto");
+    const before = await selection();
+    expect(before.instanceId).toBe("claude");
+    const next = await hear(room, TEAMMATE, "@LeeBot second question");
+    await poll(async () => (await turnOf(room)).waiting || answers(room).includes(next)).toBe(true);
+    expect({ starts: starts("second question"), selection: await selection(), answers: answers(room) }).toEqual({ starts: 0, selection: before, answers: [first] });
+    expect(await turnOf(room)).toEqual({ waiting: true });
+    open("privateAuto");
+    await poll(() => answers(room)).toEqual([first, next]);
+    await poll(() => turnOf(room)).toEqual({});
+    expect(starts("second question")).toBe(1);
+  }, 60_000);
+
   it("answers a teammate's read-only ask on the room lane, once", async () => {
     const bot = await newBot("Ann");
     const room = await joinRoom(bot, "AnnBot");

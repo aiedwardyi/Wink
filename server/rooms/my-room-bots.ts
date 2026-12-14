@@ -33,7 +33,7 @@ export interface MyRoomBotDeps {
   interrupt(botId: string, threadId: string): Promise<void>;
 }
 
-/** `main`: the ask needs full access, so it waits for the bot's own turn. */
+/** `main`: the ask or its engine requires the bot's own turn. */
 type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; main?: boolean };
 type Running = Waiting & { since: number; pictureAbort: AbortController };
 
@@ -43,6 +43,10 @@ const DAY = 24 * 60 * 60 * 1000;
 
 const lineOf = (entry: JoinedEntry) => `${entry.author.name}: ${entry.text}`;
 const senderId = (entry: JoinedEntry) => entry.seat ?? entry.author.id;
+const readOnlyAsk = (entry: JoinedEntry, me: string, works: ReadonlySet<string>) => {
+  const sender = senderId(entry);
+  return entry.author.kind === "bot" || (sender !== me && !works.has(sender));
+};
 
 const shown = (message: Message) =>
   message.role === "bot" && message.kind === "text" && !message.summarized && !message.queued && !message.quick && !message.comm && Boolean(message.text?.trim());
@@ -198,7 +202,8 @@ export class MyRoomBotTurns {
       }
       const busy = this.active.has(row.botId) || this.deps.busy(row.botId);
       // a bot busy with its own turn answers a read-only ask on its room lane, as the host's bots do
-      const lane = busy && !this.active.has(row.botId) && !held.has(row.botId) && !row.main && this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true;
+      const lane = busy && !this.active.has(row.botId) && !held.has(row.botId) && !row.main &&
+        this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true && readOnlyAsk(row.entry, room.me.id, joinedWorks(row.roomId));
       if (busy && !lane) {
         held.add(row.botId);
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, { waiting: true });
@@ -217,6 +222,14 @@ export class MyRoomBotTurns {
     this.deps.changed(roomId);
   }
 
+  private requeue(row: Waiting, main = false): void {
+    if (main) row.main = true;
+    this.active.delete(row.botId);
+    this.waiting.unshift(row);
+    this.set(row.roomId, row.id, { waiting: true });
+    if (main && !this.deps.busy(row.botId)) queueMicrotask(() => this.drain());
+  }
+
   private async run(row: Waiting, bot: MyRoomBot, roomName: string, lane = false): Promise<void> {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
@@ -226,8 +239,7 @@ export class MyRoomBotTurns {
       this.active.delete(bot.botId);
       return this.set(roomId, bot.id, { error: "failed" });
     }
-    // a lane run shows working once its ask is known to be read-only
-    if (!lane) this.set(roomId, bot.id, { working: true, since: Date.now() });
+    this.set(roomId, bot.id, { working: true, since: Date.now() });
     let mine: Running | undefined;
     try {
       let threadId = bot.threadId && this.deps.hasTask(local.id, bot.threadId) ? bot.threadId : null;
@@ -252,23 +264,15 @@ export class MyRoomBotTurns {
       const me = JSON.stringify(room.me.name);
       const works = joinedWorks(roomId);
       const sender = senderId(entry);
-      const readOnly = entry.author.kind === "bot" || (sender !== room.me.id && !works.has(sender));
+      const readOnly = readOnlyAsk(entry, room.me.id, works);
+      // The owner may have granted full access during the download.
+      if (lane && !readOnly) return this.requeue(row, true);
       if (readOnly && !this.deps.readOnlyTurns(local.id, threadId)) {
         const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id);
         setMyRoomBotTurn(roomId, bot.id, threadId, posted.ok ? posted.value.seq : entry.seq);
         this.active.delete(bot.botId);
         this.set(roomId, bot.id, posted.ok ? undefined : { error: "failed" });
         return queueMicrotask(() => this.drain());
-      }
-      if (lane) {
-        // a lane turn is read-only: an ask with full access waits for the bot's own turn, ahead of the asks behind it
-        if (!readOnly) {
-          row.main = true;
-          this.active.delete(bot.botId);
-          this.waiting.unshift(row);
-          return queueMicrotask(() => this.drain());
-        }
-        this.set(roomId, bot.id, { working: true, since: Date.now() });
       }
       const trusted = [...(works.has("host") ? [state.host] : []), ...state.people.filter((person) => works.has(person.id)).map((person) => person.name)].map((name) => JSON.stringify(name));
       const hostWorks = state.people.every((person) => person.works !== undefined)
@@ -299,11 +303,9 @@ export class MyRoomBotTurns {
     } catch (error) {
       if (this.active.get(bot.botId) !== row) return;
       for (const [threadId, run] of this.running) if (run === mine) this.running.delete(threadId);
+      const rejection = error as { code?: unknown; main?: boolean } | null;
+      if (rejection?.code === "BOT_BUSY") return this.requeue(row, rejection.main);
       this.active.delete(bot.botId);
-      if ((error as { code?: unknown } | null)?.code === "BOT_BUSY") {
-        this.waiting.unshift(row);
-        return this.set(roomId, bot.id, { waiting: true });
-      }
       this.set(roomId, bot.id, { error: "failed" });
       queueMicrotask(() => this.drain());
     }

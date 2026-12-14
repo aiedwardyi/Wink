@@ -19,6 +19,7 @@ import { addJoinedEntries, closeJoinedDb, endJoined, myRoomBotThreads, roomTaskT
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
+import { deferred } from "../testing/fragile.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const ROOM = "room1";
@@ -611,6 +612,48 @@ describe("a room bot's @ to this PC's bot", () => {
     // full access, on the bot's own turn
     expect(deps.startTurn.mock.calls[0][5]).toBe(false);
     expect(deps.startTurn.mock.calls[0][8]).toBeFalsy();
+  });
+
+  it.each(["owner", "trusted teammate", "read-only teammate"])("keeps Stop available for an attachment from the %s while busy", async (sender) => {
+    Object.assign(deps, { busy: () => true, lane: () => true });
+    const file = deferred<unknown>();
+    deps.client.file.mockReturnValueOnce(file.promise);
+    const turns = new MyRoomBotTurns(deps);
+    if (sender === "trusted teammate") setJoinedWorks(ROOM, "p2", true);
+    const author = sender === "owner" ? peter : { kind: "person" as const, id: "p2", name: "Mina" };
+    const ask = line(author, "@Pete-Coder read this", { ...now(), files: [FILE] });
+    if (sender === "owner") turns.sent(ROOM, ask);
+    else turns.heard(ROOM, ask);
+    await settle();
+    const readOnly = sender === "read-only teammate";
+    expect({
+      turn: turns.turn(ROOM, PETE.id), tasks: deps.createTask.mock.calls.length, downloads: deps.client.file.mock.calls.length,
+    }).toEqual(readOnly ? { turn: { working: true, since: expect.any(Number) }, tasks: 1, downloads: 1 } : { turn: { waiting: true }, tasks: 0, downloads: 0 });
+    await turns.stopMine(ROOM);
+    file.resolve({ ok: true, value: { path: "q3.pdf" } });
+    await settle();
+    expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+  });
+
+  it("waits for the main turn if a teammate gains full access during a download", async () => {
+    let busy = true;
+    Object.assign(deps, { busy: () => busy, lane: () => true });
+    const file = deferred<unknown>();
+    deps.client.file.mockReturnValueOnce(file.promise);
+    const turns = new MyRoomBotTurns(deps);
+    turns.heard(ROOM, line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder read this", { ...now(), files: [FILE] }));
+    expect(deps.client.file).toHaveBeenCalledTimes(1);
+    setJoinedWorks(ROOM, "p2", true);
+    file.resolve({ ok: true, value: { path: "q3.pdf" } });
+    await settle();
+    expect(turns.turn(ROOM, PETE.id)).toEqual({ waiting: true });
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    busy = false;
+    await turns.settled("private-task", true);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(1);
+    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([false, true, undefined, false]);
   });
 
   it("answers a read-only ask on the room lane while its owner's 1:1 turn runs", async () => {
