@@ -2,6 +2,7 @@ import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import { pictureContext } from "../../../.claude/skills/verify-wink/picture-shots.mjs";
 import { withChat } from "../chat/browser.ts";
 import { bindThread, chatRoutes } from "../inner/mount.ts";
+import { shellScope } from "./shell-scope.ts";
 import { openT3 } from "../runtime.mjs";
 
 type Inspect = (frame: string) => void;
@@ -71,6 +72,7 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
   if (windows.length > 1 || !["1", "4"].includes(windows[0] ?? "1")) return route.close();
   const batch = Number(windows[0] ?? "1");
   const server = access.rpc();
+  const scope = shellScope(access.threadId);
   server.binaryType = "arraybuffer";
   const close = () => {
     server.close();
@@ -80,9 +82,14 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
   server.onerror = () => { audit("socket error"); close(); };
   server.onclose = close;
   server.onmessage = ({ data }) => {
-    const frame = typeof data === "string" ? data : Buffer.from(data);
-    access.inspect?.(frame.toString());
-    route.send(frame);
+    try {
+      const frame = scope.response(typeof data === "string" ? data : Buffer.from(data));
+      access.inspect?.(frame.toString());
+      route.send(frame);
+    } catch {
+      audit("rejected server frame");
+      close();
+    }
   };
   route.onMessage(data => {
     if (!permits(data, access.threadId, audit)) {
@@ -100,12 +107,17 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
       }
     }
     const packet = JSON.parse(data.toString());
+    try {
+      scope.request(packet);
+    } catch {
+      return close();
+    }
     if (packet._tag === "Request" && packet.tag === "orchestration.subscribeThread") {
       // Get the full trial thread on this subscription. The host has no authenticated history GET.
       packet.payload.acceptBoundedSnapshot = false;
-      data = JSON.stringify(packet);
       audit("full thread requested");
     }
+    data = JSON.stringify(packet);
     if (server.readyState === WebSocket.CONNECTING) {
       server.addEventListener("open", () => server.send(data), { once: true });
     } else if (server.readyState === WebSocket.OPEN) {

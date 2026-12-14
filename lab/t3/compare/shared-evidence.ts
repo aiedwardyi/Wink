@@ -106,6 +106,7 @@ export function evidence() {
       assert.deepEqual(statuses.sort(), expected.sort());
     }
     console.log("Two threads, 17 ordered starts, two steers, one targeted interrupt per client");
+    return runs.find(run => run.threadId !== threadId)!.threadId;
   }
   function audit(name: string) {
     calls.add(name);

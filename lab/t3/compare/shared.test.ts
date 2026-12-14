@@ -8,6 +8,41 @@ import { openT3 } from "../runtime.mjs";
 import { bubble, closedSessions, interrupt, settled, stop, submit } from "./proof.ts";
 import { permits, withShared } from "./shared.ts";
 
+import { shellScope } from "./shell-scope.ts";
+
+test("shell snapshots, older rows and live changes stay on the assigned thread", () => {
+  const scope = shellScope("b");
+  const hidden = { id: "a", latestVisibleMessage: { text: "other content" }, title: "other title" };
+  const shown = { id: "b", title: "visible" };
+  const request = (tag: string) => ({ _tag: "Request", id: "7", tag: "orchestration." + tag,
+    payload: { compactIds: true, compactShell: true, acceptShellDeltas: true } });
+  const packet = request("subscribeShell");
+  scope.request(packet);
+  assert.equal(packet.payload.compactIds, false);
+  assert.equal(packet.payload.compactShell, false);
+  assert.throws(() => scope.request(request("getArchivedShellSnapshot")));
+  const snapshot = { threads: [hidden, shown], archivedThreads: [hidden], olderSettled: { counts: [{ count: 9 }] } };
+  const chunk = { _tag: "Chunk", requestId: "7", values: [
+    { kind: "snapshot", snapshot }, { kind: "thread.updated", thread: hidden, sequence: 2 },
+    { kind: "thread.patched", threadId: "a", patch: hidden, sequence: 3 },
+    { kind: "thread.removed", threadId: "a", sequence: 4 },
+    { kind: "thread.updated", thread: shown, sequence: 5 },
+  ] };
+  const read = (value: object) => JSON.parse(scope.response(JSON.stringify(value)).toString());
+  const output = read(chunk);
+  assert.deepEqual(output.values[0].snapshot, { threads: [shown], archivedThreads: [], olderSettled: { counts: [] } });
+  assert.deepEqual(output.values.slice(1, 4), [2, 3, 4].map(sequence => ({ kind: "cursor", sequence })));
+  assert.deepEqual(output.values[4], chunk.values[4]);
+  assert.throws(() => read({ ...chunk, values: [{ kind: "unknown", text: hidden }] }));
+  assert.throws(() => read({ ...chunk, values: [{ kind: "snapshot", idTable: true, snapshot }] }));
+  const exit = (value: unknown) => read({ _tag: "Exit", requestId: "7", exit: { _tag: "Success", value } });
+  exit(null);
+  for (const tag of ["getArchivedShellSnapshot", "getOlderSettledThreads"]) {
+    scope.request(request(tag));
+    assert.deepEqual(exit({ threads: [hidden, shown], counts: [1] }).exit.value, { threads: [shown], counts: [] });
+  }
+});
+
 const read = "orchestration:read";
 const operate = "orchestration:operate";
 

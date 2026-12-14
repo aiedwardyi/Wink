@@ -24,9 +24,11 @@ test("Wink and styled native T3 keep independent conversations on one host", { t
   let nativeThread = "";
   let foreignPreview = false;
   let ownPreview = false;
+  const inspected: string[] = [];
   await withShared({
     audit, afterClose,
     inspect(frame) {
+      inspected.push(frame);
       foreignPreview ||= ["Open the review.", "Stop this draft.", "Finish the review."].some(text => frame.includes(text));
       ownPreview ||= frame.includes("Open the outline.");
     },
@@ -182,8 +184,11 @@ test("Wink and styled native T3 keep independent conversations on one host", { t
       console.log("Earliest reply visible after native reload and scroll");
     },
   });
-  verify(nativeThread, lines, mobile);
-  trace("shell visibility", { ownPreview, foreignPreview });
+  const otherThread = verify(nativeThread, lines, mobile);
+  const foreignId = inspected.some(frame => frame.includes(otherThread));
+  trace("shell visibility", { ownPreview, foreignPreview, foreignId });
+  assert.ok(inspected.some(frame => frame.includes(nativeThread)));
+  assert.equal(foreignId, false, "native socket received another thread ID");
   assert.ok(ownPreview, "native responses must be inspected");
   assert.equal(foreignPreview, false, "native socket received the other chat's preview");
 });
