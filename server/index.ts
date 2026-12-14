@@ -414,7 +414,7 @@ import { postPhoneKeepAwake, type PhoneKeepAwakeMessage } from "./phone-keep-awa
 import { refuseVpsJoin, requestCredentials, roomDoorPath } from "./phone-auth.ts";
 import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googleProfileFill, googleProfilePhoto, takeGoogleEnv } from "./google-account.ts";
 import { quorumRoute } from "./quorum-route.ts";
-import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
+import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, withoutTaker } from "./quick-ask.ts";
 import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndStamp, type GroupTurn } from "./stopped-reply.ts";
 import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, type SearchGrant, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
 import { notesThreadIds } from "./notes-thread.ts";
@@ -2925,6 +2925,7 @@ function clientMessage(message: Message): Message {
     const wait = message.tool.usageWait;
     message = { ...message, tool: { ...message.tool, usageWait: { ...wait, cancelable: wait.ownerDeviceId === profileSyncSettings.deviceId && Boolean(limitWaits.store.get(wait.id)) } } };
   }
+  message = withoutTaker(message);
   return flagShownImage(redactBotAuthored(message));
 }
 

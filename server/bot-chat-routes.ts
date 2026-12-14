@@ -21,7 +21,7 @@ import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
 import type { QueuePressure } from "./queue-pressure.ts";
-import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, takeLine, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
+import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, takeLine, trackQuickAsk, withoutTaker, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
 import { composeUserTurnPrompt, promptWithReply, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
@@ -465,7 +465,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 const canonical = {
                   ok: true as const,
                   threadId,
-                  message: accepted.message,
+                  message: withoutTaker(accepted.message),
                 };
                 return accepted.message.steered
                   ? { ...canonical, steered: true as const }

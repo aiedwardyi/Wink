@@ -66,6 +66,16 @@ export const routesAck = (gate: QuickGate) => route(gate) === "ack";
 
 // Earlier lines a running helper is replying to, so two helpers at once never both cover one.
 const covering = new Set<string>();
+// A row saved before takenBy holds the bot's own thumbs up, salute or fire as its claim instead.
+const OLD_MARKS: ReadonlySet<string> = new Set(["👍", "🫡", "🔥"]);
+const takenByBot = (row: Message, botId: string) =>
+  row.takenBy !== undefined ? row.takenBy === botId : Boolean(row.reactions?.some((mark) => mark.by === botId && OLD_MARKS.has(mark.emoji)));
+/** The row a client or another device gets: who took a line is a local bot id, kept on this server. */
+export function withoutTaker(row: Message): Message {
+  if (row.takenBy === undefined) return row;
+  const { takenBy: _takenBy, ...shown } = row;
+  return shown;
+}
 /** The bot answers this line in its own reply; saved on the row, so no fast reply covers it, before or after a restart. */
 export function takeLine(store: Pick<Store, "patchRow">, threadId: string, botId: string, line: Message): void {
   if (line.takenBy !== botId) store.patchRow(threadId, line.id, { takenBy: botId });
@@ -83,7 +93,7 @@ function unansweredBefore(path: Message[], ask: Message, botId: string): Message
     // the bot's own reply answered what came before it; a line that started the turn is that turn's work
     if (endsNoteWindow(row) || (row.role === "bot" && row.kind === "text" && !row.quick && !isVoiceLine(row) && row.text?.trim())) break;
     if (row.role !== "user" || row.kind !== "text" || !row.text?.trim() || row.from || row.call || row.answersCard || row.quick?.state === "asked") continue;
-    if (!replied.has(row.id) && !covering.has(row.id) && row.takenBy !== botId) found.push(row);
+    if (!replied.has(row.id) && !covering.has(row.id) && !takenByBot(row, botId)) found.push(row);
   }
   return found.reverse();
 }
