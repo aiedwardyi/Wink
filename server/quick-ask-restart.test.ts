@@ -1,0 +1,144 @@
+// A line the bot took before a restart stays the bot's after it: the server's modules load fresh, as in a new process.
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { afterEach, expect, it, vi } from "vitest";
+
+import type { QuickResult } from "./side-chat.ts";
+import type { Message } from "./store.ts";
+
+const ORDER = "merge both";
+const STATEMENT = "the header should be blue";
+const HANDOFF = "what changed in the last commit?";
+const QUESTION = "what port is in the server config?";
+const selection = { instanceId: "claude", model: "opus", effort: "max" as const };
+
+let close: Array<() => void> = [];
+afterEach(() => {
+  for (const shut of close) shut();
+  close = [];
+});
+
+// One server lifetime: every module this path keeps state in is loaded anew, over the same data folder.
+async function boot() {
+  vi.resetModules();
+  const [{ createBotChatRoutes }, { Store }, queue, { foldPeerQueuedSends }, { recoverQuickAsks }, { SendSequencer }, { closeMessageDb }, { claimLogIdle }] = await Promise.all([
+    import("./bot-chat-routes.ts"),
+    import("./store.ts"),
+    import("./steer-queue.ts"),
+    import("./peer-user-reply.ts"),
+    import("./quick-ask.ts"),
+    import("./send-idempotency.ts"),
+    import("./message-db.ts"),
+    import("./claim-check.ts"),
+  ]);
+  const store = new Store(() => selection);
+  queue.initializeSteerQueue(store);
+  const inputs: Array<{ text: string; earlier?: string[] }> = [];
+  const dispatched: Array<{ threadId: string; prompt: string; id?: string; folded: string[] }> = [];
+  const steer = vi.fn(async (threadId: string, _text: string, consumed?: (taken: boolean) => void) => {
+    if (!store.bots.some((bot) => bot.busy && bot.activeThreadId === threadId)) return false;
+    consumed?.(true);
+    return true;
+  });
+  const adapter = { capabilities: { queueing: true, steerConsumed: true }, steer, interruptTurn: vi.fn(async () => {}) };
+  const instance = { instanceId: "claude", driverKind: "claudeAgent", adapter, generateText: vi.fn(async () => "") };
+  const ask = vi.fn(async (_bot: unknown, _threadId: string, input: { text: string; earlier?: string[] }): Promise<QuickResult> => {
+    inputs.push(input);
+    return input.text === HANDOFF ? { route: "handoff", ms: 1 } : { route: "answer", text: "Port 8787.", ms: 1 };
+  });
+  const noop = () => {};
+  const routes = createBotChatRoutes({
+    cfg: {}, threadSyncGate: { enabled: false }, store, registry: new Map([["claude", instance]]),
+    wireBot: () => ({}), wireTask: () => ({}),
+    sendSequencer: new SendSequencer(), startTurn: vi.fn(async () => ({})), noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: () => undefined,
+    ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
+    botHasActiveTurn: (id: string) => Boolean(store.bot(id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
+    routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, closeOpenApprovals: noop,
+    turnStartClaims: new Map(), dispatchedAt: () => undefined,
+    bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop, releaseInterruptedBot: noop,
+    quick: { ask, accountReady: () => true, usage: { start: vi.fn(), settle: vi.fn() } },
+  } as unknown as Parameters<typeof createBotChatRoutes>[0]);
+  async function send(botId: string, body: object) {
+    const out = { status: 0, data: {} as Record<string, unknown> };
+    const res = { writeHead: (code: number) => { out.status = code; }, end: (raw: string) => { out.data = JSON.parse(raw); } } as unknown as ServerResponse;
+    await routes.send(Readable.from([JSON.stringify(body)]) as IncomingMessage, res, ["", botId] as RegExpMatchArray);
+    return out;
+  }
+  // the bot's next queued turn starts and folds what may join it
+  const drain = () => queue.drainSteeredMessages(store, (botId: string, threadId: string, prompt: string, userMessage: Message | null) => {
+    const folded = foldPeerQueuedSends(store, botId, threadId, queue.queueMark(), true);
+    dispatched.push({ threadId, prompt, id: userMessage?.id, folded });
+    store.setActivity(botId, "working", threadId);
+  });
+  const row = (threadId: string, text: string) => store.activePath(threadId).find((message) => message.role === "user" && message.text === text);
+  let open = true;
+  const shut = () => {
+    if (!open) return;
+    open = false;
+    store.flushSaves();
+    closeMessageDb();
+  };
+  close.push(shut);
+  // the process ends: every row and queued send is on disk
+  async function end() {
+    await new Promise((resolve) => setImmediate(resolve));
+    await claimLogIdle();
+    shut();
+  }
+  return { store, send, drain, row, ask, inputs, dispatched, steer, end, recoverQuickAsks };
+}
+
+type Life = Awaited<ReturnType<typeof boot>>;
+const settle = (life: Life, threadId: string, text: string, state: "handoff" | "answer") =>
+  vi.waitFor(() => expect(state === "handoff" ? life.row(threadId, text)?.quick?.state : life.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")).toBeTruthy());
+
+it.each([
+  ["a statement and a question the helper handed off, taken by the bot in its chat", "direct"],
+  ["a handed-off question folded into the first turn after the restart", "fold"],
+  ["a handed-off question still queued, dispatched later as its own turn", "waiting"],
+] as const)("answers once after a restart: %s", async (_label, kind) => {
+  const before = await boot();
+  const bot = before.store.createBot({ name: `restart-${kind}` }, { seedMessages: false });
+  const threadId = bot.threadId;
+  before.store.appendMessage(threadId, { role: "user", kind: "text", text: "build the settings page" });
+  const direct = kind === "direct";
+  before.store.setActivity(bot.id, "working", direct ? threadId : `room-${kind}`);
+  if (direct) expect((await before.send(bot.id, { text: STATEMENT })).data.steered).toBe(true);
+  else expect((await before.send(bot.id, { text: ORDER })).data.quick).toBe(true);
+  expect((await before.send(bot.id, { text: HANDOFF })).data.quick).toBe(true);
+  await settle(before, threadId, HANDOFF, "handoff");
+  if (direct) expect(before.row(threadId, HANDOFF)).toMatchObject({ steered: true });
+  if (kind === "waiting") expect((await before.send(bot.id, { text: "save the summary", deliver: "after" })).data.queued).toBe(true);
+  await before.end();
+
+  const after = await boot();
+  const back = after.store.bot(bot.id)!;
+  expect(back.busy).toBe(false);
+  after.drain();
+  await after.recoverQuickAsks(after.store, Promise.resolve([]));
+  after.drain();
+  // a new turn makes the bot busy again with no reply of its own in this chat yet
+  if (direct) after.store.setActivity(bot.id, "working", "next-room");
+  else expect(after.dispatched.filter((turn) => turn.threadId === threadId).map((turn) => [turn.prompt, turn.folded])).toEqual([[ORDER, kind === "fold" ? [HANDOFF] : []]]);
+  const taken = after.row(threadId, HANDOFF)!;
+  expect(taken).toBeDefined();
+  expect(taken.reactions ?? []).toEqual([]);
+
+  expect((await after.send(bot.id, { text: QUESTION })).data.quick).toBe(true);
+  await settle(after, threadId, QUESTION, "answer");
+  expect(after.inputs).toHaveLength(1);
+  expect(after.inputs[0]).toMatchObject({ text: QUESTION });
+  // the fast reply covers no line the bot took before the restart
+  expect(after.inputs[0]!.earlier ?? []).toEqual([]);
+  const answer = after.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")!;
+  expect(answer.quick?.covers ?? []).toEqual([]);
+  if (kind === "waiting") {
+    after.store.setActivity(bot.id, "idle");
+    after.drain();
+    const later = after.dispatched.filter((turn) => turn.threadId === threadId);
+    expect(later.map((turn) => turn.prompt)).toEqual([ORDER, HANDOFF]);
+    expect(later[1]!.id).toBe(taken.id);
+  }
+  expect(after.store.activePath(threadId).flatMap((m) => m.reactions ?? [])).toEqual([]);
+  await after.end();
+});
