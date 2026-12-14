@@ -48,7 +48,7 @@ Use a fresh, absolute, empty local directory per session. The parent must exist.
 | `codex` | `gpt-5.4`, `gpt-5.5` | Codex app-server over stdio. Send `hold` for a partial answer, `question` for input that replies `Answered <text>.` or `failure` for a provider error. |
 | `acp` | `scripted` | Local ACP command. Send `trial-park` then steer with `trial-continue` to exercise a restart. |
 
-Other selections reject. The fixtures implement only the protocol paths exercised here. Live accounts, model quality, real provider compatibility and answering input requests from the Wink layout are outside this trial.
+Other selections reject. The fixtures implement only the protocol paths exercised here. The Wink layout shows an input request as Wink's question card and sends its one answer, or the dismissal text, to T3. Live accounts, model quality and real provider compatibility are outside this trial.
 
 ## Delivery and events
 
