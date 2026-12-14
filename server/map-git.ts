@@ -121,7 +121,7 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
   const shift = common && common !== base && ranges.size ? await mapRanges(cwd, [common, base], Infinity, [...ranges.keys()]) : undefined;
   // Only the bot's own row is scoped to recorded writes. Apply that scope before
   // counting or reading untracked files so unrelated paths consume no preview budget.
-  const key = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+  const key = (path: string) => process.platform === "win32" || process.platform === "darwin" ? path.toLowerCase() : path;
   const own = writes && new Set(writes.map(key));
   const include = (path: string) => !own || own.has(key(path));
   // ls-files tags unstaged deletions, but staged removals have left the index.
