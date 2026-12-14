@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
 import {
@@ -222,6 +222,29 @@ describe("normal-reopen shutdown stamps", () => {
     expect(idleReopenStampReason(progress)).toBeNull();
     expect(indexSource).toMatch(/hostShutdown[\s\S]*shutdownStampsForClose[\s\S]*taskPacketForWrite/);
     expect(indexSource).toContain("if (packet && !hostShutdownStarted)");
+  });
+
+  it("stamps every other thread and still saves when one record will not read at close", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const packets: Record<string, typeof turnEnd> = { "idle-thread": { ...turnEnd, botId: "idle" }, "room-idle": { ...turnEnd, botId: "idle" } };
+    try {
+      expect(shutdownStampsForClose({
+        bots: [{ id: "held", busy: false, threadId: "held-thread" }, { id: "idle", busy: false, threadId: "idle-thread" }],
+        groups: [{ threadId: "held-room", busyBotId: null, memberIds: ["idle"] }, { threadId: "room-idle", busyBotId: null, memberIds: ["idle"] }],
+        packetFor: (threadId) => {
+          if (threadId.startsWith("held")) throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+          return packets[threadId] ?? null;
+        },
+      })).toEqual([
+        { threadId: "idle-thread", botId: "idle", reason: "shutdown" },
+        { threadId: "room-idle", botId: "idle", reason: "shutdown" },
+      ]);
+      expect(log.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining("held-thread"), expect.stringContaining("held-room")]);
+    } finally {
+      log.mockRestore();
+    }
+    // a stamp that fails still lets the pending records and the store's saves run
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/for \(const stamp of shutdownStampsForClose\([\s\S]*?\}\)\) \{\n\s*try \{\n\s*flushInterruptedTask\(stamp\.threadId, stamp\.botId, stamp\.reason\);\n\s*\} catch \(error\) \{[\s\S]*?\n {2}for \(const threadId of \[\.\.\.pendingTaskPackets\.keys\(\)\]\)[\s\S]*?store\.flushSaves\(\);/);
   });
 
   it("waits for the done log before quitting", () => {

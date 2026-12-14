@@ -11057,7 +11057,11 @@ hostShutdown = () => {
     routineThreadByBotId,
     packetFor: (threadId) => taskPacketForWrite(threadId),
   })) {
-    flushInterruptedTask(stamp.threadId, stamp.botId, stamp.reason);
+    try {
+      flushInterruptedTask(stamp.threadId, stamp.botId, stamp.reason);
+    } catch (error) {
+      console.error(`task state: close stamp failed for ${stamp.threadId}`, error);
+    }
   }
   for (const threadId of [...pendingTaskPackets.keys()]) {
     const packet = pendingTaskPackets.get(threadId)?.packet;
