@@ -2614,7 +2614,7 @@ function publishDeviceRecord(removing?: string): boolean {
         chatSync: 2,
         machine: deviceMachine,
         removed,
-        loadKey: REMOTE_HOST ? pcLoadPeerAuth.publicKey() : retainedLoadKey(previous, pcLoadPeerAuth.publicKey),
+        loadKey: REMOTE_HOST ? pcLoadPeerAuth.publicKey() : retainedLoadKey(previous, pcLoadPeerAuth.publicKey, remoteRetry.status()),
       },
       now,
     );
@@ -2659,11 +2659,11 @@ function resolveDeviceLoads(devices: readonly DeviceListItem[], now: number, sco
       const load = currentPcLoad(now);
       if (load) loads.set(device.deviceId, { ...load, receivedAt: load.at, ttlMs: PC_LOAD_STALE_MS - pcLoad.sampleAgeMs() });
     } else {
-      const live = devicePresence.liveLoad(device.host, scope);
+      const live = devicePresence.liveLoad(device, scope);
       if (live) {
         loads.set(device.deviceId, { ...live.sample, receivedAt: now - live.ageMs, ttlMs: PC_LOAD_STALE_MS - live.ageMs });
-      } else if (!device.loadKey && device.load && devicePresence.allowsLoad(device.host, scope, device.load)) {
-        const ttlMs = Math.min(PC_LOAD_STALE_MS - (now - device.load.receivedAt), devicePresence.barrier(device.host, scope, device.load)?.ttlMs ?? 0);
+      } else if (!device.loadKey && device.load && devicePresence.allowsLoad(device, scope, device.load)) {
+        const ttlMs = Math.min(PC_LOAD_STALE_MS - (now - device.load.receivedAt), devicePresence.barrier(device, scope, device.load)?.ttlMs ?? 0);
         if (ttlMs > 0) loads.set(device.deviceId, { ...device.load, ttlMs });
       }
     }
@@ -9882,10 +9882,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const now = Date.now();
       const picked = pickerDevices(peers, relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
       // The picker uses the live connection revision to drop an old reading even if no poll saw the PC offline.
-      const devices = picked.map(({ load: _load, loadKey: _loadKey, machine: _machine, removed: _removed, chatSync: _chatSync, ...device }) => ({
-        ...device,
-        presence: devicePresence.barrier(device.host, scope)?.revision,
-      }));
+      const devices = picked.map((item) => {
+        const { load: _load, loadKey: _loadKey, machine: _machine, removed: _removed, chatSync: _chatSync, ...device } = item;
+        return { ...device, presence: devicePresence.barrier(item, scope)?.revision };
+      });
       if (!withLoad) return json(res, 200, { devices });
       res.setHeader("Cache-Control", "no-store");
       const readings = resolveDeviceLoads(picked, now, scope);

@@ -402,7 +402,7 @@ describe("GET /api/devices", () => {
     expect(JSON.parse(local.body).loads?.home).toMatchObject({ cpu: 0, memTotal: expect.any(Number) });
     await idle();
     await presence.refreshLoads([remote], work);
-    expect(presence.liveLoad(host, work)?.sample).toMatchObject({ cpu: 0, memTotal: expect.any(Number) });
+    expect(presence.liveLoad(remote, work)?.sample).toMatchObject({ cpu: 0, memTotal: expect.any(Number) });
     expect(health).toHaveBeenCalledTimes(2);
   }, 30_000);
 
@@ -433,7 +433,7 @@ describe("GET /api/devices", () => {
       (device) => auth.headers(work.deviceId, device.host, device.loadKey!));
     await expect.poll(() => {
       presence([remote], work.host);
-      return presence.liveLoad(host, work.host)?.sample;
+      return presence.liveLoad(remote, work.host)?.sample;
     }, { timeout: 6_000 }).toMatchObject({
       cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number),
     });
