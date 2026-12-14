@@ -2,6 +2,22 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.333] - 2026-12-14
+
+### Fixed
+- Long Codex chats handle new messages more reliably while Wink summarizes earlier work.
+- Stopping a send and editing the message no longer brings back the canceled send.
+- Codex jobs started while a background report arrives keep your Auto setting. Ask mode still asks for permission.
+- Finished jobs stop showing as Working, and pending permission requests stay visible.
+- The Workers button stays visible when a job needs permission.
+- The Model Index shows effort lines before you tap and makes lower effort levels easier to select.
+- The model picker follows light mode when set to Auto. Astra Dark no longer shows black backgrounds behind reactions and job details.
+- PC usage readings stay matched to the right device when connections change.
+
+### Changed
+- Settings features Snow Night and Astra Dark. Sage and Atelier are available under More looks in the model picker.
+- When available, GPT-6.3 Astra is the default for worker tasks, with High effort for builds and Max for audits and design.
+
 ## [1.0.332] - 2026-12-14
 
 ### Added
