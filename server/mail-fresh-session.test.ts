@@ -126,7 +126,8 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
     expect(capture).toHaveBeenCalledTimes(1);
-    expect(capture).toHaveBeenCalledWith(sender.id, threadId, instance, sendTurn.mock.calls.at(-1)![0], undefined);
+    expect(capture).toHaveBeenCalledWith(sender.id, threadId, instance, sendTurn.mock.calls.at(-1)![0],
+      expect.any(Function), expect.objectContaining({ typed: false }));
     expect(capture.mock.invocationCallOrder[0]).toBeLessThan(sendTurn.mock.invocationCallOrder.at(-1)!);
     const cursor = sendTurn.mock.calls.at(-1)![0].resumeCursor ?? "new-provider-session";
     store.setResumeCursor(sender.id, instanceId, cursor, threadId);

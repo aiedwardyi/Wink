@@ -112,8 +112,13 @@ describe("user stop on queued sends", () => {
 
   it("is what the bot Stop route does before it releases the bot", () => {
     const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8");
-    const route = source.slice(source.indexOf("    interrupt: async ("), source.indexOf("    resumeTask: async ("));
-    const [routine, turn] = route.split("const instance = instanceForBot(bot);");
+    const start = source.indexOf("    interrupt: async (");
+    const end = source.indexOf("    resumeTask: async (", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const sections = source.slice(start, end).split("const instance = instanceForBot(bot, stoppedThreadId);");
+    expect(sections).toHaveLength(2);
+    const [routine, turn] = sections;
     for (const [branch, release] of [
       [routine!, "await routines!.cancelRun(routineRun.id)"],
       [turn!, "releaseInterruptedBot("],

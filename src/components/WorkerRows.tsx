@@ -18,6 +18,7 @@ import { sameModelSelection } from "../../shared/model-selection";
 import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot, workerJobs } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
+import { openWorkerCount } from "@/lib/worker-status";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { compactSidebarModelLabel } from "./BotModelLine";
 import { DEMO_CHIP } from "@/lib/chip-style";
@@ -402,6 +403,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
     return () => window.removeEventListener("orbit:close-worker-menu", onClose);
   }, [onClose, phone]);
   const listed = source ? listedFor(source) : [];
+  const count = openWorkerCount(listed, source?.livePanes);
   const read = source?.jobs?.read;
   const jobs = useMemo(() => read ? workerJobs(read()) : [], [read]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
@@ -411,7 +413,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
         <WorkerCrest face={source?.face} size={phone ? 36 : 38} />
         <div className="show-workers-title">
           <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
-          {listed.length > 0 && <p>{t(listed.length === 1 ? "workers.countOne" : "workers.countMany", { count: listed.length })}</p>}
+          {count > 0 && <p>{t(count === 1 ? "workers.countOne" : "workers.countMany", { count })}</p>}
         </div>
       </div>
       {jobs.length > 0 && source?.jobs && <GroupJobEntries jobs={jobs} onJump={source.jobs.onJump} onClose={onClose} />}
@@ -738,6 +740,7 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
   if (!shown) return null;
   const first = listed[0];
   const counts = workerCounts(listed);
+  const count = openWorkerCount(listed, livePanes);
   const close = () => setOpen(false);
   return (
     <div ref={rootRef} className="relative shrink-0">
@@ -755,13 +758,13 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
       >
         <span data-worker-chip-desktop className={cn("hidden items-center gap-1.5 rounded-md px-1.5 py-1 md:flex @max-4xl/chathead:!hidden", !className && "hover:bg-raised")}>
           <Bot size={15} aria-hidden className="shrink-0 text-ink-secondary" />
-          {first && <span aria-hidden className="text-[13px] text-ink-secondary">{t(listed.length === 1 ? "workers.countOne" : "workers.countMany", { count: listed.length })}</span>}
+          {first && <span aria-hidden className="text-[13px] text-ink-secondary">{t(count === 1 ? "workers.countOne" : "workers.countMany", { count })}</span>}
           {first && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", WORKER_STATUS[first.state].dot)} />}
         </span>
         {/* md: sizes apply when a narrow chat header unhides this compact form on desktop. */}
         <span data-worker-chip-phone className="relative flex items-center gap-1 md:hidden md:p-1.5 @max-4xl/chathead:!flex">
           <Bot size={15} aria-hidden className="shrink-0 text-ink-secondary md:size-[18px]" />
-          {listed.length >= 2 && <span aria-hidden className="text-[12px] tabular-nums text-ink-secondary">{listed.length}</span>}
+          {count >= 2 && <span aria-hidden className="text-[12px] tabular-nums text-ink-secondary">{count}</span>}
           {first && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", WORKER_STATUS[first.state].dot)} />}
           <span aria-hidden className="absolute left-1/2 top-1/2 size-11 -translate-x-1/2 -translate-y-1/2" />
         </span>

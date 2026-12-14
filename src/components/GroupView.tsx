@@ -1116,10 +1116,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
-  const workers = useMemo(() => workerRuns(group.messages).map((run) => ({ run, state: shownState(run, null) })), [group.messages]);
+  const workers = useMemo(() => workerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
-  const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, jump.messages).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers]);
+  const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers, group.workerPermissions]);
   const renders = useCallback(
     (index: number) => messageVisible(messages[index], showToolCalls, showActivities),
     [messages, showToolCalls, showActivities],

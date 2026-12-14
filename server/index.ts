@@ -215,6 +215,7 @@ import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import "./comms-visibility.ts";
 import type { CommsBus } from "./comms-visibility.ts";
 import { lastMessageAt } from "./message-db.ts";
+import { workerPage, workerPermissions } from "./worker-permissions.ts";
 import "./turn-index.ts";
 import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { replyActivity } from "./reply-activity.ts";
@@ -2282,13 +2283,17 @@ store.onChange((change) => {
   } catch (error) { console.error("limit-waits: reconciliation failed", error); }
   switch (change.type) {
     case "message":
-      broadcast({ kind: "message", threadId: change.threadId, message: clientMessage(change.message), ...(change.imported ? { imported: true } : {}) });
+      broadcast({
+        kind: "message", threadId: change.threadId, message: clientMessage(change.message),
+        ...(change.imported ? { imported: true } : {}),
+        ...(change.branched ? permissionSnapshot(change.threadId, change.message.id) : {}),
+      });
       break;
     case "message.patch":
       broadcast({ kind: "message.patch", threadId: change.threadId, message: clientMessage(change.message) });
       break;
     case "thread":
-      broadcast({ kind: "thread", threadId: change.threadId, activeLeafId: change.activeLeafId });
+      broadcast({ kind: "thread", threadId: change.threadId, activeLeafId: change.activeLeafId, ...permissionSnapshot(change.threadId, change.activeLeafId) });
       break;
     case "thread.deleted":
       if (!threadSyncV2) {
@@ -2940,6 +2945,10 @@ function slimMessage(message: Message): Message | Record<string, unknown> {
   return { ...rest, hasImage: true };
 }
 
+function permissionSnapshot(threadId: string, leaf: string | null) {
+  return { workerPermissions: workerPermissions(threadId, leaf).map(clientMessage) };
+}
+
 /** `limit === undefined` is the original, unpaginated shape. */
 function messagePage(threadId: string, limit: number | undefined, before?: string | null) {
   const all = store.messagesFor(threadId);
@@ -2947,7 +2956,9 @@ function messagePage(threadId: string, limit: number | undefined, before?: strin
   const end = before ? all.findIndex((msg) => msg.id === before) : -1;
   const stop = end === -1 ? all.length : end;
   const start = Math.max(0, stop - limit);
-  return { messages: all.slice(start, stop).map(slimMessage), hasMore: start > 0 };
+  const page = all.slice(start, stop);
+  const messages = start ? workerPage(page, threadId, store.activeLeaf(threadId)) : page;
+  return { messages: messages.map(slimMessage), hasMore: start > 0 };
 }
 
 /** A bounded page centred on a known message, used when a search result is
@@ -6174,14 +6185,26 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   };
 
   // the model context below reads the whole chat: an unloaded one loads off the server thread, joining a load Map started
-  if (!store.loaded(threadId)) {
-    await coldLoad(store, threadId);
-    if (!ownsSend()) return cancelPreparation();
-  }
+  if (!store.loaded(threadId)) await coldLoad(store, threadId);
 
   // Model context follows the active branch only. The durable transcript is
   // never pruned; only this provider-facing projection is bounded.
   const skipTranscript = new Set<string>([userMessage.id, ...(opts?.excludeMessageIds ?? [])]);
+  if (!ownsSend()) {
+    if (store.taskByThread(botId, threadId) !== task) return cancelPreparation();
+    const rows = store.branchPath(threadId, userMessage.id);
+    const { pendingIds, waitIds } = planPaneDelivery(rows, skipTranscript, task, contextWindowFor(instance.models, model));
+    const pending = new Set(pendingIds);
+    if (waitIds && waitIds.size < pending.size) {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i]!;
+        if (row.workerPermission && !waitIds.has(row.id)) pending.delete(row.id);
+        if (row.id === pendingIds[0]) break;
+      }
+    }
+    store.holdPaneNotes(bot.id, threadId, [...pending]);
+    return cancelPreparation();
+  }
   // the guest stamp came later: a room task's older rows may be anyone's
   const taskRows = (rows: Message[]) => (roomTaskThreads().has(threadId) ? unstampedAsGuest(rows) : rows);
   // a teammate's turn leaves worker notes pending, for this whole dispatch
@@ -6191,6 +6214,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   paneDeliveries.replace(threadId);
   const messagesBeforeSummary = taskRows(store.activePath(threadId));
   holdNotes?.(messagesBeforeSummary);
+  const branchLeaf = store.activeLeaf(threadId);
+  const leftBranch = () => (bot.rewound || store.activeLeaf(threadId) !== branchLeaf) &&
+    store.activePath(threadId)[messagesBeforeSummary.length - 1]?.id !== messagesBeforeSummary.at(-1)?.id;
   let rewound = threadId === bot.threadId && Boolean(bot.rewound);
   const selectionChanged = task.lastInstanceId !== undefined && (
     task.lastInstanceId !== instanceId ||
@@ -6326,8 +6352,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const deferSummary = ownerHandoff || drainHandoff;
   if (deferSummary) summaryBuild.allowAppend(threadId);
   const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
-  const onSendPath = () => ownsSend() && (!bot.rewound ||
-    store.activePath(threadId)[messagesBeforeSummary.length - 1]?.id === messagesBeforeSummary.at(-1)?.id);
+  const onSendPath = () => ownsSend() && !leftBranch();
   if (!onSendPath()) return cancelPreparation();
   const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
   holdNotes?.(activeMessages);
@@ -6412,7 +6437,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const recallBuild = memoryLookup.ready(bot.id);
   if (recallBuild) {
     await recallBuild;
-    if (!onSendPath()) return cancelPreparation();
+    if (!onSendPath()) {
+      if (store.taskByThread(botId, threadId) === task && leftBranch()) memoryLookup.release(bot.id, threadId);
+      return cancelPreparation();
+    }
   }
   let latestCompactionId = prepared.compactionId ?? null;
   if (prepared.compaction || prepared.replaySummary) {
@@ -7251,37 +7279,52 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           }
         }
         const providerTranscript = transcript.map((message) => ({ role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text }));
-        const delivery = finalPaneDelivery(inlineNotes, {
-          window: modelContextWindow, text, system, systemUpdate, prompt: turnPrompt, overhead,
-          fallback: resumeCursor !== undefined ? withLate(resumeFallback) : undefined,
-          transcript: replaysNatively ? providerTranscript : undefined,
-        });
-        paneNoteIds = delivery.ids;
-        const input = guestTurnInput({
-          ...(opts?.limitWaitId && { canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection) }),
-          ...(trace ? { trace } : {}),
-          threadId,
-          text: delivery.text,
-          model: requestedModel,
-          effort,
-          leanStartup,
-          resumeCursor,
-          resumeModel: astra ? task.lastModel : undefined,
-          resumeFallback: delivery.fallback !== undefined ? { text: delivery.fallback } : undefined,
-          ...(nativeReplayPrefix ? { nativeReplayPrefix } : {}),
-          transcript: providerTranscript,
-          system,
-          systemUpdate,
-          approval,
-          ...(readOnly ? { readOnly } : {}),
-          attended: !isUnattended(bot.id),
-          integrations,
-          cwd,
-        });
-        const deliveryIds = holdNotes ? [] : paneNoteIds;
+        const prepareInput = () => {
+          const leaf = store.activeLeaf(threadId);
+          const currentPath = !holdNotes && leaf !== activeMessages.at(-1)?.id ? store.activePath(threadId) : undefined;
+          if (currentPath && currentPath[activeMessages.length - 1]?.id !== activeMessages.at(-1)?.id) {
+            throw new Error("The conversation changed during handoff");
+          }
+          const delivery = finalPaneDelivery(inlineNotes, {
+            afterSummary: currentPath && {
+              rows: currentPath, task, skip: skipTranscript, currentPrompt,
+              hold: ids => store.holdPaneNotes(bot.id, threadId, ids),
+            },
+            window: modelContextWindow, text, system, systemUpdate, prompt: turnPrompt, overhead,
+            fallback: resumeCursor !== undefined ? withLate(resumeFallback) : undefined,
+            transcript: replaysNatively ? providerTranscript : undefined,
+          });
+          paneNoteIds = delivery.ids;
+          const input = guestTurnInput({
+            ...(opts?.limitWaitId && { canContinue: () => limitWaits.canDispatch(opts.limitWaitId!, selection) }),
+            ...(trace ? { trace } : {}),
+            threadId,
+            text: delivery.text,
+            model: requestedModel,
+            effort,
+            leanStartup,
+            resumeCursor,
+            resumeModel: astra ? task.lastModel : undefined,
+            resumeFallback: delivery.fallback !== undefined ? { text: delivery.fallback } : undefined,
+            ...(nativeReplayPrefix ? { nativeReplayPrefix } : {}),
+            transcript: providerTranscript,
+            system,
+            systemUpdate,
+            approval,
+            ...(readOnly ? { readOnly } : {}),
+            attended: !isUnattended(bot.id),
+            integrations,
+            cwd,
+          });
+          return { input, leaf };
+        };
+        const preparedInput = prepareInput();
+        let input = preparedInput.input;
+        const typed = turnStartedByUser(opts) || folded.length > 0 || late.length > 0;
         const captureWorkerTurn = () => {
-          workerTurns.capture(bot.id, threadId, live, input, input.attended && turnStartedByUser(opts)
-            ? () => store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id) : undefined);
+          workerTurns.capture(bot.id, threadId, live, input,
+            () => ownsSend() && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
+            { typed, ownerChat: !notOwnerChats().has(threadId), opts });
         };
         const checkDispatch = (turnId?: string) => {
           if (!ownsSend() || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {
@@ -7290,10 +7333,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         };
         const running = runningTurnIdByThread.get(threadId);
         checkDispatch();
-        const joined = running && !interruptedTurnIds.has(running)
-          ? await joinRunningTurn(live.adapter, input, running)
-          : null;
+        const joining = running && !interruptedTurnIds.has(running);
+        const joined = joining ? await joinRunningTurn(live.adapter, input, running) : null;
         checkDispatch(joined?.turnId);
+        if (joining && !joined && store.activeLeaf(threadId) !== preparedInput.leaf) input = prepareInput().input;
+        const deliveryIds = holdNotes ? [] : paneNoteIds;
         if (joined) {
           captureWorkerTurn();
           store.markPaneNotesDelivered(bot.id, threadId, deliveryIds.at(-1), deliveryIds);
@@ -7306,7 +7350,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         trace?.assembled(system, input.text);
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
-        wordlessReply.dispatched(threadId, turnStartedByUser(opts) || folded.length > 0 || late.length > 0);
+        wordlessReply.dispatched(threadId, typed);
         return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {
           captureWorkerTurn();
           return live.adapter.sendTurn(input);
@@ -9383,6 +9427,7 @@ const botChatRoutes = createBotChatRoutes({
   flushInterruptedTask,
   releaseInterruptedBot,
   roomLaneThread: roomLanes.thread,
+  beginOwnerSteer: workerTurns.beginOwnerSteer,
   clearUnattended,
   routines: routines!,
   busyResumeThreads,
@@ -9805,7 +9850,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const page = tail
         ? { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore }
         : messagePage(threadId, MESSAGE_PAGE_MAX);
-      const frame = { ...publicBotRecord(bot), ...page };
+      const frame = { ...publicBotRecord(bot), ...page, ...(page.hasMore ? permissionSnapshot(threadId, store.activeLeaf(threadId)) : {}) };
       broadcast({ kind: "bot", bot: frame });
       return json(res, 200, { bot: frame });
     }
@@ -10079,10 +10124,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (limit === null) return json(res, 400, { error: "messages must be a non-negative whole number" });
       const open = req.headers[OPEN_CHAT_HEADER];
       const offscreen = (chat: { id: string }) => typeof open === "string" && chat.id !== open;
-      const page = async (chat: { id: string; threadId: string; unread?: boolean; readAt?: number }) => {
-        const tail = limit === undefined ? null : await chatListPage(store, chat.threadId, limit, offscreen(chat) ? chat : undefined);
-        if (tail) return { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore };
-        return messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
+      const page = async (chat: { id: string; threadId: string; unread?: boolean; readAt?: number }, leaf?: string | null) => {
+        const { threadId } = chat;
+        const tail = limit === undefined ? null : await chatListPage(store, threadId, limit, offscreen(chat) ? chat : undefined);
+        const rows = tail ? { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore }
+          : messagePage(threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(threadId), limit, chat, store.activeLeaf(threadId)));
+        return rows.hasMore && limit !== 0 ? { ...rows, ...permissionSnapshot(threadId, leaf === undefined ? store.activeLeaf(threadId) : leaf) } : rows;
       };
       if (typeof open === "string") {
         warmFirst(open);
@@ -10092,7 +10139,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const cursor = `${STREAM_ID}:${lastSeq}`;
       const sectionNames = createdSections.map(({ name }) => name);
       const [bots, groups] = await Promise.all([
-        Promise.all(store.bots.map(async (bot) => ({ ...publicBotRecord(bot), ...(await page(bot)) }))),
+        Promise.all(store.bots.map(async (bot) => {
+          const record = publicBotRecord(bot);
+          return { ...record, ...(await page(bot, record.activeLeafId)) };
+        })),
         Promise.all(store.groups.map(async (g) => ({ ...publicGroupState(g), ...(await page(g)) }))),
       ]);
       return json(res, 200, {

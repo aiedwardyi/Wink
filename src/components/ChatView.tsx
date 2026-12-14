@@ -136,7 +136,7 @@ import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
 import { parsePaneNote } from "../../shared/pane-note";
 import { noteTitle } from "@/lib/pane-note";
-import { listedRuns, shownState, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { listedRuns, shownWorkers, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
 
@@ -1118,10 +1118,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // an old jump shows its own window; the live pages below keep taking arrivals
   const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
-  const runs = useMemo(() => workerRuns(messages), [messages]);
+  const runs = useMemo(() => workerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
-  const workers = useMemo(() => runs.map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })), [runs, livePanes, bot.id]);
+  const workers = useMemo(() => shownWorkers(runs, livePanes, lastChanged.get(bot.id)), [runs, livePanes, bot.id]);
   const paneMap = listedRuns(workers, livePanes).some((shown) => shown.state === "working" || shown.state === "waiting") ? "live" : "idle";
   const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
   const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
@@ -1146,7 +1146,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       if (idle !== undefined) window.cancelIdleCallback(idle);
     };
   }, [bot.threadId, bot.busy, preview, hidden, paneMap, paneWorkerTab]);
-  const rowWorkers = useMemo(() => jump.messages ? workerRuns(messages, jump.messages).map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })) : workers, [messages, jump.messages, livePanes, workers, bot.id]);
+  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(messages, [...(bot.workerPermissions ?? []), ...jump.messages]), livePanes, lastChanged.get(bot.id)) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.workerPermissions]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);

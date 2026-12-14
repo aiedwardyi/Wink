@@ -27,9 +27,106 @@ describe("Codex permission waits", () => {
   const label = "Check | Astra | high";
   const request = "PERMISSION: Review the request in the worker. Leave any required approval to the user. Never send keys to approve.";
   const ask = { ...note("ask", 2, request, label), workerPermission: "open" as const };
+  const unlabelled = { ...note("ask", 2, request, null), workerPermission: "open" as const };
   const messages = [launch("start", 1, label), ask];
 
   const close = { ...note("back", 4, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" as const };
+
+  it.each(["Progress", report("DONE", "Earlier")])("clears a paged wait after %s without its launch", text => {
+    const prior = note("prior", 1, text, null);
+    const resumed = resume("resume", 3, label);
+    for (const rows of [[prior, unlabelled], [messages[0]!, prior, unlabelled]]) {
+      expect(latestPaneRun(workerRuns(rows, [unlabelled]), PANE)?.messageIds.at(-1)).toBe("ask");
+      const runs = workerRuns([...rows, resumed], [unlabelled]);
+      expect(runs.some(run => run.permission)).toBe(false);
+      expect(latestPaneRun(runs, PANE)?.state).toBe("working");
+    }
+  });
+
+  it("closes the right wait across a differently named report", () => {
+    const done = note("done", 3, report("DONE", "Earlier"), null);
+    const quiet = { ...close, quiet: true };
+    const runs = workerRuns([...messages, done, quiet]);
+    expect(runs.some(run => run.permission)).toBe(false);
+    expect(runs.find(run => run.nick === "Earlier")?.state).toBe("done");
+  });
+
+  it.each([undefined, PANE])("closes an off-page request when only the close has a label (%s)", workerSessionId => {
+    const prior = { ...unlabelled, workerSessionId };
+    const done = note("done", 3, report("DONE", "Earlier"), null);
+    const back = { ...close, workerSessionId: PANE, quiet: true };
+    for (const rows of [[back], [done, back]]) {
+      expect(workerRuns(rows, [prior]).some(run => run.permission)).toBe(false);
+    }
+  });
+
+  it("matches a missing label to the resumed pane before and after paging in its launch", () => {
+    const resumed = resume("resume", 3, label);
+    for (const rows of [[resumed], [unlabelled, resumed], [messages[0]!, unlabelled, resumed]]) {
+      const runs = workerRuns(rows, [unlabelled]);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ nick: "Check", provider: "codex", effort: "high", sessionId: PANE, state: "working" });
+      expect(runs[0]?.messageIds.slice(-2)).toEqual(["ask", "resume"]);
+      expect(runs[0]?.notes[0]?.note.label).toBeNull();
+      expect(rosterChip(runs, [{ sessionId: PANE }]).permissionPanes.size).toBe(0);
+    }
+  });
+
+  it("keeps a newer request and a same-time reopen over a late resume", () => {
+    const resumed = resume("resume", 5, label);
+    resumed.text += "\nSubmitted: 3";
+    const reopened = { ...unlabelled, id: "again", at: 3 };
+    const waiting = (rows: Message[]) => rosterChip(workerRuns(rows, [unlabelled]), [{ sessionId: PANE }]).permissionPanes.has(PANE);
+    expect(waiting([reopened, resumed])).toBe(false);
+    expect(waiting([resumed, reopened])).toBe(true);
+    expect(waiting([{ ...reopened, at: 4 }, resumed])).toBe(true);
+    expect(workerRuns([resumed], [{ ...unlabelled, at: 4 }]).find(run => run.permission)?.sessionId).toBeNull();
+  });
+
+  it("leaves other members, panes and named jobs waiting", () => {
+    const member = { ...unlabelled, id: "member", from: { botId: "other", name: "Worker", color: "blue" as const } };
+    const side = { ...note("side", 2, request, null, OTHER), workerPermission: "open" as const };
+    const named = { ...note("named", 2, request, "Build"), workerPermission: "open" as const };
+    const runs = workerRuns([resume("resume", 3, label)], [unlabelled, member, side, named]);
+    expect(runs.filter(run => run.permission).map(run => run.messageIds)).toEqual([["member"], ["side"], ["named"]]);
+    expect(runs.find(run => run.messageIds.includes("named"))?.nick).toBe("Build");
+  });
+
+  it.each([label, PANE.slice(0, 8)])("does not guess which session resumed an unlabelled wait with %s", name => {
+    const collision = PANE.slice(0, 8) + "-other";
+    const runs = workerRuns([resume("resume", 3, name), launch("other", 4, "Build", collision)], [unlabelled]);
+    expect(runs.find(run => run.permission)).toMatchObject({ sessionId: null, messageIds: ["ask"] });
+    expect(rosterChip(runs, [{ sessionId: PANE }, { sessionId: collision }]).permissionPanes.size).toBe(0);
+  });
+
+  it.each(["-other", ""])("keeps known sessions separate when both the prefix and name collide (%s)", suffix => {
+    const collision = PANE.slice(0, 8) + suffix;
+    const runs = workerRuns([
+      messages[0]!, unlabelled, launch("other", 3, label, collision),
+      { ...unlabelled, id: "second", at: 4 }, resume("resume", 5, label, collision),
+    ]);
+    expect(rosterChip(runs, [{ sessionId: PANE }, { sessionId: collision }]).permissionPanes).toEqual(new Set([PANE]));
+    expect(latestPaneRun(runs, collision)?.messageIds).toEqual(["other", "second", "resume"]);
+  });
+
+  it("orders a resume and a permission at the same time by transcript position", () => {
+    const resumed = resume("resumed", 3, label);
+    resumed.text += "\nSubmitted: 2";
+    for (const older of [[], [ask]]) {
+      const open = workerRuns([resumed, ask], older);
+      expect(open[0]).toMatchObject({ state: "waiting", permission: true });
+      expect(rosterChip(open, [{ sessionId: PANE }]).permissionPanes).toEqual(new Set([PANE]));
+      const closed = workerRuns([ask, resumed], older);
+      expect(closed[0]?.permission).toBeFalsy();
+      expect(closed[0]?.state).toBe("working");
+    }
+  });
+
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("keeps %s through a plain summary until the next resume", (status, state) => {
+    const rows = [launch("start", 1, label), note("report", 2, report(status, "Check"), label), note("summary", 3, "See the report above.", label)];
+    expect(workerRuns(rows)[0]?.state).toBe(state);
+    expect(workerRuns([...rows, resume("again", 4, label)])[0]?.state).toBe("working");
+  });
 
   it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("closes the permission wait without reopening %s", (status, expected) => {
     const result = note("result", 3, report(status, "Check"), label);

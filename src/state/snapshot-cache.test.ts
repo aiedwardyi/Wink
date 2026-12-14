@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { readSnapshotCache, SNAPSHOT_CACHE_KEY, writeSnapshotCache } from "./snapshot-cache";
-import type { Bot, Group, Message, Task } from "./store";
+import { loadSidebarOrder } from "@/lib/sidebar-preferences";
+import { listedRuns, rosterChip, workerRuns } from "@/lib/worker-runs";
+import { initialState, previewMessages, reducer, type Bot, type Group, type Message, type Task } from "./store";
+import { cachedTail } from "./store-transforms";
 
 const redactions = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../server/redact.ts", async (importOriginal) => {
@@ -129,5 +132,105 @@ describe("snapshot cache on a full store", () => {
     const saved = readSnapshotCache(full);
     expect(saved?.bots.map((b) => b.name)).toEqual(["Ada"]);
     expect(saved?.groups.map((g) => g.name)).toEqual(["Crew"]);
+  });
+});
+
+describe("worker status after restoring a 50-message snapshot", () => {
+  const sessionId = "abc00001-1111-4222-8333-444455556666";
+  const label = "Review | Astra | high";
+  const note = (id: string, at: number, text: string): Message => ({
+    id, at, role: "bot", kind: "note", text: "[pane abc00001] [" + label + "] from Worker (fixture): " + text,
+  });
+  const ask: Message = { ...note("ask", 7, "PERMISSION: Review"), workerPermission: "open", workerSessionId: sessionId };
+  const close: Message = { ...note("close", 251, "PERMISSION CLOSED: Done"), workerPermission: "closed", workerSessionId: sessionId };
+  const resume: Message = { id: "resume", at: 252, role: "bot", kind: "launch", text: "Resumed " + label + "\nSession: " + sessionId + "\nSubmitted: 251" };
+  const launch: Message = { ...resume, id: "launch", at: 1, text: "Launched " + label + "\nSession: " + sessionId };
+  const done = note("done", 2, "DONE Review branch=local sha=12345678 dirty=no\nPlain: Review complete.\nPrivate detail");
+  const plain = note("plain", 3, "Review complete.");
+  const update = (i: number): Message => ({ id: "t" + i, role: "bot", kind: "text", text: "Progress", at: 10 + i });
+  const view = (b: Bot) => {
+    const chip = rosterChip(workerRuns(previewMessages(b), b.workerPermissions), [{ sessionId, label }]);
+    return { state: listedRuns(chip.runs, chip.livePanes, chip.paneLabels)[0]?.state, actions: [...chip.permissionPanes] };
+  };
+  function hydrate(rows: Message[], workerPermissions: Message[]) {
+    const messages = rows.map((row, i) => ({ ...row, parentId: rows[i - 1]?.id ?? "previous" }));
+    const chat = { ...bot(messages), hasMore: true, workerPermissions, activeLeafId: messages.at(-1)!.id };
+    return reducer(initialState, { type: "hydrate", bots: [chat], groups: [], sidebarOrder: loadSidebarOrder(null) });
+  }
+  function restore(chat: Bot) {
+    const local = storage();
+    const messages = cachedTail(previewMessages(chat));
+    writeSnapshotCache({ bots: [{ ...chat, messages }], groups: [], selectedId: chat.id }, local);
+    return readSnapshotCache(local)!.bots[0]!;
+  }
+
+  it.each(["close", "resume", "open", "reopen", "plain"])("matches live after %s, including the boundary request ID", kind => {
+    let state = kind === "plain" ? hydrate([launch, done, plain], []) : hydrate(Array.from({ length: 200 }, (_, i) => update(i)), [ask]);
+    const add = (row: Message) => {
+      const chat = state.bots[0]!;
+      state = reducer(state, { type: "messageAdded", threadId: chat.threadId, message: { ...row, parentId: chat.activeLeafId } });
+    };
+    if (kind === "close" || kind === "reopen") add(close);
+    if (kind === "resume") add(resume);
+    if (kind === "reopen") add({ ...ask, id: "new", at: 253 });
+    const waiting = kind === "open" || kind === "reopen";
+    for (let i = 0; i <= 251; i++) {
+      if (i) add(update(300 + i));
+      if (![0, 49, 50, 251].includes(i)) continue;
+      const live = state.bots[0]!;
+      const cached = restore(live);
+      expect(cached.messages.length).toBeLessThanOrEqual(50);
+      expect(view(live)).toEqual({ state: waiting ? "waiting" : kind === "plain" ? "done" : "working", actions: waiting ? [sessionId] : [] });
+      expect.soft(view(cached), kind + " after " + i).toEqual(view(live));
+      if (i >= 50) {
+        expect.soft(cached.workerPermissions?.filter(m => m.workerPermission === "open").map(m => m.id) ?? [])
+          .toEqual(waiting ? [kind === "open" ? "ask" : "new"] : []);
+        expect(JSON.stringify(cached)).not.toContain("Private detail");
+      }
+    }
+  });
+
+  it("drops an evicted report when a patch replaces it with progress", () => {
+    let state = hydrate([launch, done, plain, ...Array.from({ length: 55 }, (_, i) => update(i))], []);
+    expect(view(restore(state.bots[0]!)).state).toBe("done");
+    state = reducer(state, { type: "messagePatched", threadId: "t1", message: { ...note("done", 2, "Working"), parentId: launch.id } });
+    const current = state.bots[0]!;
+    expect(view(current).state).toBe("working");
+    expect(view(restore(current))).toEqual(view(current));
+  });
+
+  it("replaces an off-page report header without caching its body", () => {
+    const prior = { ...done, workerSessionId: sessionId };
+    const rows = Array.from({ length: 260 }, (_, i) => update(i));
+    const changed = { ...prior, text: prior.text!.replace("DONE", "FAIL") };
+    const state = reducer(hydrate(rows, [prior]), { type: "messagePatched", threadId: "t1", message: changed });
+    const current = state.bots[0]!;
+    expect(view(current).state).toBe("failed");
+    const cached = restore(current);
+    expect(view(cached)).toEqual(view(current));
+    expect(JSON.stringify(cached)).not.toContain("Private detail");
+  });
+
+  it("uses only the selected branch when a page replaces the visible thread", () => {
+    const loaded = hydrate([launch, done, plain, ...Array.from({ length: 55 }, (_, i) => update(i))], []).bots[0]!;
+    const frame = { ...loaded, workerPermissions: undefined, threadId: "new",
+      messages: [...loaded.messages, { ...ask, id: "elsewhere", parentId: launch.id }] };
+    const next = reducer(hydrate([ask], [ask]), { type: "botPatched", bot: frame }).bots[0]!;
+    expect(view(next).state).toBe("done");
+    expect(view(restore(next))).toEqual(view(next));
+  });
+
+  it("does not read old message text to build a cache projection", () => {
+    const unread = { ...plain, id: "older", get text(): string { throw Error("read beyond the worker page"); } };
+    const messages = [unread, ...Array.from({ length: 1000 }, (_, i) => update(i)), launch, done, plain];
+    const chat = reducer(initialState, { type: "hydrate", bots: [bot(messages)], groups: [], sidebarOrder: loadSidebarOrder(null) }).bots[0]!;
+    expect(view(restore(chat)).state).toBe("done");
+  });
+
+  it("keeps ambiguous waits read-only across eviction", () => {
+    const projected = { ...ask, workerSessionId: null };
+    const chat = hydrate(Array.from({ length: 55 }, (_, i) => update(i)), [projected]).bots[0]!;
+    expect(view(restore(chat))).toEqual(view(chat));
+    expect(view(chat).actions).toEqual([]);
   });
 });

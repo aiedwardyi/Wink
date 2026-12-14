@@ -74,6 +74,7 @@ type BotChatRouteDeps = {
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
   releaseInterruptedBot: (botId: string, threadId: string) => void;
   roomLaneThread?: (botId: string) => string | undefined;
+  beginOwnerSteer?: (botId: string, threadId: string, ownsReply: () => boolean) => (() => void) | undefined;
   clearUnattended: (botId: string) => void;
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
@@ -149,6 +150,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     markThreadInterrupted,
     flushInterruptedTask,
     releaseInterruptedBot,
+    beginOwnerSteer,
     clearUnattended,
     routines,
     busyResumeThreads,
@@ -204,9 +206,12 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     { adapter, replyTo, sendId, queueId, after, ask, call, answersCard, actedAt, sendSeq, sentAfterId, waited, covered }: { adapter: ProviderInstance["adapter"] | undefined; replyTo?: Message; sendId?: string; queueId?: string; after: boolean; ask?: Message; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; covered?: boolean },
   ) => {
     const stop = latestStop.get(bot);
+    const ownsReply = () => latestStop.get(bot) === stop && !isSendCancelled(sendId) && !isSendCancelled(queueId);
     let steered = false;
     let dropped = false;
     let recorded = false;
+    let consumed = false;
+    let ownerJoined: (() => void) | undefined;
     let callRow: Message | undefined;
     // the mark on a covered send promises it, so a late drop requeues it like a call
     const requeues = Boolean(call) || Boolean(covered);
@@ -222,9 +227,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // Reactions count only once the model took them in; an engine
       // that cannot tell leaves them to the next turn's prompt.
       const consumable = adapter.capabilities.steerConsumed === true;
+      ownerJoined = beginOwnerSteer?.(bot.id, threadId, ownsReply);
+      consumed = !consumable;
       // a queued send counts itself; a quick ask row still reads as asked here
       const pressure = await queuePressure?.note(bot.id, threadId, queueId ? undefined : { text, at: ask?.at ?? Date.now() }) ?? null;
-      if (latestStop.get(bot) !== stop || isSendCancelled(sendId) || isSendCancelled(queueId)) {
+      if (!ownsReply()) {
         pressure?.settle(false);
         return { ok: true as const, cancelled: true as const, threadId };
       }
@@ -243,7 +250,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       steered = !moved && await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
           pressure?.settle(taken);
-          if (taken) store.addReactionsDelivered(bot.id, threadId, reactions);
+          if (taken) {
+            store.addReactionsDelivered(bot.id, threadId, reactions);
+            consumed = true;
+            if (recorded) ownerJoined?.();
+          }
           // a drop after the ask was recorded as delivered goes once down the queue
           else if (ask && recorded) requeueDroppedAsk(store, bot.id, threadId, ask, drainQueuedSends);
           else if (callRow) requeueDroppedCall(store, bot.id, threadId, callRow, drainQueuedSends);
@@ -273,7 +284,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       });
     }
     // a Stop during the steer await already handed a Send now back
-    if (latestStop.get(bot) !== stop || isSendCancelled(sendId) || isSendCancelled(queueId) || (ask && askStopped(ask))) {
+    if (!ownsReply() || (ask && askStopped(ask))) {
       return { ok: true as const, cancelled: true as const, threadId };
     }
     if (steered) {
@@ -308,6 +319,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (requeues) callRow = message;
       if (covered) markTaken(store, threadId, bot.id, message);
       peerInput?.accept(message);
+      if (consumed && !dropped) ownerJoined?.();
       cancelUsageWait?.(bot.id, undefined, true);
       markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
       return { ok: true as const, steered: true as const, threadId, message };

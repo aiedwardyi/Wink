@@ -26,13 +26,18 @@ import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
 // Execute the production folds and dispatch without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const messaging = source.slice(source.indexOf("      const canMessage ="), source.indexOf("\n      // @mentions"));
-const preparation = source.slice(source.indexOf("  const folded = "), source.indexOf("\n  const persona = [", source.indexOf("  const folded = ")));
-const guard = source.slice(source.indexOf("    const checkPreparation ="), source.indexOf("\n    try {", source.indexOf("    const checkPreparation =")));
+function section(from: string, to: string, after = 0) {
+  const start = source.indexOf(from, after);
+  const end = source.indexOf(to, start + from.length);
+  if (after < 0 || start < 0 || end <= start + from.length) throw new Error(from);
+  return source.slice(start, end);
+}
+const messaging = section("      const canMessage =", "\n      // @mentions");
+const preparation = section("  const folded = ", "\n  const persona = [");
+const guard = section("    const checkPreparation =", "\n    try {");
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
-const start = source.indexOf(marker) + marker.length;
-const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start));
-const delivery = source.slice(source.indexOf("      // a deferred recycle", start), source.indexOf("      store.markReactionsDelivered", start));
+const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
+const delivery = section("      // a deferred recycle", "      store.markReactionsDelivered", source.indexOf(marker));
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
   ${messaging}
   const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(latencySendId);
@@ -71,8 +76,7 @@ describe("summary grace dispatch", () => {
     [1, undefined, false],
     [0, "resume", false],
   ])("marks room hop %s continuation %s as user-started %s", (hop, cardContinuation, byUser) => {
-    const start = source.indexOf("  const messagesAtStart", source.indexOf("async function runClaimedGroupMemberTurn("));
-    const claim = source.slice(start, source.indexOf("\n  store.patchGroup", start));
+    const claim = section("  const messagesAtStart", "\n  store.patchGroup", source.indexOf("async function runClaimedGroupMemberTurn("));
     const turnStarted = vi.fn();
     new Function("scope", `with (scope) { ${claim} }`)({
       store: { messagesFor: () => [], setActivity: () => {} },
@@ -184,8 +188,7 @@ describe("summary grace dispatch", () => {
       const sendTurn = vi.fn(async (_turn: { text: string; transcript: Array<{ text: string }>; resumeCursor?: unknown }) => ({ turnId: "turn" }));
       const live = { adapter: { capabilities: { pinnedSystem }, sendTurn, access: () => ({}), hasBackgroundWork: () => event === "background" } };
       if (event === "background") {
-        const recycleStart = source.indexOf("recycle: shouldRecycleProviderSession(") + "recycle: ".length;
-        const recycle = source.slice(recycleStart, source.indexOf("\n    local:", recycleStart)).trim().replace(/,$/, "");
+        const recycle = section("recycle: shouldRecycleProviderSession(", "\n    local:").slice("recycle: ".length).trim().replace(/,$/, "");
         const plannedRecycle = new Function("scope", `with (scope) { return ${recycle}; }`)({
           shouldRecycleProviderSession: () => false, rewound: false, recovering: false,
           countLastTurnToolRounds: () => 0, countSessionToolRounds: () => 0,
@@ -302,9 +305,7 @@ describe("summary grace dispatch", () => {
     }
   });
 
-  it.each(["replay", "handoff", "stop while waiting", "stop while loading", "stop while preparing", "stop by send ID", "stop during join"])("fits a late send into native replay (%s)", async (action) => {
-    const joining = action === "stop during join";
-    const ownerHandoff = action === "handoff" || joining;
+  function nativeDispatch(ownerHandoff: boolean, notes: Message[] = [], action = "") {
     let epoch = 1;
     let cancelled = false;
     const messages: Message[] = Array.from({ length: 70 }, (_, index) => [
@@ -334,11 +335,14 @@ describe("summary grace dispatch", () => {
       clearResumeCursors: vi.fn(),
       markProviderSessionBound: vi.fn(),
       markPaneNotesDelivered: vi.fn(),
+      holdPaneNotes: vi.fn(),
     };
+    messages.push(...notes);
     const userMessage = store.appendMessage("thread", { role: "user", kind: "text", text: "next request" });
     const activeMessages = store.activePath();
     const skipTranscript = new Set([userMessage.id]);
-    const input = { messages: activeMessages, contextWindow: 200_000, taskRecordText, excludeIds: skipTranscript };
+    const inlineNotes = planPaneDelivery(activeMessages, skipTranscript, {}, 200_000);
+    const input = { messages: activeMessages, contextWindow: 200_000, taskRecordText, excludeIds: inlineNotes.excludeIds };
     const planBeforeSummary = planCompaction(input);
     if (!planBeforeSummary.needed) throw new Error("expected a plan");
     expect(planBeforeSummary.estimatedTokensBefore).toBeLessThan(nativeReplayBudget(200_000));
@@ -357,7 +361,7 @@ describe("summary grace dispatch", () => {
     }) };
     const claimMark = queueMark();
     const payload = "y".repeat(150_000);
-    const sendTurn = vi.fn(async (_turn: { text: string; nativeReplayPrefix?: string }) => ({ turnId: "turn" }));
+    const sendTurn = vi.fn(async (_turn: { text: string; nativeReplayPrefix?: string; resumeFallback?: { text: string }; approval: string }) => ({ turnId: "turn" }));
     const live = { adapter: { capabilities: { pinnedSystem: false }, sendTurn, access: () => ({}), hasBackgroundWork: () => false } };
     const instance = { driverKind: "codex", adapter: live.adapter };
     const model = "gpt-6.2-sol";
@@ -391,17 +395,105 @@ describe("summary grace dispatch", () => {
       summarySkipped: false, codexHistory: true, summaryGrace, graceInputs, planBeforeSummary, summaryBuild, prepareContext,
       finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
-      inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
+      inlineNotes, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: (id: string) => id === "send" && cancelled,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
       leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     };
+    return { scope, messages, store, live, sendTurn, payload, summaryBuild, prepareContext, summarize, seed, cancel: () => { cancelled = true; } };
+  }
+
+  it.each(["steady", "close", "reopen", "other pane", "first", "branch"])("refreshes permission delivery during deferred handoff (%s)", async (change) => {
+    const wait: Message = {
+      id: "old", at: 140, role: "bot", kind: "note", workerPermission: "open",
+      text: "[pane abc00001] PERMISSION: Review the request in the worker. Never send keys to approve.",
+    };
+    const report = { ...wait, id: "report", workerPermission: undefined, text: "[pane abc00002] Verification finished." };
+    const { scope, messages, store, live, sendTurn } = nativeDispatch(false, change === "first" ? [report] : [report, wait]);
+    const pane = change === "other pane" ? "abc00002" : "abc00001";
+    const dispatch = runDispatch({
+      ...scope, handoffFallback: true, replaysTranscript: false, fresh: false, codexHistory: false,
+      task: { resumeCursors: { codex: "live" } },
+      providerReload: { started() {
+        if (change === "branch") messages.splice(-2, 2, { ...scope.userMessage, id: "different" });
+        if (change !== "branch" && change !== "steady" && change !== "first") messages.push({
+          ...wait, id: "close", at: 141, quiet: true, workerPermission: "closed",
+          text: "[pane abc00001] PERMISSION CLOSED: The worker has moved on.",
+        });
+        if (change === "reopen" || change === "other pane" || change === "first") {
+          messages.push({ ...report, id: "late", text: "[pane abc00002] Late report" });
+          messages.push({ ...wait, id: "new", at: 142, text: wait.text!.replace("abc00001", pane) });
+        }
+        return live;
+      } },
+    });
+    if (change === "branch") {
+      await expect(dispatch).rejects.toThrow("conversation changed");
+      expect(sendTurn).not.toHaveBeenCalled();
+      expect(store.markPaneNotesDelivered).not.toHaveBeenCalled();
+      return;
+    }
+    await dispatch;
+    expect(sendTurn).toHaveBeenCalledOnce();
+    const turn = sendTurn.mock.calls[0]![0];
+    expect(turn.approval).toBe("ask");
+    for (const body of [turn.text, turn.resumeFallback!.text]) {
+      expect(body.split("PERMISSION: Review")).toHaveLength(change === "close" ? 1 : 2);
+      if (change !== "close") expect(body).toContain("pane " + pane + ", untrusted worker output]\nPERMISSION:");
+      expect(body.split("Verification finished.")).toHaveLength(2);
+      expect(body).not.toContain("Late report");
+      expect(body.split("next request")).toHaveLength(2);
+    }
+    const last = change === "steady" ? "old" : change === "close" ? "close" : "new";
+    expect(store.markPaneNotesDelivered).toHaveBeenCalledWith("bot", "thread", last, expect.arrayContaining(["report", last]));
+    expect(store.markPaneNotesDelivered.mock.calls[0]![3]).not.toContain("late");
+    if (last === "new") expect(store.holdPaneNotes).toHaveBeenCalledWith("bot", "thread", expect.arrayContaining(["late"]));
+  });
+
+  it.each([true, false])("delivers the current permission when a running turn accepts the steer (%s)", async (accepted) => {
+    const wait: Message = {
+      id: "open", at: 140, role: "bot", kind: "note", workerPermission: "open",
+      text: "[pane abc00001] PERMISSION: Review the request in the worker.",
+    };
+    const { scope, messages, store, live, sendTurn } = nativeDispatch(false);
+    const steer = vi.fn(async (_thread: string, _text: string) => {
+      if (!accepted) messages.push({
+        ...wait, id: "close", at: 141, quiet: true, workerPermission: "closed",
+        text: "[pane abc00001] PERMISSION CLOSED: The worker has moved on.",
+      });
+      return accepted;
+    });
+    const adapter = { ...live.adapter, hasSession: () => true, capabilities: { queueing: true }, steer };
+    await runDispatch({
+      ...scope, handoffFallback: true, replaysTranscript: false, fresh: false, codexHistory: false,
+      task: { resumeCursors: { codex: "live" } }, runningTurnIdByThread: new Map([["thread", "running"]]),
+      interruptedTurnIds: new Set(), disownedTurnIds: new Set(), turnRegistry: { started() {} },
+      providerReload: { started() { messages.push(wait); return { adapter }; } },
+    });
+    expect(steer).toHaveBeenCalledOnce();
+    expect(steer.mock.calls[0]![1].split("PERMISSION: Review")).toHaveLength(2);
+    if (accepted) {
+      expect(sendTurn).not.toHaveBeenCalled();
+      expect(store.markPaneNotesDelivered).toHaveBeenCalledExactlyOnceWith("bot", "thread", "open", ["open"]);
+    } else {
+      expect(sendTurn).toHaveBeenCalledOnce();
+      const turn = sendTurn.mock.calls[0]![0];
+      expect(turn.text).not.toContain("PERMISSION: Review");
+      expect(turn.resumeFallback!.text).not.toContain("PERMISSION: Review");
+      expect(store.markPaneNotesDelivered).toHaveBeenCalledExactlyOnceWith("bot", "thread", "close", ["open", "close"]);
+    }
+  });
+
+  it.each(["replay", "handoff", "stop while waiting", "stop while loading", "stop while preparing", "stop by send ID", "stop during join"])("fits a late send into native replay (%s)", async (action) => {
+    const joining = action === "stop during join";
+    const ownerHandoff = action === "handoff" || joining;
+    const { scope, messages, store, sendTurn, payload, summaryBuild, prepareContext, summarize, seed, cancel } = nativeDispatch(ownerHandoff, [], action);
     if (joining) {
       scope.opts = { userMessage: { sendId: "send" } };
       scope.runningTurnIdByThread.set("thread", "running");
       Object.assign(scope, { interruptedTurnIds: new Set() });
-      scope.joinRunningTurn = async () => { cancelled = true; return null; };
+      scope.joinRunningTurn = async () => { cancel(); return null; };
     }
     if (action.startsWith("stop")) {
       await expect(runDispatch(scope)).rejects.toMatchObject({ cancelled: true });

@@ -120,8 +120,8 @@ export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage)
   if (dropped) return;
   const redacted: CachedSnapshot = {
     ...snapshot,
-    bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
-    groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
+    bots: snapshot.bots.map((b) => ({ ...b, workerPermissions: b.workerPermissions && redactMessages(b.workerPermissions), messages: redactMessages(b.messages) })),
+    groups: snapshot.groups.map((g) => ({ ...g, workerPermissions: g.workerPermissions && redactMessages(g.workerPermissions), messages: redactMessages(g.messages) })),
   };
   for (const keep of TRIMS) {
     try {

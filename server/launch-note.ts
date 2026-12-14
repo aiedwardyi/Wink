@@ -9,11 +9,7 @@ const line = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
 
 export type LaunchNote = { text: string } | { error: "Unknown terminal" | "main terminal" };
 
-const paneList = z.array(z.object({ sessionId: z.string(), main: z.boolean().optional() }));
-
-function isMainSession(sessionId: string, snapshotSessionId: string, panes: z.infer<typeof paneList>): boolean {
-  return panes.some((pane) => pane.main === true && (pane.sessionId === sessionId || pane.sessionId === snapshotSessionId));
-}
+const paneIdentity = z.object({ sessionId: z.string(), main: z.boolean().optional() });
 
 /** The chat row for a pane a bot spawned, read back from the bridge so it names a real pane. Display only, never model input. */
 export async function launchNoteFor(
@@ -27,10 +23,20 @@ export async function launchNoteFor(
   if (!sessionId) return { error: "Unknown terminal" };
   const snapshot = await terminalSnapshotResponse(access, botId, sessionId, fetchImpl);
   if (snapshot.status !== 200) return { error: "Unknown terminal" };
-  const panes = paneList.safeParse(snapshot.body.panes);
-  const snapshotSessionId = z.string().min(1).safeParse(snapshot.body.sessionId);
-  if (resumed && panes.success && isMainSession(sessionId, snapshotSessionId.success ? snapshotSessionId.data : sessionId, panes.data)) {
-    return { error: "main terminal" };
+  if (resumed) {
+    const { sessionId: actual, panes } = snapshot.body;
+    // Older hosts omit the list. A malformed sibling must never hide the main terminal.
+    let listed = panes === undefined;
+    if (Array.isArray(panes)) {
+      for (const entry of panes) {
+        const pane = paneIdentity.safeParse(entry);
+        if (!pane.success) continue;
+        const { sessionId: id, main } = pane.data;
+        if (main && (id === sessionId || id === actual)) return { error: "main terminal" };
+        if (id === sessionId) listed = true;
+      }
+    }
+    if (!listed || actual !== sessionId) return { error: "Unknown terminal" };
   }
   const label = line(String(snapshot.body.label ?? "")) || "pane";
   const text = [

@@ -100,7 +100,7 @@ export function RemoteTerminalView({
   paneFocus,
   onPaneOrder,
 }: {
-  bot: Pick<Bot, "id" | "name"> & Partial<Pick<Bot, "messages" | "activeLeafId" | "hasMore">>;
+  bot: Pick<Bot, "id" | "name"> & Partial<Pick<Bot, "messages" | "activeLeafId" | "hasMore" | "workerPermissions">>;
   onClose: () => void;
   visible: boolean;
   paneFocus?: { sessionId: string | null } | null;
@@ -109,8 +109,8 @@ export function RemoteTerminalView({
   const { t } = useI18n();
   useEffect(() => { if (visible) trackScreen("remote-terminal"); }, [visible]);
   const workers = useMemo(
-    () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore })),
-    [bot.messages, bot.activeLeafId, bot.hasMore],
+    () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore }), bot.workerPermissions),
+    [bot.messages, bot.activeLeafId, bot.hasMore, bot.workerPermissions],
   );
   const sidebarOnRight = useSidebarSide() === "right";
   const [snapshot, setSnapshot] = useState<RemoteTerminalSnapshot | null>(null);
