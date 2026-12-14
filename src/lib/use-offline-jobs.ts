@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import type { Group } from "@/state/store-types";
 import type { JoinedRoomDetail } from "./joined-rooms";
 import { hostJobLine, type OfflineJob } from "./group-jobs";
@@ -53,10 +53,17 @@ function pendingJobs(view: Room | null | undefined, last?: Pending) {
   if (jobs.size) return { pending: { roomId, threadId, seat, host, jobs: [...jobs.values()] }, offline };
 }
 
+// Outside the view, which remounts on every chat switch; an app reload still forgets it.
+const remembered = new Map<string, Pending>();
+
 /** Remember only remote work seen in this room, independent of whether Workers is open. */
 export function useOfflineJobs(view: Room | null | undefined) {
-  const last = useRef<Pending | undefined>(undefined);
-  const next = useMemo(() => pendingJobs(view, last.current), [view]);
-  useLayoutEffect(() => { last.current = next?.pending; }, [next]);
+  const key = !view ? undefined : "roomId" in view ? `joined:${view.roomId}` : view.id;
+  const next = useMemo(() => key ? pendingJobs(view, remembered.get(key)) : undefined, [view, key]);
+  useLayoutEffect(() => {
+    if (!key) return;
+    if (next?.pending) remembered.set(key, next.pending);
+    else remembered.delete(key);
+  }, [key, next]);
   return next?.offline;
 }
