@@ -301,10 +301,9 @@ afterEach(() => {
 describe("native send path", () => {
   it.each([false, true])("dispatches Codex without waiting on slow summaries (building %s)", async building => {
     const h = codexReplay(75_000, 145_000, 5_000, { history: fillers(1, 9) });
-    h.generateText.mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 80_000));
-      return "SUMMARY\nslow harbor decisions";
-    });
+    let finish!: (value: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    h.generateText.mockImplementation(() => pending);
     if (building) {
       h.build.onSettled("bot", THREAD);
       await vi.advanceTimersByTimeAsync(2_001);
@@ -312,10 +311,17 @@ describe("native send path", () => {
     }
     h.bot.busy = true;
     const started = Date.now();
-    const send = h.send("save the new plan", true).then(s => ({ ...s, elapsed: Date.now() - started }));
-    await vi.advanceTimersByTimeAsync(2_000_000);
-    const { elapsed, prepared } = await send;
-    expect(elapsed).toBe(0);
+    const sent = vi.fn();
+    const send = h.send("save the new plan", true).then(result => { sent(); return result; });
+    await vi.advanceTimersByTimeAsync(0);
+    try {
+      expect(sent).toHaveBeenCalledOnce();
+      expect(Date.now()).toBe(started);
+    } finally {
+      finish("SUMMARY\nslow harbor decisions");
+    }
+    const { prepared } = await send;
+    await h.build.idle();
     expect(h.generateText).toHaveBeenCalledTimes(building ? 1 : 0);
     expect(prepared.status).toBe("ready");
     expect(compaction.isFallbackSummary(prepared.compaction.summary)).toBe(true);
