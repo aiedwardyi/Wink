@@ -5,6 +5,22 @@ export function threadProjection(threadId) {
   const turns = new Map();
   const items = new Map();
   let cursor = -1;
+  const barriers = new Set();
+  async function through(sequence) {
+    if (cursor >= sequence) return;
+    const barrier = Promise.withResolvers();
+    const finish = () => { if (cursor >= sequence) barrier.resolve(); };
+    barriers.add(finish);
+    const signal = AbortSignal.timeout(10000);
+    const abort = () => barrier.reject(new Error("T3 event sequence not confirmed"));
+    signal.addEventListener("abort", abort);
+    try {
+      await barrier.promise;
+    } finally {
+      barriers.delete(finish);
+      signal.removeEventListener("abort", abort);
+    }
+  }
   const tables = {
     "run.created": runs, "run.updated": runs,
     "run-attempt.created": attempts, "run-attempt.updated": attempts,
@@ -31,6 +47,7 @@ export function threadProjection(threadId) {
       if (table === runs && frame.event.nodeId && frame.event.nodeId !== payload.rootNodeId) continue;
       table.set(payload.id, payload);
     }
+    for (const check of barriers) check();
   }
 
   function read(runId) {
@@ -46,7 +63,7 @@ export function threadProjection(threadId) {
     }
     return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal) };
   }
-  return { update, read };
+  return { update, read, through };
 }
 
 export function observe(state, { run, attempt, items }) {

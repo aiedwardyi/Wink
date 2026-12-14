@@ -140,7 +140,7 @@ test("Stop targets the replacement once and ignores late completion", async (t) 
   fixture.stop = async () => {};
   assert.equal((await (await stop("new")).json()).stopped, true);
   assert.equal((await stop("new")).status, 409);
-  assert.deepEqual(fixture.stops, Array(2).fill({ threadId, runId: "fixture-1" }));
+  assert.deepEqual(fixture.stops, Array(2).fill({ threadId, runId: "fixture-1", messageId: "new", cancelOnly: false, pending: [] }));
   fixture.event(1, "done", "cancelled", { runId: "fixture-1" });
   assert.equal((await bot()).messages.at(-1).id, "new");
   assert.equal((await bot()).busy, false);
@@ -179,7 +179,7 @@ test("an interrupted model switch retries only the selected line on the new mode
   assert.equal(pick.status, 200);
   assert.equal((await pick.json()).bot.busy, true);
   assert.equal((await stop("switch")).status, 200);
-  assert.deepEqual(fixture.stops, [{ threadId, runId: "fixture-1" }]);
+  assert.deepEqual(fixture.stops, [{ threadId, runId: "fixture-1", messageId: "switch", cancelOnly: false, pending: [] }]);
   const retry = (model: string) => post(path + "/messages/switch/edit", {
     text: "switch", expectedSelection: { ...selection, model },
   });
@@ -210,9 +210,11 @@ test("a replay cannot revive a cancelled queue entry or stop a different turn", 
   fixture.send = async () => ({ runId: "fixture-2", delivery: "queued" });
   await send("later", { deliver: "after" });
   assert.equal((await stop("later")).status, 409);
+  fixture.stop = async () => ["later"];
   const dropped = await post(path + "/queue/later", {}, "DELETE");
   assert.equal((await dropped.json()).cancelled, true);
-  assert.deepEqual(fixture.stops, [{ threadId, runId: "fixture-2" }]);
+  assert.deepEqual(fixture.stops, [{ threadId, runId: "fixture-2", messageId: "later", cancelOnly: true,
+    pending: [{ runId: "fixture-2", messageId: "later" }] }]);
   fixture.event(1, "done", "late queued result");
   const repeated = await send("later", { deliver: "after" });
   assert.equal((await repeated.json()).cancelled, true);
@@ -220,6 +222,31 @@ test("a replay cannot revive a cancelled queue entry or stop a different turn", 
   assert.equal(fixture.calls.length, 2);
   assert.equal((await bot()).busy, true);
   fixture.event(0, "done", "only the active answer");
+  assert.equal((await bot()).busy, false);
+});
+
+test("a queue cancellation without a matching receipt never claims success or restores text", async (t) => {
+  const { send, stop, fixture, path, post, snapshot, threadId } = await setup(t);
+  fixture.send = async () => ({ runId: "fixture-1", delivery: "queued" });
+  await send("pending", { deliver: "after" });
+  for (const response of [await post(path + "/queue/pending", {}, "DELETE"), await stop("pending")]) {
+    assert.equal(response.status, 409);
+  }
+  assert.equal((await snapshot()).queued[threadId]?.length, 1);
+  assert.ok(fixture.stops.every(item => item.cancelOnly === true));
+});
+
+test("queued receipts are restored at most once and in queue order", async (t) => {
+  const { send, stop, fixture, bot, snapshot, threadId } = await setup(t);
+  await send("active");
+  fixture.send = async () => ({ runId: "fixture-" + fixture.calls.length, delivery: "queued" });
+  await send("first", { deliver: "after" });
+  await send("second", { deliver: "after" });
+  fixture.stop = async () => ["second", "first", "first", "foreign"];
+  const response = await (await stop("active")).json();
+  assert.deepEqual(response.returned.map((row: { sendId: string }) => row.sendId), ["first", "second"]);
+  assert.equal((await snapshot()).queued[threadId]?.length ?? 0, 0);
+  assert.equal((await stop("active")).status, 409);
   assert.equal((await bot()).busy, false);
 });
 

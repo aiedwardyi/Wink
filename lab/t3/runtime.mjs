@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { stopForChat, withCommands } from "./runtime/control.mjs";
 import { startServer } from "./runtime/host.mjs";
 import { observe } from "./runtime/projection.mjs";
 import { session } from "./runtime/session.mjs";
@@ -129,10 +130,15 @@ export async function openT3({ root, onEvent, browser = false }) {
     return receipt.promise;
   }
 
-  async function stop({ threadId, runId }) {
+  async function stop(target) {
+    const { threadId, runId, pending } = target;
     ready();
     const thread = threads.get(threadId);
     if (!thread?.runs.has(runId)) throw new Error("Unknown or finished T3 run");
+    if (pending) {
+      return server.control(socket => withCommands(socket, command =>
+        stopForChat(thread, target, pending, command)));
+    }
     const result = await tools.call("t3_thread_interrupt", {
       threadId: thread.id, runId, clientRequestId: randomUUID(),
     });

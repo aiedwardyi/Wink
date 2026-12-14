@@ -1,0 +1,86 @@
+import { randomUUID } from "node:crypto";
+
+// Only the local bridge can issue Stop and conditional cancellation commands.
+export async function withCommands(socket, use) {
+  const ready = Promise.withResolvers();
+  const replies = new Map();
+  const abort = AbortSignal.timeout(15000);
+  function fail() {
+    const error = new Error("Trial control session interrupted");
+    ready.reject(error);
+    for (const pending of replies.values()) pending.reject(error);
+    replies.clear();
+  }
+  abort.addEventListener("abort", fail);
+  socket.onopen = () => ready.resolve();
+  socket.onerror = socket.onclose = fail;
+  socket.binaryType = "arraybuffer";
+  socket.onmessage = ({ data }) => {
+    try {
+      const frame = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString());
+      const pending = replies.get(frame.requestId);
+      if (!pending) return;
+      replies.delete(frame.requestId);
+      if (frame._tag === "Exit" && frame.exit?._tag === "Success" && Number.isSafeInteger(frame.exit.value?.sequence)) {
+        pending.resolve(frame.exit.value.sequence);
+      } else {
+        pending.reject(new Error("T3 refused " + pending.type));
+      }
+    } catch {
+      fail();
+    }
+  };
+  async function command(threadId, runId, type) {
+    if (type !== "queued-run.cancel" && type !== "run.interrupt") throw new Error("Invalid Stop command");
+    if (abort.aborted || socket.readyState !== WebSocket.OPEN) throw new Error("Trial control unavailable");
+    const id = randomUUID();
+    const payload = { type, commandId: id, threadId, runId, ...(type === "run.interrupt" && { holdQueue: true }) };
+    const result = Promise.withResolvers();
+    socket.send(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", payload, headers: [] }));
+    replies.set(id, { type, ...result });
+    return result.promise;
+  }
+  try {
+    await ready.promise;
+    return await use(command);
+  } finally {
+    abort.removeEventListener("abort", fail);
+    socket.close();
+  }
+}
+
+export async function stopForChat(thread, target, pending, command) {
+  const owned = thread.runs.get(target.runId);
+  if (target.threadId !== thread.winkId || !owned || owned.winkId !== target.messageId) {
+    throw new Error("Stale Stop");
+  }
+  const cancelOnly = target.cancelOnly === true;
+  const candidates = new Map();
+  for (const { runId, messageId } of pending) {
+    if (cancelOnly && runId !== target.runId) continue;
+    const entry = thread.runs.get(runId);
+    if (entry?.delivery === "queued" && entry.winkId === messageId) candidates.set(runId, entry);
+  }
+  if (cancelOnly && !candidates.has(target.runId)) throw new Error("Already picked up");
+  if (!cancelOnly) {
+    const seq = await command(thread.id, target.runId, "run.interrupt");
+    if (candidates.size) await thread.projection.through(seq);
+  }
+  const restored = [];
+  for (const [id, entry] of candidates) {
+    const matches = run => run?.id === id && run.threadId === thread.id && run.userMessageId === entry.messageId;
+    const before = thread.projection.read(id)?.run;
+    if (!matches(before) || before.status !== "queued" || (!cancelOnly && before.queueHeld !== true)) continue;
+    try {
+      const sequence = await command(thread.id, id, "queued-run.cancel");
+      await thread.projection.through(sequence);
+      const after = thread.projection.read(id)?.run;
+      if (matches(after) && after.status === "cancelled") restored.push(entry.winkId);
+    } catch (error) {
+      if (cancelOnly) throw error;
+      // The run may already have been promoted. Never infer a draft from cancellation alone.
+    }
+  }
+  if (cancelOnly && !restored.includes(target.messageId)) throw new Error("Already picked up");
+  return restored;
+}

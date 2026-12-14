@@ -106,7 +106,8 @@ test("Wink composer and response path with manual events only", { timeout: 12000
     const stopped = desktop.waitForResponse((res) => res.url().endsWith("/interrupt"));
     await busy.click();
     assert.equal((await stopped).status(), 200);
-    assert.deepEqual(fixture.stops, [{ threadId: fixture.calls[4].threadId, runId: "fixture-5" }]);
+    assert.deepEqual(fixture.stops, [{ threadId: fixture.calls[4].threadId, runId: "fixture-5",
+      messageId: fixture.calls[4].messageId, cancelOnly: false, pending: [] }]);
     fixture.event(4, "done", "Late answer");
     await desktop.reload();
     await desktop.locator(composer).waitFor();

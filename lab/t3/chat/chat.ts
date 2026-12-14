@@ -22,7 +22,8 @@ export type RunEvent = {
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
   send: (input: Send) => Promise<Receipt>;
-  stop: (target: { threadId: string; runId: string }) => Promise<void>;
+  stop: (target: { threadId: string; runId: string; messageId: string; cancelOnly: boolean;
+    pending: { runId: string; messageId: string }[] }) => Promise<void | string[]>;
   close: () => Promise<void>;
 }>;
 
@@ -324,15 +325,26 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     // Hold events across the interrupt RPC. A rejection must still deliver a racing answer.
     const raced: RunEvent[] = [];
     stopping = raced;
+    const returned: ReturnType<typeof queuedRow>[] = [];
     try {
-      await runtime.stop({ threadId, runId: turn.runId });
-      if (queued.has(id)) removeQueued(turn);
-      else if (active === turn) interrupt(turn);
+      // A queued line may be picked up before our first delta. Never interrupt it by mistake.
+      const cancelOnly = queued.has(id);
+      const candidates = cancelOnly ? [turn] : [...queued.values()];
+      const pending = candidates.map(item => ({ runId: item.runId, messageId: item.row.id }));
+      const result = await runtime.stop({ threadId, runId: turn.runId, messageId: id, cancelOnly, pending });
+      const confirmed = new Set(Array.isArray(result) ? result : []);
+      if (cancelOnly && !confirmed.has(id)) throw new Refusal(409, "Queue cancellation not confirmed");
+      for (const item of candidates) {
+        if (!confirmed.has(item.row.id) || queued.get(item.row.id) !== item) continue;
+        if (!queuedOnly) returned.push(queuedRow(item));
+        removeQueued(item);
+      }
+      if (active === turn) interrupt(turn);
     } finally {
       stopping = undefined;
       for (const event of raced) onEvent(event);
     }
-    return queuedOnly ? { cancelled: true, send: queuedRow(turn) } : { stopped: true };
+    return queuedOnly ? { cancelled: true, send: queuedRow(turn) } : { stopped: true, returned };
   }
 
   function patch(body: Body) {

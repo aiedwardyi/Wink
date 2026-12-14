@@ -47,6 +47,7 @@ try {
     chat: ["lab/t3/chat/bridge.test.ts", "lab/t3/chat/browser.test.ts"],
     runtime: ["lab/t3/runtime/*.test.mjs"],
     contracts: ["lab/t3/compare/contracts.test.ts"],
+    stop: ["lab/t3/runtime/control.test.mjs", "lab/t3/chat/bridge.test.ts"],
     compare: ["lab/t3/compare/browser.test.ts"],
     shared: ["lab/t3/compare/shared.test.ts"],
   };

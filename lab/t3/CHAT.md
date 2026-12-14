@@ -29,7 +29,9 @@ The runner checks memory before each suite. Use any subset of those names for a 
 
 The picker lists `gpt-5.4` and `gpt-5.5` under **Use a local model**. Both are literal fixture IDs. The trace distinguishes requested effort from the scripted default of medium. ACP has a separate single-model profile, `scripted`. It has no effort setting.
 
-In this trial Stop interrupts the active run. An unread follow-up can still run under the model selected when queued. Stop does not put that line back in the composer. The stopping view can temporarily hide a new partial and the Stop button while another view shows both. Explicit queue cancellation before pickup prevents the send. Resending requires entering the text again. A switch made during a run changes the next selection. Trying to steer a running model with a different one is unsupported.
+In the Wink trial, Stop interrupts the active run with `holdQueue: true`. A dedicated Node session can issue only the bridge's two Stop commands through this adapter. The session is revoked on shutdown. The bridge waits for the held queue projection, then cancels each matching queued run by ID. It returns text in queue order only after a successful command and its matching cancelled state. A promotion to a steer also produces a cancelled state, so that state alone cannot restore a draft. Queued Cancel never falls back to interrupting a running turn.
+
+The returned draft stays in the stopping tab across reload until edited or sent. Only synthetic text drafts persist in the tab. No chat history is read from browser storage. A switch made during a run changes the next selection. Trying to steer a running model with a different one is unsupported. Run the `stop` suite for the focused command and bridge checks. The standalone runtime's MCP interrupt remains available for the comparison control.
 
 ## Shared host
 

@@ -140,6 +140,16 @@ export async function startServer(root, { browser = false } = {}) {
         throw error;
       })
     : undefined;
+  let controller;
+  async function control(use) {
+    if (closed) throw new Error("Trial closed");
+    controller ??= issue("--subject", "trial-stop", "--scope", "orchestration:operate");
+    const grant = await controller;
+    if (closed) throw new Error("Trial closed");
+    return use(new WebSocket(origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2", {
+      headers: { authorization: "Bearer " + grant.token },
+    }));
+  }
   const server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
     "--auto-bootstrap-project-from-cwd"], true);
   let closed = false;
@@ -179,7 +189,11 @@ export async function startServer(root, { browser = false } = {}) {
     } finally {
       clearTimeout(kill);
       try {
-        if (web) await revoke(web);
+        try {
+          if (controller) await revoke(await controller);
+        } finally {
+          if (web) await revoke(web);
+        }
       } finally {
         try { await revoke(client); } finally { await revoke(observer); }
       }
@@ -197,7 +211,7 @@ export async function startServer(root, { browser = false } = {}) {
         if (info.pid !== server.child.pid || info.origin !== origin || info.serverVersion !== "0.1.16") {
           throw new Error("Unexpected T3 server identity");
         }
-        return { origin, token: client.token, readToken: observer.token, access, close, closed: server.closed, cwd };
+        return { origin, token: client.token, readToken: observer.token, access, control, close, closed: server.closed, cwd };
       }
       await delay(40);
     }
