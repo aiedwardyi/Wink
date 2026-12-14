@@ -6,7 +6,7 @@ const valid = (value: unknown): value is string =>
   typeof value === "string" && !!value && value === value.trim() && !/[\u0000-\u001f]/.test(value);
 const sequence = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const transportId = (id: unknown): id is number | string => valid(id) || sequence(id);
-const kinds = new Set(["command", "file-read", "file-change", "mcp-elicitation", "permission"]);
+const kinds = new Set(["command", "file-read", "file-change", "mcp-elicitation", "permission", "user_input"]);
 const decisions = new Set(["accept", "decline", "cancel"]);
 const commandId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -22,8 +22,20 @@ function button(data: string | Buffer, threadId: string) {
   if (Object.keys(packet).length !== (traced ? 8 : 5) || !record(payload) || Object.keys(payload).length !== 5 ||
       payload.type !== "runtime-request.respond" || payload.threadId !== threadId ||
       !valid(payload.commandId) || !commandId.test(payload.commandId) || !valid(payload.requestId) ||
-      !valid(payload.decision) || !decisions.has(payload.decision)) return;
-  return { requestId: payload.requestId, decision: payload.decision, command: payload.commandId };
+      (payload.answers === undefined ? !valid(payload.decision) || !decisions.has(payload.decision) :
+        !record(payload.answers))) return;
+  return { requestId: payload.requestId, decision: payload.decision, answers: payload.answers, command: payload.commandId };
+}
+
+// One non-empty answer for each asked question, and nothing else.
+function answered(questions: unknown, answers: unknown) {
+  if (!Array.isArray(questions) || !questions.length || !record(answers) ||
+      Object.keys(answers).length !== questions.length) return false;
+  return questions.every(question => {
+    if (!record(question) || !valid(question.id) || !Object.hasOwn(answers, question.id)) return false;
+    const texts = [answers[question.id]].flat();
+    return texts.length > 0 && texts.every(text => typeof text === "string" && !!text.trim());
+  });
 }
 
 function projection() {
@@ -45,11 +57,14 @@ function approval(rows: Projection, threadId: string, id: string) {
   const request = rows.runtimeRequests.get(id);
   const item = rows.turnItems.get(id);
   const node = rows.nodes.get(id);
+  const type = request?.kind === "user_input" ? "user_input_request" : "approval_request";
   if (!request || !item || !node || !valid(request.kind) || !kinds.has(request.kind) ||
+      item.type !== type || node.kind !== type ||
       request.status !== "pending" || request.resolvedAt !== null || request.decision !== undefined ||
       !record(request.responseCapability) || request.responseCapability.type !== "live" ||
       !valid(request.responseCapability.providerSessionId) || request.nodeId !== node.id ||
-      item.nodeId !== node.id || item.requestKind !== request.kind || item.threadId !== threadId ||
+      item.nodeId !== node.id || (type === "approval_request" && item.requestKind !== request.kind) ||
+      item.threadId !== threadId ||
       node.threadId !== threadId || !valid(item.runId) || node.runId !== item.runId ||
       item.status !== "waiting" || node.status !== "waiting" || item.completedAt != null || node.completedAt != null) return;
 
@@ -72,7 +87,7 @@ function approval(rows: Projection, threadId: string, id: string) {
       turn.providerThreadId !== run.providerThreadId || turn.status !== "running" || turn.completedAt != null) return;
   return JSON.stringify([run.id, attempt.id, attempt.attemptOrdinal, run.rootNodeId, run.providerInstanceId,
     run.providerThreadId, turn.id, node.id, item.id, request.kind, request.responseCapability.providerSessionId,
-    item.prompt, item.reason, item.appName, item.pushHooks, item.options]);
+    item.prompt, item.reason, item.appName, item.pushHooks, item.options, item.questions]);
 }
 
 export function createNativeApproval(threadId: string) {
@@ -130,9 +145,9 @@ export function createNativeApproval(threadId: string) {
       const node = table === "nodes";
       const requestId = node ? row.runtimeRequestId : row.requestId;
       const owner = owners[table].get(row.id);
-      const isApproval = (node ? row.kind : row.type) === "approval_request";
-      if (owner && (!isApproval || owner !== requestId)) throw new Error("Replaced approval record");
-      if (!isApproval) return;
+      const isRequest = ["approval_request", "user_input_request"].includes(String(node ? row.kind : row.type));
+      if (owner && (!isRequest || owner !== requestId)) throw new Error("Replaced approval record");
+      if (!isRequest) return;
       if (!valid(requestId)) throw new Error("Missing approval id");
       owners[table].set(row.id, requestId);
       key = requestId;
@@ -208,9 +223,10 @@ export function createNativeApproval(threadId: string) {
     try {
       const reply = button(data, threadId);
       if (!reply || commands.has(reply.command) || retired.has(reply.requestId) || !pending.has(reply.requestId)) return false;
-      const { options } = rows.turnItems.get(reply.requestId)!;
-      if (options !== undefined && (!Array.isArray(options) ||
-          !options.some(option => option?.decision === reply.decision))) return false;
+      const { type, options, questions } = rows.turnItems.get(reply.requestId)!;
+      if (type === "user_input_request" ? !answered(questions, reply.answers) : reply.answers !== undefined ||
+          (options !== undefined && (!Array.isArray(options) ||
+            !options.some(option => option?.decision === reply.decision)))) return false;
       pending.delete(reply.requestId);
       retired.add(reply.requestId);
       commands.add(reply.command);

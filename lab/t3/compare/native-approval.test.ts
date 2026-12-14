@@ -216,3 +216,31 @@ test("other RPCs cannot mint approvals, and stream failure or close revokes them
   closed.observe(chunk(snapshot({}, 2)));
   assert.equal(closed.permits(answer()), false);
 });
+
+function question(id = "input") {
+  const asked = prompt(id);
+  return { request: { ...asked.request, kind: "user_input" }, node: { ...asked.node, kind: "user_input_request" },
+    item: { ...asked.item, type: "user_input_request", requestKind: undefined, prompt: undefined,
+      questions: [{ id: "choice", header: "Confirm", question: "Continue?" }] } };
+}
+
+test("one exact answer passes for the pending question on this thread", () => {
+  const asked = question();
+  const both = { nodes: [node, asked.node], runtimeRequests: [request, asked.request], turnItems: [item, asked.item] };
+  const reply = (answers: unknown, fields = {}) => answer({ requestId: "input", decision: undefined, answers, ...fields });
+  const guard = observed(snapshot(both));
+  for (const bad of [reply({}), reply({ choice: "" }), reply({ choice: [] }), reply({ choice: 1 }), reply(["Yes"]),
+    reply({ choice: "Yes", other: "No" }), reply({ other: "Yes" }), reply({ choice: "Yes" }, { threadId: "foreign" }),
+    reply({ choice: "Yes" }, { decision: "accept" }), answer({ requestId: "input" }),
+    answer({ decision: undefined, answers: { choice: "Yes" } })]) {
+    assert.equal(guard.permits(bad), false);
+  }
+  assert.equal(guard.permits(reply({ choice: "Yes" })), true);
+  assert.equal(guard.permits(reply({ choice: "Yes" })), false);
+  assert.equal(guard.permits(reply({ choice: "Yes" }, { commandId: "9e88e718-5433-4e8e-b4db-7b32efcddc60" })), false);
+  const answered = observed(snapshot({ ...both, runtimeRequests: [request, { ...asked.request, status: "resolved" }] }));
+  assert.equal(answered.permits(reply({ choice: "Yes" })), false);
+  assert.equal(observed(snapshot({ ...both, turnItems: [item, { ...asked.item, type: "approval_request" }] }))
+    .permits(reply({ choice: "Yes" })), false);
+});
+

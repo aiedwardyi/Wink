@@ -99,6 +99,10 @@ function resolveApproval(turnId, result, error) {
   approvals.delete(turnId);
   const { threadId, item } = pending;
   if (turns.get(threadId)?.id !== turnId) return;
+  if (!item) {
+    const reply = error === undefined ? result?.answers?.choice?.answers : undefined;
+    return answer(threadId, Array.isArray(reply) ? `Answered ${reply.join(", ")}.` : "Declined.", true);
+  }
   const approved = error === undefined && result?.decision === "accept";
   item.status = approved ? "completed" : "declined";
   notify("item/completed", { threadId, turnId, item, completedAtMs: Date.now() });
@@ -170,7 +174,8 @@ lines.on("line", line => {
       reply({ turn });
       notify("turn/started", { threadId, turn });
       if (text === "question") {
-        return write({ id: randomUUID(), method: "item/tool/requestUserInput",
+        approvals.set(turn.id, { threadId });
+        return write({ id: turn.id, method: "item/tool/requestUserInput",
           params: { threadId, turnId: turn.id, isBlocking: true, itemId: randomUUID(),
             questions: [{ id: "choice", header: "Confirm", question: "Continue?" }] } });
       }

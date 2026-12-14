@@ -45,10 +45,10 @@ Use a fresh, absolute, empty local directory per session. The parent must exist.
 
 | Engine | Model | Scripted behavior |
 | --- | --- | --- |
-| `codex` | `gpt-5.4`, `gpt-5.5` | Codex app-server over stdio. Send `hold` for a partial answer, `question` for input or `failure` for a provider error. |
+| `codex` | `gpt-5.4`, `gpt-5.5` | Codex app-server over stdio. Send `hold` for a partial answer, `question` for input that replies `Answered <text>.` or `failure` for a provider error. |
 | `acp` | `scripted` | Local ACP command. Send `trial-park` then steer with `trial-continue` to exercise a restart. |
 
-Other selections reject. The fixtures implement only the protocol paths exercised here. Live accounts, model quality, real provider compatibility and answering input requests are outside this trial.
+Other selections reject. The fixtures implement only the protocol paths exercised here. Live accounts, model quality, real provider compatibility and answering input requests from the Wink layout are outside this trial.
 
 ## Delivery and events
 

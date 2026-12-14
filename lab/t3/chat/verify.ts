@@ -67,6 +67,7 @@ try {
     actions: ["lab/t3/compare/connected-actions.test.ts"],
     approvals: ["--test-name-pattern=one-time approval", "lab/t3/compare/connected-actions.test.ts"],
     steer: ["lab/t3/compare/steer-approval.test.mjs"],
+    answers: ["lab/t3/compare/answers.test.ts"],
     scope: ["lab/t3/runtime/live-host.test.mjs", "lab/t3/compare/per-model.test.ts"],
     policy: ["lab/t3/compare/native-approval.test.ts", "lab/t3/compare/persona.test.ts",
       "lab/t3/compare/native-routes.test.ts", "lab/t3/runtime/fixture-approval.test.mjs"],
