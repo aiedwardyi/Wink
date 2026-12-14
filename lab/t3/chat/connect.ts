@@ -225,7 +225,7 @@ export function createConnection(options: ConnectionOptions) {
         if (input.threadId !== threadId) throw new Refusal(403, "Unexpected thread");
         selectModel(instances, { instanceId: input.engine, model: input.model, effort: input.effort });
         sends.set(input.messageId, { page: page!, input, prepared: false });
-        const receipt = await host.send(input);
+        const receipt = await host.send(input, page);
         if (receipt.delivery === "queued") {
           const { messageId: sendId, text } = input;
           drafts.register({ sessionId, clientId, threadId },

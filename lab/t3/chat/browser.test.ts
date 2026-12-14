@@ -68,7 +68,11 @@ test("Wink composer and response path with manual events only", { timeout: 12000
     fixture.event(1, "delta", " chat open.", restart);
     await bubble(desktop, "bot", "Keep the same chat open.").waitFor();
     await busy.waitFor();
-    assert.equal(await bubble(desktop, "bot", "First draft").count(), 0);
+    // Restart ends the old attempt. Its partial reply must remain separate and marked stopped.
+    const previous = bubble(desktop, "bot", "First draft");
+    await previous.getByText("Stopped", { exact: true }).waitFor();
+    assert.equal(await previous.count(), 1);
+    assert.equal(await previous.getByText("Keep the same chat open.").count(), 0);
     const final = "Keep the same chat open. Check that the new reply appears once.\n\nExample: 대화를 이어서 보여 주세요.";
     fixture.event(1, "done", final, restart);
     await bubble(desktop, "bot", "대화를 이어서").waitFor();

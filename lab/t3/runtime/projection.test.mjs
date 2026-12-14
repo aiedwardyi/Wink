@@ -3,6 +3,26 @@ import test from "node:test";
 
 import { observe, threadProjection } from "./projection.mjs";
 
+test("an approval can precede the pointer on the attempt, but only a unique active turn can fill it", () => {
+  const base = snapshot(1,"new","A");
+  const turn = { id:"turn", nodeId:base.run.rootNodeId, runAttemptId:base.attempt.id,
+    providerThreadId:"provider", status:"running" };
+  function read(providerTurns, pointer = null) {
+    const projection = threadProjection("thread");
+    projection.update([{kind:"snapshot",snapshotSequence:1, projection:{
+      thread:{ id:"thread" }, runs:[{ ...base.run, providerThreadId:"provider",providerInstanceId:"model" }],
+      attempts:[{ ...base.attempt,providerThreadId:"provider",providerInstanceId:"model",providerTurnId:pointer }],
+      providerTurns, nodes:[], turnItems:[],
+    }}]);
+    return projection.read("reused").attempt.providerTurnId;
+  }
+  assert.equal(read([turn]), "turn");
+  assert.equal(read([turn, { ...turn, id:"second" }]), null);
+  assert.equal(read([{ ...turn, runAttemptId:"other" }]), null);
+  assert.equal(read([{ ...turn, nodeId:"other" }]), null);
+  assert.equal(read([turn],"conflict"), "conflict");
+});
+
 function snapshot(number, messageId, text, status = "running") {
   const rootNodeId = "node-" + number;
   const activeAttemptId = "try-" + number;

@@ -35,18 +35,48 @@ function file(path) {
   return id;
 }
 
+const catalog = /^models_cache(?:\.(?:[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}|T3 Code))?\.json$/;
+const database = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\.sqlite(?:-(?:shm|wal|journal))?$/;
+const dateParts = [/^\d{4}$/, /^(?:0[1-9]|1[0-2])$/, /^(?:0[1-9]|[12]\d|3[01])$/];
+const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const rollout = new RegExp("^rollout-(\\d{4}-\\d{2}-\\d{2})T\\d{2}-\\d{2}-\\d{2}-" +
+  uuid + "(?:_" + uuid + ")?\\.jsonl$");
+
+function checkSessions(path, date = []) {
+  directory(path);
+  const part = dateParts[date.length];
+  for (const name of readdirSync(path)) {
+    if (part) {
+      if (!part.test(name)) throw invalid();
+      checkSessions(join(path, name), [...date, name]);
+    } else {
+      if (rollout.exec(name)?.[1] !== date.join("-")) throw invalid();
+      file(join(path, name));
+    }
+  }
+}
+
 export function checkHome(path) {
   directory(path);
   const names = readdirSync(path);
-  if (names.some(name => !["config.toml", "auth.json", "state"].includes(name))) throw invalid();
+  for (const name of names) {
+    if (name === "config.toml" || name === "auth.json") continue;
+    const entry = join(path, name);
+    if (name === "auth.lock" || name === ".sqlite-maintenance.lock" || catalog.test(name)) {
+      file(entry);
+    } else if (name === "state") {
+      directory(entry);
+      for (const item of readdirSync(entry)) {
+        if (item !== ".sqlite-maintenance.lock" && !database.test(item)) throw invalid();
+        file(join(entry, item));
+      }
+    } else if (name === "sessions") checkSessions(entry);
+    else if (name === "tmp") directory(entry, []);
+    else throw invalid();
+  }
   const settings = join(path, "config.toml");
   const id = file(settings);
   if (!readFileSync(settings).equals(Buffer.from(config))) throw invalid();
-  if (names.includes("state")) {
-    const state = join(path, "state");
-    directory(state);
-    for (const name of readdirSync(state)) file(join(state, name));
-  }
   const auth = names.includes("auth.json") ? file(join(path, "auth.json")) : undefined;
   return { id, auth };
 }

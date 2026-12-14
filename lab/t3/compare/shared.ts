@@ -1,7 +1,9 @@
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import { pictureContext } from "../../../.claude/skills/verify-wink/picture-shots.mjs";
 import { withChat, type PreviewMode } from "../chat/browser.ts";
-import type { ChatOptions } from "../chat/chat.ts";
+import type { BrowserOptions } from "../chat/browser.ts";
+import { createPersona } from "./persona.ts";
+import { createNativeApproval } from "./native-approval.ts";
 import { bindThread, chatRoutes, checkSession, threadUrl } from "../inner/mount.ts";
 import { createDisplay } from "./display.ts";
 import { nativeProfiles, permits } from "./native-commands.ts";
@@ -12,6 +14,7 @@ import { openT3 } from "../runtime.mjs";
 type Inspect = (frame: string) => void;
 type Access = NonNullable<Awaited<ReturnType<typeof openT3>>["inner"]> & {
   inspect?: Inspect;
+  persona?: ReturnType<typeof createPersona>;
   profiles?: ReturnType<typeof nativeProfiles>;
   history?: ReturnType<typeof nativeHistory>;
 };
@@ -35,16 +38,24 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
   const server: WebSocket = access.rpc();
   const scope = shellScope(access.threadId, history);
   server.binaryType = "arraybuffer";
+  const approvals = access.persona && createNativeApproval(access.threadId);
+  let commands = Promise.resolve();
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
+    approvals?.close();
     server.close();
     void route.close().catch(() => {});
   };
-  route.onClose(() => server.close());
+  route.onClose(close);
   server.onerror = () => { audit("socket error"); close(); };
   server.onclose = close;
   server.onmessage = ({ data }) => {
     try {
-      const frame = scope.response(typeof data === "string" ? data : Buffer.from(data));
+      const scoped = scope.response(typeof data === "string" ? data : Buffer.from(data));
+      approvals?.observe(scoped);
+      const frame = access.persona ? access.persona.response(scoped) : scoped;
       access.inspect?.(frame.toString());
       route.send(frame);
     } catch {
@@ -52,8 +63,21 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
       close();
     }
   };
+  function transmit(packet: { _tag: string }) {
+    if (closed) return;
+    const encoded = JSON.stringify(packet);
+    const deliver = () => {
+      if (closed || server.readyState !== WebSocket.OPEN) return;
+      // The client groups acknowledgements, the T3 server counts each one.
+      const count = packet._tag === "Ack" ? batch : 1;
+      for (let i = 0; i < count; i++) server.send(encoded);
+    };
+    if (server.readyState === WebSocket.CONNECTING) server.addEventListener("open", deliver, { once: true });
+    else deliver();
+  }
   route.onMessage(data => {
-    if (!permits(data, access.threadId, audit, access.profiles)) {
+    if (closed) return;
+    if (!permits(data, access.threadId, audit, access.profiles) && !approvals?.permits(data)) {
       // Reject only this request. Optional shell subscriptions share the chat socket.
       try {
         const { _tag, id, tag } = JSON.parse(data.toString());
@@ -76,14 +100,24 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
     if (packet._tag === "Request" && packet.tag === "orchestration.subscribeThread") {
       audit(packet.payload.acceptBoundedSnapshot ? "bounded thread requested" : "full thread requested");
     }
-    data = JSON.stringify(packet);
-    if (server.readyState === WebSocket.CONNECTING) {
-      server.addEventListener("open", () => server.send(data), { once: true });
-    } else if (server.readyState === WebSocket.OPEN) {
-      // The web client acknowledges four chunks at once. The host socket counts individual acks.
-      const count = packet._tag === "Ack" ? batch : 1;
-      for (let i = 0; i < count; i++) server.send(data);
+    const persona = access.persona;
+    if (!persona || packet._tag !== "Request" || packet.tag !== "orchestration.dispatchCommand") {
+      return transmit(packet);
     }
+    // Preserve command order while recall runs. Stream acknowledgements remain independent.
+    commands = commands.then(async () => {
+      if (closed) return;
+      try {
+        await persona.request(packet);
+      } catch {
+        if (closed) return;
+        const denial = JSON.stringify({ _tag: "Exit", requestId: packet.id,
+          exit: { _tag: "Failure", cause: [{ _tag: "Die", defect: "Could not prepare this message" }] } });
+        route.send(scope.response(denial));
+        return;
+      }
+      transmit(packet);
+    }).catch(close);
   });
 }
 
@@ -120,7 +154,8 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
     if (url.pathname.endsWith("/history")) {
       if (history) {
         try {
-          const json = await history.page(url);
+          const result = await history.page(url);
+          const json = access.persona ? access.persona.history(result) : result;
           audit("thread history");
           return await route.fulfill({ json, headers: { "cache-control": "no-store" } });
         } catch { /* Refuse the page without exposing the upstream error. */ }
@@ -138,11 +173,12 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
 }
 
 export async function withShared<T>({
-  mountInner, drive, audit = () => {}, afterClose, inspect, mode, openRuntime = openT3, chatOptions = {},
+  mountInner, drive, audit = () => {}, afterClose, inspect, mode, openRuntime = openT3, chatOptions = {}, prepareNative,
 }: {
   mode?: PreviewMode;
   openRuntime?: typeof openT3;
-  chatOptions?: ChatOptions;
+  chatOptions?: BrowserOptions;
+  prepareNative?: (thread: string, text: string) => Promise<string>;
   mountInner: (input: Mount) => Promise<T>;
   drive: (input: Mounted<T> & { wink: Page; openInner: (width: number) => Promise<Mounted<T>> }) => Promise<void>;
   audit?: Audit;
@@ -158,7 +194,10 @@ export async function withShared<T>({
     const runtime = await openRuntime({ ...options, browser: true });
     try {
       if (!runtime.inner) throw new Error("Missing native thread access");
-      access = { ...runtime.inner, inspect, profiles };
+      const id = runtime.inner.threadId;
+      if (prepareNative && !profiles) throw new Error("Missing trial model catalog");
+      const persona = prepareNative && createPersona(id, text => prepareNative(id, text));
+      access = { ...runtime.inner, inspect, profiles, persona };
       threadUrl(access.origin, "local", access.threadId);
       checkSession(await access.session());
     } catch (error) {

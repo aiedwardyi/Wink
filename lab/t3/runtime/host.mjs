@@ -46,7 +46,7 @@ async function prepare(root, profile) {
     await mkdir(join(root, dir));
   }
   const providerInstances = {};
-  for (const driver of ["claude", "cursor", "fx", "opencode", "antigravity", "kiro", "pi", "muse", "acpRegistry"]) {
+  for (const driver of ["claudeAgent", "cursor", "fx", "opencode", "antigravity", "kiro", "pi", "muse", "acpRegistry"]) {
     providerInstances[driver] = { driver, enabled: false };
   }
   const binaryPath = live?.binaryPath ?? join(root, "bin", "codex.exe");

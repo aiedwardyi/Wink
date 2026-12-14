@@ -1,6 +1,6 @@
 import { winkMode } from "./shell-mode";
 import "./storage";
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatView } from "@/components/ChatView";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -10,6 +10,7 @@ import { applyGeometry, readGeometry } from "@/lib/geometry";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import { applySkin, readSkin } from "@/lib/skins";
 import { StoreProvider, useStore, type Bot } from "@/state/store";
+import { controlResponse, reclaim } from "./reclaim";
 import { WinkShell } from "./shell";
 import "@/styles.css";
 
@@ -22,6 +23,12 @@ function WinkChat() {
   const { state } = useStore();
   const bot: (Bot & { trialMessage?: string | null }) | undefined = state.bots[0];
   const target = bot?.trialMessage ?? (bot && state.acceptedSends[bot.threadId]?.[0]?.sendId);
+  const trial = state.hydrated && bot?.id === "trial-bot" && bot.threadId === "trial-thread";
+  const pending = state.pendingQueued["trial-thread"];
+
+  useEffect(() => {
+    if (trial) void reclaim(pending);
+  }, [trial, state.snapshots, pending]);
 
   // Wink's interrupt POST names the bot. Bind it to the displayed attempt too.
   useLayoutEffect(() => {
@@ -31,13 +38,18 @@ function WinkChat() {
           (url === "/api/config" && init?.method === "PATCH"))) {
         return Promise.reject(new Error("Unavailable in the isolated chat"));
       }
-      if (!target || url !== "/api/bots/" + bot?.id + "/interrupt") return request(url, init);
-      const headers = new Headers(init?.headers);
-      headers.set("x-trial-message", target);
-      return request(url, { ...init, headers });
+      const stop = url === "/api/bots/" + bot?.id + "/interrupt";
+      if (stop && target) {
+        const headers = new Headers(init?.headers);
+        headers.set("x-trial-message", target);
+        init = { ...init, headers };
+      }
+      const response = request(url, init);
+      const cancel = init?.method === "DELETE" && typeof url === "string" && /^\/api\/bots\/trial-bot\/queue\/[\w.-]+$/.test(url);
+      return trial && (stop || cancel) ? response.then(controlResponse) : response;
     };
     return () => { window.fetch = request; };
-  }, [target, bot?.id]);
+  }, [target, bot?.id, trial]);
 
   if (!state.hydrated || !bot) return null;
   if (winkMode === "wink") return (

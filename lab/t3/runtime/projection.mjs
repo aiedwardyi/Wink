@@ -1,3 +1,5 @@
+import { withActiveTurn } from "./active-turn.mjs";
+
 const confirmedSteer = Symbol("observed steer confirmation");
 
 export function threadProjection(threadId) {
@@ -66,7 +68,7 @@ export function threadProjection(threadId) {
   function read(runId) {
     const run = runs.get(runId);
     if (!run) return;
-    const attempt = attempts.get(run.activeAttemptId);
+    const attempt = withActiveTurn(run, attempts.get(run.activeAttemptId), turns);
     const records = [];
     for (const item of items.values()) {
       if (item.runId !== runId || item.threadId !== threadId) continue;

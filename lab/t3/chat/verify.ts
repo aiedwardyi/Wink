@@ -56,6 +56,19 @@ try {
       "lab/t3/chat/live-chat.test.ts", "lab/t3/chat/paging.test.ts", "lab/t3/chat/bridge.test.ts",
       "lab/t3/runtime/subscribe.test.mjs", "lab/t3/runtime/live-host.test.mjs"],
     look: ["lab/t3/chat/view-changes.test.ts", "lab/t3/chat/view.test.ts"],
+    grant: ["lab/t3/compare/page-grant.test.ts"],
+    activity: ["lab/t3/chat/activity.test.ts"],
+    launch: ["lab/t3/chat/launch-row.test.ts"],
+    ordering: ["lab/t3/live/ordering.test.mjs"],
+    reclaim: ["lab/t3/chat/reclaim.test.ts"],
+    diagram: ["lab/t3/compare/diagram.test.ts"],
+    stage: ["lab/t3/setup/stage.test.mjs"],
+    connected: ["lab/t3/compare/connected.test.ts"],
+    actions: ["lab/t3/compare/connected-actions.test.ts"],
+    approvals: ["--test-name-pattern=one-time approval", "lab/t3/compare/connected-actions.test.ts"],
+    scope: ["lab/t3/runtime/live-host.test.mjs", "lab/t3/compare/per-model.test.ts"],
+    policy: ["lab/t3/compare/native-approval.test.ts", "lab/t3/compare/persona.test.ts",
+      "lab/t3/compare/native-routes.test.ts", "lab/t3/runtime/fixture-approval.test.mjs"],
     contracts: ["lab/t3/compare/contracts.test.ts"],
     stop: ["lab/t3/runtime/control.test.mjs", "lab/t3/runtime/projection.test.mjs", "lab/t3/chat/bridge.test.ts"],
     compare: ["lab/t3/compare/browser.test.ts", "lab/t3/compare/queue.test.ts"],
@@ -66,6 +79,12 @@ try {
       "-t", "user stop on queued sends|Stop puts a send back|Stop returns the queue|reruns a live switch|drops a delayed switch"],
   };
   for (const name of process.argv.length > 3 ? process.argv.slice(3) : ["types", "chat"]) {
+    if (name === "connected-preview" || name === "connected-check") {
+      checkMemory();
+      env.PLAYWRIGHT_BROWSERS_PATH = join(process.env.LOCALAPPDATA!, "ms-playwright");
+      run("lab/t3/compare/drive.ts", name === "connected-preview" ? "preview" : "preview-check");
+      continue;
+    }
     if (name === "preview" || name === "preview-check") {
       checkMemory();
       env.PLAYWRIGHT_BROWSERS_PATH = join(process.env.LOCALAPPDATA!, "ms-playwright");

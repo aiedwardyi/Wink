@@ -113,5 +113,8 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
   if (result?.threadId !== threadId || result.projectId !== projectId || result.t3ThreadId !== t3ThreadId ||
       typeof result.projection?.read !== "function" ||
       typeof result.projection.through !== "function") throw new Error("Invalid resumed T3 projection");
+  // A second client can reconfigure the thread while the snapshot is in flight.
+  const confirmed = await tools.call("t3_thread_configure", { threadId: t3ThreadId });
+  if (!isDeepStrictEqual(confirmed, current)) throw new Error("T3 selection changed during resume");
   return { projection: result.projection, selection: expected };
 }

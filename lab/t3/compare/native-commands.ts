@@ -1,4 +1,4 @@
-import { instance, type ChatOptions } from "../chat/chat.ts";
+import { instance, offered, type ChatOptions } from "../chat/chat.ts";
 import type { InstanceInfo, ModelSelection } from "../../../src/state/store-types.ts";
 
 const reads = new Set([
@@ -28,12 +28,12 @@ export function nativeProfiles(options: ChatOptions & { live?: Live }, injected:
   return live.instances;
 }
 
-function supports(profiles: InstanceInfo[], instanceId: unknown, model: unknown, effort?: unknown) {
+function supports(profiles: InstanceInfo[], instanceId: unknown, model: unknown, effort?: unknown, optionId?: string) {
   const matches = profiles.filter(profile => profile.instanceId === instanceId);
   const [profile] = matches;
   return valid(instanceId) && valid(model) && matches.length === 1 && profile.snapshot.state === "available" &&
     profile.models.options.some(option => option.id === model) &&
-    (effort === undefined || (valid(effort) && profile.capabilities?.effortLevels?.some(level => level === effort) === true));
+    profile.snapshot.authenticated !== false && (effort === undefined || offered(profile, model, effort, optionId));
 }
 
 const efforts = new Set(["reasoningEffort", "effort", "reasoning", "variant", "reasoning_effort",
@@ -44,7 +44,7 @@ function selection(input: unknown, profiles?: InstanceInfo[]) {
   const { instanceId, model, options = [] } = input;
   if (!Array.isArray(options) && !record(options)) return false;
   const entries = Array.isArray(options) ? options : Object.entries(options).map(([id, value]) => ({ id, value }));
-  let effort: string | undefined;
+  let effort: string | undefined, optionId: string | undefined;
   const seen = new Set<string>();
   for (const entry of entries) {
     if (!record(entry) || !only(entry, "id", "value") || !valid(entry.id) || seen.has(entry.id)) return false;
@@ -54,8 +54,9 @@ function selection(input: unknown, profiles?: InstanceInfo[]) {
     if (effort !== undefined || !valid(entry.value) ||
         !(profiles ? efforts.has(entry.id) : entry.id === "reasoningEffort")) return false;
     effort = entry.value;
+    optionId = entry.id;
   }
-  if (profiles) return supports(profiles, instanceId, model, effort);
+  if (profiles) return supports(profiles, instanceId, model, effort, optionId);
   return supports([instance], instanceId, model) && (effort === undefined || effort === "medium");
 }
 

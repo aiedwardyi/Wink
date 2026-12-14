@@ -7,8 +7,9 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { chromium, type BrowserContextOptions, type Page } from "playwright";
 import { build } from "vite";
-import { startBridge, type Assets } from "./bridge.ts";
-import type { ChatOptions, OpenT3 } from "./chat.ts";
+import { startBridge, type Assets, type BridgeOptions } from "./bridge.ts";
+import type { OpenT3 } from "./chat.ts";
+import { launchRows } from "./launch-row.ts";
 import { trialView } from "./view-build.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -17,7 +18,7 @@ const scratch = join(root, ".omb-scratch");
 async function buildChat() {
   const result = await build({
     root, configFile: false, envFile: false, logLevel: "error",
-    plugins: [trialView, tailwindcss({ optimize: false })],
+    plugins: [launchRows, trialView, tailwindcss({ optimize: false })],
     resolve: { alias: { "@": join(root, "src") } },
     cacheDir: join(scratch, "vite"),
     worker: { format: "es" },
@@ -49,7 +50,7 @@ async function buildChat() {
 type OpenPage = (options: BrowserContextOptions, observe: (page: Page) => void) => Promise<Page>;
 
 export type PreviewMode = "preview" | "preview-check";
-function launchBrowser(mode?: PreviewMode) {
+export function launchBrowser(mode?: PreviewMode) {
   const localShell = join(scratch, "chromium/chrome-headless-shell.exe");
   return chromium.launch({
     headless: mode !== "preview",
@@ -62,7 +63,10 @@ function launchBrowser(mode?: PreviewMode) {
 
 type Drive = (openPage: OpenPage, disconnect: (page: Page) => Promise<void>) => Promise<void>;
 
-export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOptions = {}, mode?: PreviewMode) {
+export type BrowserOptions = BridgeOptions & { registerPage?: (id: string) => () => void };
+
+export async function withChat(openT3: OpenT3, drive: Drive, options: BrowserOptions = {}, mode?: PreviewMode) {
+  const { registerPage } = options;
   const sidebar = options.sidebar === true;
   const assets = await buildChat();
   const bridge = await startBridge(openT3, assets, options);
@@ -73,10 +77,19 @@ export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOption
       await drive(async (options, observe) => {
         const context = await browser.newContext({ ...options, locale: "en-US", serviceWorkers: "block", acceptDownloads: false, permissions: [] });
         const id = randomUUID();
+        if (registerPage) {
+          const revoke = registerPage(id);
+          context.once("close", revoke);
+          await context.addInitScript(origin => {
+            if (window === top && location.origin === origin && location.pathname === "/") {
+              Object.defineProperty(window, "__winkT3Connected", { value: true });
+            }
+          }, bridge.origin);
+        }
         await context.routeWebSocket("**/*", socket => socket.close());
         await context.route("**/*", (route) => {
           const req = route.request();
-          if (new URL(req.url()).origin !== bridge.origin) return route.abort();
+          if (new URL(req.url()).origin !== bridge.origin || req.redirectedFrom()) return route.abort();
           return route.continue({ headers: { ...req.headers(), "x-trial": bridge.token, "x-trial-page": id } });
         });
         const page = await context.newPage();

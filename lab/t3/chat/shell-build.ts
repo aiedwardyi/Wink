@@ -5,7 +5,7 @@ import { build } from "vite";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
-// Only the native page gets the read-only sidebar and inlined avatar.
+// Only the native page gets the isolated store and the thread's model catalog.
 export async function buildNativeShell() {
   const sidebar = join(root, "lab/t3/chat/shell-state.tsx");
   const result = await build({
@@ -14,11 +14,18 @@ export async function buildNativeShell() {
     define: { "process.env.NODE_ENV": '"production"' },
     resolve: { alias: [
       { find: "@/state/store", replacement: sidebar },
+      { find: "@/lib/cross-model-picker", replacement: join(root, "lab/t3/chat/shell-models.ts") },
       { find: "@/lib/joined-rooms", replacement: sidebar },
       { find: "../../shared/bot-avatar", replacement: sidebar },
       { find: "@", replacement: join(root, "src") },
     ] },
-    plugins: [tailwindcss({ optimize: false })],
+    plugins: [tailwindcss({ optimize: false }), {
+      name: "wink-picker-layer",
+      enforce: "pre",
+      resolveId(source, importer) {
+        if (source === "react-dom" && importer?.endsWith("/src/components/ModelPicker.tsx")) return sidebar;
+      },
+    }],
     worker: { format: "es" },
     build: {
       target: "chrome140", write: false, minify: false, copyPublicDir: false,

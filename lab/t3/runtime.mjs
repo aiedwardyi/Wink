@@ -35,6 +35,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     : await startServer(root, { browser });
   const threads = new Map();
   const owners = new Map();
+  const directConsent = live?.onConsent && typeof server.control === "function";
+  const chatConsent = live?.onProjection && !live.onConsent && typeof server.control === "function";
   let tools, streams, projectId, closing;
   let exited = false;
 
@@ -63,8 +65,11 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (closing || (thread.steering && !error)) return;
     for (const [runId, state] of thread.runs) {
       const snapshot = thread.projection?.read(runId);
-      if (!snapshot && !error) continue;
-      const events = error ? [{ type: "error", text: error.message }] : observe(state, snapshot);
+      if (!snapshot && !error) {
+        if (chatConsent) thread.consent.finish(state);
+        continue;
+      }
+      const events = error ? [{ type: "error", text: error.message, connectionLost: true }] : observe(state, snapshot);
       const active = !error && (live?.onProjection || thread.consent) && activeSnapshot(state, snapshot);
       thread.consent?.observe(state, active);
       if (state.finished || error) thread.runs.delete(runId);
@@ -105,7 +110,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       const thread = {
         winkId: threadId, key: randomUUID(), runs: new Map(), receipts: new Map(), pending: Promise.resolve(),
       };
-      if (live?.onConsent && typeof server.control === "function") {
+      if (directConsent || chatConsent) {
         thread.consent = bindConsent(thread, server, live.onConsent, ready);
       }
       threads.set(threadId, thread);
@@ -225,11 +230,14 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const { runId, delivery } = result;
     const previous = thread.runs.get(runId);
     thread.consent?.finish(previous);
-    thread.runs.set(runId, { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
-      attemptId: previous?.attemptId, ordinal: previous?.ordinal, requesterId, instanceId: engine });
+    // Keep Stop available immediately, but bind approval authority only after the receipt is durable.
+    const state = { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
+      attemptId: previous?.attemptId, ordinal: previous?.ordinal, instanceId: engine };
+    thread.runs.set(runId, state);
     if (live) await live.receipts.accept(threadId, messageId, clientRequestId, result,
       { ...thread.scope, t3MessageId: sent.messageId });
     ready();
+    state.requesterId = requesterId;
     return result;
   }
 
@@ -270,6 +278,13 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     return thread?.consent?.respond(target, decision) ?? "unavailable";
   }
 
+  async function approve(payload, target) {
+    ready();
+    const thread = threads.get(target?.threadId);
+    if (!thread?.consent) throw new Error("T3 approval unavailable");
+    return thread.consent.approve(payload, target);
+  }
+
   async function stop(target) {
     const { threadId, runId, pending } = target;
     ready();
@@ -301,7 +316,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     projectId = project.id;
     streams = await subscribe(server, failed);
     const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }),
-      ...(live?.onConsent && typeof server.control === "function" && { respond }) };
+      ...(directConsent && { respond }), ...(chatConsent && { approve }) };
     if (!server.access) return runtime;
     if (browser !== true) throw new Error("Unexpected T3 browser access");
     await server.access.session();

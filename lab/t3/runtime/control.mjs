@@ -64,7 +64,8 @@ export async function stopForChat(thread, target, pending, command) {
   if (cancelOnly && !candidates.has(target.runId)) throw new Error("Already picked up");
   if (!cancelOnly) {
     const seq = await command(thread.id, target.runId, "run.interrupt");
-    if (candidates.size) await thread.projection.through(seq);
+    // A command acknowledgement can overtake the last streamed text even without a queue.
+    await thread.projection.through(seq);
   }
   const restored = [];
   for (const [id, entry] of candidates) {

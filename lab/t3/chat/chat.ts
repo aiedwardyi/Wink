@@ -22,6 +22,7 @@ export type RunEvent = {
   attemptOrdinal?: number;
   type: "delta" | "done" | "interrupted" | "waiting" | "error" | "steer-confirmed" | "projection";
   text?: string;
+  connectionLost?: true;
   project?: (turnId: string, publish: Publish) => void;
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
@@ -71,6 +72,21 @@ function only(body: Body, keys: string[]) {
   if (Object.keys(body).some((key) => !keys.includes(key))) throw new Refusal(400, "Unsupported chat option");
 }
 
+// Real T3 catalogs define efforts per model. Only the legacy fixtures have instance-wide levels.
+export function offered(profile: InstanceInfo, model: string, effort: unknown, optionId?: string) {
+  if (!isEffortLevel(effort)) return false;
+  const options = profile.models.options;
+  const entry = options.find(row => row.id === model);
+  if (!entry) return false;
+  if (options.some(row => "effortOptionId" in row || "effortLevels" in row)) {
+    if (!("effortOptionId" in entry) || typeof entry.effortOptionId !== "string" ||
+        (optionId !== undefined && entry.effortOptionId !== optionId) ||
+        !("effortLevels" in entry) || !Array.isArray(entry.effortLevels)) return false;
+    return isEffortOffered(profile.driverKind, model, effort, entry.effortLevels);
+  }
+  return isEffortOffered(profile.driverKind, model, effort, profile.capabilities?.effortLevels);
+}
+
 function selection(value: unknown, profiles: InstanceInfo[]): ModelSelection {
   if (!value || typeof value !== "object") throw new Refusal(400, "Missing model");
   const input = value as Body;
@@ -82,7 +98,7 @@ function selection(value: unknown, profiles: InstanceInfo[]): ModelSelection {
     || typeof model !== "string" || !model.trim() || !profile.models.options.some(option => option.id === model)
     || (input.mode !== undefined && input.mode !== "pinned")) throw new Refusal(400, "Unsupported model selection");
   if (effort === undefined) return { instanceId, model };
-  if (!isEffortLevel(effort) || !isEffortOffered(profile.driverKind, model, effort, profile.capabilities?.effortLevels)) {
+  if (!isEffortLevel(effort) || !offered(profile, model, effort)) {
     throw new Refusal(400, "Unsupported effort");
   }
   return { instanceId, model, effort };
@@ -223,6 +239,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const held = queued.get(event.messageId);
     const turn = held ?? active;
     if (!turn || turn.runId !== event.runId || !turn.ids.has(event.messageId)) return;
+    // A transport failure cannot establish pickup or cancellation. Retain the owner's receipt.
+    if (held && event.type === "error" && event.connectionLost) return;
     if (event.type === "projection" && (!live?.connection || !event.project || turn.row.id !== event.messageId)) return;
     if (event.type === "steer-confirmed" && (held || turn.row.id !== event.messageId ||
         turn.ids.size < 2 || turn.row.steered || !event.attemptId ||
@@ -281,6 +299,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (event.type === "done" && typeof event.text === "string") {
       append({ id: randomUUID(), role: "bot", kind: "text", text: event.text, at: Date.now() });
     } else if (event.type === "error" || event.type === "done") {
+      if (event.type === "error" && event.connectionLost) keepPartial(turn);
       append({ id: randomUUID(), role: "bot", kind: "activity", at: Date.now(),
         tool: { name: "error: " + (event.text || "The run failed."), ok: false } });
     } else return;

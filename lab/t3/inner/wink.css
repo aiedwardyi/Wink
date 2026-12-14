@@ -53,3 +53,11 @@
   border-radius: 22px;
   background: #e9ebf3;
 }
+
+[data-wink-display] [data-chat-composer-main-surface]:has([data-wink-picker]) {
+  anchor-name: --wink-composer;
+}
+
+[data-wink-display] [data-wink-picker]:has([data-model-label]) + [data-chat-provider-model-picker] {
+  display: none !important;
+}

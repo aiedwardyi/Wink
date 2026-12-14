@@ -112,6 +112,7 @@ test("isolated homes, revoked sessions, closed listener and no surviving fixture
   assert.ok(info.port > 0);
   const { providerInstances } = JSON.parse(await readFile(file("settings.json"), "utf8"));
   assert.deepEqual(Object.keys(providerInstances).filter(k => providerInstances[k].enabled).sort(), ["acp", "codex"]);
+  assert.deepEqual(providerInstances.claudeAgent, { driver: "claudeAgent", enabled: false });
   assert.equal(providerInstances.codex.config.homePath, join(root, "codex"));
   assert.equal(providerInstances.acp.config.commandPath, join(root, "bin/acp.exe"));
   assert.ok((await readdir(file("secrets"))).includes("server-signing-key.bin"));

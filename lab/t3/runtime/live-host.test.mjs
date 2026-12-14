@@ -285,6 +285,7 @@ test("verified T3 receives only existing Codex and scoped grants, then revokes o
   const settings = JSON.parse(await readFile(join(home, "t3/userdata/settings.json")));
   assert.equal(settings.defaultRuntimeMode, "approval-required");
   assert.deepEqual(settings.defaultModelSelection, { instanceId: "codex", model: provider.model });
+  assert.deepEqual(settings.providerInstances.claudeAgent, { driver: "claudeAgent", enabled: false });
   const instances = Object.values(settings.providerInstances).filter(p => p.enabled);
   assert.deepEqual(instances, [{ driver: "codex", enabled: true, config: {
     setupMode: "existing", binaryPath: provider.binaryPath, homePath: join(home, "codex"),

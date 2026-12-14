@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createConsent } from "./consent.mjs";
 import { activeSnapshot, scopeFor, validId } from "./route.mjs";
 
-// Only createConsent constructs the payload. Recheck ownership after opening the control socket.
+// Recheck ownership after opening the control socket.
 async function dispatch(socket, payload, current) {
   const result = Promise.withResolvers();
   const timeout = AbortSignal.timeout(15000);
@@ -42,6 +42,8 @@ async function dispatch(socket, payload, current) {
 
 export function bindConsent(thread, server, publish, ready) {
   const pending = new Map();
+  const claimed = new WeakSet();
+  const deciding = new Map();
   const consent = createConsent({
     publish(event, owner) {
       const state = thread.runs.get(owner.runId);
@@ -49,31 +51,40 @@ export function bindConsent(thread, server, publish, ready) {
         Object.freeze({ ...scopeFor(thread, state), requesterId: owner.requesterId });
       if (event.type === "request.opened") pending.set(event.requestId, scope);
       else pending.delete(event.requestId);
-      publish(event, scope);
+      publish?.(event, scope);
     },
-    async command(payload) {
-      const target = pending.get(payload.requestId);
-      const sequence = await server.control(socket => dispatch(socket, payload, () =>
-        current(target, payload.requestId)));
-      await thread.projection.through(sequence);
-      ready();
-      return sequence;
+    command(payload) {
+      return send(payload, pending.get(payload.requestId));
     },
   });
 
-  function current(target, requestId) {
+  async function send(payload, target) {
+    const sequence = await server.control(socket => dispatch(socket, payload, () =>
+      current(target, payload.requestId, payload.decision)));
+    await thread.projection.through(sequence);
+    ready();
+    return sequence;
+  }
+
+  function current(target, requestId, decision = undefined) {
     ready();
     if (thread.steering || !target || !isDeepStrictEqual(target, pending.get(requestId))) return false;
     const state = thread.runs.get(target.runId);
-    if (!state || state.requesterId !== target.requesterId ||
+    if (!state || state.stopping || state.finished || state.requesterId !== target.requesterId ||
         !isDeepStrictEqual(target, { ...scopeFor(thread, state), requesterId: state.requesterId })) return false;
     const snapshot = thread.projection.read(target.runId);
     return snapshot && activeSnapshot(state, snapshot)?.items.some(item =>
-      item.type === "approval_request" && item.requestId === requestId && item.status === "waiting");
+      item.type === "approval_request" && item.requestId === requestId && item.status === "waiting" &&
+      item.providerTurnId === snapshot.attempt.providerTurnId && (decision === undefined || item.options === undefined ||
+        (Array.isArray(item.options) && item.options.some(option => option?.decision === decision))));
   }
 
   function finish(state) {
-    if (state?.consentOwner) consent.finish(state.consentOwner);
+    if (!state?.consentOwner) return;
+    for (const [target, reject] of deciding) {
+      if (target.runId === state.runId) reject(new Error("T3 approval unavailable"));
+    }
+    consent.finish(state.consentOwner);
   }
 
   function observe(state, snapshot) {
@@ -82,8 +93,10 @@ export function bindConsent(thread, server, publish, ready) {
     if (state.instanceId !== run.providerInstanceId || attempt.providerInstanceId !== state.instanceId ||
         !validId(attempt.providerTurnId) || (attempt.startedModes &&
           attempt.startedModes.runtimeMode !== "approval-required")) return finish(state);
+    const prior = state.consentOwner;
+    if (prior && (prior.attemptId !== state.attemptId || prior.attemptOrdinal !== state.ordinal)) finish(state);
     state.consentOwner = { threadId: thread.id, runId: state.runId,
-      attemptId: state.attemptId, requesterId: state.requesterId };
+      attemptId: state.attemptId, attemptOrdinal: state.ordinal, requesterId: state.requesterId };
     consent.observe(snapshot, state.consentOwner);
   }
 
@@ -92,5 +105,25 @@ export function bindConsent(thread, server, publish, ready) {
     return consent.respond(thread.runs.get(target.runId).consentOwner, decision);
   }
 
-  return { observe, respond, finish };
+  // Chat owns the prompt and decision. Use the local consent observer only to track outstanding requests.
+  async function approve(payload, scope) {
+    const { type, commandId, threadId, requestId, decision } = payload ?? {};
+    const command = { type, commandId, threadId, requestId, decision };
+    const target = pending.get(requestId);
+    if (type !== "runtime-request.respond" || !validId(commandId) || threadId !== thread.id ||
+        (decision !== "accept" && decision !== "decline") || !isDeepStrictEqual(command, payload) ||
+        !target || claimed.has(target) || !Object.keys(target).every(key => scope[key] === target[key]) ||
+        scope.providerInstanceId !== thread.runs.get(target.runId)?.instanceId ||
+        !current(target, requestId, decision)) throw new Error("T3 approval unavailable");
+    claimed.add(target);
+    const revoked = Promise.withResolvers();
+    deciding.set(target, revoked.reject);
+    try {
+      return await Promise.race([revoked.promise, send(command, target)]);
+    } finally {
+      deciding.delete(target);
+    }
+  }
+
+  return { observe, finish, ...(publish ? { respond } : { approve }) };
 }
