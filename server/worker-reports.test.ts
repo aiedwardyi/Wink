@@ -5,9 +5,10 @@ import { expect, it, vi } from "vitest";
 import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import { sidebarWorkerStatus } from "../src/lib/worker-status.ts";
 import { chatListPage, coldPageBefore } from "./cold-thread.ts";
+import { commitLaunchNote } from "./launch-note.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
-import { mailboxGrant } from "./mailbox.ts";
+import { mailboxGrant, type MailboxIdentity } from "./mailbox.ts";
 import { applySyncedRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { requestCredentials } from "./phone-auth.ts";
@@ -27,36 +28,76 @@ function state(rows: Message[], projected?: Message[]) {
   return listedRuns(chip.runs, chip.livePanes, chip.paneLabels)[0]?.state;
 }
 
-async function resumed() {
+function settled() {
   const store = new Store(select);
   const { id, threadId } = store.createBot({}, { seedMessages: false });
   const stamp = Date.now() - 30_000;
   store.appendMessage(threadId, { role: "bot", kind: "launch", text: launch, at: stamp });
   const old = store.appendMessage(threadId, { role: "bot", kind: "note", text: note(report.replace("DONE", "BLOCKED")), at: stamp + 1000 });
   const context = { store, access: { url: "http://bridge.invalid", token: "fixture" }, credentials: requestCredentials(false, false, true, undefined) };
-  const result = await terminalResumeResponse(context, id, { sessionId, submittedAgo: 1000, afterMessageId: old.id },
-    async () => Response.json({ sessionId, label, panes: [{ sessionId, main: false }] }));
-  expect(result).toMatchObject({ status: 201, body: { resumed: true } });
   const rows = () => store.activePath(threadId);
-  expect(state(rows())).toBe("working");
   const attention = vi.fn(async () => {});
   const reported = vi.fn();
   const secret = "fixture";
   const receipts = createMailboxReceipts(Promise.resolve([]));
-  const post = async (body: object, authorized = true) => {
+  const post = async (body: MailboxIdentity & { kind?: "report"; text: string }, authorized = true) => {
+    // SAFETY: the mailbox reads only the headers and byte stream.
     const req = Readable.from([Buffer.from(JSON.stringify({ messageId: crypto.randomUUID(), ...body }))]) as IncomingMessage;
     req.headers = { "x-orbit-pane": sessionId, "x-orbit-bot": id, "x-orbit-teacher": id,
       authorization: authorized ? "Bearer " + mailboxGrant(secret, sessionId, id, id) : "" };
     return receiveMailboxPost(req, { store, secret, receipts, origin: "local", label: async () => label,
       auto: async () => false, attention, reported, refresh() {}, notify() {}, arrived() {} });
   };
-  return { store, rows, post, threadId, attention, reported, sentAt: stamp + 12_000 };
+  return { store, rows, post, threadId, attention, reported, sentAt: stamp + 12_000, context, id, afterMessageId: old.id };
 }
+
+const snapshot = () => Response.json({ sessionId, label, panes: [{ sessionId, main: false }] });
+
+async function resumed() {
+  const f = settled();
+  const result = await terminalResumeResponse(f.context, f.id, { sessionId, submittedAgo: 1000, afterMessageId: f.afterMessageId }, async () => snapshot());
+  expect(result).toMatchObject({ status: 201, body: { resumed: true } });
+  expect(state(f.rows())).toBe("working");
+  return f;
+}
+
+it.each(["before", "during"] as const)("orders queued reports by send time when delivered %s the bridge read", async when => {
+  for (const route of ["terminal", "launch"]) {
+    for (const fresh of [false, true]) {
+      const f = settled();
+      const deliver = async () => {
+        const text = report.replace("DONE Review", "DONE Delivery");
+        expect((await f.post({ kind: "report", queued: true, sentAt: fresh ? Date.now() : f.sentAt, text })).status).toBe(200);
+      };
+      if (when === "before") await deliver();
+      const read = async () => {
+        if (when === "during") await deliver();
+        return snapshot();
+      };
+      const submittedAgo = 5_000;
+      if (route === "terminal") {
+        const result = await terminalResumeResponse(f.context, f.id, { sessionId, submittedAgo, afterMessageId: f.afterMessageId }, read);
+        expect.soft(result.body).toMatchObject({ resumed: !fresh });
+      } else {
+        const result = await commitLaunchNote({
+          access: f.context.access, botId: f.id, threadId: f.threadId, activePath: f.rows, submittedAgo,
+          appendMessage: (thread, text) => f.store.appendMessage(thread, { role: "bot", kind: "launch", text }),
+        }, sessionId.slice(0, 8), true, read);
+        expect.soft("messageId" in result).toBe(!fresh);
+      }
+      const expected = fresh ? "done" : "working";
+      expect.soft(state(f.rows())).toBe(expected);
+      await f.post({ text: "Progress." });
+      expect.soft(state(f.rows())).toBe(expected);
+      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(expected);
+    }
+  }
+});
 
 it.each(["queued-prior", "queued-progress", "renamed"])("keeps the accepted follow-up active after %s", async mode => {
   const f = await resumed();
   const text = mode === "renamed" ? report.replace("DONE Review", "DONE Previous") : report;
-  const pending = { kind: "report", queued: true, sentAt: f.sentAt, messageId: crypto.randomUUID(), text };
+  const pending = { kind: "report", queued: true, sentAt: f.sentAt, messageId: crypto.randomUUID(), text } as const;
   const receipt = await f.post(pending);
   expect(receipt.status).toBe(200);
   const row = f.rows().at(-1)!;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, workerAnchors, workerProvider, workerRuns } from "./worker-runs";
+import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const PANE = "5d09c0d0-2844-43b0-982e-88305df70570";
@@ -49,6 +49,51 @@ describe("Codex permission waits", () => {
     const runs = workerRuns([...messages, done, quiet]);
     expect(runs.some(run => run.permission)).toBe(false);
     expect(runs.find(run => run.nick === "Earlier")?.state).toBe("done");
+  });
+
+  it("keeps ambiguous waits read-only across pages until each exact session closes", () => {
+    const other = PANE.slice(0, 8) + "-other";
+    const panes = [{ sessionId: PANE }, { sessionId: other }];
+    const rows = [{ ...ask, workerSessionId: PANE }, { ...ask, id: "second", workerSessionId: other }, close];
+    let older = structuredClone(workerProjection(rows));
+    const check = (ids: string[]) => {
+      const chip = rosterChip(workerRuns([], older), panes);
+      expect(chip.permissionPanes.size).toBe(0);
+      expect(listedRuns(chip.runs, chip.livePanes).filter(row => row.state === "waiting").map(row => row.run.messageIds[0])).toEqual(ids);
+    };
+    check(["ask", "second"]);
+    const exact = { ...close, id: "first-close", at: 5, workerSessionId: PANE };
+    const member = { ...exact, id: "member", from: { botId: "another", name: "Other", color: "blue" as const } };
+    older = workerProjection([member, { ...close, id: "legacy" }], older);
+    check(["ask", "second"]);
+    older = workerProjection([exact], older);
+    check(["second"]);
+    older = workerProjection([{ ...exact, id: "second-close", workerSessionId: other }], older);
+    check([]);
+    const reopened = { ...ask, id: "again", at: 6, workerSessionId: PANE };
+    expect(rosterChip(workerRuns([reopened], older), panes).permissionPanes).toEqual(new Set([PANE]));
+  });
+
+  it("keeps a real request over a queued completion sent before the request", () => {
+    const wait = { ...ask, at: 5, workerSessionId: PANE };
+    const done = { ...note("done", 8, report("DONE", "Earlier"), label), workerSessionId: PANE, queuedReport: { sentAt: 4 } };
+    for (const runs of [workerRuns([wait, done]), workerRuns([], workerProjection([wait, done]))]) {
+      expect(latestPaneRun(runs, PANE)).toMatchObject({ state: "waiting", permission: true });
+    }
+  });
+
+  it.each(["request", "report"])("never promotes a session inferred for a %s into proof of completion", unscoped => {
+    const wait = unscoped === "request" ? ask : { ...ask, workerSessionId: PANE };
+    const result = note("result", 3, report("DONE", "Other"), label);
+    const done = unscoped === "report" ? result : { ...result, workerSessionId: PANE };
+    const rows = [messages[0]!, wait, done];
+    const snapshot = structuredClone(workerProjection(rows));
+    const cached = workerProjection([], snapshot);
+    for (const runs of [workerRuns(rows), workerRuns([], snapshot), workerRuns([], cached)]) {
+      expect.soft(rosterChip(runs, [{ sessionId: PANE }]).permissionPanes).toEqual(new Set([PANE]));
+      expect.soft(latestPaneRun(runs, PANE)?.state).toBe("waiting");
+    }
+    expect(workerRuns([{ ...close, workerSessionId: PANE }], cached).some(run => run.permission)).toBe(false);
   });
 
   it.each([undefined, PANE])("closes an off-page request when only the close has a label (%s)", workerSessionId => {

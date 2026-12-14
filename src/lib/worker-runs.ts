@@ -2,7 +2,11 @@ import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
 
-type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "workerPermission" | "workerSessionId" | "verify" | "roomEcho" | "parentId" | "queuedReport" | "workerPermissionSettled">;
+type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "workerPermission" | "workerSessionId" | "verify" | "roomEcho" | "parentId" | "queuedReport" | "workerPermissionSettled"> & {
+  workerSessionMatch?: "inferred" | "ambiguous";
+};
+
+type Submission = { submittedAt: number; afterMessageId?: string };
 
 export type WorkerState = "working" | "waiting" | "failed" | "done";
 /** `ended` only comes from client pane liveness, never from the transcript. */
@@ -107,6 +111,10 @@ function paneRuns<T extends ShownLike>(runs: readonly T[], livePanes: ReadonlySe
       continue;
     }
     const held = panes.get(sessionId);
+    if (held && held.run.botId === shown.run.botId && held.run.sessionId === shown.run.sessionId && !!held.run.permission !== !!shown.run.permission) {
+      if (shown.run.permission) panes.set(sessionId, shown);
+      continue;
+    }
     const latest = shown.run.latest;
     if (!held || latest.at > held.run.latest.at || (latest.at === held.run.latest.at && latest.index > held.run.latest.index)) panes.set(sessionId, shown);
   }
@@ -338,7 +346,7 @@ function resolvePermissions(events: WorkerRow[], projected: ReadonlySet<string>)
     if (launch || id === unpaired) unpaired = undefined;
     let candidates: WorkerRow[] = [];
     for (const open of active) {
-      if (open.sessionId === null) continue;
+      if (open.sessionId === null || (open.ambiguous && !row.sessionId)) continue;
       if (open.sessionId && row.sessionId) {
         if (open.sessionId === row.sessionId) candidates.push(open);
         continue;
@@ -393,7 +401,7 @@ function resolvePermissions(events: WorkerRow[], projected: ReadonlySet<string>)
 }
 
 /** Resolve permission cycles in event order, retaining transcript order for display and receipts. */
-export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 0, projected: ReadonlySet<string> = new Set()) {
+export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 0, projected: ReadonlySet<string> = new Set(), pending?: Submission) {
   const rows: WorkerRow[] = [];
   const panes = new Map<string, WorkerRow[]>();
   const completions = new Map<string, Map<string, number>>();
@@ -415,8 +423,13 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     const member = message.from?.botId ?? "";
     const pane = `${member}:${prefix}`;
     const sessionId = launch?.sessionId ?? message.workerSessionId;
+    const scoped = note?.status && !message.workerPermission && sessionId && message.workerSessionMatch !== "inferred" && note.pane8 === sessionId.slice(0, 8);
+    const sentAt = scoped ? message.queuedReport?.sentAt : undefined;
+    // An outbox receipt crossing Enter wasn't part of the run the user saw.
+    if (pending && sentAt !== undefined && sentAt < pending.submittedAt && message.at >= pending.submittedAt && message.id !== pending.afterMessageId) return;
     const name = parseWorkerLabel(launch?.label ?? note?.label).nick?.toLowerCase();
-    const row: WorkerRow = { message, index, at: launch?.resumedAt ?? message.at, pane, name, launch, note, sessionId };
+    const row: WorkerRow = { message, index, at: launch?.resumedAt ?? sentAt ?? message.at, pane, name, launch, note, sessionId };
+    if (message.workerSessionMatch === "ambiguous") row.ambiguous = true;
     if (launch || message.workerPermission) {
       const events = panes.get(pane);
       if (events) events.push(row);
@@ -424,9 +437,9 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     }
     // Only an authenticated completion can retire a wait. Do not infer
     // permission changes from a label, a prefix or a historical delivery.
-    if (note?.status === "done" && sessionId && !message.workerPermission && note.pane8 && sessionId.startsWith(note.pane8)) {
+    if (scoped && note.status === "done") {
       const times = completions.get(pane) ?? new Map<string, number>();
-      times.set(sessionId, Math.max(times.get(sessionId) ?? 0, message.queuedReport?.sentAt ?? message.at));
+      times.set(sessionId, Math.max(times.get(sessionId) ?? 0, row.at));
       completions.set(pane, times);
     }
     // A cached report can be the only full ID left for a following plain
@@ -447,7 +460,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
   for (const events of panes.values()) resolvePermissions(events, projected);
   for (const row of rows) {
     const { message, pane } = row;
-    if (message.workerPermission === "open" && message.workerSessionId && (completions.get(pane)?.get(message.workerSessionId) ?? 0) > row.at) {
+    if (message.workerPermission === "open" && message.workerSessionId && message.workerSessionMatch !== "inferred" && (completions.get(pane)?.get(message.workerSessionId) ?? 0) > row.at) {
       row.settled = "superseded";
     }
     if (!message.workerPermission && row.sessionId === undefined) row.sessionId = unique.get(pane);
@@ -461,18 +474,21 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
   return rows;
 }
 
-function projectedTimeline(messages: readonly WorkerMessage[], older?: readonly WorkerMessage[]) {
+function projectedTimeline(messages: readonly WorkerMessage[], older?: readonly WorkerMessage[], pending?: Submission) {
   const projectedIds = new Set<string>();
   let transcript = messages;
   if (older?.length) {
     const prior = new Map<string, WorkerMessage>();
     for (const row of older) if (prior.get(row.id)?.workerSessionId === undefined) prior.set(row.id, row);
-    const visible = messages.map(message => {
+    const visible = messages.map<WorkerMessage>(message => {
       const projected = prior.get(message.id);
       prior.delete(message.id);
-      if (message.workerPermission && message.workerSessionId === undefined && projected?.workerSessionId !== undefined && projected.from?.botId === message.from?.botId) {
-        projectedIds.add(message.id);
-        return { ...message, workerSessionId: projected.workerSessionId };
+      if (message.workerPermission === "open" && projected?.workerPermission === "open" && projected.from?.botId === message.from?.botId) {
+        if (message.workerSessionId === undefined && projected.workerSessionId !== undefined) {
+          projectedIds.add(message.id);
+          return { ...message, workerSessionId: projected.workerSessionId, workerSessionMatch: projected.workerSessionMatch };
+        }
+        if (projected.workerSessionMatch === "ambiguous" && message.workerSessionId === projected.workerSessionId) return { ...message, workerSessionMatch: "ambiguous" };
       }
       return message;
     });
@@ -482,7 +498,7 @@ function projectedTimeline(messages: readonly WorkerMessage[], older?: readonly 
   const snapshot = older && new Set(older.filter(row => row.workerPermission === "open").map(row => row.id));
   // Older pages only identify the first row as part of the original cut.
   const boundary = messages[0]?.parentId ? messages[0] : undefined;
-  const rows = workerTimeline(transcript, 0, projectedIds);
+  const rows = workerTimeline(transcript, 0, projectedIds, pending);
   for (const row of rows) {
     const { message } = row;
     if (message.workerPermission !== "open" || row.settled) continue;
@@ -496,6 +512,15 @@ function projectedTimeline(messages: readonly WorkerMessage[], older?: readonly 
 /** Bound status history separately from the exact set of outstanding requests. */
 export const WORKER_STATUS_LIMIT = 200;
 
+// Only an original full ID can settle a wait. Keep it even when a legacy close disabled pane actions.
+function projectedSession({ message, sessionId, ambiguous }: WorkerRow): Pick<WorkerMessage, "workerSessionId" | "workerSessionMatch"> {
+  if (message.workerSessionId && message.workerSessionMatch !== "inferred") {
+    if (ambiguous) return { workerSessionId: message.workerSessionId, workerSessionMatch: "ambiguous" };
+    return { workerSessionId: message.workerSessionId };
+  }
+  return sessionId ? { workerSessionId: sessionId, workerSessionMatch: "inferred" } : { workerSessionId: sessionId };
+}
+
 /** Project the current branch before its close, resume or report drops out of a page or cached tail. */
 export function workerProjection(messages: readonly WorkerMessage[], older?: readonly WorkerMessage[], settledIds?: Set<string>) {
   const open: WorkerMessage[] = [];
@@ -505,7 +530,7 @@ export function workerProjection(messages: readonly WorkerMessage[], older?: rea
     if (message.workerPermission) {
       if (message.workerPermission === "open") {
         if (settled) settledIds?.add(message.id);
-        else open.push(sessionId === undefined ? message : { ...message, workerSessionId: sessionId });
+        else open.push(sessionId === undefined ? message : { ...message, ...projectedSession(row) });
       }
       continue;
     }
@@ -515,15 +540,15 @@ export function workerProjection(messages: readonly WorkerMessage[], older?: rea
   }
   const reports = [...latest.values()].filter(row => row.note?.status);
   if (reports.length > WORKER_STATUS_LIMIT) reports.sort((a, b) => a.at - b.at || a.index - b.index);
-  for (const { message, sessionId } of reports.slice(-WORKER_STATUS_LIMIT)) {
-    const { id, at, text, from, queuedReport } = message;
-    open.push({ id, at, role: "bot", kind: "note", text: text?.split("\n", 1)[0], workerSessionId: sessionId, from, queuedReport });
+  for (const row of reports.slice(-WORKER_STATUS_LIMIT)) {
+    const { id, at, text, from, queuedReport } = row.message;
+    open.push({ id, at, role: "bot", kind: "note", text: text?.split("\n", 1)[0], ...projectedSession(row), from, queuedReport });
   }
   return open;
 }
 
 /** One run per worker pane job, keyed by pane and nickname. */
-export function workerRuns(messages: readonly WorkerMessage[], older?: readonly WorkerMessage[]): WorkerRun[] {
+export function workerRuns(messages: readonly WorkerMessage[], older?: readonly WorkerMessage[], pending?: Submission): WorkerRun[] {
   const runs = new Map<string, WorkerRun>();
   // newest run per pane, for notes that carry no nickname of their own
   const paneRun = new Map<string, WorkerRun>();
@@ -531,20 +556,22 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
   const paneByRun = new Map<WorkerRun, string>();
   const events = new Map<WorkerRun, WorkerEvent[]>();
   const launches = new Map<WorkerRun, string[]>();
-  const add = (pane: string, key: string, seed: Omit<WorkerRun, "id" | "state" | "latest" | "messageIds" | "notes">, index: number): WorkerRun => {
+  const add = (pane: string, key: string, seed: Omit<WorkerRun, "id" | "state" | "latest" | "messageIds" | "notes">, index: number, rank = true): WorkerRun => {
     let run = runs.get(key);
     if (!run) {
-      run = { ...seed, id: key, state: "working", latest: { at: seed.at, index }, messageIds: [], notes: [] };
+      run = { ...seed, id: key, state: "working", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
       runs.set(key, run);
       events.set(run, []);
       paneByRun.set(run, pane);
     }
+    // Settled requests still anchor their rows, but cannot outrank a different job's report.
+    if (!rank) return run;
     if (seed.at > run.latest.at || (seed.at === run.latest.at && index > run.latest.index)) run.latest = { at: seed.at, index };
     // A delayed report for a previous job cannot claim the next progress note.
     if (seed.pane8 && (paneRun.get(pane)?.latest.at ?? -1) <= seed.at) paneRun.set(pane, run);
     return run;
   };
-  projectedTimeline(messages, older).forEach(({ message, index, pane, sessionId, launch, note, label, settled }) => {
+  projectedTimeline(messages, older, pending).forEach(({ message, index, at, pane, sessionId, launch, note, label, settled }) => {
     const botId = message.from?.botId ?? null;
     if (launch) {
       const { label, sessionId, pane8, folder, resumedAt } = launch;
@@ -576,18 +603,19 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     // A restart note lists several dead panes, so it is Wink's own row, not its first pane's.
     const nick = note.alert?.kind === "restarted" ? "Wink" : note.nick ?? job ?? note.pane8;
     const key = `${pane}:${nick.toLowerCase()}`;
-    const run = add(pane, key, { nick, model: labelled.model, effort: labelled.effort, provider: workerProvider(labelled.model), at: message.at, pane8: note.pane8, sessionId: sessionId ?? null, folder: null, botId }, index);
-    if (note.permission === "open" && !settled) run.permission = true;
+    const waiting = note.permission === "open" && !settled;
+    const run = add(pane, key, { nick, model: labelled.model, effort: labelled.effort, provider: workerProvider(labelled.model), at, pane8: note.pane8, sessionId: sessionId ?? null, folder: null, botId }, index, !note.permission || waiting);
+    if (waiting) run.permission = true;
     if (note.permission && sessionId === null) run.ambiguous = true;
     run.messageIds.push(message.id);
-    run.notes.push({ id: message.id, at: message.at, note });
+    run.notes.push({ id: message.id, at, note });
     const state = note.permission ? "working" : noteState(note);
     if (!state) return;
     // Closing a wait defaults to working only when the run has no report.
-    events.get(run)!.push({ at: message.at, index, state, permission: note.permission });
+    events.get(run)!.push({ at, index, state, permission: note.permission });
     if (note.permission) return;
     const newest = paneNotes.get(pane);
-    if (!newest || message.at > newest.at || (message.at === newest.at && index > newest.index)) paneNotes.set(pane, { at: message.at, index });
+    if (!newest || at > newest.at || (at === newest.at && index > newest.index)) paneNotes.set(pane, { at, index });
   });
   for (const [run, list] of events) {
     const launched = launches.get(run);
@@ -595,14 +623,14 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     run.notes.sort((a, b) => a.at - b.at);
     if (!list.length) continue;
     const noted = paneNotes.get(paneByRun.get(run)!);
-    const pending = list.filter((event) => !event.resume || !noted || event.at > noted.at || (event.at === noted.at && event.index >= noted.index));
-    if (!pending.length) {
+    const current = list.filter((event) => !event.resume || !noted || event.at > noted.at || (event.at === noted.at && event.index >= noted.index));
+    if (!current.length) {
       runs.delete(run.id);
       continue;
     }
     // A fast pane's final report can land before its launch note.
     const reported = run.notes.some(({ note }) => note.status && !note.permission);
-    const updates = reported ? pending.filter((event) => !event.launch && !event.permission) : pending;
+    const updates = reported ? current.filter((event) => !event.launch && !event.permission) : current;
     run.state = updates.reduce(newestEvent).state;
     if (run.permission) run.state = "waiting";
   }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { latestPaneRun, noteState, samePaneRun, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { latestPaneRun, noteState, samePaneRun, unchangedSince, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { Store } from "./store.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
@@ -7,9 +7,10 @@ import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-
 // oxlint-disable-next-line no-control-regex -- pane labels and folders come back from the terminal bridge
 const line = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
 
-export type LaunchNote = { text: string } | { error: "Unknown terminal" | "main terminal" };
+export type LaunchNote = { text: string; sessionId: string } | { error: "Unknown terminal" | "main terminal" };
 
 const paneIdentity = z.object({ sessionId: z.string(), main: z.boolean().optional() });
+const snapshotId = z.string().catch("");
 
 /** The chat row for a pane a bot spawned, read back from the bridge so it names a real pane. Display only, never model input. */
 export async function launchNoteFor(
@@ -23,10 +24,12 @@ export async function launchNoteFor(
   if (!sessionId) return { error: "Unknown terminal" };
   const snapshot = await terminalSnapshotResponse(access, botId, sessionId, fetchImpl);
   if (snapshot.status !== 200) return { error: "Unknown terminal" };
+  const actual = snapshotId.parse(snapshot.body.sessionId);
   if (resumed) {
-    const { sessionId: actual, panes } = snapshot.body;
+    if (!actual || line(actual) !== actual) return { error: "Unknown terminal" };
+    const { panes } = snapshot.body;
     // Older hosts omit the list. A malformed sibling must never hide the main terminal.
-    const prefix = typeof actual === "string" && actual !== sessionId && sessionId.length >= 8 && actual.startsWith(sessionId);
+    const prefix = actual !== sessionId && sessionId.length >= 8 && actual.startsWith(sessionId);
     let matches = 0;
     let listed = panes === undefined && actual === sessionId;
     if (Array.isArray(panes)) {
@@ -41,17 +44,18 @@ export async function launchNoteFor(
     }
     if (!listed || (actual !== sessionId && !(prefix && matches === 1))) return { error: "Unknown terminal" };
   }
+  const resolved = line(actual) || line(sessionId);
   const label = line(String(snapshot.body.label ?? "")) || "pane";
   const text = [
     `${resumed ? "Resumed" : "Launched"} ${label}`,
     `Label: ${label}`,
     `Working folder: ${line(String(snapshot.body.cwd ?? "")) || "unknown"}`,
-    `Session: ${line(String(snapshot.body.sessionId ?? "")) || line(sessionId)}`,
+    `Session: ${resolved}`,
   ].join("\n");
-  return { text: redactSecretsInText(text) };
+  return { text: redactSecretsInText(text), sessionId: resolved };
 }
 
-export function submittedResumeText(text: string, submittedAt: number): string {
+function submittedResumeText(text: string, submittedAt: number): string {
   return `${text}\nSubmitted: ${submittedAt}`;
 }
 
@@ -59,7 +63,7 @@ export function submittedResumeText(text: string, submittedAt: number): string {
 export const submittedAgo = z.number().int().min(0).max(60_000).catch(0);
 
 /** A report after the Enter write already answers the follow-up. */
-export function reportedSince(run: WorkerRun | undefined, submittedAt: number): boolean {
+function reportedSince(run: WorkerRun | undefined, submittedAt: number): boolean {
   return run?.notes.some(({ at, note }) => at > submittedAt && noteState(note) !== null) === true;
 }
 
@@ -70,6 +74,8 @@ type LaunchCommit = {
   activePath: Store["activePath"];
   appendMessage: (threadId: string, text: string) => { id: string };
   submittedAgo?: number;
+  afterMessageId?: string;
+  canResume?: (run: WorkerRun | undefined) => boolean;
 };
 
 /** A resumed row is skipped when the pane's run changed during the snapshot. */
@@ -80,14 +86,15 @@ export async function commitLaunchNote(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ error: "Unknown terminal" | "main terminal" } | { skipped: true } | { messageId: string }> {
   const submittedAt = Date.now() - (input.submittedAgo ?? 0);
-  const before = resumed ? workerRuns(input.activePath(input.threadId)) : [];
+  const read = () => workerRuns(input.activePath(input.threadId), undefined, { submittedAt, afterMessageId: input.afterMessageId });
+  const before = resumed ? read() : [];
   const note = await launchNoteFor(input.access, input.botId, sessionId, resumed, fetchImpl);
   if ("error" in note) return note;
   if (resumed) {
-    const actual = note.text.split("\nSession: ").at(-1)!;
-    const settled = latestPaneRun(before, actual);
-    const current = latestPaneRun(workerRuns(input.activePath(input.threadId)), actual);
-    if (!samePaneRun(settled, current) || reportedSince(settled, submittedAt)) return { skipped: true };
+    const settled = latestPaneRun(before, note.sessionId);
+    if (input.canResume && !input.canResume(settled)) return { skipped: true };
+    if (input.afterMessageId && (!settled || !unchangedSince(settled, input.afterMessageId))) return { skipped: true };
+    if (reportedSince(settled, submittedAt) || !samePaneRun(settled, latestPaneRun(read(), note.sessionId))) return { skipped: true };
   }
   const message = input.appendMessage(input.threadId, resumed ? submittedResumeText(note.text, submittedAt) : note.text);
   return { messageId: message.id };

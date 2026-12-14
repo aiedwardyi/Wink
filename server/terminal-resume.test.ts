@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { listedRuns, workerRuns } from "../src/lib/worker-runs.ts";
+import { latestPaneRun, listedRuns, workerRuns } from "../src/lib/worker-runs.ts";
+import { sidebarWorkerStatus } from "../src/lib/worker-status.ts";
 import { commitLaunchNote } from "./launch-note.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { relayVerdict, requestCredentials } from "./phone-auth.ts";
@@ -130,6 +131,52 @@ describe("terminal resume route", () => {
     const f = fixture(state);
     expect(await f.post()).toEqual({ status: 200, body: { resumed: false } });
     expect(f.rows()).toEqual([]);
+  });
+
+  it.each([8, 12])("resumes the full session behind a unique %i-character prefix", async length => {
+    const f = fixture("working");
+    const ask = f.store.appendMessage(f.bot.threadId, {
+      role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+      text: "[pane 0f3c9a1e] PERMISSION: Review",
+    });
+    const input = { sessionId: PANE.slice(0, length), afterMessageId: ask.id };
+    expect(await terminalResumeResponse(f.context, f.bot.id, input, f.fetchImpl)).toMatchObject({ status: 201 });
+    expect(f.rows()[0]?.text).toContain(`\nSession: ${PANE}\n`);
+    expect(f.stateNow()).toBe("working");
+  });
+
+  it("keeps a newer permission that arrived while resolving a prefix", async () => {
+    const f = fixture();
+    f.fetchImpl.mockImplementationOnce(async () => {
+      f.store.appendMessage(f.bot.threadId, {
+        role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+        text: "[pane 0f3c9a1e] PERMISSION: Review",
+      });
+      return Response.json(f.snapshot);
+    });
+    expect(await terminalResumeResponse(f.context, f.bot.id, { sessionId: PANE.slice(0, 8) }, f.fetchImpl)).toEqual({ status: 200, body: { resumed: false } });
+    expect(f.stateNow()).toBe("waiting");
+  });
+
+  it("keeps a differently titled completion selected through a quiet close and progress", async () => {
+    const f = fixture("none");
+    const { threadId } = f.bot;
+    const stamp = Date.now() - 10_000;
+    const row = { role: "bot", kind: "note", workerSessionId: PANE } as const;
+    const prefix = `[pane 0f3c9a1e] [${LABEL}] `;
+    f.store.appendMessage(threadId, { role: "bot", kind: "launch", at: stamp, text: `Launched ${LABEL}\nSession: ${PANE}` });
+    f.store.appendMessage(threadId, { ...row, at: stamp + 1, text: prefix + "PERMISSION: Review", workerPermission: "open" });
+    f.store.appendMessage(threadId, { ...row, at: stamp + 2, text: prefix + "DONE Delivery branch=x sha=y dirty=no" });
+    const close = f.store.appendMessage(threadId, { ...row, at: stamp + 3, text: prefix + "PERMISSION CLOSED: Done", workerPermission: "closed", quiet: true });
+    expect.soft(f.stateNow()).toBe("done");
+    f.store.appendMessage(threadId, { ...row, at: stamp + 4, text: prefix + "Result saved." });
+    const messages = f.store.activePath(threadId);
+    const runs = workerRuns(messages);
+    expect(runs.some(run => run.messageIds.includes(close.id))).toBe(true);
+    expect.soft(latestPaneRun(runs, PANE)).toMatchObject({ nick: "Delivery", state: "done" });
+    expect.soft(sidebarWorkerStatus(messages, [LABEL], () => "active")).toBe("");
+    expect(await f.post()).toMatchObject({ status: 201 });
+    expect(f.stateNow()).toBe("working");
   });
 
   it("adds no row for the main terminal even when its transcript contains a run", async () => {

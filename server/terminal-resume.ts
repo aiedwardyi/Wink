@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { latestPaneRun, samePaneRun, unchangedSince, workerRuns } from "../src/lib/worker-runs.ts";
-import { launchNoteFor, reportedSince, submittedAgo, submittedResumeText } from "./launch-note.ts";
+import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import type { requestCredentials } from "./phone-auth.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 import type { Store } from "./store.ts";
@@ -18,10 +17,6 @@ type TerminalResumeResponse = {
 };
 const resumeRequest = z.object({ sessionId: z.string().min(1).max(128), afterMessageId: z.string().min(1).max(128).optional(), submittedAgo });
 
-function latestRun(store: TerminalResumeContext["store"], threadId: string, sessionId: string) {
-  return latestPaneRun(workerRuns(store.activePath(threadId)), sessionId);
-}
-
 export async function terminalResumeResponse(
   context: TerminalResumeContext,
   botId: string,
@@ -38,25 +33,18 @@ export async function terminalResumeResponse(
   if (!bot) return { status: 404, body: { error: "no such bot" } };
   const parsed = resumeRequest.safeParse(input);
   if (!parsed.success) return { status: 400, body: { error: "sessionId is required" } };
-  const { sessionId } = parsed.data;
+  const { sessionId, submittedAgo, afterMessageId } = parsed.data;
   const threadId = bot.threadId;
-  const submittedAt = Date.now() - parsed.data.submittedAgo;
-  const settled = latestRun(store, threadId, sessionId);
-  const note = await launchNoteFor(context.access, botId, sessionId, true, fetchImpl);
+  const note = await commitLaunchNote({
+    access: context.access, botId, threadId, submittedAgo, afterMessageId,
+    activePath: id => store.activePath(id),
+    appendMessage: (id, text) => store.appendMessage(id, { role: "bot", kind: "launch", text }),
+    canResume: run => !!run && run.state !== "working" && store.bot(botId)?.threadId === threadId,
+  }, sessionId, true, fetchImpl);
   if ("error" in note) {
     if (note.error === "main terminal") return { status: 200, body: { resumed: false } };
     return { status: 404, body: { error: "Unknown terminal" } };
   }
-  if (!settled || settled.state === "working" || reportedSince(settled, submittedAt) || store.bot(botId)?.threadId !== threadId) {
-    return { status: 200, body: { resumed: false } };
-  }
-  if (parsed.data.afterMessageId && !unchangedSince(settled, parsed.data.afterMessageId)) {
-    return { status: 200, body: { resumed: false } };
-  }
-  // A report or another resume can arrive while the bridge snapshot is pending.
-  if (!samePaneRun(settled, latestRun(store, threadId, sessionId))) {
-    return { status: 200, body: { resumed: false } };
-  }
-  const message = store.appendMessage(threadId, { role: "bot", kind: "launch", text: submittedResumeText(note.text, submittedAt) });
-  return { status: 201, body: { resumed: true, messageId: message.id } };
+  if ("skipped" in note) return { status: 200, body: { resumed: false } };
+  return { status: 201, body: { resumed: true, messageId: note.messageId } };
 }
