@@ -104,7 +104,9 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string) => void) | null>(null);
-  const live = phase === "live";
+  const offline = useOfflineJobs(room);
+  // Until the host confirms its status, work remembered from before stays unreachable in People as in Workers.
+  const live = phase === "live" && !offline?.some((job) => !job.owner);
   // An older host sends no list, and an offline one says nothing about who is here.
   const online = live && room?.online?.length ? room.online : undefined;
   const readMembers = useCallback(() => ({
@@ -117,7 +119,6 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     online,
     live, needs: new Set(room?.waiting),
   }), [bots, people, host, meId, meHost, room?.working, myBots, online, live, room?.waiting]);
-  const offline = useOfflineJobs(room);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     lines: joinedJobLines(entries ?? []),
