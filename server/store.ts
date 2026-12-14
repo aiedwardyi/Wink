@@ -782,7 +782,8 @@ export function normalizeGroupDefaultResponder(
 }
 
 
-const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission;
+const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
+  (row.kind === "note" && !!row.workerSessionId && !!row.text?.includes("DONE "));
 
 /** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
  * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */

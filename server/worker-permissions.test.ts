@@ -544,3 +544,39 @@ it("backfills a resume on upgrade even before the first scoped report", () => {
   expect(supersededReport("upgrading", leaf.id, "abc00001-first", 3)).toBe(true);
   expect(supersededReport("upgrading", leaf.id, "abc00001-first", 5)).toBe(false);
 });
+
+const session = "abc00001-first";
+const wait = { ...ask, workerSessionId: session };
+const completed: Message = {
+  ...wait, id: "completed", at: 5, workerPermission: undefined, parentId: wait.id,
+  text: "[pane abc00001] DONE Check branch=local sha=12345678 dirty=no",
+};
+
+it.each(["FAIL", "BLOCKED", "other panes"])("does not revive a completed request behind %s", status => {
+  const rows = [start, wait, completed];
+  for (let i = 0; i < (status === "other panes" ? 201 : 1); i++) {
+    const prefix = status === "other panes" ? i.toString(16).padStart(8, "0") : "abc00001";
+    rows.push({ ...completed, id: "r" + i, parentId: rows.at(-1)!.id, at: 6 + i,
+      workerSessionId: status === "other panes" ? prefix + "-other" : session,
+      text: completed.text!.replace("abc00001", prefix).replace("DONE", status === "other panes" ? "DONE" : status) });
+  }
+  replaceThread("stale", rows, rows.at(-1)!.id);
+  expect.soft(read("stale").filter(row => row.workerPermission)).toEqual([]);
+  expect(read("stale").length).toBe(status === "other panes" ? 200 : 1);
+  rows.push({ ...wait, id: "fresh", at: 400, parentId: rows.at(-1)!.id });
+  replaceThread("stale", rows, "fresh");
+  expect(read("stale").filter(row => row.workerPermission).map(row => row.id)).toEqual(["fresh"]);
+});
+
+it("does not send a delayed permission after its completion crossed the receipt", () => {
+  const done = { ...completed, parentId: start.id };
+  const rows = [start, done, { ...wait, parentId: done.id }];
+  const plan = (messages: Message[]) => planPaneDelivery(messages, new Set(), { paneNotesDeliveredId: done.id }, 8192).waitIds;
+  expect.soft(plan(rows)).toEqual(new Set());
+  const store = new Store(() => ({ instanceId: "codex", model: "fixture" }));
+  const { threadId } = store.createBot();
+  for (const row of rows) store.appendMessage(threadId, row);
+  expect.soft(plan(store.activePath(threadId))).toEqual(new Set());
+  expect(plan([start, done, { ...wait, at: 6 }])).toEqual(new Set([wait.id]));
+  expect(plan([start, done, { ...wait, workerSessionId: "abc00001-second" }])).toEqual(new Set([wait.id]));
+});
