@@ -1056,6 +1056,38 @@ describe("Store", () => {
       }
     });
 
+    it("forgets a deleted chat's unreadable record and its waiting crash mark", () => {
+      const store = new Store(selection);
+      const bot = store.createBot();
+      const chat = store.createTask(bot.id, "Second chat")!;
+      store.writeTaskPacket(taskPacket(bot.id, chat.threadId));
+      store.setActivity(bot.id, "working");
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const leftOut = () => log.mock.calls.filter(([line]) => String(line).includes(`${chat.threadId} could not be read; left out`)).length;
+      const unreadable = () => {
+        throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+      };
+      const restore = unreadableTaskRecord(chat.threadId);
+      let recovered: Store;
+      try {
+        recovered = new Store(selection);
+        expect(viewTaskState(chat.threadId, (threadId) => recovered.taskPacket(threadId))).toBeUndefined();
+      } finally {
+        restore();
+      }
+      const memory = recovered as unknown as { crashMarks: Map<string, unknown>; failedTaskReads: { failed: Map<string, unknown> } };
+      try {
+        expect([memory.crashMarks.has(chat.threadId), memory.failedTaskReads.failed.has(chat.threadId), leftOut()]).toEqual([true, true, 1]);
+        expect(recovered.deleteTask(bot.id, chat.threadId)).not.toBeNull();
+        expect([memory.crashMarks.has(chat.threadId), memory.failedTaskReads.failed.has(chat.threadId)]).toEqual([false, false]);
+        // the view no longer holds it either: a new failure under that id is logged again
+        expect(viewTaskState(chat.threadId, unreadable)).toBeUndefined();
+        expect(leftOut()).toBe(2);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     it("leaves that chat's asks out of another chat's turn and brings them back once it reads", () => {
       const store = new Store(selection);
       const bot = store.createBot();

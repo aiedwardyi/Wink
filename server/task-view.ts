@@ -15,3 +15,8 @@ export function viewTaskState(threadId: string, read: (threadId: string) => Task
     return undefined;
   }
 }
+
+/** A deleted chat's entry goes with it. */
+export function forgetTaskView(threadId: string): void {
+  unreadable.delete(threadId);
+}

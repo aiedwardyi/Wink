@@ -50,7 +50,7 @@ import {
 import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
 import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
 import { FailedTaskReads } from "./task-read-memory.ts";
-import { viewTaskState } from "./task-view.ts";
+import { forgetTaskView, viewTaskState } from "./task-view.ts";
 import {
   botAvatarChoiceSchema,
   botAvatarProfile,
@@ -1264,6 +1264,9 @@ export class Store {
     this.threads.delete(threadId);
     this.foundOnDisk.delete(threadId);
     this.taskPackets.delete(threadId);
+    this.failedTaskReads.forget(threadId);
+    this.crashMarks.delete(threadId);
+    forgetTaskView(threadId);
     try {
       deleteTaskResumePacket(threadId);
     } catch {}
