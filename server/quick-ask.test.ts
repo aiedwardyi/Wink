@@ -295,7 +295,10 @@ describe("quick route", () => {
     const rows = h.store.messagesFor(own);
     expect(rows.filter((row) => row.text === text)).toHaveLength(1);
     expect(rows.filter((row) => row.role === "bot" && row.kind === "text")).toEqual([]);
-    unmarked(h, text);
+    // the sent row in its own chat, which a task switch leaves behind
+    const line = rows.find((row) => row.id === (sent.data.message as Message).id);
+    expect(line).toMatchObject({ text, steered: true });
+    expect(line!.reactions ?? []).toEqual([]);
   });
 
   it("owes no ack for a steered send after a Stop", async () => {

@@ -317,7 +317,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           waited,
         });
       if (requeues) callRow = message;
-      if (covered) takeLine(message.id);
+      if (covered) takeLine(store, threadId, bot.id, message);
       peerInput?.accept(message);
       if (consumed && !dropped) ownerJoined?.();
       cancelUsageWait?.(bot.id, undefined, true);

@@ -126,5 +126,7 @@ it("steers a send into a turn on a chat Map is still loading without reading it 
   await waitFor(() => entries().slice(from).some((entry) => entry.settled === bot.threadId), "the turn to settle");
   expect(wholeReads(bot.threadId, from)).toEqual([]);
   const shown = (await api("GET", "/api/bots?messages=200")).body.bots.find((row: any) => row.id === bot.id);
-  expect(shown.messages.find((row: any) => row.id === sent.message.id)?.reactions ?? []).toEqual([]);
+  const row = shown.messages.find((message: any) => message.id === sent.message.id);
+  expect(row).toMatchObject({ id: sent.message.id, steered: true });
+  expect(row.reactions ?? []).toEqual([]);
 }, 60_000);

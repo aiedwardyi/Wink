@@ -66,14 +66,15 @@ export const routesAck = (gate: QuickGate) => route(gate) === "ack";
 
 // Earlier lines a running helper is replying to, so two helpers at once never both cover one.
 const covering = new Set<string>();
-// Lines the bot took to answer in its own reply, so no fast reply covers them too.
-const taken = new Set<string>();
-export const takeLine = (id: string) => void taken.add(id);
+/** The bot answers this line in its own reply; saved on the row, so no fast reply covers it, before or after a restart. */
+export function takeLine(store: Pick<Store, "patchRow">, threadId: string, botId: string, line: Message): void {
+  if (line.takenBy !== botId) store.patchRow(threadId, line.id, { takenBy: botId });
+}
 const COVER_ROWS = 4;
 const COVER_CHARS = 500;
 
 /** Typed lines before `ask` in its busy turn that no fast reply covers yet, oldest first: a send that waited and then joined the turn, an ask handed to the bot. Automated rows, card taps and call lines never count. */
-function unansweredBefore(path: Message[], ask: Message): Message[] {
+function unansweredBefore(path: Message[], ask: Message, botId: string): Message[] {
   const at = path.findIndex((row) => row.id === ask.id);
   const replied = new Set(path.flatMap((row) => (row.role === "bot" && row.quick?.state === "answer" ? [row.quick.askId, ...(row.quick.covers ?? [])] : [])));
   const found: Message[] = [];
@@ -82,7 +83,7 @@ function unansweredBefore(path: Message[], ask: Message): Message[] {
     // the bot's own reply answered what came before it; a line that started the turn is that turn's work
     if (endsNoteWindow(row) || (row.role === "bot" && row.kind === "text" && !row.quick && !isVoiceLine(row) && row.text?.trim())) break;
     if (row.role !== "user" || row.kind !== "text" || !row.text?.trim() || row.from || row.call || row.answersCard || row.quick?.state === "asked") continue;
-    if (!replied.has(row.id) && !covering.has(row.id) && !taken.has(row.id)) found.push(row);
+    if (!replied.has(row.id) && !covering.has(row.id) && row.takenBy !== botId) found.push(row);
   }
   return found.reverse();
 }
@@ -90,8 +91,8 @@ function unansweredBefore(path: Message[], ask: Message): Message[] {
 const releaseReply = (id: string) => void covering.delete(id);
 
 /** The earlier lines this helper run replies to as well, held with the ask until it ends. */
-function claimEarlier(store: Pick<Store, "activePath">, threadId: string, ask: Message): { earlier: Message[]; release: () => void } {
-  const earlier = unansweredBefore(store.activePath(threadId), ask);
+function claimEarlier(store: Pick<Store, "activePath">, threadId: string, ask: Message, botId: string): { earlier: Message[]; release: () => void } {
+  const earlier = unansweredBefore(store.activePath(threadId), ask, botId);
   const ids = [ask.id, ...earlier.map((row) => row.id)];
   for (const id of ids) covering.add(id);
   return { earlier, release: () => ids.forEach(releaseReply) };
@@ -374,13 +375,13 @@ export async function answerQuick(deps: QuickDeps, botId: string, threadId: stri
   const text = ask.text ?? "";
   if (isOrder(text)) {
     if (!bot || !pending(store, threadId, ask)) return;
-    takeLine(ask.id);
+    takeLine(store, threadId, botId, ask);
     // this route never gave the bot the order, so it waits for the bot's next turn here
     queueAsk(store, botId, threadId, ask);
     deps.drain();
     return;
   }
-  const claim = claimEarlier(store, threadId, ask);
+  const claim = claimEarlier(store, threadId, ask, botId);
   try {
     await answerWith(deps, botId, threadId, ask, instance, claim.earlier);
   } finally {
@@ -397,7 +398,7 @@ async function answerWith(deps: QuickDeps, botId: string, threadId: string, ask:
   const live = stopped.has(ask.id) ? store.activePath(threadId).some((row) => row.id === ask.id && row.text === ask.text) : pending(store, threadId, ask);
   if (!current || !live) return;
   if (result.route === "handoff" || !result.text) {
-    if (pending(store, threadId, ask)) takeLine(ask.id);
+    if (pending(store, threadId, ask)) takeLine(store, threadId, botId, ask);
     // A turn can end or be claimed under a try; the second takes the idle or queue path.
     for (let tries = 0; tries < 2 && pending(store, threadId, ask); tries++) {
       try {
