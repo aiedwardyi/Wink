@@ -1,4 +1,4 @@
-const deviceUrl = "https://auth.openai.com/codex/device";
+export const deviceUrl = "https://auth.openai.com/codex/device";
 const deviceCode = /^[A-Z0-9]{4}-[A-Z0-9]{4,5}$/;
 const failure = () => new Error("Codex did not confirm setup");
 

@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+
+import { deviceUrl } from "./codex.mjs";
 
 const policy = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
@@ -55,7 +58,11 @@ function setupHandler({ origin, token, assets, request }) {
   };
 }
 
-export async function serveSetup(setup, assets, createServer) {
+function openBrowser(url) {
+  spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore" }).unref();
+}
+
+export async function serveSetup(setup, assets, createServer, openLink = openBrowser) {
   const token = randomBytes(32).toString("hex");
   const server = createServer();
   server.listen(0, "127.0.0.1");
@@ -73,6 +80,14 @@ export async function serveSetup(setup, assets, createServer) {
       const req = route.request();
       if (closing || new URL(req.url()).origin !== origin) return route.abort();
       return route.continue({ headers: { ...req.headers(), "x-trial": token } });
+    });
+    // The host rules block every new tab. Only the exact sign-in link leaves, in the person's own browser.
+    await page.context().route("**/*", async route => {
+      const req = route.request();
+      const tab = req.frame().page();
+      if (!closing && tab !== page && req.isNavigationRequest() && req.url() === deviceUrl) openLink(deviceUrl);
+      await route.abort();
+      if (tab !== page) await tab.close();
     });
     await page.goto(origin);
   }
