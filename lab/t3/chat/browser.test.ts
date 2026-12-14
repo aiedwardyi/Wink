@@ -152,6 +152,7 @@ test("Wink composer and response path with manual events only", { timeout: 12000
     await submit(live, "Include Stop.");
     fixture.event(9, "delta", " Stop too.", { runId: "fixture-9" });
     await bubble(live, "bot", "Check Stop too.").waitFor();
+    assert.equal(await live.getByRole("log").getByText("Steer", { exact: true }).count(), 0);
     fixture.event(8, "done", "Check Stop too.");
     await live.locator(stop).waitFor({ state: "hidden" });
     assert.equal(await bubble(live, "bot", "Check Stop too.").count(), 1);

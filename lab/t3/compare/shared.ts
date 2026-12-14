@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import { pictureContext } from "../../../.claude/skills/verify-wink/picture-shots.mjs";
-import { withChat } from "../chat/browser.ts";
+import { withChat, type PreviewMode } from "../chat/browser.ts";
 import { bindThread, chatRoutes } from "../inner/mount.ts";
 import { shellScope } from "./shell-scope.ts";
 import { openT3 } from "../runtime.mjs";
@@ -163,8 +163,9 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
 }
 
 export async function withShared<T>({
-  mountInner, drive, audit = () => {}, afterClose, inspect,
+  mountInner, drive, audit = () => {}, afterClose, inspect, mode,
 }: {
+  mode?: PreviewMode;
   mountInner: (input: Mount) => Promise<T>;
   drive: (input: Mounted<T> & { wink: Page; openInner: (width: number) => Promise<Mounted<T>> }) => Promise<void>;
   audit?: Audit;
@@ -183,11 +184,11 @@ export async function withShared<T>({
       },
     };
   }, async openPage => {
-    const wink = await openPage(pictureContext(), () => {});
+    const wink = await openPage(mode ? { viewport: null } : pictureContext(), () => {});
     const browser = wink.context().browser()!;
     const contexts: BrowserContext[] = [];
     async function openInner(width?: number) {
-      const context = await browser.newContext({ ...pictureContext(width), serviceWorkers: "block", permissions: [],
+      const context = await browser.newContext({ ...(mode ? { viewport: null } : pictureContext(width)), serviceWorkers: "block", permissions: [],
         acceptDownloads: false, locale: "en-US", colorScheme: "light" });
       contexts.push(context);
       const host = await guard(context, access, audit);
@@ -201,5 +202,5 @@ export async function withShared<T>({
     } finally {
       await Promise.all(contexts.map(context => context.close()));
     }
-  });
+  }, {}, mode);
 }

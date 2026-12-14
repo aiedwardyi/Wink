@@ -198,6 +198,9 @@ test("steering can finish on the original run, with no duplicate answer", async 
   await send("one");
   fixture.send = async () => ({ runId: "fixture-1", delivery: "steered" });
   assert.equal((await send("two")).status, 200);
+  const row = (await bot()).messages.at(-1);
+  assert.equal(row.trialContinuesStream, true);
+  assert.equal(row.steered, undefined);
   fixture.event(0, "done", "both");
   fixture.event(1, "done", "repeat", { runId: "fixture-1" });
   assert.equal((await bot()).busy, false);

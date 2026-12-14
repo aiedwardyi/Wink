@@ -48,11 +48,13 @@ async function buildChat() {
 
 type OpenPage = (options: BrowserContextOptions, observe: (page: Page) => void) => Promise<Page>;
 
-function launchBrowser() {
+export type PreviewMode = "preview" | "preview-check";
+function launchBrowser(mode?: PreviewMode) {
   const localShell = join(scratch, "chromium/chrome-headless-shell.exe");
   return chromium.launch({
-    headless: true,
-    executablePath: existsSync(localShell) ? localShell : undefined,
+    headless: mode !== "preview",
+    ...(mode ? { channel: "chromium", chromiumSandbox: true } :
+      { executablePath: existsSync(localShell) ? localShell : undefined }),
     args: ["--mute-audio", "--disable-background-networking", "--disable-component-update",
       "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
@@ -60,15 +62,15 @@ function launchBrowser() {
 
 type Drive = (openPage: OpenPage, disconnect: (page: Page) => Promise<void>) => Promise<void>;
 
-export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOptions = {}) {
+export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOptions = {}, mode?: PreviewMode) {
   const assets = await buildChat();
   const bridge = await startBridge(openT3, assets, options);
   try {
-    const browser = await launchBrowser();
+    const browser = await launchBrowser(mode);
     const clients = new WeakMap<Page, string>();
     try {
       await drive(async (options, observe) => {
-        const context = await browser.newContext({ ...options, locale: "en-US", serviceWorkers: "block" });
+        const context = await browser.newContext({ ...options, locale: "en-US", serviceWorkers: "block", acceptDownloads: false, permissions: [] });
         const id = randomUUID();
         await context.routeWebSocket("**/*", socket => socket.close());
         await context.route("**/*", (route) => {

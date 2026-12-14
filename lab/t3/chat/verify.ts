@@ -26,7 +26,7 @@ for (const key of ["SystemRoot", "windir", "SystemDrive", "OS", "PATHEXT", "PROC
 
 function run(...args: string[]) {
   execFileSync(process.execPath, ["--require", "./.claude/skills/verify-wink/hidden.cjs", ...args], {
-    env, cwd: root, windowsHide: true, stdio: "inherit", timeout: 1200000,
+    env, cwd: root, windowsHide: true, stdio: "inherit", timeout: args[1] === "preview" ? 0 : 1200000,
   });
 }
 
@@ -57,6 +57,12 @@ try {
       "-t", "user stop on queued sends|Stop puts a send back|Stop returns the queue|reruns a live switch|drops a delayed switch"],
   };
   for (const name of process.argv.length > 3 ? process.argv.slice(3) : ["types", "chat"]) {
+    if (name === "preview" || name === "preview-check") {
+      checkMemory();
+      env.PLAYWRIGHT_BROWSERS_PATH = join(process.env.LOCALAPPDATA!, "ms-playwright");
+      run("lab/t3/compare/try.ts", name);
+      continue;
+    }
     if (!Object.hasOwn(suites, name)) throw new Error("Unknown trial suite");
     checkMemory();
     const args = suites[name as keyof typeof suites];

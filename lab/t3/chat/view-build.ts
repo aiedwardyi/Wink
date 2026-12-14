@@ -24,6 +24,11 @@ export const trialView: Plugin = {
         "holdFollowForTouch(e.currentTarget, e.nativeEvent, () => { if (!readingEarlier) pinBottom(); });");
       return 'import { useModelDividers } from "/lab/t3/chat/view.tsx";\n' + source;
     }
+    if (id.endsWith("/src/state/store.tsx")) {
+      // Retain the stream while the provider decides whether it can take the correction.
+      const marker = "message.steered || message.quick?.state";
+      return replaceOnce(source, marker, "message.trialContinuesStream || " + marker);
+    }
     if (id.endsWith("/src/components/ChatBubble.tsx")) {
       // Keep delivery metadata out of the message text.
       const marker = source.match(/\{message\.steered && \(\s*<div [^>]+>\s*\{t\("chat\.sentMidTurn"\)\}\s*<\/div>\s*\)\}/);

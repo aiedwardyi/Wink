@@ -288,7 +288,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       || !["started", "queued", "steered", "restarted"].includes(receipt.delivery)) {
       throw new Refusal(502, "Invalid delivery receipt");
     }
-    const row: Message & { trialSelection: ModelSelection } = {
+    const row: Message & { trialSelection: ModelSelection; trialContinuesStream?: true } = {
       trialSelection: target,
       id: sendId, sendId, text, role: "user", kind: "text", at: Date.now(),
       parentId: fork?.parentId, waited: deliver === "after" || undefined,
@@ -310,6 +310,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       pendingModelSelection = null;
       // A steered receipt alone cannot distinguish an in-place steer from a new attempt.
       if (delivery === "steered" && active?.runId === runId) {
+        row.trialContinuesStream = true;
         active.ids.add(sendId);
         active.row = row;
         active.waiting = false;

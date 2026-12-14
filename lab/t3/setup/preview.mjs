@@ -16,12 +16,14 @@ const mime = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html
 
 function available() {
   if (existsSync(lock) || freemem() < 6 * 2 ** 30) throw new Error("Wait for the heavy lock and 6 GB free RAM");
-  const now = new Date();
-  const minute = now.getHours() * 60 + now.getMinutes();
-  if (minute >= 105 && minute < 450) throw new Error("Outside daytime proof hours");
+  if (import.meta.main && process.argv.includes("--check")) {
+    const now = new Date();
+    const minute = now.getHours() * 60 + now.getMinutes();
+    if (minute >= 105 && minute < 450) throw new Error("Outside daytime proof hours");
+  }
 }
 
-async function render(before) {
+export async function render(before) {
   available();
   const result = await build({
     configFile: false, envFile: false, publicDir: false, logLevel: "error",
@@ -64,10 +66,10 @@ async function render(before) {
 }
 
 setPriority(0, constants.priority.PRIORITY_BELOW_NORMAL);
-if (process.argv.includes("--check")) {
+if (import.meta.main && process.argv.includes("--check")) {
   const { verify } = await import("./proof.mjs");
   await verify(render);
-} else {
+} else if (import.meta.main) {
   const { url } = await render(process.argv.includes("--before"));
   console.log("Offline first run", url);
   console.log("Return-code retry", url + "?screen=connections&state=paste&fail=submit");
