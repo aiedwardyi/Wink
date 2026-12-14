@@ -1,68 +1,29 @@
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import { pictureContext } from "../../../.claude/skills/verify-wink/picture-shots.mjs";
 import { withChat, type PreviewMode } from "../chat/browser.ts";
-import { bindThread, chatRoutes } from "../inner/mount.ts";
+import type { ChatOptions } from "../chat/chat.ts";
+import { bindThread, chatRoutes, checkSession, threadUrl } from "../inner/mount.ts";
+import { createDisplay } from "./display.ts";
+import { nativeProfiles, permits } from "./native-commands.ts";
+import { historyScope, type nativeHistory } from "./native-history.ts";
 import { shellScope } from "./shell-scope.ts";
 import { openT3 } from "../runtime.mjs";
 
 type Inspect = (frame: string) => void;
-type Access = NonNullable<Awaited<ReturnType<typeof openT3>>["inner"]> & { inspect?: Inspect };
+type Access = NonNullable<Awaited<ReturnType<typeof openT3>>["inner"]> & {
+  inspect?: Inspect;
+  profiles?: ReturnType<typeof nativeProfiles>;
+  history?: ReturnType<typeof nativeHistory>;
+};
 type Host = ReturnType<typeof bindThread>;
 type Mount = { page: Page; host: Host; threadId: string };
 type Mounted<T> = Mount & { inner: T };
 type Audit = (event: string) => void;
 
-const reads = new Set([
-  "server.getConfig", "server.getSettings", "subscribeServerConfig", "subscribeServerLifecycle",
-  "server.getProviderRuntimeModeLimits", "orchestration.subscribeShell", "orchestration.getOlderSettledThreads",
-  "orchestration.getArchivedShellSnapshot",
-]);
-const threadReads = new Set([
-  "orchestration.subscribeThread", "orchestration.getThreadProjection",
-  "orchestration.getThreadFamily", "orchestration.getTurnItem", "orchestration.subscribePromptSuggestion",
-]);
-const commands = new Set([
-  "thread.visit", "thread.model-selection.set", "message.dispatch", "run.interrupt",
-  "queue.resume", "queued-message.promote-to-steer", "thread.stop", "queued-run.start",
-]);
+export { permits };
 
-export function permits(data: string | Buffer, threadId: string, audit: Audit) {
-  try {
-    const packet = JSON.parse(data.toString());
-    if (["Ack", "Interrupt", "Ping", "Eof"].includes(packet._tag)) return true;
-    if (packet._tag !== "Request") return false;
-    const { tag, payload } = packet;
-    const name = tag === "orchestration.dispatchCommand" ? payload.type : tag;
-    if (/^[a-zA-Z.-]{1,70}$/.test(name)) audit(name);
-    if (reads.has(tag)) return true;
-    if (payload.threadId !== threadId) return false;
-    if (threadReads.has(tag)) return true;
-    if (tag !== "orchestration.dispatchCommand" || !commands.has(payload.type)) return false;
-    const runPrefix = "run:thread:" + encodeURIComponent(threadId) + ":ordinal:";
-    for (const id of [payload.runId, payload.queuedRunId, payload.targetRunId, payload.dispatchMode?.targetRunId]) {
-      if (id !== undefined && (typeof id !== "string" || !id.startsWith(runPrefix) ||
-          !/^[1-9]\d*$/.test(id.slice(runPrefix.length)))) return false;
-    }
-    if (payload.type === "thread.stop" || payload.type === "queued-run.start") {
-      const keys = ["type", "commandId", "threadId"];
-      if (payload.type === "queued-run.start") keys.push("runId");
-      return keys.every(key => typeof payload[key] === "string") && Object.keys(payload).length === keys.length;
-    }
-    const selection = payload.modelSelection;
-    if (selection && (selection.instanceId !== "codex" || !["gpt-5.4", "gpt-5.5"].includes(selection.model))) return false;
-    if (payload.type === "message.dispatch") {
-      if (payload.attachments.length || payload.dispatchMode.workspaceStrategy) return false;
-      const keys = ["type", "commandId", "threadId", "messageId", "text", "attachments", "modelSelection",
-        "createdBy", "creationSource", "deliveryIntent", "dispatchMode", "explicitQueue", "titleSeed"];
-      if (Object.keys(payload).some(key => !keys.includes(key))) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (url: URL) => boolean) {
+function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (url: URL) => boolean,
+  history?: ReturnType<typeof historyScope>) {
   const url = new URL(route.url());
   if (!allowed(url) || url.hash || url.searchParams.getAll("orchestrationProtocol").join() !== "2") {
     audit("blocked socket");
@@ -71,8 +32,8 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
   const windows = url.searchParams.getAll("ackWindow");
   if (windows.length > 1 || !["1", "4"].includes(windows[0] ?? "1")) return route.close();
   const batch = Number(windows[0] ?? "1");
-  const server = access.rpc();
-  const scope = shellScope(access.threadId);
+  const server: WebSocket = access.rpc();
+  const scope = shellScope(access.threadId, history);
   server.binaryType = "arraybuffer";
   const close = () => {
     server.close();
@@ -92,7 +53,7 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
     }
   };
   route.onMessage(data => {
-    if (!permits(data, access.threadId, audit)) {
+    if (!permits(data, access.threadId, audit, access.profiles)) {
       // Reject only this request. Optional shell subscriptions share the chat socket.
       try {
         const { _tag, id, tag } = JSON.parse(data.toString());
@@ -113,9 +74,7 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
       return close();
     }
     if (packet._tag === "Request" && packet.tag === "orchestration.subscribeThread") {
-      // Get the full trial thread on this subscription. The host has no authenticated history GET.
-      packet.payload.acceptBoundedSnapshot = false;
-      audit("full thread requested");
+      audit(packet.payload.acceptBoundedSnapshot ? "bounded thread requested" : "full thread requested");
     }
     data = JSON.stringify(packet);
     if (server.readyState === WebSocket.CONNECTING) {
@@ -138,23 +97,39 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
   if (serverVersion !== "0.1.16" || !environmentId) throw new Error("Unexpected trial environment");
   const host = bindThread(context, origin, environmentId, threadId);
   const { socket } = chatRoutes(origin, environmentId);
-  await context.routeWebSocket("**/*", route => forward(route, access, audit, socket));
+  const history = access.history && historyScope(threadId, access.history);
+  await context.routeWebSocket("**/*", route => forward(route, access, audit, socket, history));
   await context.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin !== origin || url.username || url.password || request.method() !== "GET") return route.abort();
+    if (url.origin !== origin || url.username || url.password || url.hash || request.method() !== "GET") return route.abort();
     if (request.isNavigationRequest() && url.href !== host.url) return route.abort();
-    if (url.pathname === "/api/auth/session" && !url.search) {
+    if (url.href === origin + "/api/auth/session") {
       try {
         const state = await access.session();
-        return await route.fulfill({ json: state, headers: { "cache-control": "no-store" } });
+        checkSession(state);
+        const { authenticated, auth, permissions, scopes, sessionMethod, sessionId, expiresAt } = state;
+        return await route.fulfill({
+          json: { authenticated, auth, permissions, scopes, sessionMethod, sessionId, expiresAt },
+          headers: { "cache-control": "no-store" },
+        });
       } catch {
         return route.abort();
       }
     }
+    if (url.pathname.endsWith("/history")) {
+      if (history) {
+        try {
+          const json = await history.page(url);
+          audit("thread history");
+          return await route.fulfill({ json, headers: { "cache-control": "no-store" } });
+        } catch { /* Refuse the page without exposing the upstream error. */ }
+      }
+      audit("denied history");
+      return route.abort();
+    }
     if (url.href !== host.url && url.href !== origin + "/.well-known/t3/environment" &&
         !url.pathname.startsWith("/assets/") && !/^\/[\w.-]+\.(svg|png|ico|woff2)$/.test(url.pathname)) {
-      if (url.pathname.endsWith("/history")) audit("denied history");
       return route.abort();
     }
     return route.continue();
@@ -163,19 +138,33 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
 }
 
 export async function withShared<T>({
-  mountInner, drive, audit = () => {}, afterClose, inspect, mode,
+  mountInner, drive, audit = () => {}, afterClose, inspect, mode, openRuntime = openT3, chatOptions = {},
 }: {
   mode?: PreviewMode;
+  openRuntime?: typeof openT3;
+  chatOptions?: ChatOptions;
   mountInner: (input: Mount) => Promise<T>;
   drive: (input: Mounted<T> & { wink: Page; openInner: (width: number) => Promise<Mounted<T>> }) => Promise<void>;
   audit?: Audit;
   inspect?: Inspect;
   afterClose?: (root: string) => void;
-}) {
+}, runChat = withChat) {
+  const profiles = nativeProfiles(chatOptions, openRuntime !== openT3);
+  const display = chatOptions.sidebar ? await createDisplay(
+    chatOptions.live?.selection ?? { instanceId: "codex", model: "gpt-5.4" },
+  ) : undefined;
   let access: Access;
-  await withChat(async options => {
-    const runtime = await openT3({ ...options, browser: true });
-    access = { ...runtime.inner!, inspect };
+  await runChat(async options => {
+    const runtime = await openRuntime({ ...options, browser: true });
+    try {
+      if (!runtime.inner) throw new Error("Missing native thread access");
+      access = { ...runtime.inner, inspect, profiles };
+      threadUrl(access.origin, "local", access.threadId);
+      checkSession(await access.session());
+    } catch (error) {
+      await runtime.close();
+      throw error;
+    }
     return {
       ...runtime,
       async close() {
@@ -195,12 +184,15 @@ export async function withShared<T>({
       const page = await context.newPage();
       page.setDefaultTimeout(12000);
       const input = { page, host, threadId: access.threadId };
-      return { ...input, inner: await mountInner(input) };
+      await display?.(input);
+      const inner = await mountInner(input);
+      if (display) await page.locator("[data-wink-inner-slot] slot").waitFor({ state: "attached" });
+      return { ...input, inner };
     }
     try {
       await drive({ ...await openInner(), wink, openInner });
     } finally {
       await Promise.all(contexts.map(context => context.close()));
     }
-  }, {}, mode);
+  }, chatOptions, mode);
 }

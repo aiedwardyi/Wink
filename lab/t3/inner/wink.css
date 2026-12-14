@@ -25,9 +25,11 @@
 }
 
 [data-wink-inner] [data-timeline-row-kind="message"] {
-  border-top: 1px solid #dbe0ed;
-  padding-top: 16px;
   font-size: 14px;
+}
+
+[data-wink-inner] :is([data-timeline-row-kind="working"], [data-timeline-row-kind="turn-fold"]) > .border-b {
+  border-bottom-width: 0;
 }
 
 [data-wink-inner] [data-user-message-bubble] {

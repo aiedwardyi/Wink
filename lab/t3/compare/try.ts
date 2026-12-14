@@ -41,7 +41,7 @@ const closed = (page: Page) => page.isClosed() ? Promise.resolve()
   : new Promise<void>(done => page.once("close", () => done()));
 try {
   await withShared({
-    mode, mountInner,
+    mode, mountInner, chatOptions: { sidebar: true },
     afterClose(root) { disposed = root; },
     async drive({ wink, page }) {
       const context = await wink.context().browser()!.newContext({

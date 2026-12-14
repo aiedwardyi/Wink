@@ -6,16 +6,20 @@ import { switchHeld } from "../../../server/pending-model";
 import { modelChanges } from "./view-changes";
 import "./view.css";
 
+// Label-only layout from T3 TimelineSystemDivider. See ../T3-LICENSE.
 export function useModelDividers(transcript: Message[], engine: InstanceInfo | undefined) {
   const { t } = useI18n();
   const changes = useMemo(() => modelChanges(transcript, engine, t), [transcript, engine, t]);
   return (id: string) => {
     const label = changes.get(id);
     return label && (
-      <div data-model-change role="separator" aria-label={label} className="-my-1.5 flex items-center text-center text-[13px] leading-4 text-ink-secondary">
-        <span className="h-px flex-1 bg-hairline" />
-        <span className="min-w-0 bg-app px-3 font-medium [overflow-wrap:anywhere]">{label}</span>
-        <span className="h-px flex-1 bg-hairline" />
+      <div data-model-change role="separator" aria-label={label}
+        className="flex min-w-0 items-center gap-2 py-2 text-[0.6875rem] leading-4 text-ink-secondary">
+        <span aria-hidden="true" className="h-px flex-1 bg-hairline/70" />
+        <span className="flex min-w-0 flex-wrap items-center justify-center gap-1.5 rounded-full px-2 py-1">
+          <span className="inline-flex min-w-0 items-baseline gap-1.5 align-baseline font-medium [overflow-wrap:anywhere]">{label}</span>
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-hairline/70" />
       </div>
     );
   };

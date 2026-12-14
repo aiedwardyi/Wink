@@ -57,7 +57,10 @@ test("simulated steered restart resets once and ignores delayed older text and c
   fixture.event(1, "delta", " text", current);
   assert.equal(stream(), "new text");
   fixture.event(1, "done", "new text", current);
-  assert.deepEqual(bot().messages.map(row => row.text), ["first", "second", "new text"]);
+  const history = bot().messages;
+  assert.deepEqual(history.map(row => row.text), ["first", "second", "pending", "new text"]);
+  assert.equal(history[2]?.stopped, true);
+  assert.ok(!history[3]?.stopped);
   await chat.close();
 });
 

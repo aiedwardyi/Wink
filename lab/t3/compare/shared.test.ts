@@ -59,6 +59,8 @@ test("browser access is opt-in, separate from observer and MCP and revoked on cl
       assert.equal(session.sessionMethod, "bearer-access-token");
       assert.ok(!("token" in runtime.inner));
       assert.ok(runtime.inner.threadId);
+      assert.equal(typeof runtime.inner.history, "function");
+      await assert.rejects(runtime.inner.history("another", new URLSearchParams()), /Unassigned history/);
     }
     await Promise.all([runtime.close(), runtime.close()]);
     assert.equal(closedSessions(root), 0);

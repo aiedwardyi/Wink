@@ -1,26 +1,39 @@
 import { randomUUID } from "node:crypto";
 
+import { activeSnapshot, prepareMessage, receipt, restore, sameSelection, scopeFor, select,
+  validateLive, validId } from "./live/route.mjs";
 import { stopForChat, withCommands } from "./runtime/control.mjs";
 import { startServer } from "./runtime/host.mjs";
 import { observe } from "./runtime/projection.mjs";
 import { session } from "./runtime/session.mjs";
 import { subscribe } from "./runtime/subscribe.mjs";
 
-function check({ threadId, messageId, text, engine, model, mode }) {
+function check({ threadId, messageId, text, engine, model, mode, effort }, live) {
   for (const [name, value] of Object.entries({ threadId, messageId, text, model })) {
     if (typeof value !== "string" || !value.length) throw new TypeError("Invalid " + name);
   }
   if (!text.trim()) throw new TypeError("Empty text");
+  if (mode !== "queue" && mode !== "steer") throw new Error("Unsupported mode");
+  if (live) {
+    if (!validId(engine) || (effort !== undefined && !validId(effort))) throw new TypeError("Invalid live selection");
+    return;
+  }
   if (engine !== "codex" && engine !== "acp") throw new Error("Unsupported trial engine");
   const models = engine === "codex" ? ["gpt-5.4", "gpt-5.5"] : ["scripted"];
   if (!models.includes(model)) throw new Error("Unsupported trial model");
-  if (mode !== "queue" && mode !== "steer") throw new Error("Unsupported mode");
 }
 
-export async function openT3({ root, onEvent, browser = false }) {
+export async function openT3({ root, onEvent, browser = false, live = undefined }) {
   if (typeof onEvent !== "function") throw new TypeError("Expected onEvent");
-  const server = await startServer(root, { browser });
+  if (live !== undefined) {
+    validateLive(live);
+    if (live.startServer === startServer) throw new Error("Scripted host is unavailable in live mode");
+  }
+  /** @type {Awaited<ReturnType<typeof startServer>>} */
+  const server = live ? await live.startServer(root, { browser, provider: live.provider })
+    : await startServer(root, { browser });
   const threads = new Map();
+  const owners = new Map();
   let tools, streams, projectId, closing;
   let exited = false;
 
@@ -49,6 +62,10 @@ export async function openT3({ root, onEvent, browser = false }) {
       if (!snapshot && !error) continue;
       const events = error ? [{ type: "error", text: error.message }] : observe(state, snapshot);
       if (state.finished || error) thread.runs.delete(runId);
+      if (live?.onProjection && !error) {
+        const active = activeSnapshot(state, snapshot);
+        if (active) live.onProjection(active, scopeFor(thread, state));
+      }
       for (const event of events) {
         onEvent({ threadId: thread.winkId, messageId: state.winkId, runId,
           attemptId: state.attemptId, attemptOrdinal: state.ordinal, ...event });
@@ -73,67 +90,142 @@ export async function openT3({ root, onEvent, browser = false }) {
       projectId, clientRequestId, title: "Trial", generateTitle: false,
       runtimeMode: "approval-required", workspaceStrategy: { type: "root" }, modelSelection,
     });
-    if (created.projectId !== projectId || created.modelSelection.instanceId !== modelSelection.instanceId ||
-        created.modelSelection.model !== modelSelection.model) throw new Error("Unexpected T3 selection");
+    if (!validId(created.threadId) || created.projectId !== projectId ||
+        !sameSelection(created.modelSelection, modelSelection, Boolean(live))) {
+      throw new Error("Unexpected T3 selection");
+    }
     return created.threadId;
   }
 
-  async function dispatch(thread, request, clientRequestId) {
-    ready();
-    const { messageId, text, engine, model, mode } = request;
-    const modelSelection = { instanceId: engine, model };
-    if (!thread.id) {
-      const id = await launch(thread.key, modelSelection);
-      thread.projection = await streams.watch(id, () => publish(thread));
-      thread.id = id;
-    } else if (thread.engine !== engine || thread.model !== model) {
-      if (mode === "steer") throw new Error("Cannot change the model of a live steer");
-      await tools.call("t3_thread_configure", { threadId: thread.id, modelSelection });
-    }
-    thread.model = model;
-    thread.engine = engine;
-    const sent = await tools.call("t3_thread_send", {
-      threadId: thread.id, message: text, mode, clientRequestId,
-    });
-    const { runId, delivery } = sent;
-    if (!runId || !sent.messageId || sent.threadId !== thread.id ||
-        !["started", "queued", "steered", "restarted"].includes(delivery)) {
-      throw new Error("Unexpected T3 send result");
-    }
-    ready();
-    thread.runs.set(runId, { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId });
-    return Object.freeze({ runId, delivery });
-  }
-
-  async function send(request) {
-    ready();
-    check(request);
-    const { threadId, messageId, text, engine, model, mode } = request;
+  function getThread(threadId) {
     if (!threads.has(threadId)) {
       threads.set(threadId, {
         winkId: threadId, key: randomUUID(), runs: new Map(), receipts: new Map(), pending: Promise.resolve(),
       });
     }
+    return threads.get(threadId);
+  }
+
+  function scope(threadId, runId) {
+    ready();
     const thread = threads.get(threadId);
-    if (mode === "steer" && !thread.id) throw new Error("No T3 run to steer");
-    const signature = JSON.stringify([text, engine, model, mode]);
+    if (!thread?.id) return;
+    if (runId === undefined) return thread.scope;
+    const state = thread.runs.get(runId);
+    if (state) return scopeFor(thread, state);
+  }
+
+  function claim(thread, id) {
+    if (!validId(id) || (owners.has(id) && owners.get(id) !== thread)) {
+      throw new Error("Unexpected T3 thread owner");
+    }
+    owners.set(id, thread);
+    return Object.freeze({ threadId: thread.winkId, projectId, t3ThreadId: id });
+  }
+
+  async function reconnect(thread) {
+    if (thread.id || !live?.resume) return;
+    const mapping = await live.resume.registry.lookup(thread.winkId);
+    if (mapping == null) return;
+    if (mapping.threadId !== thread.winkId || mapping.projectId !== projectId) {
+      throw new Error("Unexpected T3 resume scope");
+    }
+    const route = claim(thread, mapping.t3ThreadId);
+    const restored = await restore(live.resume, route, tools, streams, () => publish(thread));
+    ready();
+    await live.resume.onResume?.(restored.projection, route);
+    Object.assign(thread, restored, { scope: route, id: route.t3ThreadId });
+  }
+
+  async function resume(threadId) {
+    ready();
+    if (!validId(threadId)) throw new TypeError("Invalid threadId");
+    const thread = getThread(threadId);
+    const result = thread.pending.then(async () => {
+      ready();
+      await reconnect(thread);
+      return scope(threadId);
+    });
+    thread.pending = result.catch(() => {});
+    return result;
+  }
+
+  async function dispatch(thread, request, clientRequestId) {
+    ready();
+    const { threadId, messageId, engine, model, mode, effort } = request;
+    const modelSelection = live ? await select(live, { instanceId: engine, model, effort })
+      : { instanceId: engine, model };
+    await reconnect(thread);
+    if (mode === "steer" && (!thread.id || !sameSelection(thread.selection, modelSelection))) {
+      throw new Error("Cannot steer without a matching T3 selection");
+    }
+    const message = live ? await prepareMessage(live, request) : request.text;
+    if (live) {
+      const reserved = await live.receipts.reserve(request);
+      if (!validId(reserved?.key)) throw new Error("Invalid T3 reservation");
+      if (reserved.state === "accepted") return receipt(reserved.receipt);
+      if (reserved.state !== "new") throw new Error("T3 delivery uncertain");
+      clientRequestId = reserved.key;
+    }
+    ready();
+    if (!thread.id) {
+      const id = await launch(thread.key, modelSelection);
+      const route = claim(thread, id);
+      await live?.resume?.registry.bind(route);
+      thread.projection = await streams.watch(id, () => publish(thread));
+      thread.scope = route;
+      thread.id = id;
+    } else if (!sameSelection(thread.selection, modelSelection)) {
+      // A lost configure reply leaves the old selection unconfirmed.
+      thread.selection = undefined;
+      const result = await tools.call("t3_thread_configure", { threadId: thread.id, modelSelection });
+      if (live && !Number.isSafeInteger(result.sequence)) throw new Error("Unexpected T3 configure result");
+    }
+    thread.selection = modelSelection;
+    ready();
+    const sent = await tools.call("t3_thread_send", {
+      threadId: thread.id, message, mode, clientRequestId,
+    });
+    if (!validId(sent.messageId) || sent.threadId !== thread.id) throw new Error("Unexpected T3 send result");
+    const result = receipt(sent);
+    const { runId, delivery } = result;
+    const previous = thread.runs.get(runId);
+    thread.runs.set(runId, { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
+      attemptId: previous?.attemptId, ordinal: previous?.ordinal });
+    if (live) await live.receipts.accept(threadId, messageId, clientRequestId, result);
+    ready();
+    return result;
+  }
+
+  async function send(request) {
+    ready();
+    check(request, live);
+    const { threadId, messageId, text, engine, model, mode, effort } = request;
+    const thread = getThread(threadId);
+    if (mode === "steer" && !thread.id && !live?.resume) throw new Error("No T3 run to steer");
+    const input = Object.freeze({ threadId, messageId, text, engine, model, mode,
+      ...(live && effort !== undefined && { effort }) });
+    const signature = JSON.stringify([text, engine, model, mode, input.effort]);
     const prior = thread.receipts.get(messageId);
     if (prior && prior.signature !== signature) throw new Error("Conflicting messageId");
     if (prior?.promise) return prior.promise;
-    const receipt = prior ?? { signature, key: randomUUID() };
+    const entry = prior ?? { signature, key: live ? undefined : randomUUID() };
     // Serialize only the configure/send RPCs. T3 owns the turn queue.
-    receipt.promise = thread.pending.then(async () => {
+    entry.promise = thread.pending.then(async () => {
       thread.steering = mode === "steer";
       try {
-        return await dispatch(thread, { messageId, text, engine, model, mode }, receipt.key);
+        return await dispatch(thread, input, entry.key);
       } finally {
         thread.steering = false;
         publish(thread);
       }
     });
-    thread.receipts.set(messageId, receipt);
-    thread.pending = receipt.promise.catch(() => { receipt.promise = undefined; });
-    return receipt.promise;
+    thread.receipts.set(messageId, entry);
+    thread.pending = entry.promise.catch(() => {
+      if (live) thread.receipts.delete(messageId);
+      else entry.promise = undefined;
+    });
+    return entry.promise;
   }
 
   async function stop(target) {
@@ -158,13 +250,24 @@ export async function openT3({ root, onEvent, browser = false }) {
     tools = await session(server);
     const { projects } = await tools.call("t3_project_list", {});
     const project = projects.find(entry => entry.workspaceRoot === server.cwd);
-    if (!project) throw new Error("Missing isolated T3 project");
+    if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
     streams = await subscribe(server, failed);
-    if (!server.access) return { send, stop, close };
+    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }) };
+    if (!server.access) return runtime;
+    if (browser !== true) throw new Error("Unexpected T3 browser access");
     await server.access.session();
-    const threadId = await launch(randomUUID(), { instanceId: "codex", model: "gpt-5.4" });
-    return { send, stop, close, inner: { ...server.access, threadId } };
+    const modelSelection = live ? await select(live, {
+      instanceId: live.provider.instanceId ?? "codex", model: live.provider.model, effort: live.provider.effort,
+    }) : { instanceId: "codex", model: "gpt-5.4" };
+    const threadId = await launch(randomUUID(), modelSelection);
+    owners.set(threadId, server.access);
+    const history = async (id, query) => {
+      ready();
+      if (id !== threadId || owners.get(id) !== server.access) throw new Error("Unassigned history");
+      return server.access.history(id, query);
+    };
+    return { ...runtime, inner: { ...server.access, history, threadId } };
   } catch (error) {
     await close();
     throw error;

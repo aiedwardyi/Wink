@@ -63,6 +63,7 @@ function launchBrowser(mode?: PreviewMode) {
 type Drive = (openPage: OpenPage, disconnect: (page: Page) => Promise<void>) => Promise<void>;
 
 export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOptions = {}, mode?: PreviewMode) {
+  const sidebar = options.sidebar === true;
   const assets = await buildChat();
   const bridge = await startBridge(openT3, assets, options);
   try {
@@ -82,6 +83,11 @@ export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOption
         clients.set(page, id);
         page.setDefaultTimeout(8000);
         observe(page);
+        if (sidebar) await page.addInitScript(origin => {
+          if (window === top && location.origin === origin && location.pathname === "/") {
+            Object.defineProperty(window, "__winkT3Lab", { value: "wink" });
+          }
+        }, bridge.origin);
         await page.goto(bridge.origin);
         await page.locator("textarea[data-orbit-composer]").waitFor();
         return page;

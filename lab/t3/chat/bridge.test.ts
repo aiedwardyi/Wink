@@ -104,7 +104,7 @@ test("same run restart changes message ownership before a stale interruption", a
   const state = await bot();
   assert.equal(state.threadId, threadId);
   assert.equal(state.busy, false);
-  assert.deepEqual(state.messages.slice(-3).map((m: { text: string }) => m.text), ["first", "replacement", "new answer"]);
+  assert.deepEqual(state.messages.slice(-4).map((m: { text: string }) => m.text), ["first", "old partial", "replacement", "new answer"]);
 });
 
 test("T3 alone drains queued input, including after a snapshot", async (t) => {

@@ -98,6 +98,12 @@ export async function mountInner({ page, host, threadId }: ThreadOptions) {
     // Native reloads replace the document. Apply the style only on this top-level route.
     await page.addInitScript(({ url, style }) => {
       if (window !== top || location.href !== url) return;
+      // Client-side thread and settings links can bypass the document request guard.
+      const { navigation } = window as Window & { navigation?: EventTarget };
+      navigation?.addEventListener("navigate", event => {
+        const { destination } = event as Event & { destination: { url: string } };
+        if (destination.url !== url) event.preventDefault();
+      });
       document.addEventListener("DOMContentLoaded", () => {
         const sheet = document.createElement("style");
         sheet.textContent = style;

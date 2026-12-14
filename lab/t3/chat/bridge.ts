@@ -4,6 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { turnIndex } from "../../../server/turn-index.ts";
+import type { InstanceInfo, Message, ModelSelection } from "../../../src/state/store-types.ts";
+import { createPager } from "./paging.ts";
 import { botId, openChat, Refusal, threadId, type ChatOptions, type OpenT3 } from "./chat.ts";
 
 export type Assets = Map<string, { mime: string; content: string | Uint8Array }>;
@@ -29,7 +31,30 @@ async function readBody(req: IncomingMessage) {
   return body as Record<string, unknown>;
 }
 
-export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatOptions = {}) {
+type Body = Record<string, unknown>;
+type Chat = Awaited<ReturnType<typeof openChat>>;
+type Decision = { requestId: string; behavior: "allow" | "deny" | "answer"; message?: string };
+export type BridgeOptions = ChatOptions & {
+  live?: { instances: InstanceInfo[]; selection: ModelSelection; history?: Message[]; onMessages?: (rows: Message[]) => void };
+  handlers?: {
+    respond?: (requester: string, decision: Decision) => Promise<unknown>;
+    recover?: (requester: string) => Promise<unknown>;
+    acknowledge?: (requester: string, ids: string[]) => Promise<unknown>;
+  };
+};
+
+function decision(body: Body): Decision {
+  const { requestId, behavior, message } = body;
+  if (Object.keys(body).some(key => !["requestId", "behavior", "message"].includes(key)) ||
+      typeof requestId !== "string" || !requestId ||
+      (behavior !== "allow" && behavior !== "deny" && behavior !== "answer") ||
+      (message !== undefined && typeof message !== "string")) throw new Refusal(400, "Invalid decision");
+  return { requestId, behavior, message };
+}
+
+type Connect = (open: OpenT3, root: string, publish: (frame: object) => void, options: BridgeOptions) => Promise<Chat>;
+
+export async function startBridge(openT3: OpenT3, assets: Assets, options: BridgeOptions = {}, connect: Connect = openChat) {
   const token = randomBytes(32).toString("hex");
   const streams = new Map<ServerResponse, string | undefined>();
   const cursor = randomBytes(8).toString("hex");
@@ -46,9 +71,16 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatO
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(join(scratch, "chat-"));
   const discard = () => rm(root, { recursive: true, force: true });
-  const chat = await openChat(openT3, root, publish, options).catch(async (error) => { await discard(); throw error; });
+  const chat = await connect(openT3, root, publish, options).catch(async (error) => { await discard(); throw error; });
+  if (options.live && !chat.profiles?.length) {
+    try { await chat.close(); } finally { await discard(); }
+    throw new Refusal(503, "Live chat is unavailable");
+  }
+  const handlers = options.live && options.handlers;
   const base = "/api/bots/" + botId;
-  const page = "/api/threads/" + threadId + "/messages?limit=200";
+  const thread = "/api/threads/" + threadId;
+  const page = thread + "/messages";
+  const history = createPager();
 
   function events(res: ServerResponse, client: string | undefined) {
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -70,6 +102,15 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatO
       || (headers["sec-fetch-site"] && !["same-origin", "none"].includes(headers["sec-fetch-site"]))
       || (method !== "GET" && headers.origin !== origin)) throw new Refusal(403, "Trial access denied");
 
+    const clients = req.headersDistinct["x-trial-page"];
+    const requester = clients?.[0];
+    if (clients && (clients.length !== 1 || !requester || !/^[\w.-]{1,128}$/.test(requester))) {
+      throw new Refusal(403, "Invalid trial page");
+    }
+    function owner() {
+      if (!requester) throw new Refusal(403, "Missing trial page");
+      return requester;
+    }
     const json = (value: unknown) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
@@ -81,10 +122,17 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatO
         res.end(asset.content);
         return;
       }
-      if (url === "/api/events" || url.startsWith("/api/events?")) return events(res, req.headersDistinct["x-trial-page"]?.[0]);
-      if (url === "/api/bots?messages=200") return json({ ...chat.snapshot(), cursor: position() });
-      if (url === page) return json({ messages: chat.snapshot().bots[0].messages });
-      if (url === "/api/threads/" + threadId + "/turns") {
+      if (url === "/api/events" || url.startsWith("/api/events?")) return events(res, requester);
+      if (url.startsWith("/api/bots?")) {
+        const query = new URLSearchParams(url.slice("/api/bots?".length));
+        const state = chat.snapshot();
+        return json({ ...state, bots: state.bots.map(bot => history.botPage(bot, query)), cursor: position() });
+      }
+      if (url === page || url.startsWith(page + "?")) {
+        return json(history.messages(chat.snapshot().bots[0].messages, new URLSearchParams(url.slice(page.length))));
+      }
+      if (url === thread + "/drafts" && handlers?.recover) return json(await handlers.recover(owner()));
+      if (url === thread + "/turns") {
         const bot = chat.snapshot().bots[0];
         let leaf = bot.activeLeafId;
         const path = bot.messages.toReversed().filter(row => {
@@ -101,29 +149,41 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatO
       if (url === "/api/usage/board" || url === "/api/usage/board?cursor=trial") return json({
         version: 1, revision: 0, cursor: "trial", full: true, at: Date.now(), runs: "unknown", engines: [],
       });
-      if (url === "/api/threads/" + threadId + "/media") return json({
+      if (url === thread + "/media") return json({
         v: "trial", ids: [], at: [], kind: "", name: [], ref: [], size: [],
       });
       if (url === "/api/config") return json({ computerControl: {}, analytics: false });
       if (url === "/api/routines") return json({ routines: [], runs: [] });
-      if (url === "/api/instances" || url === "/api/instances?refresh=1") return json({ instances: [chat.profile] });
+      if (url === "/api/instances" || url === "/api/instances?refresh=1") return json({ instances: chat.profiles ?? [chat.profile] });
     }
-    if (url === base || url.startsWith(base + "/")) {
-      const path = url.slice(base.length);
+    const respond = url === thread + "/respond" || url === base + "/respond";
+    const ack = url === thread + "/drafts/ack";
+    if (url === base || url.startsWith(base + "/") || (method === "POST" && (respond || ack))) {
+      const path = url.startsWith(base) ? url.slice(base.length) : url;
       if (method === "POST" && path === "/prewarm") throw new Refusal(501, "Provider warm-up is unavailable in this trial");
       const edit = /^\/messages\/([\w.-]+)\/edit$/.exec(path);
       const cancel = /^\/queue\/([\w.-]+)$/.exec(path);
       const body = await readBody(req);
       // Order acknowledgements only. Even a busy send goes straight to T3.
       const job = commands.then(async () => {
-        if (method === "PATCH" && path === "") return chat.patch(body);
-        if (method === "POST" && path === "/messages") return chat.send(body);
+        if (method === "POST" && respond && handlers?.respond) return handlers.respond(owner(), decision(body));
+        if (method === "POST" && ack && handlers?.acknowledge) {
+          const { ids } = body;
+          if (Object.keys(body).length !== 1 || !Array.isArray(ids) || !ids.length ||
+              ids.some(id => typeof id !== "string" || !id)) throw new Refusal(400, "Invalid draft list");
+          return handlers.acknowledge(owner(), ids);
+        }
+        if (method === "PATCH" && path === "") {
+          const result = await chat.patch(body);
+          return { ...result, bot: history.botPage(result.bot) };
+        }
+        if (method === "POST" && path === "/messages") return chat.send(body, requester);
         if (method === "POST" && path === "/interrupt") {
           const id = headers["x-trial-message"];
-          return chat.stop(typeof id === "string" ? id : undefined, body);
+          return chat.stop(typeof id === "string" ? id : undefined, body, false, requester);
         }
-        if (method === "POST" && edit) return chat.retry(edit[1], body);
-        if (method === "DELETE" && cancel) return chat.stop(cancel[1], body, true);
+        if (method === "POST" && edit) return chat.retry(edit[1], body, requester);
+        if (method === "DELETE" && cancel) return chat.stop(cancel[1], body, true, requester);
         throw new Refusal(404, "Unsupported trial route");
       });
       commands = job.then(() => {}, () => {});

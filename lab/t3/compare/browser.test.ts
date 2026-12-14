@@ -20,13 +20,15 @@ test("real ACP replacement behind a same-run steer, including live reload", { ti
     const next = await submit(desktop, "trial-continue visibly");
     await bubble(desktop, "bot", "ACP reply").waitFor();
     await proof.capture(desktop, "replacement");
-    assert.equal(await bubble(desktop, "bot", "pending").count(), 0);
+    await bubble(desktop, "bot", "pending").getByText("Stopped", { exact: true }).waitFor();
+    assert.equal(await bubble(desktop, "bot", "pending").count(), 1);
     await desktop.locator(stop).waitFor();
     await desktop.reload();
     await bubble(desktop, "bot", "ACP reply").waitFor();
     await desktop.locator(stop).waitFor();
     await proof.capture(desktop, "replacement reloaded");
-    assert.equal(await bubble(desktop, "bot", "pending").count(), 0);
+    await bubble(desktop, "bot", "pending").getByText("Stopped", { exact: true }).waitFor();
+    assert.equal(await bubble(desktop, "bot", "pending").count(), 1);
     assert.equal(await desktop.getByRole("log").getByText("Steer", { exact: true }).count(), 0,
       "a restarted provider attempt must not show an in-place Steer marker");
     await screenshot(desktop, "acp-replacement-desktop");

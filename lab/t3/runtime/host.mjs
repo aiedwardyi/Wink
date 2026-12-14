@@ -6,6 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { executable, verifyExecutable } from "./release.mjs";
+import { nativeHistory } from "../compare/native-history.ts";
+import { liveProvider } from "./live-host.mjs";
 
 async function freePort() {
   const server = createServer();
@@ -17,7 +19,7 @@ async function freePort() {
   return port;
 }
 
-async function prepare(root) {
+async function prepare(root, live) {
   if (typeof root !== "string" || !/^[a-z]:[\\/]/i.test(root) || /["*?\r\n]/.test(root)) {
     throw new Error("Expected an absolute local workspace");
   }
@@ -28,7 +30,7 @@ async function prepare(root) {
   try {
     await mkdir(root);
   } catch (error) {
-    if (error.code !== "EEXIST") throw error;
+    if (live || error.code !== "EEXIST") throw error;
   }
   if ((await lstat(root)).isSymbolicLink() || await realpath(root) !== root || (await readdir(root)).length) {
     throw new Error("Expected an empty disposable workspace");
@@ -38,35 +40,42 @@ async function prepare(root) {
   for (const dir of ["bin", "codex", "app", "local", "tmp", "t3/userdata"]) {
     await mkdir(join(root, dir), { recursive: true });
   }
-  for (const name of ["guard.cjs", "codex.mjs", "acp.mjs"]) {
-    await copyFile(join(import.meta.dirname, name), join(root, name));
-  }
-  const binaryPath = join(root, "bin", "codex.exe");
-  await writeFile(binaryPath, "", { flag: "wx" });
   const providerInstances = {};
   for (const driver of ["claude", "cursor", "fx", "opencode", "antigravity", "kiro", "pi", "muse", "acpRegistry"]) {
     providerInstances[driver] = { driver, enabled: false };
   }
-  const commandPath = join(root, "bin", "acp.exe");
-  await writeFile(commandPath, "", { flag: "wx" });
-  providerInstances.acp = {
-    driver: "acpRegistry", enabled: true, config: { source: "local", commandPath, customModels: ["scripted"] },
-  };
+  const binaryPath = live?.binaryPath ?? join(root, "bin", "codex.exe");
+  if (live) {
+    await writeFile(join(root, "codex/config.toml"), live.config, { flag: "wx" });
+  } else {
+    for (const name of ["guard.cjs", "codex.mjs", "acp.mjs"]) {
+      await copyFile(join(import.meta.dirname, name), join(root, name));
+    }
+    const commandPath = join(root, "bin", "acp.exe");
+    await writeFile(binaryPath, "", { flag: "wx" });
+    await writeFile(commandPath, "", { flag: "wx" });
+    providerInstances.acp = {
+      driver: "acpRegistry", enabled: true, config: { source: "local", commandPath, customModels: ["scripted"] },
+    };
+  }
   providerInstances.codex = {
-    driver: "codex", enabled: true, config: { binaryPath, homePath: join(root, "codex") },
+    driver: "codex", enabled: true,
+    config: { binaryPath, homePath: join(root, "codex"), ...(live && { setupMode: "existing" }) },
   };
   await writeFile(join(root, "t3/userdata/settings.json"), JSON.stringify({
     providerInstances, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
-    defaultRuntimeMode: "approval-required", defaultModelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    defaultRuntimeMode: "approval-required",
+    defaultModelSelection: { instanceId: "codex", model: live?.model ?? "gpt-5.4" },
   }));
   return root;
 }
 
-function environment(root, port) {
+function environment(root, port, live) {
   const opts = [
     "--permission", "--allow-worker", "--allow-addons",
     '--allow-fs-read="C:/Program Files/T3Code/policy.json"',
-    '--require="' + join(root, "guard.cjs") + '"',
+    '--require="' + (live?.guard ?? join(root, "guard.cjs")) + '"',
+    ...(live ? [live.guard, live.validator, live.tools].map(file => '--allow-fs-read="' + file + '"') : []),
     '--allow-fs-read="' + dirname(executable) + '"',
     '--allow-fs-read="' + root + '"', '--allow-fs-write="' + root + '"',
   ];
@@ -77,14 +86,24 @@ function environment(root, port) {
     T3CODE_HOST: "127.0.0.1", T3CODE_PORT: String(port), T3CODE_NO_BROWSER: "true",
     T3CODE_HOME: join(root, "t3"), T3CODE_TELEMETRY_ENABLED: "false", T3CODE_PORT_DISCOVERY: "0",
     DO_NOT_TRACK: "1", CI: "1", NO_COLOR: "1", NODE_OPTIONS: opts.join(" ").replaceAll("\\", "/"),
-    TRIAL_NODE: process.execPath, TRIAL_PORT: String(port),
+    ...(live ? { TRIAL_CODEX: live.binaryPath } : { TRIAL_NODE: process.execPath }), TRIAL_PORT: String(port),
   };
 }
 
 export async function startServer(root, { browser = false } = {}) {
-  root = await prepare(root);
+  return launch(root, browser);
+}
+
+export async function startLiveServer(root, { browser = false, provider } = {}) {
+  if (typeof browser !== "boolean") throw new TypeError("Expected a browser flag");
+  const live = liveProvider(root, provider);
+  return launch(join(root, "home"), browser, live);
+}
+
+async function launch(root, browser, live) {
+  root = await prepare(root, live);
   const port = await freePort();
-  const env = environment(root, port);
+  const env = environment(root, port, live);
   const cwd = join(root, "work");
   const state = join(root, "t3/userdata/server-runtime.json");
   const origin = "http://127.0.0.1:" + port;
@@ -150,8 +169,7 @@ export async function startServer(root, { browser = false } = {}) {
       headers: { authorization: "Bearer " + grant.token },
     }));
   }
-  const server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
-    "--auto-bootstrap-project-from-cwd"], true);
+  let server, closing;
   let closed = false;
   function authorization() {
     if (closed || !web || server.child.exitCode !== null || server.child.signalCode !== null) {
@@ -161,6 +179,7 @@ export async function startServer(root, { browser = false } = {}) {
   }
   const access = web && {
     origin,
+    history: nativeHistory(origin, authorization),
     async session() {
       const response = await fetch(origin + "/api/auth/session", {
         headers: authorization(), redirect: "error", signal: AbortSignal.timeout(5000),
@@ -179,11 +198,16 @@ export async function startServer(root, { browser = false } = {}) {
       });
     },
   };
-  async function close() {
+  function close() {
+    return closing ??= shutdown();
+  }
+  async function shutdown() {
     closed = true;
-    server.child.stdin.end();
-    const kill = setTimeout(() => server.child.kill(), 8000);
+    let kill;
     try {
+      if (!server) return;
+      server.child.stdin.end();
+      kill = setTimeout(() => server.child.kill(), 8000);
       const code = await server.closed;
       if (code !== 0 && code !== 130) throw new Error("T3 did not close cleanly");
     } finally {
@@ -200,6 +224,8 @@ export async function startServer(root, { browser = false } = {}) {
     }
   }
   try {
+    server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
+      "--auto-bootstrap-project-from-cwd"], true);
     const until = Date.now() + 20000;
     while (Date.now() < until) {
       if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) throw server.failure();
