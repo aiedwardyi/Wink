@@ -73,9 +73,15 @@ export function saveJoinedRoomPin(roomId: string, seat: string, pinned: boolean)
   window.dispatchEvent(new Event(ROOM_LAYOUT_EVENT));
 }
 
+// A failed write stays in this window until the stored layout changes.
+let unsavedLayout: { before: string | null; layout: JoinedRoomLayout } | null = null;
+
 export function loadJoinedRoomLayout(): JoinedRoomLayout {
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(ROOM_LAYOUT_KEY); } catch {}
+  if (unsavedLayout?.before === saved) return { ...unsavedLayout.layout };
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(ROOM_LAYOUT_KEY) ?? "{}");
+    const value: unknown = JSON.parse(saved ?? "{}");
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     return Object.fromEntries(Object.entries(value).flatMap(([id, entry]) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
@@ -88,10 +94,13 @@ export function loadJoinedRoomLayout(): JoinedRoomLayout {
 }
 
 export function saveJoinedRoomLayout(layout: JoinedRoomLayout): void {
+  let before: string | null = null;
   try {
+    before = localStorage.getItem(ROOM_LAYOUT_KEY);
     localStorage.setItem(ROOM_LAYOUT_KEY, JSON.stringify(layout));
+    unsavedLayout = null;
   } catch {
-    // The current window can still keep the move when storage is full.
+    unsavedLayout = { before, layout };
   }
   window.dispatchEvent(new CustomEvent(ROOM_LAYOUT_EVENT, { detail: layout }));
 }

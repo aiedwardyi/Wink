@@ -132,6 +132,19 @@ it("keeps a failed pin and unpin through tab reload and reconnect", () => {
   }
 });
 
+it.each(["full", "blocked"])("keeps earlier section moves in the window while storage is %s and saves them once it works", (storage) => {
+  vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
+  if (storage === "blocked") vi.spyOn(localStorage, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+  const view = openView();
+  view.edit()("one", { section: "Work" });
+  view.edit()("two", { section: "Next" });
+  expect(view.row().section).toBe("Work");
+  expect(view.row("two").section).toBe("Next");
+  vi.restoreAllMocks();
+  view.edit()("two", { section: "Later" });
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ one: { section: "Work" }, two: { section: "Later" } });
+});
+
 it.each(["legacy", "new", "legacy at quota"])("never transfers a %s local pin to a different seat in the same room", (source) => {
   if (source !== "new") localStorage.setItem(key, JSON.stringify({ one: { pinned: true } }));
   if (source === "legacy at quota") vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("full"); });
