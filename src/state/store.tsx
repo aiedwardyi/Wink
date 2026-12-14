@@ -2163,7 +2163,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "sectionRank":
-          rankSaves.start(action.id, action);
+          rankSaves.start(action.id, action, { rank: stateRef.current.sectionRanks?.[action.id] });
           void rankSaves.send(action.id, action.rank, () => api("/api/bots/sections", {
             method: "PATCH", body: JSON.stringify({ id: action.id, rank: action.rank }),
           })).catch(showError);
@@ -2888,7 +2888,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "deleteBot", botId: frame.botId });
           break;
         case "bots.sections":
-          rawDispatch({ type: "createdSections", names: frame.createdSections, sectionRanks: frame.sectionRanks && rankSaves.sections(frame.sectionRanks) });
+          rawDispatch({ type: "createdSections", names: frame.createdSections, sectionRanks: frame.sectionRanks && rankSaves.sections(frame.sectionRanks, true) });
           break;
         case "bots.order":
           // A saved order is the truth: a failure handler or refetch still in flight is now stale.

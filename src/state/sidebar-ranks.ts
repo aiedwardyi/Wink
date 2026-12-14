@@ -9,7 +9,7 @@ type Rows = Pick<AppState, "bots" | "groups" | "sectionRanks" | "createdSections
 const unsent = z.object({
   owner: z.string().startsWith("sidebar-"),
   fromSection: z.string().optional(),
-  fromRank: rankSchema.optional(),
+  fromRank: rankSchema.nullable().optional(),
   queuedSameRank: z.boolean().optional(),
   move: z.object({ rank: rankSchema, section: z.string().max(60).optional() }),
 });
@@ -23,7 +23,7 @@ function obsolete({ fromSection, fromRank, move, queuedSameRank }: Saved, row: P
   if (fromSection !== undefined) {
     if (section !== fromSection) return true;
     // The first paint can assign a seed before the host has stored it.
-    if (fromRank !== undefined && row.rank !== fromRank && !(row.rank === undefined && isSeedRank(fromRank))) return true;
+    if (fromRank !== undefined && (row.rank ?? null) !== fromRank && !(row.rank === undefined && fromRank && isSeedRank(fromRank))) return true;
   }
   return row.rank === move.rank && (!queuedSameRank || section === move.section);
 }
@@ -137,7 +137,8 @@ export function createRankSaves(initialHost?: string) {
       if (before?.rank && !original.has(key) && !failed.has(key)) original.set(key, before.rank);
       const move = { rank: patch.rank, ...(section !== undefined && { section }) };
       const fromSection = previous?.fromSection ?? (before && (before.section ?? ""));
-      const fromRank = previous ? previous.fromRank : before?.rank;
+      // null marks a row that was unranked, unlike a record from before fromRank.
+      const fromRank = previous ? previous.fromRank : before && (before.rank ?? null);
       // Two debounced drags can reuse the original rank in a new section.
       // Until sent, that rank on the host proves nothing about the drop.
       const saved = { owner, move, fromSection, fromRank, ...(patch.rank === original.get(key) && { queuedSameRank: true }) };
@@ -155,9 +156,12 @@ export function createRankSaves(initialHost?: string) {
       }
       return saved.move;
     },
-    sections(ranks: Record<string, string>) {
+    sections(ranks: Record<string, string>, live = false) {
       const result = { ...ranks };
-      for (const [key, { move }] of pending) if (key === "unassigned" || key.startsWith("section:")) result[key] = move.rank;
+      for (const key of pending.keys()) {
+        const move = (key === "unassigned" || key.startsWith("section:")) && this.overlay(key, { rank: ranks[key] }, live);
+        if (move) result[key] = move.rank;
+      }
       return result;
     },
     async send<T>(key: string, rank: string | undefined, request: () => Promise<T>): Promise<T> {

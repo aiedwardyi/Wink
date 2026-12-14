@@ -16,7 +16,7 @@ class Events {
   onmessage?: (event: { data: string; lastEventId: string }) => void;
   close = vi.fn();
   constructor() { Events.current = this; }
-  send(frame: { kind: string; resumed?: boolean; cursor?: string; bot?: { rank: string } }) { this.onmessage?.({ data: JSON.stringify(frame), lastEventId: "" }); }
+  send(frame: { kind: string; [field: string]: unknown }) { this.onmessage?.({ data: JSON.stringify(frame), lastEventId: "" }); }
 }
 
 const bots = ["a", "b", "c"].map((id) => ({ id, name: id, threadId: "t-" + id, messages: [] }));
@@ -433,4 +433,38 @@ it("keeps the queued rank when a second quick drag crosses into another section"
   await page.flush("a");
   expect(page.writes.filter(({ path }) => path === "/api/bots/a")).toEqual([{ path: "/api/bots/a", body: { section: "Next", rank: "5" } }]);
   expect(page.rows()).toEqual(["b", "a", "c"]);
+});
+
+it.each([false, true])("drops an offline section move that a newer peer move replaced (live event %s)", async (live) => {
+  const rows = ranked.map((bot) => ({ ...bot, section: bot.id === "a" ? "Work" : "" }));
+  const sectionRanks = { unassigned: "A", "section:Work": "M" };
+  const page = await mount({ rows, sectionRanks, offline: true });
+  await act(async () => page.store().dispatch({ type: "sectionRank", id: "section:Work", rank: "5" }));
+  expect(page.writes).toEqual([{ path: "/api/bots/sections", body: { id: "section:Work", rank: "5" } }]);
+  const newer = { ...sectionRanks, "section:Work": "Z" };
+  if (live) {
+    await act(async () => Events.current.send({ kind: "bots.sections", createdSections: [], sectionRanks: newer }));
+    expect(page.store().state.sectionRanks).toEqual(newer);
+  }
+  await dispose!();
+  const again = await mount({ rows, sectionRanks: newer });
+  await act(async () => {});
+  expect(again.writes).toEqual([]);
+  expect(again.store().state.sectionRanks).toEqual(newer);
+});
+
+it.each(["bot", "group"])("drops an offline move of a new unranked %s that a peer moved since", async (kind) => {
+  localStorage.setItem("sidebar.seed.host", "1");
+  const row = { ...bots[0]!, id: "d", name: "d", threadId: "t-d", memberIds: ["b"] };
+  const data = (rank?: string) => kind === "bot" ? { rows: [...ranked, { ...row, rank }] } : { rows: ranked, groups: [{ ...row, rank }] };
+  const page = await mount({ ...data(), offline: true });
+  await page.drag("d", "a");
+  await page.flush("d");
+  expect(page.writes.at(-1)).toEqual({ path: `/api/${kind}s/d`, body: { rank: "5" } });
+  await dispose!();
+  const again = await mount(data("Z"));
+  await again.flush("d");
+  expect(again.writes).toEqual([]);
+  const state = again.store().state;
+  expect([...state.bots, ...state.groups].find((item) => item.id === "d")?.rank).toBe("Z");
 });
