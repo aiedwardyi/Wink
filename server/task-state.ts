@@ -240,8 +240,9 @@ function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSche
 }
 
 function readMarks(path: string): PromiseMarks {
+  const text = fileText(marksPath(path)) ?? "{}";
   try {
-    const parsed = marksSchema.safeParse(JSON.parse(fileText(marksPath(path)) ?? "{}"));
+    const parsed = marksSchema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : {};
   } catch {
     return {};
@@ -340,8 +341,10 @@ function fileText(path: string, maxBytes = TASK_STATE_READ_MAX_BYTES): string | 
     if (!status.isFile() || status.isSymbolicLink() || status.size > maxBytes) return null;
     const raw = readFileSync(path, "utf8");
     return Buffer.byteLength(raw, "utf8") > maxBytes ? null : raw;
-  } catch {
-    return null;
+  } catch (error) {
+    // only a missing file is absent: a failed read taken as empty would replace its marks or drop its stage
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
 }
 

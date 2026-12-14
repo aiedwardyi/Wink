@@ -1,4 +1,4 @@
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -231,6 +232,76 @@ describe("task resume packets", () => {
     expect(restored).toEqual(settled ? renamed : original);
     expect(change(restored, settled ? b : a).lastAskId).toBe(1);
     expect(change(restored, settled ? a : b).lastAskId).toBe(2);
+  });
+
+  describe("read failures", () => {
+    const a = "x".repeat(80) + "a";
+    const b = "x".repeat(80) + "b";
+    const change = (book: TaskResumePacket, ask: string, ref: string, now: number, id?: string) => {
+      const result = mergeTaskAsks(book, [{ ask, id, ref, status: "open" }], now);
+      if ("error" in result) throw new Error(result.error);
+      return { ...book, asks: result.asks, lastAskId: result.lastAskId, updatedAt: now };
+    };
+    const target = (book: TaskResumePacket, ask: string) => {
+      const result = mergeTaskAsks(book, [{ ask, ref: "job-3", status: "done" }], 400);
+      if ("error" in result) throw new Error(result.error);
+      return result.asks.find((row) => row.status === "done")?.id;
+    };
+    const outcome = (book: TaskResumePacket | null) => book && [book.asks?.[0].ref, target(book, a), target(book, b)];
+    const failRead = (file: string, nth: number, code: string, run: () => unknown) => {
+      const read = fs.readFileSync;
+      let calls = 0;
+      let error: unknown;
+      const fault = vi.spyOn(fs, "readFileSync").mockImplementation(((path: string, ...rest: []) => {
+        if (path === file && ++calls === nth) throw Object.assign(new Error(`${code}: read failed`), { code });
+        return read(path, ...rest);
+      }) as typeof fs.readFileSync);
+      syncBuiltinESMExports();
+      try {
+        run();
+      } catch (caught) {
+        error = caught;
+      } finally {
+        fault.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(calls, "the injected read ran").toBeGreaterThanOrEqual(nth);
+      return error;
+    };
+    const saved = () => join(dir, "thread-1.json");
+
+    it.each([
+      ["EBUSY", 0], ["EBUSY", 1], ["EIO", 0], ["EIO", 1],
+    ] as const)("keeps the saved identity when the saved record cannot be read while staging (%s, +%i ms)", (code, delta) => {
+      const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      const raw = readFileSync(saved(), "utf8");
+      const error = failRead(saved(), 1, code, () => stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir }));
+      settleTaskResumePacket("thread-1", { dir });
+      const restored = readTaskResumePacket("thread-1", { dir });
+      expect(outcome(restored)).toEqual(["job-1", "A1", "A2"]);
+      expect(restored).toEqual(original);
+      expect(readFileSync(saved(), "utf8")).toBe(raw);
+      expect(error).toMatchObject({ code });
+    });
+
+    it.each([
+      ["second stage read", ".json.staged", 2],
+      ["first stage read", ".json.staged", 1],
+      ["sidecar read", ".promises.json", 1],
+      ["second saved read", ".json", 2],
+    ] as const)("keeps a valid stage and its marks together when its %s fails during settlement", (_, end, nth) => {
+      for (const delta of [0, 1]) {
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir);
+        const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+        const renamed = stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir });
+        const error = failRead(join(dir, "thread-1" + end), nth, "EIO", () => settleTaskResumePacket("thread-1", { dir }));
+        expect(outcome(readTaskResumePacket("thread-1", { dir })), `+${delta} ms`).toEqual(["job-2", "A2", "A1"]);
+        expect(error).toMatchObject({ code: "EIO" });
+        expect(settleTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+        expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+      }
+    });
   });
 
   it.each([
