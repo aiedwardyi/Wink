@@ -183,7 +183,6 @@ it.each(["v1", "v2"] as const)("answers a handed-off question once after chat sy
     life.store.applySyncChanges(bot.id, threadId, [{ cursor: 1, kind: "row", rowId: likedId, value: liked(copies.find((row) => row.id === likedId)!), conflict: false }]);
   }
   expect(life.store.row(threadId, likedId)?.reactions).toEqual([{ emoji: "👍", by: "user" }]);
-  expect(life.row(threadId, HANDOFF)?.takenBy).toBe(bot.id);
 
   expect((await life.send(bot.id, { text: QUESTION })).data.quick).toBe(true);
   await settle(life, threadId, QUESTION, "answer");
@@ -198,5 +197,6 @@ it.each(["v1", "v2"] as const)("answers a handed-off question once after chat sy
   const turns = life.dispatched.filter((turn) => turn.threadId === threadId);
   expect(turns.map((turn) => turn.prompt)).toEqual([ORDER, HANDOFF]);
   expect(turns[1]!.id).toBe(handed.id);
+  expect(life.row(threadId, HANDOFF)?.takenBy).toBe(bot.id);
   await life.end();
 });
