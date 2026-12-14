@@ -257,7 +257,7 @@ describe("notification routing", () => {
 
   it("clears unread only when that exact conversation is visible", () => {
     const owner = { id: "bot-1", unread: true };
-    const visible = { selectedId: "bot-1", workspaceOpen: false };
+    const visible = { ...initialState, selectedId: "bot-1" };
     expect(shouldClearSelectedUnread(visible, owner, true)).toBe(true);
     expect(shouldClearSelectedUnread({ ...visible, selectedId: "room-1" }, owner, true)).toBe(false);
     expect(shouldClearSelectedUnread({ ...visible, workspaceOpen: true }, owner, true)).toBe(false);
@@ -266,7 +266,7 @@ describe("notification routing", () => {
 
   it("does not clear unread on a window that is hidden or unfocused, even with the chat on screen", () => {
     const owner = { id: "bot-1", unread: true };
-    const visible = { selectedId: "bot-1", workspaceOpen: false };
+    const visible = { ...initialState, selectedId: "bot-1" };
     expect(shouldClearSelectedUnread(visible, owner, false)).toBe(false);
   });
 
@@ -297,9 +297,9 @@ describe("notification routing", () => {
 
   it("clears the badge when a workspace closes over the visible chat", () => {
     const open = { ...initialState, bots: [coveredBot], selectedId: "bot-1", workspaceOpen: true };
-    expect(reducer(open, { type: "setWorkspaceOpen", open: false }).bots[0]?.unread).toBe(false);
+    expect(reducer(reducer(open, { type: "setWorkspaceOpen", open: false }), { type: "windowActivated" }).bots[0]?.unread).toBe(false);
     const room = { ...initialState, groups: [coveredRoom], selectedId: "room-1", workspaceOpen: true };
-    expect(reducer(room, { type: "setWorkspaceOpen", open: false }).groups[0]?.unread).toBe(false);
+    expect(reducer(reducer(room, { type: "setWorkspaceOpen", open: false }), { type: "windowActivated" }).groups[0]?.unread).toBe(false);
   });
 
   it("keeps the badge when the covered conversation is reselected", () => {
@@ -525,15 +525,19 @@ describe("onboarding quiz", () => {
     expect(sent.bots[0]?.messages.find((message) => message.id === "q")?.card?.dismissed).toBe(true);
   });
 
-  it("settles a room member's ask_user question on tap or dismiss", () => {
+  it("settles a room member's question on its linked send or dismissal", () => {
     const group = {
       id: "room", threadId: "room-thread", name: "Room", memberIds: [], bulletin: "",
       defaultResponder: { kind: "everyone" as const }, unread: false, createdAt: 1,
       messages: [{ id: "ask", role: "bot" as const, kind: "options" as const, at: 1, card: { title: "Q", subtitle: "Prod?", options: [], askUser: true as const } }],
     };
     const state = { ...initialState, groups: [group] };
-    const answered = reducer(state, { type: "answerGroupCard", groupId: "room", messageId: "ask", answer: "Prod" });
-    expect(answered.groups[0]?.messages[0]?.card).toMatchObject({ answered: "Prod" });
+    const tapped = reducer(state, { type: "answerGroupCard", groupId: "room", messageId: "ask", answer: "Prod" });
+    expect(openQuestions(tapped.groups[0]!)).toHaveLength(1);
+    const answered = reducer(tapped, { type: "messageAdded", threadId: group.threadId, message: {
+      id: "answer", at: 2, role: "user", kind: "text", text: "Prod", answersCard: "ask",
+    } });
+    expect(openQuestions(answered.groups[0]!)).toEqual([]);
     const dismissed = reducer(state, { type: "dismissGroupCard", groupId: "room", messageId: "ask" });
     expect(dismissed.groups[0]?.messages[0]?.card?.dismissed).toBe(true);
   });

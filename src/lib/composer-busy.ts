@@ -7,6 +7,7 @@
 // Lecturing the empty box about "the turn" made forever-chat feel like
 // supervising an agent. Keep the queue; drop the gate-y chrome.
 import type { Message, TeamBot } from "@/state/store-types";
+import type { RoomPersonTag } from "../../shared/room-routing";
 import { roomRespondersForComposer } from "./group-routing";
 import type { MessageKey } from "./i18n";
 
@@ -33,11 +34,12 @@ export function roomLineSteers<T extends { id: string; name: string; hidden?: bo
   busyBotId: string | null | undefined,
   replyTo?: Pick<Message, "from" | "author"> | null,
   picked?: readonly string[],
-  people?: readonly string[],
+  people?: readonly RoomPersonTag[],
   teamBots?: readonly TeamBot[],
+  askerId?: string,
 ): boolean {
   if (!busyBotId) return false;
-  const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: busyBotId } }, replyTo, picked, people, teamBots);
+  const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: askerId ?? busyBotId } }, replyTo, picked, people, teamBots);
   return responders.length === 1 && responders[0]!.id === busyBotId;
 }
 

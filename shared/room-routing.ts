@@ -27,6 +27,9 @@ export const unwrapPastes = (text: string) =>
 /** What a picker calls the host while the profile has no name. */
 export const HOST_LABELS = ["Host", "호스트"];
 
+/** The group picker's broadcast has its own identity, even when a member's name starts with "everyone". */
+export const EVERYONE_MENTION = { id: "__everyone__", name: "everyone" } as const;
+
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
 
@@ -37,7 +40,14 @@ export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; i
 export type RoomPersonTag = string | { id: string; name: string };
 
 /** Bots @'d by name, longest name first, in order; a picked id settles same-named bots, and a picked person keeps their name from a bot. `others` are people who take a tag from a bot, never wake. */
-export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], picked: readonly string[] = [], others: readonly RoomPersonTag[] = []): T[] {
+export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(
+  text: string,
+  peers: readonly T[],
+  picked: readonly string[] = [],
+  others: readonly RoomPersonTag[] = [],
+  scope: "active" | "archived" = "active",
+): T[] {
+  if (scope === "archived") return tags(typedText(text), peers, others, picked, true).archived;
   return tags(text, peers, others, picked).bots;
 }
 
@@ -47,13 +57,19 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
   return found.everyone || found.bots.length > 0;
 }
 
-function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], picked: readonly string[]) {
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false) {
+  const picked = mentionIds ?? [];
+  const candidate = (bot: T) => ({ bot, key: fold(bot.name.trim()), id: bot.id });
+  const hidden = includeArchived ? peers.filter((p) => p.hidden && p.name.trim()) : [];
   const candidates: Array<{ bot: T | null; key: string; id?: string }> = [
-    ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()), id: bot.id })),
-    ...[...others, "everyone"].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
+    ...peers.filter((p) => !p.hidden && p.name.trim()).map(candidate),
+    ...[...others, EVERYONE_MENTION.name].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
+    ...hidden.map(candidate),
   ].sort((a, b) => b.key.length - a.key.length);
   const lower = fold(text);
   const bots: T[] = [];
+  const archived: T[] = [];
+  const broadcastPicked = picked.includes(EVERYONE_MENTION.id);
   let everyone = false;
   let other = false;
   let at = -1;
@@ -61,20 +77,35 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     if (at > 0 && !/\s/.test(lower[at - 1]!)) continue;
     const rest = lower.slice(at + 1);
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
-    const first = named[0];
+    if (broadcastPicked && named.some(({ key }) => key === EVERYONE_MENTION.name)) {
+      everyone = true;
+      continue;
+    }
+    // Words after an explicit pick can complete a longer archived name.
+    const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
+    const first = pickedLive || named[0];
     if (!first) continue;
     // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
     // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
     const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
     const hit = chosen.find((p) => !p.bot || !bots.includes(p.bot)) ?? chosen[0] ?? first;
     if (!hit.bot) {
-      if (hit.key === "everyone" && !chosen.includes(hit)) everyone = true;
+      if (hit.key === EVERYONE_MENTION.name && !chosen.includes(hit)) everyone = true;
       else other = true;
       continue;
     }
-    if (!bots.includes(hit.bot)) bots.push(hit.bot);
+    if (hit.bot.hidden) {
+      archived.push(hit.bot);
+      other = true;
+      // Older clients omitted the broadcast pick. Keep the warning, but honor the
+      // reserved tag if it would win among the live names.
+      if (mentionIds === undefined) {
+        const live = named.find(p => !p.bot?.hidden);
+        if (live?.bot === null && live.key === EVERYONE_MENTION.name) everyone = true;
+      }
+    } else if (!bots.includes(hit.bot)) bots.push(hit.bot);
   }
-  return { bots, everyone, other };
+  return { bots, archived, everyone, other };
 }
 
 /**
@@ -93,7 +124,7 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   people: readonly RoomPersonTag[] = [],
 ): T[] {
   const own = members.filter((member) => !member.hidden && !member.owner);
-  const found = tags(typedText(text), members, people, picked ?? []);
+  const found = tags(typedText(text), members, people, picked, true);
   if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
   if (found.bots.length) return found.bots;
   // a picked person was chosen on purpose, over the bot the line quotes

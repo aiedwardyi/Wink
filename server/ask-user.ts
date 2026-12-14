@@ -44,6 +44,11 @@ export const askUserCardPatchSchema = z
 
 type AskChoice = AskUserRequest["choices"][number];
 
+/** Earlier cards can end at whitespace exposed by the cut. Keep all other labels exact. */
+export function choiceLabel(label: string): string {
+  return label.length === CHOICE_MAX ? label.trimEnd() : label;
+}
+
 /** Trimmed, deduped, non-empty choices. */
 export function askUserChoices(raw: readonly AskChoice[]): string[] {
   return askUserOptions(raw).options;
@@ -54,7 +59,7 @@ function askUserOptions(raw: readonly AskChoice[]): { options: string[]; details
   const options: string[] = [];
   const details: string[] = [];
   for (const value of raw) {
-    const choice = (typeof value === "string" ? value : value.label).trim().slice(0, CHOICE_MAX);
+    const choice = choiceLabel((typeof value === "string" ? value : value.label).trim().slice(0, CHOICE_MAX));
     if (!choice || options.includes(choice)) continue;
     options.push(choice);
     details.push(typeof value === "string" ? "" : (value.detail ?? "").replace(/\s+/g, " ").trim().slice(0, CHOICE_MAX));
