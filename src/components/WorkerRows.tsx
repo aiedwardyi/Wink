@@ -405,6 +405,7 @@ export function WorkerPage({ source, maximized, kept, behind, onClose }: { sourc
   const read = source?.jobs?.read;
   const shownJobs = useRef<GroupJob[]>([]);
   // Behind another tab the page keeps its last rows: a read there converts the whole history on every update.
+  // `behind` is only true while the page is hidden (`data-kept`, ShowPane), so nobody reads those rows.
   const jobs = useMemo(() => behind ? shownJobs.current : (shownJobs.current = read ? workerJobs(read()) : []), [read, behind]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
