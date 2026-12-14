@@ -296,6 +296,7 @@ import "../shared/task-resume.ts";
 import { ASKS_LIST, asksNudge, fileLeftovers, isStatusTurn, MORE_PROMISES, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 import "./task-state.ts";
 import type { TaskResumePacket } from "./task-state.ts";
+import { viewTaskState } from "./task-view.ts";
 import { flushDoneLogAfter, sweepDroppedAsks } from "./task-dropped.ts";
 import * as tts from "./tts/index.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
@@ -1407,7 +1408,7 @@ const wireTask = ({
   reactionsDelivered: _reactionsDelivered,
   paneNotesSkippedId: _paneNotesSkippedId,
   ...task
-}: TaskRecord) => ({ ...task, taskState: store.taskPacket(task.threadId) ?? undefined });
+}: TaskRecord) => ({ ...task, taskState: viewTaskState(task.threadId, (threadId) => store.taskPacket(threadId)) });
 
 const KEEP_GOING_PAUSED_LINE = "Agentic Mode paused: two tries made no progress";
 async function botLivePanes(botId: string) {
@@ -2211,7 +2212,7 @@ function cancelGroupTurnOperations(groupId: string, threadId: string) {
 
 const wireGroupTask = (task: GroupTaskRecord) => ({
   ...task,
-  taskState: store.taskPacket(task.threadId) ?? undefined,
+  taskState: viewTaskState(task.threadId, (threadId) => store.taskPacket(threadId)),
 });
 
 function publicGroupState(group: GroupRecord) {
@@ -2220,7 +2221,7 @@ function publicGroupState(group: GroupRecord) {
     ...groupClears(group),
     working: groupIsWorking(group),
     waitingBotIds: group.hosted ? queuedRoomBotIds(group.id, group.threadId) : [],
-    taskState: store.taskPacket(group.threadId) ?? undefined,
+    taskState: viewTaskState(group.threadId, (threadId) => store.taskPacket(threadId)),
     ...(group.hosted ? { room: hostedRoomView(group.hosted, group.notice, roomAskDeps().hostName()), botChain: liveBotChain(group as HostedGroup) } : {}),
   };
   if (group.dm) return next;
@@ -6000,6 +6001,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // per-bot effort either
   const effort = opts?.runOn === "cloud" ? undefined : selection.effort;
   const leanStartup = opts?.runOn === "cloud" ? undefined : (bot.leanStartup === true ? true : undefined);
+  // read the task record before the user line is saved: one that will not read fails the send instead of leaving the
+  // line unanswered, and one that reads is cached, so the read after the save below touches no disk
+  taskPacketForWrite(threadId);
   // A selection can be persisted while its engine is offline. Re-check when
   // the engine returns so an old or unsupported value never reaches a CLI.
   // Model-aware like the save path: a 4.6 xhigh carried onto 4.5 stops here.
@@ -8454,9 +8458,12 @@ function queueOwedRoomTurns(groupId: string, threadId: string, resumedId: string
 function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds: readonly string[] = [], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[]) {
   const group = store.group(groupId);
   if (!group) throw Object.assign(new Error("no such group"), { status: 404 });
+  const peopleOnly = Boolean(group.hosted && peopleOnlyRoom((group as HostedGroup).hosted.roomId));
+  // read before the line is saved: a record that will not read fails the send, never leaves a line unanswered
+  const previousTaskRecord = peopleOnly ? null : taskPacketForWrite(group.threadId);
   // A shared group commits the host's line to the room, then answers it like any group.
   const shared = group.hosted ? hostSend(group as HostedGroup, text, replyTo, sendId, roomFileIds, { answersCard, actedAt, waited, mentionIds }).message : null;
-  if (shared && peopleOnlyRoom((group as HostedGroup).hosted.roomId)) return shared;
+  if (shared && peopleOnly) return shared;
   if (!shared && roomSetupPending(group, store.messagesFor(group.threadId).length)) {
     throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
   }
@@ -8532,7 +8539,6 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
 
   const taskOwner = responders[0];
   if (!taskOwner) return message;
-  const previousTaskRecord = taskPacketForWrite(threadId);
   const taskRecord = previousTaskRecord
     ? recordTaskInstruction(previousTaskRecord, {
         text,
