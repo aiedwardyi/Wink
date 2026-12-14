@@ -266,6 +266,43 @@ describe("teammate and the real door", () => {
     return `wkr1:${HOST}:${id}.${secret}`;
   }
 
+  it("sends a hosted sidebar pin only to the owner across edits and a new door", async () => {
+    const group = teamRoom();
+    const { roomId } = group.hosted;
+    const code = roomCode(roomId);
+    const guest = invites.joinRoom(code.id, code.secret, [], { name: "Guest", device: "pc-other-0123456789abcdef" });
+    if (!guest.ok) throw new Error(guest.error);
+    store.patchGroup(group.id, { pinned: true });
+    const c = teammate();
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    const pin = () => c.rooms()[0]?.state?.me.pinned;
+    expect(pin()).toBe(true);
+    const before = await snapshotFor(roomId, guest.key);
+    expect(JSON.stringify(before.state)).not.toContain("pinned");
+    store.patchGroup(group.id, { pinned: false });
+    await until(() => pin() === false);
+    expect((await snapshotFor(roomId, guest.key)).state).toEqual(before.state);
+    store.patchGroup(group.id, { pinned: true });
+    await until(() => pin() === true);
+    store.patchGroup(group.id, { name: "Updated" });
+    await until(() => c.rooms()[0]?.state?.roomName === "Updated");
+    expect(pin()).toBe(true);
+    hop.up = false;
+    hop.drop();
+    await until(() => c.rooms()[0]?.link === "offline");
+    closeJoinedDb();
+    expect(pin()).toBe(true);
+    store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    expect(store.group(group.id)?.pinned).toBe(true);
+    configureRoomDoor({ store, hostName: () => "Host" });
+    hop.up = true;
+    await live(c, roomId);
+    await until(() => c.rooms()[0]?.state?.host === "Host");
+    expect(pin()).toBe(true);
+    expect(JSON.stringify((await snapshotFor(roomId, guest.key)).state)).not.toContain("pinned");
+  });
+
   it("shows just one Edward to ordinary guests and upgrades an existing synced seat and its history", async () => {
     const group = teamRoom();
     const { roomId } = group.hosted;

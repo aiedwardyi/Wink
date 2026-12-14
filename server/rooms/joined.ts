@@ -51,7 +51,7 @@ export interface JoinedState {
   instructions: string;
   answers?: RoomRule;
   host: string;
-  me: { id: string; name: string; host?: true };
+  me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
   /** `works` is the host's "Can make bots work" switch; absent from an older host. */
   people: Array<{ id: string; name: string; works?: boolean }>;
@@ -438,11 +438,25 @@ export function joinedCursor(roomId: string): number {
   return (db().prepare("SELECT cursor FROM joined WHERE room_id = ?").get(roomId) as { cursor: number } | undefined)?.cursor ?? 0;
 }
 
-/** An equal-version state can fill a bot roster a previous build did not keep. */
+/** Equal versions can fill fields an older build did not keep. */
 export function setJoinedState(roomId: string, state: JoinedState): boolean {
   return transaction((database) => {
-    const changed = database.prepare("UPDATE joined SET state = ?, version = ?, person_name = ? WHERE room_id = ? AND status = 'joined' AND (version < ? OR (version = ? AND (json_extract(state, '$.bots') IS NULL OR (? = 1 AND json_extract(state, '$.teamBots') IS NULL))))")
-      .run(JSON.stringify(state), state.version, state.me.name, roomId, state.version, state.version, Number(state.teamBots !== undefined)).changes > 0;
+    const row = database.prepare("SELECT state, version FROM joined WHERE room_id = ? AND person_id = ? AND status = 'joined'")
+      .get(roomId, state.me.id) as { state: string | null; version: number } | undefined;
+    if (!row || row.version > state.version) return false;
+    const held: JoinedState | null = row.state ? JSON.parse(row.state) : null;
+    const previous = held?.me.host && held.me.id === state.me.id ? held.me.pinned : undefined;
+    let pinned = state.me.host ? state.me.pinned ?? previous : undefined;
+    if (held && row.version === state.version) {
+      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots);
+      const fillsPin = held.me.host && previous === undefined && pinned !== undefined;
+      if (!fillsRoster && !fillsPin) return false;
+      if (!fillsRoster) state = held;
+      if (!fillsPin) pinned = state.me.host ? previous : undefined;
+    }
+    const next = { ...state, me: { ...state.me, pinned } };
+    const changed = database.prepare("UPDATE joined SET state = ?, version = ?, person_name = ? WHERE room_id = ?")
+      .run(JSON.stringify(next), state.version, state.me.name, roomId).changes > 0;
     if (changed && state.hostSeats?.length) database.prepare(`
       UPDATE entries SET body = json_set(body, '$.seat', json_extract(body, '$.author.id'), '$.author', json_object('kind', 'host', 'id', 'host', 'name', ?))
       WHERE room_id = ? AND json_extract(body, '$.author.kind') = 'person'

@@ -39,7 +39,7 @@ export interface DoorState {
   /** Who answers a plain line; a joined PC shows from it what a line will wake. */
   answers?: RoomRule;
   host: string;
-  me: { id: string; name: string; host?: true };
+  me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
   people: Array<{ id: string; name: string; works: boolean }>;
   bots: Array<{ id: string; name: string; color: string; mascotStyle?: string }>;
