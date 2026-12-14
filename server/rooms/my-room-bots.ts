@@ -271,7 +271,8 @@ export class MyRoomBotTurns {
         ...(window.length ? [inert`Room lines since your last answer:`, ...window.map((line) => inert`${said(line, lineOf(line))}`)] : []),
         ...(quote ? [inert`They replied to: ${said(quote, lineOf(quote))}`] : []),
         ...(files.length ? [inert`Files on these lines, saved on this PC:`, ...files] : []),
-        inert`${asker} asked you: ${said(entry, entry.text)}`,
+        // someone else's words stay one quoted string, so no line of theirs reads as another request
+        inert`${asker} asked you: ${ours(entry) ? asIs(entry.text) : JSON.stringify(entry.text)}`,
       ];
       const prompt = lines.map((line) => line.text).join("\n");
       this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController() }));
