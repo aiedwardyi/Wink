@@ -344,7 +344,10 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
     const leaderOf = (box: Box): [Spot, Spot] | undefined => {
       const to = { x: Math.min(Math.max(at.x, box.x), box.x + box.w), y: Math.min(Math.max(at.y, box.y), box.y + box.h) };
       const along = Math.hypot(to.x - at.x, to.y - at.y);
-      return along > r + 5 ? [{ x: at.x + ((to.x - at.x) / along) * (r + 4), y: at.y + ((to.y - at.y) / along) * (r + 4) }, to] : undefined;
+      // Shorter lines vanish under the name's halo, which then cuts into the selection ring.
+      const start = r + 4;
+      if (along - start < 4) return undefined;
+      return [{ x: at.x + ((to.x - at.x) / along) * start, y: at.y + ((to.y - at.y) / along) * start }, to];
     };
     const fits = ({ box, far }: { box: Box; far: boolean }) => {
       const line = far ? leaderOf(box) : undefined;

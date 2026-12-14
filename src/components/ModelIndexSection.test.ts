@@ -1500,6 +1500,31 @@ describe("chart layout", () => {
     expect(label.leader).toBeDefined();
   });
 
+  it("keeps every phone connector longer than the label halo and the halo off the selection ring", () => {
+    const bad: string[] = [];
+    let drawn = 0;
+    for (const text of ["Grok 4.7", "GPT-6 Luna", "Sonnet 5.5", "Opus 5.5", "Model Alpha"]) {
+      const w = width(text, 12.5);
+      // Dots near the top and bottom edges push ring spots back toward the dot.
+      for (let y = 2; y <= 118; y += 2) {
+        const at = { x: 45, y };
+        // Two marks block the nearby spots above and below, as in the case above.
+        const taken = [y - 11, y + 14].map((markY) => ({ x: 53, y: markY, w: 2, h: 2 }));
+        for (let right = 96; right <= 170; right += 2) {
+          const label = placeNames([{ id: "model", text, at }], [at], { left: 0, right, top: 0, bottom: 120 }, taken).get("model");
+          if (!label?.leader) continue;
+          drawn++;
+          const [from, to] = label.leader;
+          // The name's 2px panel halo paints over anything under it.
+          const halo = { x: label.x - w / 2 - 2, y: label.y - 14, w: w + 4, h: 20 };
+          if (Math.hypot(to.x - from.x, to.y - from.y) < 4 || covers(halo, { ...at, r: 12 })) bad.push(`${text} y${y} r${right}`);
+        }
+      }
+    }
+    expect(drawn).toBeGreaterThan(0);
+    expect(bad).toEqual([]);
+  });
+
   it("keeps aligned labels inside the right and bottom edges", () => {
     const frame = { left: 0, top: 0, right: 200, bottom: 150 };
     expect.soft(alignLabel({ x: 197, y: 50 }, 160, 80, 40, 15, frame).x + 40).toBe(200);
