@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -615,6 +615,31 @@ it("lists a new manual file on the first read after a bot snapshot without marki
   writeFileSync(join(root, "task.txt"), "revised\ntask");
   const [editedTask] = (await map.until(data => data.workers[0]?.files[0]?.added === 2)).workers;
   expect(editedTask.repoRevision).toBe(next.repoRevision);
+  map.close();
+});
+
+it.each(["clean", "modified"])("updates All files when a manually deleted %s tracked file is restored", async state => {
+  const { root, git } = repo();
+  const path = join(root, "file.ts");
+  if (state === "modified") writeFileSync(path, "manual");
+  writeFileSync(join(root, "task.txt"), "automated");
+  const map = await open([edited(["task.txt"])], root);
+  const [first] = (await map.until(() => true)).workers;
+  const list = () => fetch(`${map.url}/repo?worker=${first.id}`).then(res => res.json());
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["file.ts", "task.txt"]) });
+
+  unlinkSync(path);
+  const [deleted] = (await map.until(data => data.workers[0]?.revision !== first.revision)).workers;
+  expect(deleted.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(deleted.repoRevision).not.toBe(first.repoRevision);
+  expect(await list()).toMatchObject({ paths: expect.not.arrayContaining(["file.ts"]) });
+
+  if (state === "modified") writeFileSync(path, "manual");
+  else git("restore", "file.ts");
+  const [restored] = (await map.until(data => data.workers[0]?.revision !== deleted.revision)).workers;
+  expect(restored.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(restored.repoRevision).toBe(first.repoRevision);
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["file.ts", "task.txt"]) });
   map.close();
 });
 

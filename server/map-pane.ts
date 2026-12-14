@@ -282,10 +282,14 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
-      const read = record.base ? mapRepoFiles(root).then(paths => { lists.set(root, paths); return { paths }; }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
-      // Helpers overlay live changes on the cached list. The bot's snapshot
-      // omits manual changes, so its tree needs the current read.
-      const last = record.pane.self ? undefined : lists.get(root);
+      // Helpers overlay live changes on a cached index. The bot needs the
+      // current working tree because its snapshot omits manual changes.
+      const self = !!record.pane.self;
+      const read = record.base ? mapRepoFiles(root, self).then(paths => {
+        if (!self) lists.set(root, paths);
+        return { paths };
+      }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
+      const last = self ? undefined : lists.get(root);
       if (last) { read.catch(() => lists.delete(root)); return json(res, 200, { name: basename(root), paths: last }); }
       try { return json(res, 200, { name: basename(root), ...await read }); }
       catch { return json(res, 503, { error: "Could not list the files" }); }

@@ -112,9 +112,9 @@ export async function mapTrunkFork(cwd: string): Promise<string | null> {
 }
 
 export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number; repoRevision?: string }> {
-  const [numstat, untracked, { ranges }] = await Promise.all([
+  const [numstat, changes, { ranges }] = await Promise.all([
     mapGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", base, "--"]),
-    mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], LIST_LIMIT),
+    mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z", ...writes ? ["--deleted", "-t"] : []], LIST_LIMIT),
     mapRanges(cwd, [base], RANGE_LIMIT),
   ]);
   // Workers launched at different commits compare on one: each range moves onto the common launch commit's lines.
@@ -124,9 +124,9 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
   const key = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
   const own = writes && new Set(writes.map(key));
   const include = (path: string) => !own || own.has(key(path));
-  // All files needs to hear about paths outside the bot's writes. Use the Git
-  // reads above so edits to the same paths don't keep reloading the whole tree.
-  const pathHash = own && createHash("sha256").update(base).update(untracked).update("\0");
+  // A modified path stays in numstat when deleted. Include Git's deletion
+  // tags in the tree revision, but only preview untracked (?) entries.
+  const pathHash = own && createHash("sha256").update(base).update(changes).update("\0");
   const files: MapFile[] = [];
   for (const line of numstat.split("\0").filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
@@ -143,7 +143,12 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
       files.push(file);
     }
   }
-  const fresh = untracked.split("\0").filter(path => path && include(path));
+  const fresh: string[] = [];
+  for (const entry of changes.split("\0")) {
+    if (!entry || (own && !entry.startsWith("? "))) continue;
+    const path = own ? entry.slice(2) : entry;
+    if (include(path)) fresh.push(path);
+  }
   let shown = 0;
   for (let bytes = 0; shown < Math.min(fresh.length, NEW_FILES); shown++) {
     bytes += fresh[shown].length;
@@ -216,8 +221,19 @@ export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<{ p
   return seen > limit || queue.length ? { paths, partial: true } : { paths };
 }
 
-export async function mapRepoFiles(cwd: string): Promise<string[]> {
-  return [...new Set((await mapGit(cwd, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], LIST_LIMIT)).split("\0").filter(Boolean))];
+export async function mapRepoFiles(cwd: string, workingTree = false): Promise<string[]> {
+  const args = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+  if (workingTree) args.push("--deleted", "-t");
+  const entries = (await mapGit(cwd, args, LIST_LIMIT)).split("\0").filter(Boolean);
+  if (!workingTree) return [...new Set(entries)];
+  // Git emits both the cached entry and an R entry for an unstaged deletion.
+  const paths = new Set<string>();
+  for (const entry of entries) {
+    const path = entry.slice(2);
+    if (entry.startsWith("R ")) paths.delete(path);
+    else paths.add(path);
+  }
+  return [...paths];
 }
 
 interface MapLatest { path?: string; at: number }
