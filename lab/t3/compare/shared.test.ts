@@ -13,7 +13,7 @@ const operate = "orchestration:operate";
 
 test("browser access is opt-in, separate from observer and MCP and revoked on close", async t => {
   for (const browser of [false, true]) {
-    const root = await mkdtemp(resolve(".omb-scratch/T3-COMPARE-1214-host-"));
+    const root = await mkdtemp(resolve(".omb-scratch/T3-SHARED-1214-host-"));
     const runtime = await openT3({ root, onEvent() {}, browser });
     t.after(() => runtime.close());
     assert.equal(Boolean(runtime.inner), browser);
@@ -50,6 +50,16 @@ test("browser RPC writes and thread subscriptions stay on the assigned thread", 
   const stop = (runId: string) => allowed("orchestration.dispatchCommand", { type: "run.interrupt", threadId: "b", runId });
   assert.equal(stop("run:thread:b:ordinal:1"), true);
   assert.equal(stop("run:thread:a:ordinal:1"), false);
+  assert.equal(stop("run:thread:b:ordinal:1:extra"), false);
+  const action = (type: string, extra: object) => allowed("orchestration.dispatchCommand", {
+    type, commandId: "one", threadId: "b", ...extra,
+  });
+  assert.equal(action("thread.stop", {}), true);
+  assert.equal(action("thread.stop", { threadId: "a" }), false);
+  assert.equal(action("thread.stop", { stopDelegatedTasks: true }), false);
+  assert.equal(action("queued-run.start", { runId: "run:thread:b:ordinal:2" }), true);
+  assert.equal(action("queued-run.start", { runId: "run:thread:a:ordinal:2" }), false);
+  assert.equal(action("queued-run.start", {}), false);
   const send = (extra: object) => allowed("orchestration.dispatchCommand", {
     type: "message.dispatch", threadId: "b", attachments: [], dispatchMode: { type: "start_immediately" }, ...extra,
   });

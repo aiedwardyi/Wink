@@ -1,11 +1,13 @@
 import type { BrowserContext, Page, WebSocketRoute } from "playwright";
 import { pictureContext } from "../../../.claude/skills/verify-wink/picture-shots.mjs";
 import { withChat } from "../chat/browser.ts";
+import { bindThread, chatRoutes } from "../inner/mount.ts";
 import { openT3 } from "../runtime.mjs";
 
 type Access = NonNullable<Awaited<ReturnType<typeof openT3>>["inner"]>;
-type Host = Readonly<{ origin: string; environmentId: string; url: string }>;
+type Host = ReturnType<typeof bindThread>;
 type Mount = { page: Page; host: Host; threadId: string };
+type Mounted<T> = Mount & { inner: T };
 type Audit = (event: string) => void;
 
 const reads = new Set([
@@ -19,7 +21,7 @@ const threadReads = new Set([
 ]);
 const commands = new Set([
   "thread.visit", "thread.model-selection.set", "message.dispatch", "run.interrupt",
-  "queue.resume", "queued-message.promote-to-steer",
+  "queue.resume", "queued-message.promote-to-steer", "thread.stop", "queued-run.start",
 ]);
 
 export function permits(data: string | Buffer, threadId: string, audit: Audit) {
@@ -36,7 +38,13 @@ export function permits(data: string | Buffer, threadId: string, audit: Audit) {
     if (tag !== "orchestration.dispatchCommand" || !commands.has(payload.type)) return false;
     const runPrefix = "run:thread:" + encodeURIComponent(threadId) + ":ordinal:";
     for (const id of [payload.runId, payload.queuedRunId, payload.targetRunId, payload.dispatchMode?.targetRunId]) {
-      if (id !== undefined && (typeof id !== "string" || !id.startsWith(runPrefix))) return false;
+      if (id !== undefined && (typeof id !== "string" || !id.startsWith(runPrefix) ||
+          !/^[1-9]\d*$/.test(id.slice(runPrefix.length)))) return false;
+    }
+    if (payload.type === "thread.stop" || payload.type === "queued-run.start") {
+      const keys = ["type", "commandId", "threadId"];
+      if (payload.type === "queued-run.start") keys.push("runId");
+      return keys.every(key => typeof payload[key] === "string") && Object.keys(payload).length === keys.length;
     }
     const selection = payload.modelSelection;
     if (selection && (selection.instanceId !== "codex" || !["gpt-5.4", "gpt-5.5"].includes(selection.model))) return false;
@@ -52,13 +60,15 @@ export function permits(data: string | Buffer, threadId: string, audit: Audit) {
   }
 }
 
-function forward(route: WebSocketRoute, access: Access, audit: Audit) {
+function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (url: URL) => boolean) {
   const url = new URL(route.url());
-  if (url.origin !== access.origin.replace("http:", "ws:") || url.pathname !== "/ws" ||
-      url.searchParams.get("orchestrationProtocol") !== "2" || url.searchParams.has("wsTicket")) {
+  if (!allowed(url) || url.hash || url.searchParams.getAll("orchestrationProtocol").join() !== "2") {
     audit("blocked socket");
     return route.close();
   }
+  const windows = url.searchParams.getAll("ackWindow");
+  if (windows.length > 1 || !["1", "4"].includes(windows[0] ?? "1")) return route.close();
+  const batch = Number(windows[0] ?? "1");
   const server = access.rpc();
   server.binaryType = "arraybuffer";
   const close = () => {
@@ -84,9 +94,20 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit) {
         return close();
       }
     }
+    const packet = JSON.parse(data.toString());
+    if (packet._tag === "Request" && packet.tag === "orchestration.subscribeThread") {
+      // Get the full trial thread on this subscription. The host has no authenticated history GET.
+      packet.payload.acceptBoundedSnapshot = false;
+      data = JSON.stringify(packet);
+      audit("full thread requested");
+    }
     if (server.readyState === WebSocket.CONNECTING) {
       server.addEventListener("open", () => server.send(data), { once: true });
-    } else if (server.readyState === WebSocket.OPEN) server.send(data);
+    } else if (server.readyState === WebSocket.OPEN) {
+      // The web client acknowledges four chunks at once. The host socket counts individual acks.
+      const count = packet._tag === "Ack" ? batch : 1;
+      for (let i = 0; i < count; i++) server.send(data);
+    }
   });
 }
 
@@ -98,12 +119,14 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
   if (!descriptor.ok) throw new Error("Missing trial environment");
   const { environmentId, serverVersion } = await descriptor.json();
   if (serverVersion !== "0.1.16" || !environmentId) throw new Error("Unexpected trial environment");
-  const path = "/" + encodeURIComponent(environmentId) + "/" + encodeURIComponent(threadId);
-  await context.routeWebSocket("**/*", route => forward(route, access, audit));
+  const host = bindThread(context, origin, environmentId, threadId);
+  const { socket } = chatRoutes(origin, environmentId);
+  await context.routeWebSocket("**/*", route => forward(route, access, audit, socket));
   await context.route("**/*", async route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== origin || url.username || url.password || request.method() !== "GET") return route.abort();
+    if (request.isNavigationRequest() && url.href !== host.url) return route.abort();
     if (url.pathname === "/api/auth/session" && !url.search) {
       try {
         const state = await access.session();
@@ -112,19 +135,21 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
         return route.abort();
       }
     }
-    if (request.isNavigationRequest() && url.pathname !== path) return route.abort();
-    if (url.pathname !== path && url.pathname !== "/.well-known/t3/environment" &&
-        !url.pathname.startsWith("/assets/") && !/^\/[\w.-]+\.(svg|png|ico|woff2)$/.test(url.pathname)) return route.abort();
+    if (url.href !== host.url && url.href !== origin + "/.well-known/t3/environment" &&
+        !url.pathname.startsWith("/assets/") && !/^\/[\w.-]+\.(svg|png|ico|woff2)$/.test(url.pathname)) {
+      if (url.pathname.endsWith("/history")) audit("denied history");
+      return route.abort();
+    }
     return route.continue();
   });
-  return Object.freeze({ origin, environmentId, url: origin + path });
+  return host;
 }
 
 export async function withShared<T>({
   mountInner, drive, audit = () => {}, afterClose,
 }: {
   mountInner: (input: Mount) => Promise<T>;
-  drive: (input: Mount & { wink: Page; inner: T }) => Promise<void>;
+  drive: (input: Mounted<T> & { wink: Page; openInner: (width: number) => Promise<Mounted<T>> }) => Promise<void>;
   audit?: Audit;
   afterClose?: (root: string) => void;
 }) {
@@ -142,16 +167,21 @@ export async function withShared<T>({
   }, async openPage => {
     const wink = await openPage(pictureContext(), () => {});
     const browser = wink.context().browser()!;
-    const context = await browser.newContext({ ...pictureContext(), serviceWorkers: "block", permissions: [] });
-    try {
+    const contexts: BrowserContext[] = [];
+    async function openInner(width?: number) {
+      const context = await browser.newContext({ ...pictureContext(width), serviceWorkers: "block", permissions: [],
+        acceptDownloads: false, locale: "en-US", colorScheme: "light" });
+      contexts.push(context);
       const host = await guard(context, access, audit);
       const page = await context.newPage();
       page.setDefaultTimeout(12000);
       const input = { page, host, threadId: access.threadId };
-      const inner = await mountInner(input);
-      await drive({ ...input, wink, inner });
+      return { ...input, inner: await mountInner(input) };
+    }
+    try {
+      await drive({ ...await openInner(), wink, openInner });
     } finally {
-      await context.close();
+      await Promise.all(contexts.map(context => context.close()));
     }
   });
 }

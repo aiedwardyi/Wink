@@ -25,7 +25,7 @@ The runner checks memory before each suite. Use any subset of those names for a 
 - `contracts` sends the first message through real T3. It also injects stale deltas, late completions and Stop races into the chat consumer. These negative controls are marked simulated.
 - `runtime` checks the guarded server and projection. `chat` checks the bridge and the manual browser fixture.
 - `compare` runs Wink against T3 with scripted Codex and ACP. Its new `.omb-scratch/T3-COMPARE-1214-ui-*` directory holds the screenshots and JSONL. Each file records receipts, native events, the bridge partial after every delta, selected DOM observations and provider operations at shutdown. Chromium can keep an existing event stream open while offline, so the test also cuts just the phone's event stream. It checks for a failed request and missed updates before reconnecting.
-- `shared` checks scoped sessions and drives two separate threads on the same host. It opens the stock native client at the top level. The styled inner client is a separate input.
+- `shared` checks scoped sessions and drives the stock native client and Wink on separate threads. Run the styled client check below for the same host with Wink styling on T3.
 
 The picker lists `gpt-5.4` and `gpt-5.5` under **Use a local model**. Both are literal fixture IDs. The trace distinguishes requested effort from the scripted default of medium. ACP has a separate single-model profile, `scripted`. It has no effort setting.
 
@@ -33,9 +33,24 @@ In this trial Stop interrupts the active run. An unread follow-up can still run 
 
 ## Shared host
 
-Import `withShared` from `compare/shared.ts` in a gated test. Pass `{ mountInner, drive }`. The helper opens the Wink page, provisions an independent T3 thread, then calls `await mountInner({ page, host, threadId })`. Navigate the supplied page to `host.url`. The host contains only `origin`, `environmentId` and the official top-level thread URL. The helper calls `await drive({ wink, page, host, threadId, inner })` with both Playwright pages and the mount result. It closes both contexts and revokes the sessions on exit.
+Run the shared checks locally with the same pinned files and RAM gate.
+
+```powershell
+node lab/t3/chat/verify.ts "$cards/ram-gate.mjs" types shared
+node lab/t3/inner/verify.ts "$cards/ram-gate.mjs" --shared
+```
+
+The first command checks types and runs the original grant, access and stock client tests. The second checks the inner types and mount contracts, then runs `compare/shared-styled.test.ts`. Each styled run prints its own `.omb-scratch/T3-SHARED-1214-ui-*` directory. It contains full-window captures, a picture manifest and `events.jsonl` with synthetic browser observations, allowed and denied RPC names, provider actions and teardown checks.
+
+Use `withShared({ mountInner, drive })` from `compare/shared.ts` with `mountInner` from `inner/mount.ts`. The host supplies a fresh guarded page, frozen route metadata and one existing native thread ID. The callback `drive({ wink, page, host, threadId, inner, openInner })` receives Wink's ChatView and the styled T3 page. Call `await openInner(392)` for another touch context on the same native thread. The helper closes its browser contexts and revokes sessions on exit.
+
+Wink (A) keeps the existing trial layout and controls. B is the official top-level T3 timeline and composer with the scoped inner stylesheet. Both run on one server in separate pages. No framing, full application shell or production navigation is mounted. The shared mount rejects switching threads. See [the inner entry](inner/README.md) for the standalone alternative.
 
 Browser access requires explicit `browser: true` on the isolated runtime. A third CLI session has only orchestration read and operate permissions. Node authenticates the session check and WebSocket handshake. No browser bearer or ticket is passed to the page. The test guard permits chat writes only for the assigned thread. The native shell can see shared project metadata. Auxiliary RPCs outside the trial are refused. This requires synthetic data throughout the disposable host.
+
+The 0.1.16 web client batches four stream acknowledgments. The authenticated Node socket expects them individually. The guard expands only those acknowledgments and requests the full assigned thread snapshot on its existing subscription. This lets the native timeline scroll back after reload without opening an authenticated history HTTP route. This small synthetic trial does not test paged loading or latency.
+
+Both scripted models request Medium effort. The fixture offers no other effort. A native Stop leaves the queued follow-up available through Send now. A scripted failure has no native Retry button. The check dismisses the error and sends a new message. Wink's separate Stop behavior above is unchanged.
 
 ## Runtime boundary
 
