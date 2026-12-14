@@ -564,7 +564,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       events.set(run, []);
       paneByRun.set(run, pane);
     }
-    // Settled requests still anchor their rows, but cannot outrank a different job's report.
+    // Rank a resolved wait at its opening. Its close cannot overtake a newer report.
     if (!rank) return run;
     if (seed.at > run.latest.at || (seed.at === run.latest.at && index > run.latest.index)) run.latest = { at: seed.at, index };
     // A delayed report for a previous job cannot claim the next progress note.
@@ -604,7 +604,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     const nick = note.alert?.kind === "restarted" ? "Wink" : note.nick ?? job ?? note.pane8;
     const key = `${pane}:${nick.toLowerCase()}`;
     const waiting = note.permission === "open" && !settled;
-    const run = add(pane, key, { nick, model: labelled.model, effort: labelled.effort, provider: workerProvider(labelled.model), at, pane8: note.pane8, sessionId: sessionId ?? null, folder: null, botId }, index, !note.permission || waiting);
+    const run = add(pane, key, { nick, model: labelled.model, effort: labelled.effort, provider: workerProvider(labelled.model), at, pane8: note.pane8, sessionId: sessionId ?? null, folder: null, botId }, index, !note.permission || waiting || settled === "resolved");
     if (waiting) run.permission = true;
     if (note.permission && sessionId === null) run.ambiguous = true;
     run.messageIds.push(message.id);

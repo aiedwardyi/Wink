@@ -43,6 +43,21 @@ describe("Codex permission waits", () => {
     }
   });
 
+  it("ranks a closed permission cycle by its opening relative to another job's report", () => {
+    const done = note("done", 3, report("DONE", "Build"), label);
+    for (const workerSessionId of [undefined, PANE]) {
+      const finish = { ...done, workerSessionId };
+      const opening = { ...ask, workerSessionId };
+      const closed = { ...close, workerSessionId };
+      const start = messages[0]!;
+      expect(latestPaneRun(workerRuns([start, opening, finish, closed]), PANE)?.state).toBe("done");
+      const later = { ...opening, at: 3 };
+      const rows = [start, finish, later];
+      expect(latestPaneRun(workerRuns(rows), PANE)?.state).toBe("waiting");
+      expect(latestPaneRun(workerRuns([...rows, closed]), PANE)).toMatchObject({ nick: "Check", state: "working" });
+    }
+  });
+
   it("closes the right wait across a differently named report", () => {
     const done = note("done", 3, report("DONE", "Earlier"), null);
     const quiet = { ...close, quiet: true };
