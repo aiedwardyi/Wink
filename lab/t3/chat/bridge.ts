@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { botId, instance, openChat, Refusal, threadId, type OpenT3 } from "./chat.ts";
+import { turnIndex } from "../../../server/turn-index.ts";
+import { botId, openChat, Refusal, threadId, type ChatOptions, type OpenT3 } from "./chat.ts";
 
 export type Assets = Map<string, { mime: string; content: string | Uint8Array }>;
 const scratch = fileURLToPath(new URL("../../../.omb-scratch/", import.meta.url));
@@ -28,9 +29,9 @@ async function readBody(req: IncomingMessage) {
   return body as Record<string, unknown>;
 }
 
-export async function startBridge(openT3: OpenT3, assets: Assets) {
+export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatOptions = {}) {
   const token = randomBytes(32).toString("hex");
-  const streams = new Set<ServerResponse>();
+  const streams = new Map<ServerResponse, string | undefined>();
   const cursor = randomBytes(8).toString("hex");
   let sequence = 1;
   let origin = "";
@@ -39,19 +40,19 @@ export async function startBridge(openT3: OpenT3, assets: Assets) {
   const position = () => cursor + ":" + sequence;
   function publish(frame: object) {
     sequence++;
-    for (const res of streams) res.write("id: " + position() + "\ndata: " + JSON.stringify({ ...frame, seq: sequence }) + "\n\n");
+    for (const res of streams.keys()) res.write("id: " + position() + "\ndata: " + JSON.stringify({ ...frame, seq: sequence }) + "\n\n");
   }
 
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(join(scratch, "chat-"));
   const discard = () => rm(root, { recursive: true, force: true });
-  const chat = await openChat(openT3, root, publish).catch(async (error) => { await discard(); throw error; });
+  const chat = await openChat(openT3, root, publish, options).catch(async (error) => { await discard(); throw error; });
   const base = "/api/bots/" + botId;
   const page = "/api/threads/" + threadId + "/messages?limit=200";
 
-  function events(res: ServerResponse) {
+  function events(res: ServerResponse, client: string | undefined) {
     res.writeHead(200, { "content-type": "text/event-stream" });
-    streams.add(res);
+    streams.set(res, client);
     const write = (frame: object) => { res.write("data: " + JSON.stringify(frame) + "\n\n"); };
     write({ kind: "hello", resumed: false, cursor: position(), now: Date.now() });
     chat.replay(write);
@@ -80,14 +81,24 @@ export async function startBridge(openT3: OpenT3, assets: Assets) {
         res.end(asset.content);
         return;
       }
-      if (url === "/api/events" || url.startsWith("/api/events?")) return events(res);
+      if (url === "/api/events" || url.startsWith("/api/events?")) return events(res, req.headersDistinct["x-trial-page"]?.[0]);
       if (url === "/api/bots?messages=200") return json({ ...chat.snapshot(), cursor: position() });
       if (url === page) return json({ messages: chat.snapshot().bots[0].messages });
+      if (url === "/api/threads/" + threadId + "/turns") {
+        const bot = chat.snapshot().bots[0];
+        let leaf = bot.activeLeafId;
+        const path = bot.messages.toReversed().filter(row => {
+          if (row.id !== leaf) return false;
+          leaf = row.parentId;
+          return true;
+        });
+        return json(turnIndex(path.reverse().map(({ id, role, kind, text, at }) => ({ id, role, kind, text, at }))));
+      }
       if (url === "/api/devices") return json({ devices: [] });
       if (url === "/api/whats-new") return json({ release: null, themes: [] });
       if (url === "/api/catching-up/" + threadId) return json({ catchingUp: false });
       if (url === "/api/about-you?bot=" + botId) return json({ sources: [], declined: true });
-      if (url === "/api/usage/board") return json({
+      if (url === "/api/usage/board" || url === "/api/usage/board?cursor=trial") return json({
         version: 1, revision: 0, cursor: "trial", full: true, at: Date.now(), runs: "unknown", engines: [],
       });
       if (url === "/api/threads/" + threadId + "/media") return json({
@@ -95,7 +106,7 @@ export async function startBridge(openT3: OpenT3, assets: Assets) {
       });
       if (url === "/api/config") return json({ computerControl: {}, analytics: false });
       if (url === "/api/routines") return json({ routines: [], runs: [] });
-      if (url === "/api/instances" || url === "/api/instances?refresh=1") return json({ instances: [instance] });
+      if (url === "/api/instances" || url === "/api/instances?refresh=1") return json({ instances: [chat.profile] });
     }
     if (url === base || url.startsWith(base + "/")) {
       const path = url.slice(base.length);
@@ -147,7 +158,10 @@ export async function startBridge(openT3: OpenT3, assets: Assets) {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing loopback address");
     origin = "http://127.0.0.1:" + address.port;
-    return { origin, token, close: () => closing ??= shutdown() };
+    function disconnect(client: string) {
+      for (const [res, id] of streams) if (client === id) res.destroy();
+    }
+    return { origin, token, disconnect, close: () => closing ??= shutdown() };
   } catch (error) {
     await shutdown();
     throw error;

@@ -42,11 +42,21 @@ try {
     if (freemem() < 6 * 2 ** 30) throw new Error("Insufficient free RAM for the trial");
     if (existsSync(lock) && readFileSync(lock, "utf8").startsWith("GO-")) throw new Error("Heavy work is reserved");
   }
-  checkMemory();
-  run("node_modules/typescript/bin/tsc", "-p", "lab/t3/chat/tsconfig.json");
-  checkMemory();
-  run("--test", "--test-concurrency=1", "--test-isolation=none",
-    "lab/t3/chat/bridge.test.ts", "lab/t3/chat/browser.test.ts");
+  const suites = {
+    types: ["node_modules/typescript/bin/tsc", "-p", "lab/t3/chat/tsconfig.json"],
+    chat: ["lab/t3/chat/bridge.test.ts", "lab/t3/chat/browser.test.ts"],
+    runtime: ["lab/t3/runtime/*.test.mjs"],
+    contracts: ["lab/t3/compare/contracts.test.ts"],
+    compare: ["lab/t3/compare/browser.test.ts"],
+    shared: ["lab/t3/compare/shared.test.ts"],
+  };
+  for (const name of process.argv.length > 3 ? process.argv.slice(3) : ["types", "chat"]) {
+    if (!Object.hasOwn(suites, name)) throw new Error("Unknown trial suite");
+    checkMemory();
+    const args = suites[name as keyof typeof suites];
+    if (name === "types") run(...args);
+    else run("--test", "--test-concurrency=1", "--test-isolation=none", ...args);
+  }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }

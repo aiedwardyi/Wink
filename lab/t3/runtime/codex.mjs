@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,6 +15,8 @@ const notify = (method, params) => write({ jsonrpc: "2.0", method, params });
 const time = () => Math.floor(Date.now() / 1000);
 const cwd = process.cwd();
 const turns = new Map();
+const retried = new Set();
+const racing = new Set();
 const models = ["gpt-5.4", "gpt-5.5"].map((model, index) => ({
   model, id: model, displayName: model, description: "Trial", isDefault: index === 0,
   hidden: false, defaultReasoningEffort: "medium",
@@ -55,11 +57,26 @@ function answer(threadId, text) {
     item.text += part;
     notify("item/agentMessage/delta", { ...base, itemId: item.id, delta: part });
   };
+  if (text === "Draft the report for Friday.") return delta("Checking the schedule. ");
+  if (text === "Stop this draft.") return delta("The draft is still in progress.");
+  if (text === "Pause for review.") return delta("Review underway.");
+  if (text === "Finish during Stop.") {
+    racing.add(turnId);
+    return delta("The last line is pending.");
+  }
+  const finish = () => {
+    if (turns.get(threadId)?.id !== turnId) return;
+    notify("item/completed", { ...base, item, completedAtMs: Date.now() });
+    complete(threadId, "completed");
+  };
+  if (text === "Use Monday instead.") {
+    delta("The report is due Monday.");
+    return setTimeout(finish, 2500);
+  }
   delta("reply ");
   if (text === "hold") return;
   delta(text);
-  notify("item/completed", { ...base, item, completedAtMs: Date.now() });
-  complete(threadId, "completed");
+  finish();
 }
 
 const lines = createInterface({ input: process.stdin });
@@ -69,7 +86,10 @@ lines.on("line", line => {
   const reply = result => write({ id, result });
   const { threadId } = params;
   const text = params.input?.findLast(part => part.type === "text")?.text?.replace(/^\[T3 Code: .*?\]\n\n/, "");
-  trace({ method, model: params.model, threadId, turnId: params.turnId });
+  const inputHash = text && createHash("sha256").update(text).digest("hex");
+  const effort = method === "turn/start" ? params.effort ?? "medium" : undefined;
+  trace({ method, model: params.model, threadId, turnId: params.turnId ?? params.expectedTurnId,
+    inputHash, effort, requestedEffort: params.effort });
   switch (method) {
     case "initialize":
       return reply({ userAgent: "codex-cli/0.159.0", codexHome: CODEX_HOME, platformFamily: "windows", platformOs: "windows" });
@@ -95,7 +115,8 @@ lines.on("line", line => {
           params: { threadId, turnId: turn.id, isBlocking: true, itemId: randomUUID(),
             questions: [{ id: "choice", header: "Confirm", question: "Continue?" }] } });
       }
-      if (text === "failure") {
+      if (text === "failure" || (text === "Retry this check." && !retried.has(threadId))) {
+        retried.add(threadId);
         turn.error = { message: "Scripted failure" };
         return complete(threadId, "failed");
       }
@@ -114,6 +135,10 @@ lines.on("line", line => {
         return write({ id, error: { code: -32000, message: "Wrong turn" } });
       }
       reply({});
+      if (racing.delete(params.turnId)) {
+        trace({ method: "completed-on-interrupt" });
+        return complete(threadId, "completed");
+      }
       return complete(threadId, "interrupted");
     default:
       if (id !== undefined) reply({});

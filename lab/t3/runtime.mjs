@@ -16,9 +16,9 @@ function check({ threadId, messageId, text, engine, model, mode }) {
   if (mode !== "queue" && mode !== "steer") throw new Error("Unsupported mode");
 }
 
-export async function openT3({ root, onEvent }) {
+export async function openT3({ root, onEvent, browser = false }) {
   if (typeof onEvent !== "function") throw new TypeError("Expected onEvent");
-  const server = await startServer(root);
+  const server = await startServer(root, { browser });
   const threads = new Map();
   let tools, streams, projectId, closing;
   let exited = false;
@@ -49,7 +49,8 @@ export async function openT3({ root, onEvent }) {
       const events = error ? [{ type: "error", text: error.message }] : observe(state, snapshot);
       if (state.finished || error) thread.runs.delete(runId);
       for (const event of events) {
-        onEvent({ threadId: thread.winkId, messageId: state.winkId, runId, ...event });
+        onEvent({ threadId: thread.winkId, messageId: state.winkId, runId,
+          attemptId: state.attemptId, attemptOrdinal: state.ordinal, ...event });
       }
     }
   }
@@ -60,19 +61,24 @@ export async function openT3({ root, onEvent }) {
     for (const thread of threads.values()) publish(thread, error);
   }
 
+  async function launch(clientRequestId, modelSelection) {
+    const created = await tools.call("t3_thread_launch", {
+      projectId, clientRequestId, title: "Trial", generateTitle: false,
+      runtimeMode: "approval-required", workspaceStrategy: { type: "root" }, modelSelection,
+    });
+    if (created.projectId !== projectId || created.modelSelection.instanceId !== modelSelection.instanceId ||
+        created.modelSelection.model !== modelSelection.model) throw new Error("Unexpected T3 selection");
+    return created.threadId;
+  }
+
   async function dispatch(thread, request, clientRequestId) {
     ready();
     const { messageId, text, engine, model, mode } = request;
     const modelSelection = { instanceId: engine, model };
     if (!thread.id) {
-      const created = await tools.call("t3_thread_launch", {
-        projectId, clientRequestId: thread.key, title: "Trial", generateTitle: false,
-        runtimeMode: "approval-required", workspaceStrategy: { type: "root" }, modelSelection,
-      });
-      if (created.projectId !== projectId || created.modelSelection.instanceId !== engine ||
-          created.modelSelection.model !== model) throw new Error("Unexpected T3 selection");
-      thread.projection = await streams.watch(created.threadId, () => publish(thread));
-      thread.id = created.threadId;
+      const id = await launch(thread.key, modelSelection);
+      thread.projection = await streams.watch(id, () => publish(thread));
+      thread.id = id;
     } else if (thread.engine !== engine || thread.model !== model) {
       if (mode === "steer") throw new Error("Cannot change the model of a live steer");
       await tools.call("t3_thread_configure", { threadId: thread.id, modelSelection });
@@ -143,7 +149,10 @@ export async function openT3({ root, onEvent }) {
     if (!project) throw new Error("Missing isolated T3 project");
     projectId = project.id;
     streams = await subscribe(server, failed);
-    return { send, stop, close };
+    if (!server.access) return { send, stop, close };
+    await server.access.session();
+    const threadId = await launch(randomUUID(), { instanceId: "codex", model: "gpt-5.4" });
+    return { send, stop, close, inner: { ...server.access, threadId } };
   } catch (error) {
     await close();
     throw error;

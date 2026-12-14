@@ -40,6 +40,7 @@ test("the preload rejects outbound sockets, DNS, alternate binds, child commands
       import { Socket, createServer } from "node:net";
       import { spawnSync } from "node:child_process";
       import { readdirSync } from "node:fs";
+      import { networkInterfaces, hostname, userInfo } from "node:os";
       const blocked = { code: "EACCES" };
       assert.throws(() => new Socket().connect(0, "127.0.0.1"), blocked);
       assert.throws(() => lookup("localhost", () => {}), blocked);
@@ -47,6 +48,9 @@ test("the preload rejects outbound sockets, DNS, alternate binds, child commands
       assert.throws(() => spawnSync("trial-negative-control"), blocked);
       assert.throws(() => readdirSync(".."), { code: "ERR_ACCESS_DENIED" });
       await assert.rejects(fetch("http://127.0.0.1:0/"), blocked);
+      assert.ok(Object.keys(networkInterfaces()).length === 0, "exposed network interfaces");
+      assert.ok(hostname() === "trial", "exposed hostname");
+      assert.ok(userInfo().username === "trial" && userInfo().homedir === process.env.HOME, "exposed identity");
     `]);
 });
 

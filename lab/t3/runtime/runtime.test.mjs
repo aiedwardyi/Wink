@@ -53,7 +53,9 @@ test("T3 owns the run, replay, queue, steering, Stop and shutdown", { timeout: 9
   const start = await server.send(one);
   assert.equal(start.delivery, "started");
   const done = await received(one.messageId, "done");
-  assert.deepEqual(done, { threadId, messageId: one.messageId, runId: start.runId, type: "done", text: "reply first" });
+  assert.ok(done.attemptId);
+  assert.deepEqual(done, { threadId, messageId: one.messageId, runId: start.runId,
+    attemptId: done.attemptId, attemptOrdinal: 1, type: "done", text: "reply first" });
   assert.equal(events.filter(e => e.type === "delta").map(e => e.text).join(""), done.text);
   assert.deepEqual(await server.send(one), start);
   await assert.rejects(server.send({ ...one, text: "changed" }), /messageId/);

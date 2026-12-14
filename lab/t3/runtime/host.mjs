@@ -81,7 +81,7 @@ function environment(root, port) {
   };
 }
 
-export async function startServer(root) {
+export async function startServer(root, { browser = false } = {}) {
   root = await prepare(root);
   const port = await freePort();
   const env = environment(root, port);
@@ -133,9 +133,44 @@ export async function startServer(root) {
   const observer = await issue();
   const client = await issue("--subject", "mcp-client", "--scope", "orchestration:operate")
     .catch(async error => { await revoke(observer); throw error; });
+  const web = browser === true
+    ? await issue("--subject", "trial-browser", "--scope", "orchestration:operate")
+      .catch(async error => {
+        try { await revoke(client); } finally { await revoke(observer); }
+        throw error;
+      })
+    : undefined;
   const server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
     "--auto-bootstrap-project-from-cwd"], true);
+  let closed = false;
+  function authorization() {
+    if (closed || !web || server.child.exitCode !== null || server.child.signalCode !== null) {
+      throw new Error("Trial browser unavailable");
+    }
+    return { authorization: "Bearer " + web.token };
+  }
+  const access = web && {
+    origin,
+    async session() {
+      const response = await fetch(origin + "/api/auth/session", {
+        headers: authorization(), redirect: "error", signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error("Trial browser session refused");
+      const state = await response.json();
+      if (!state.authenticated || state.sessionId !== web.sessionId || state.sessionMethod !== "bearer-access-token" ||
+          JSON.stringify(state.permissions) !== '["orchestration:read","orchestration:operate"]' ||
+          JSON.stringify(state).includes(web.token)) throw new Error("Unexpected browser grant");
+      return state;
+    },
+    rpc() {
+      // Node's WebSocket supports handshake headers. The page never gets a bearer or ticket.
+      return new WebSocket(origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2", {
+        headers: authorization(),
+      });
+    },
+  };
   async function close() {
+    closed = true;
     server.child.stdin.end();
     const kill = setTimeout(() => server.child.kill(), 8000);
     try {
@@ -144,9 +179,9 @@ export async function startServer(root) {
     } finally {
       clearTimeout(kill);
       try {
-        await revoke(client);
+        if (web) await revoke(web);
       } finally {
-        await revoke(observer);
+        try { await revoke(client); } finally { await revoke(observer); }
       }
     }
   }
@@ -162,7 +197,7 @@ export async function startServer(root) {
         if (info.pid !== server.child.pid || info.origin !== origin || info.serverVersion !== "0.1.16") {
           throw new Error("Unexpected T3 server identity");
         }
-        return { origin, token: client.token, readToken: observer.token, close, closed: server.closed, cwd };
+        return { origin, token: client.token, readToken: observer.token, access, close, closed: server.closed, cwd };
       }
       await delay(40);
     }

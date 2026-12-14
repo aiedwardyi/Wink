@@ -1,4 +1,5 @@
 import "../../../.claude/skills/verify-wink/hidden.cjs";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { chromium, type BrowserContextOptions, type Page } from "playwright";
 import { build } from "vite";
 import { startBridge, type Assets } from "./bridge.ts";
-import type { OpenT3 } from "./chat.ts";
+import type { ChatOptions, OpenT3 } from "./chat.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const scratch = join(root, ".omb-scratch");
@@ -46,31 +47,47 @@ async function buildChat() {
 
 type OpenPage = (options: BrowserContextOptions, observe: (page: Page) => void) => Promise<Page>;
 
-export async function withChat(openT3: OpenT3, drive: (openPage: OpenPage) => Promise<void>) {
-  const assets = await buildChat();
-  const bridge = await startBridge(openT3, assets);
+function launchBrowser() {
   const localShell = join(scratch, "chromium/chrome-headless-shell.exe");
+  return chromium.launch({
+    headless: true,
+    executablePath: existsSync(localShell) ? localShell : undefined,
+    args: ["--mute-audio", "--disable-background-networking", "--disable-component-update",
+      "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+}
+
+type Drive = (openPage: OpenPage, disconnect: (page: Page) => Promise<void>) => Promise<void>;
+
+export async function withChat(openT3: OpenT3, drive: Drive, options: ChatOptions = {}) {
+  const assets = await buildChat();
+  const bridge = await startBridge(openT3, assets, options);
   try {
-    const browser = await chromium.launch({
-      headless: true,
-      executablePath: existsSync(localShell) ? localShell : undefined,
-      args: ["--mute-audio", "--disable-background-networking", "--disable-component-update",
-        "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
-    });
+    const browser = await launchBrowser();
+    const clients = new WeakMap<Page, string>();
     try {
       await drive(async (options, observe) => {
         const context = await browser.newContext({ ...options, locale: "en-US", serviceWorkers: "block" });
+        const id = randomUUID();
+        await context.routeWebSocket("**/*", socket => socket.close());
         await context.route("**/*", (route) => {
           const req = route.request();
           if (new URL(req.url()).origin !== bridge.origin) return route.abort();
-          return route.continue({ headers: { ...req.headers(), "x-trial": bridge.token } });
+          return route.continue({ headers: { ...req.headers(), "x-trial": bridge.token, "x-trial-page": id } });
         });
         const page = await context.newPage();
+        clients.set(page, id);
         page.setDefaultTimeout(8000);
         observe(page);
         await page.goto(bridge.origin);
         await page.locator("textarea[data-orbit-composer]").waitFor();
         return page;
+      }, async page => {
+        const id = clients.get(page);
+        if (!id) throw new Error("Unknown trial page");
+        await page.context().setOffline(true);
+        // Chromium leaves existing EventSource responses open when going offline.
+        bridge.disconnect(id);
       });
     } finally {
       await browser.close();

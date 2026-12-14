@@ -49,17 +49,17 @@ test("Wink composer and response path with manual events only", { timeout: 12000
     assert.equal(fixture.calls.length, 1);
 
     await desktop.locator("[data-model-label]").click();
-    const sol = desktop.locator('[data-model-cell="gpt-6.2-sol"]');
-    await sol.click();
+    await desktop.getByRole("button", { name: /Use a local model/ }).click();
+    await desktop.locator('[data-custom-option="gpt-5.5"]').click();
     const picked = desktop.waitForResponse((res) => res.request().method() === "PATCH" && res.request().postDataJSON()?.modelSelection);
-    await sol.click();
+    await desktop.locator('[data-model-cell="gpt-5.5"]').click();
     assert.equal((await picked).status(), 200);
 
     fixture.send = async () => ({ runId: "fixture-1", delivery: "restarted" });
     const second = await submit(desktop, "Keep it short and include a Korean example.");
     assert.equal(fixture.calls[1].messageId, second);
     assert.equal(fixture.calls[1].mode, "steer");
-    assert.equal(fixture.calls[1].model, "gpt-6.2-sol");
+    assert.equal(fixture.calls[1].model, "gpt-5.5");
     fixture.event(0, "interrupted");
     fixture.event(0, "done", "Stale answer");
     const restart = { runId: "fixture-1" };

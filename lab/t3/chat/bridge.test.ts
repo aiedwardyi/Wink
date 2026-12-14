@@ -147,7 +147,7 @@ test("Stop targets the replacement once and ignores late completion", async (t) 
 });
 
 test("refusal is explicit and user retry forks once with a fresh ID", async (t) => {
-  const { send, fixture, path, post, bot } = await setup(t);
+  const { send, fixture, path, post, bot, threadId, get } = await setup(t);
   fixture.send = async () => { throw new Error("unsupported delivery"); };
   assert.equal((await send("declined")).status, 502);
   assert.equal((await bot()).busy, false);
@@ -164,12 +164,17 @@ test("refusal is explicit and user retry forks once with a fresh ID", async (t) 
   assert.equal((await retry()).status, 409);
   assert.equal(fixture.calls.length, 3);
   assert.equal((await bot()).messages.at(-1).text, "recovered");
+  const index = await get("/api/threads/" + threadId + "/turns");
+  assert.equal(index.status, 200);
+  assert.deepEqual((await index.json()).ids, [fixture.calls[2].messageId]);
+  assert.equal((await get("/api/usage/board?cursor=trial")).status, 200);
+  assert.equal((await get("/api/usage/board?cursor=other")).status, 404);
 });
 
 test("an interrupted model switch retries only the selected line on the new model", async (t) => {
   const { send, post, path, threadId, bot, fixture, stop } = await setup(t);
   await send("switch");
-  const selection = { instanceId: "codex", model: "gpt-6.2-sol" };
+  const selection = { instanceId: "codex", model: "gpt-5.5" };
   const pick = await post(path, { modelSelection: selection, holdForSwitch: true }, "PATCH");
   assert.equal(pick.status, 200);
   assert.equal((await pick.json()).bot.busy, true);
@@ -243,7 +248,9 @@ test("a waiting event keeps the attempt open until the matching interruption", a
   fixture.event(0, "interrupted");
   assert.equal((await bot()).busy, false);
   fixture.event(0, "done", "ignored");
-  assert.equal((await bot()).messages.at(-1).id, "pending");
+  const partial = (await bot()).messages.at(-1);
+  assert.equal(partial.text, "resumed");
+  assert.equal(partial.stopped, true);
 });
 
 test("no delivery fallback when a runtime returns an invalid receipt", async (t) => {

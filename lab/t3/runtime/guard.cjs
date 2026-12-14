@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
 const dns = require("node:dns");
+const os = require("node:os");
 const { syncBuiltinESMExports } = require("node:module");
 
 const { HOME: root, TRIAL_NODE, TRIAL_PORT } = process.env;
@@ -20,6 +21,9 @@ if (!process.permission || process.permission.has("fs.write", path.dirname(root)
   throw new Error("Missing trial filesystem boundary");
 }
 
+os.networkInterfaces = () => ({});
+os.hostname = () => "trial";
+os.userInfo = () => ({ username: "trial", homedir: root, uid: -1, gid: -1, shell: null });
 net.Socket.prototype.connect = block("connect");
 const listen = net.Server.prototype.listen;
 net.Server.prototype.listen = function (...args) {

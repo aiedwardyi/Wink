@@ -27,6 +27,7 @@ lines.on("line", line => {
       const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: hold ? "pending" : "ACP reply" } };
       write({ method: "session/update", params: { sessionId: params.sessionId, update } });
       if (hold) pending = reply;
+      else if (body.includes("trial-continue visibly")) setTimeout(() => reply({ stopReason: "end_turn" }), 3000);
       else reply({ stopReason: "end_turn" });
       return;
     }

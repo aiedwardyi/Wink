@@ -1,5 +1,5 @@
 {
   "extends": "../../../tsconfig.json",
   "compilerOptions": { "allowJs": true },
-  "include": ["./*.ts", "./*.tsx", "../../../src/types/ogb.d.ts"]
+  "include": ["./*.ts", "./*.tsx", "../compare/*.ts", "../../../src/types/ogb.d.ts"]
 }
