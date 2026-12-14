@@ -429,12 +429,12 @@ function Scatter({
   const tracks = rows.map((row) => row.priced.map((point) => ({
     point, ...drawn(point.key), radius: effortRadius(point === row.dot, point === active),
   })));
-  const visibleTracks = tracks.map((track) => track.filter((stop) => at.has(stop.point.key)));
+  const hitFrame = zoom.scale > 1 ? { left, top, right, bottom } : undefined;
   const avoidFor = (key: string): Avoid => {
     const model = plotted.find((point) => point.key === key)?.model;
     return { dots: [...at.keys()].map(drawn), line: (byModel.get(model ?? "") ?? []).map((point) => drawn(point.key)) };
   };
-  const nearestDot = (pointer: Spot) => nearestEffort(pointer, visibleTracks, active?.model);
+  const nearestDot = (pointer: Spot) => nearestEffort(pointer, tracks, active?.model, hitFrame);
 
   const quad = tops.length >= 3 ? { x: x(10 ** median(tops.map((point) => Math.log10(point.cost!)))), y: y(median(tops.map((point) => point.score))) } : undefined;
   const bestValue = t("modelIndex.bestValue");
@@ -838,14 +838,14 @@ export function ModelIndexSection() {
   const ranked = rankModels(points, index === "cost");
   // A filter left over from another benchmark that lacks the lab shows everyone.
   const lab = only && providers.includes(only) ? only : null;
-  const phoneRows = lab ? ranked.filter((row) => row.provider === lab) : ranked;
+  const filteredRows = lab ? ranked.filter((row) => row.provider === lab) : ranked;
   const chips = <ProviderChips providers={providers} value={lab} onChange={setOnly} t={t} />;
   const valueText = (point: ModelIndexPoint) => formatValue(index, point, priceText);
   // The phone value column is narrow: the tier line moves into the opened row.
   const phoneValueText = (point: ModelIndexPoint) => formatValue(index, point, basePriceText);
   const phoneTierText = (point: ModelIndexPoint) => (index === "cost" && point.price ? tierText(point.price) : null);
   const costUnit = t(COST_UNIT_KEY[index] ?? "modelIndex.unit.task");
-  const rows = chartModels(phone ? phoneRows : ranked);
+  const rows = chartModels(filteredRows);
   const active = picked?.index === index ? rows.find((row) => row.model === picked.model)?.efforts.find((point) => point.key === picked.key) : undefined;
   const selection = {
     rows,
@@ -1083,7 +1083,7 @@ export function ModelIndexSection() {
                   />
                 ) : phone ? (
                   <PhoneRanked
-                    rows={phoneRows}
+                    rows={filteredRows}
                     value={index === "cost" ? undefined : bestValue(ranked)}
                     title={t(index === "cost" ? "modelIndex.tooltip.cost" : AXIS_KEY[index], benchmarkVersion(index))}
                     hint={t(index === "cost" ? "modelIndex.cheapestFirst" : "modelIndex.higherBetter")}

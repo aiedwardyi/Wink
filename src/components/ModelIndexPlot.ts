@@ -22,7 +22,7 @@ export function chartModels(rows: PhoneModel[]) {
   });
 }
 
-export type ChartModel = ReturnType<typeof chartModels>[number];
+type ChartModel = ReturnType<typeof chartModels>[number];
 export type ChartSelection = {
   rows: ChartModel[];
   active?: ModelIndexPoint;
@@ -80,7 +80,9 @@ export function effortRadius(badge: boolean, highlighted: boolean) {
 }
 
 /** Painted dots win, then the highlighted stroke, then other strokes. Keep the wider fallback for near misses. */
-export function nearestEffort(at: Spot, tracks: Stop[][], preferred?: string): ModelIndexPoint | null {
+export function nearestEffort(at: Spot, tracks: Stop[][], preferred?: string, frame?: Frame): ModelIndexPoint | null {
+  const inside = (p: Spot) => !frame || (p.x >= frame.left && p.x <= frame.right && p.y >= frame.top && p.y <= frame.bottom);
+  if (!inside(at)) return null;
   const distance = (spot: Spot) => Math.hypot(spot.x - at.x, spot.y - at.y);
   let nearest: ModelIndexPoint | null = null;
   let reach = 22;
@@ -95,14 +97,29 @@ export function nearestEffort(at: Spot, tracks: Stop[][], preferred?: string): M
   for (const track of tracks) {
     for (const [i, stop] of track.entries()) {
       const gap = distance(stop);
-      consider(stop.point, gap, gap <= stop.radius ? 3 : 0);
+      if (inside(stop)) consider(stop.point, gap, gap <= stop.radius ? 3 : 0);
       const start = track[i - 1];
       if (!start) continue;
       const dx = stop.x - start.x;
       const dy = stop.y - start.y;
       const length2 = dx * dx + dy * dy;
       if (!length2) continue;
-      const t = ((at.x - start.x) * dx + (at.y - start.y) * dy) / length2;
+      let t = ((at.x - start.x) * dx + (at.y - start.y) * dy) / length2;
+      if (frame && (!inside(start) || !inside(stop))) {
+        // Clip the parameter interval, keeping the original endpoints for effort selection.
+        let lo = 0, hi = 1;
+        for (const [origin, delta, min, max] of [[start.x, dx, frame.left, frame.right], [start.y, dy, frame.top, frame.bottom]] as const) {
+          if (!delta) {
+            if (origin < min || origin > max) hi = -1;
+            continue;
+          }
+          const a = (min - origin) / delta, b = (max - origin) / delta;
+          lo = Math.max(lo, Math.min(a, b));
+          hi = Math.min(hi, Math.max(a, b));
+        }
+        if (lo >= hi) continue;
+        t = Math.max(lo, Math.min(hi, t));
+      }
       if (t <= 0 || t >= 1) continue;
       const lineGap = distance({ x: start.x + t * dx, y: start.y + t * dy });
       const active = stop.point.model === preferred;

@@ -1324,6 +1324,17 @@ describe("phone model index", () => {
     expect(labels.filter((label) => /GPT|Gemini|Grok|Muse/.test(label))).toEqual([]);
   });
 
+  it("keeps the lab filter when full screen crosses the landscape breakpoint", async () => {
+    await rebuild();
+    act(() => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((el) => el.textContent === "Anthropic")!.click());
+    pick("Chart", "Chart");
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Full Screen"]')!.click());
+    const labels = [...host.querySelectorAll('[data-mi-full] svg [aria-label][tabindex="0"]')].map((el) => el.getAttribute("aria-label")!);
+    expect(labels.some((label) => label.startsWith("Claude"))).toBe(true);
+    expect(labels.filter((label) => /GPT|Gemini|Grok|Muse/.test(label))).toEqual([]);
+  });
+
   it("keeps a gap between two chart names so they never read as one", () => {
     const named = [
       { id: "gemini", text: "Gemini 4 Carbon", at: { x: 302, y: 251 } },
@@ -1342,6 +1353,20 @@ describe("phone model index", () => {
 });
 
 describe("chart layout", () => {
+  it("hits clipped effort paths without selecting hidden dots or connecting nonadjacent stops", () => {
+    const { points } = indexView("intelligence", []);
+    const stop = (effort: string, x: number, y: number) =>
+      ({ point: points.find((p) => p.key === "gpt-6.3-astra:" + effort)!, x, y, radius: 5 });
+    const frame = { left: 0, top: 0, right: 100, bottom: 100 };
+    const low = stop("low", -40, 50), medium = stop("medium", 90, 50);
+    const hit = (track: typeof low[], x: number, y: number) => nearestEffort({ x, y }, [track], undefined, frame);
+    expect(hit([low, medium], 40, 50)).toBe(medium.point);
+    expect(hit([low, stop("medium", 140, 50)], 20, 50)).toBe(low.point);
+    expect(hit([stop("low", 10, 50), stop("medium", 50, -60), stop("high", 90, 50)], 50, 50)).toBeNull();
+    expect(hit([stop("low", -2, 50)], 1, 50)).toBeNull();
+    expect(hit([low, medium], -10, 50)).toBeNull();
+  });
+
   it("prefers the visible effort stroke at phone and desktop crossings but keeps real dot hits", () => {
     const { points } = indexView("intelligence", []);
     const stop = (key: string, x: number, y: number, radius = 4.125) =>
