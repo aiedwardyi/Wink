@@ -129,15 +129,16 @@ describe("skins", () => {
     }
   });
 
-  it.each(["astra", "astra-dark"])("keeps worker rows, notes and timestamps on a solid surface in %s", (id) => {
+  it.each(["astra", "astra-dark"])("keeps the transcript surfaces and label contrast in %s", (id) => {
     const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
       .filter(([, selector]) => selector.includes(`[data-skin="${id}"]`));
-    for (const label of ["[data-worker-run]", "[data-orbit-note]", "button.cursor-default.tabular-nums"]) {
-      const body = rules.find(([, selector]) => selector.includes(label))?.[2];
-      expect(body, label).toContain("background-color: var(--color-app);");
+    const styles = (label: string) => rules.filter(([, selector]) => selector.includes(label)).map(([, , body]) => body).join("\n");
+    expect(styles("[data-orbit-note]")).toContain("background-color: var(--color-app);");
+    for (const label of ["[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums"]) {
+      if (id === "astra") expect(styles(label), label).toContain("background-color: var(--color-app);");
+      else expect.soft(styles(label), label).not.toMatch(/background(?:-color)?:\s*var\(--color-app\)/);
     }
-    const timestamp = rules.find(([, selector]) => selector.includes("button.cursor-default.tabular-nums"))?.[2];
-    expect(timestamp).toContain("color: var(--color-ink-secondary);");
+    expect(styles("button.cursor-default.tabular-nums")).toContain("color: var(--color-ink-secondary);");
     const app = cssToken(id, "--color-app")!;
     for (const ink of ["ink", "ink-secondary", "warning", "success", "danger"]) {
       expect(contrast(cssToken(id, `--color-${ink}`)!, app), ink).toBeGreaterThanOrEqual(4.5);
