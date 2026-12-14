@@ -12,6 +12,8 @@ export interface MapWorker {
   nick: string;
   git: boolean;
   editedAt: number;
+  /** Identifies a completed working tree read, even when file times repeat. */
+  revision?: string;
   path?: string;
   reason?: string;
   files: MapFile[];

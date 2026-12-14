@@ -110,7 +110,7 @@ export async function mapTrunkFork(cwd: string): Promise<string | null> {
   return /^[a-f0-9]{40,64}$/.test(fork) ? fork : head;
 }
 
-export async function mapFiles(cwd: string, base: string, common?: string): Promise<{ files: MapFile[]; more: number }> {
+export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number }> {
   const [numstat, untracked, { ranges }] = await Promise.all([
     mapGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", base, "--"]),
     mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], LIST_LIMIT),
@@ -118,10 +118,15 @@ export async function mapFiles(cwd: string, base: string, common?: string): Prom
   ]);
   // Workers launched at different commits compare on one: each range moves onto the common launch commit's lines.
   const shift = common && common !== base && ranges.size ? await mapRanges(cwd, [common, base], Infinity, [...ranges.keys()]) : undefined;
+  // Only the bot's own row is scoped to recorded writes. Apply that scope before
+  // counting or reading untracked files so unrelated paths consume no preview budget.
+  const key = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+  const own = writes && new Set(writes.map(key));
+  const include = (path: string) => !own || own.has(key(path));
   const files: MapFile[] = [];
   for (const line of numstat.split("\0").filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
-    if (match) {
+    if (match && include(match[3])) {
       const file: MapFile = { path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
       if (!file.added && await lstat(resolve(cwd, file.path)).then(() => false, () => true)) file.deleted = true;
@@ -132,7 +137,7 @@ export async function mapFiles(cwd: string, base: string, common?: string): Prom
       files.push(file);
     }
   }
-  const fresh = untracked.split("\0").filter(Boolean);
+  const fresh = untracked.split("\0").filter(path => path && include(path));
   let shown = 0;
   for (let bytes = 0; shown < Math.min(fresh.length, NEW_FILES); shown++) {
     bytes += fresh[shown].length;

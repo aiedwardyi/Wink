@@ -107,6 +107,56 @@ it("shows a text file as text", async () => {
   expect(host.querySelector(".show-frame-name")?.textContent).toBe("test.txt");
 });
 
+it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.txt"])("refreshes a text file on explicit reopen, while tab selection keeps its view (%s)", async (url) => {
+  const file = { ...item("plan.txt", "text"), src: url };
+  const view = { item: file, source, hidden: false };
+  let disk = "first version";
+  const read = vi.fn(() => new Response(disk));
+  vi.mocked(fetch).mockImplementation(async path => path === (url ?? src(file.path)) ? read() : Response.json([]));
+  await act(async () => showItem(file));
+  await render(view);
+  const pre = host.querySelector("pre")!;
+  expect(pre.textContent).toBe("first version");
+  disk = "second version";
+  await act(async () => showMedia("t1"));
+  await render({ ...view, media: true });
+  await act(async () => tab("plan.txt").click());
+  await render(view);
+  expect(host.querySelector("pre")).toBe(pre);
+  expect(read).toHaveBeenCalledTimes(1);
+  if (url) {
+    await act(async () => showMedia("t1"));
+    await render({ ...view, media: true });
+  }
+  await act(async () => showItem(file));
+  await render(view);
+  expect(host.querySelector("pre")?.textContent).toBe("second version");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(paneTabs("t1")).toHaveLength(2);
+});
+
+it("shows a failed text refresh and recovers on the next open", async () => {
+  const file = item("plan.txt", "text");
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("old")).mockResolvedValueOnce(new Response(null, { status: 404 })).mockResolvedValueOnce(new Response("new"));
+  await act(async () => showItem(file));
+  await render({ item: file, hidden: false });
+  await act(async () => showItem(file));
+  expect(host.querySelector(".show-stage [role=status]")).not.toBeNull();
+  expect(host.querySelector("pre")).toBeNull();
+  await act(async () => showItem(file));
+  expect(host.querySelector("pre")?.textContent).toBe("new");
+});
+
+it("keeps a commit's text pinned on explicit reopen", async () => {
+  const file = { ...item("plan.txt", "text"), src: "/api/bots/b/map/raw?worker=w&path=plan.txt&sha=abcdef1" };
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("committed"));
+  await act(async () => showItem(file));
+  await render({ item: file, hidden: false });
+  await act(async () => showItem(file));
+  expect(host.querySelector("pre")?.textContent).toBe("committed");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it.each([
   ["an announced size", () => new Response("x", { status: 200, headers: { "content-length": "1000001" } })],
   ["no announced size", () => new Response("x".repeat(1_000_001), { status: 200 })],

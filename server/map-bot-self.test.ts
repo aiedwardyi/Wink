@@ -579,6 +579,56 @@ it("reads nothing off the server thread for a bot on a brand-new task", async ()
   expect(reads).toEqual([]);
 });
 
+it("marks only recorded writes and keeps unrelated changes in All files", async () => {
+  const { root } = repo();
+  writeFileSync(join(root, "personal.txt"), "manual");
+  writeFileSync(join(root, "other.ts"), "manual");
+  writeFileSync(join(root, "task.txt"), "automated");
+  const map = await open([edited(["task.txt"])], root);
+  const [worker] = (await map.until(() => true)).workers;
+  expect(worker.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(await fetch(`${map.url}/repo?worker=${worker.id}`).then(res => res.json())).toMatchObject({
+    paths: expect.arrayContaining(["personal.txt", "other.ts", "task.txt"]),
+  });
+  // A write record can arrive after the filesystem event.
+  map.add(edited(["other.ts"]));
+  const updated = await map.until(data => data.workers[0]?.files.length === 2);
+  expect(updated.workers[0].files.map(file => file.path).sort()).toEqual(["other.ts", "task.txt"]);
+  map.close();
+});
+
+it("finds a bot write beyond 200 unrelated untracked files", async () => {
+  const { root } = repo();
+  for (let i = 0; i < 200; i++) writeFileSync(join(root, `out-${i}.txt`), "");
+  writeFileSync(join(root, "z-task.txt"), "automated");
+  const map = await open([edited(["z-task.txt"])], root);
+  const first = await map.until(() => true);
+  map.close();
+  expect(first.workers).toMatchObject([{ files: [{ path: "z-task.txt" }] }]);
+  expect(first.workers[0].more).toBeUndefined();
+});
+
+it("does not replay another task's marks when reopening the same checkout", async () => {
+  const { root } = repo();
+  writeFileSync(join(root, "first.txt"), "first");
+  writeFileSync(join(root, "second.txt"), "second");
+  const messages = [edited(["first.txt"])];
+  const map = await open(messages, root);
+  expect((await map.until(() => true)).workers[0].files.map(file => file.path)).toEqual(["first.txt"]);
+  map.close();
+  messages[0] = edited(["second.txt"]);
+  const reader = (await fetch(`${map.url}/live`)).body!.getReader();
+  let data = "";
+  while (!data.includes("\n\n")) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error("Map stream ended");
+    data += new TextDecoder().decode(value);
+  }
+  await reader.cancel();
+  const reopened: MapSnapshot = JSON.parse(data.slice(6, data.indexOf("\n\n")));
+  expect(reopened.workers[0].files.map(file => file.path)).toEqual(["second.txt"]);
+});
+
 it("shows no row for a bot that only chats, or whose edit failed or left no change", async () => {
   const { root } = repo();
   writeFileSync(join(root, "other.ts"), "const someoneElse = 2;\n");

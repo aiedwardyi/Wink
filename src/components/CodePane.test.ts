@@ -359,6 +359,25 @@ it("opens a text file with no text ending as a file tab, and still downloads a b
   expect(saved.map(link => link.getAttribute("href"))).toEqual(["/api/bots/bot/map/raw?worker=a&path=tool.bin"]);
 });
 
+it("keeps the new diff when a folder event restores the earlier edit time", async () => {
+  let text = "version-A";
+  vi.mocked(fetch).mockImplementation(async url => Response.json(String(url).includes("/file?")
+    ? { lines: [{ kind: "add", text, line: 1 }] } : null));
+  await act(async () => root.render(createElement(CodePane, { botId: "preserved", threadId: "t1" })));
+  const snapshot = (revision: string, editedAt: number) => emit([{
+    ...workers[0], revision, editedAt, files: ["a.txt", "latest.txt"].map(path => ({ path, added: 1, removed: 0 })),
+  }]);
+  const shown = () => host.querySelector('[data-path="a.txt"] code')?.textContent;
+  await snapshot("initial", 1700000200000);
+  expect(shown()).toBe("version-A");
+  text = "version-B";
+  await snapshot("copy", 1700000300000);
+  expect(shown()).toBe("version-B");
+  await snapshot("folder", 1700000200000);
+  expect(shown()).toBe("version-B");
+  expect(asked().filter(url => url.includes("path=a.txt"))).toHaveLength(3);
+});
+
 it("re-reads every file after a helper edit and keeps the last diff up while it loads", async () => {
   const disk: Record<string, string> = { "a.ts": "A-v1", "b.ts": "B-v1" };
   const gate: Array<() => void> = [];
