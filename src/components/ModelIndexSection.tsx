@@ -13,7 +13,6 @@ import { useChartZoom } from "@/lib/use-chart-zoom";
 import {
   CHART_PROVIDERS,
   chartProvider,
-  effortRank,
   formatCost,
   formatPrice,
   formatUsd,
@@ -31,7 +30,8 @@ import {
 } from "@/lib/model-index";
 import { MODEL_INDEX_SOURCES, type ModelIndexKey, type ModelPrice } from "../../shared/model-index-data.ts";
 import "./ModelIndexSection.css";
-import { BADGE, PhoneBadge, PROVIDER_NAME, PhoneChart, crosses, dodge, useFontLoads, PhoneRanked, PhoneSwitch, PhoneTabs, ProviderChips, bestValue, rankModels } from "./ModelIndexPhone";
+import { BADGE, chartModels, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
+import { ChartDetails, PhoneBadge, PROVIDER_NAME, PhoneChart, crosses, useFontLoads, PhoneRanked, PhoneSwitch, PhoneTabs, ProviderChips, bestValue, rankModels, seriesStyle } from "./ModelIndexPhone";
 import { Segmented } from "./Segmented";
 
 type View = "scatter" | "bars";
@@ -39,7 +39,6 @@ type Tab = Exclude<ModelIndexKey, "agentic">;
 type Coding = "agentic" | "coding";
 type Mark = ReturnType<typeof markUniverse>[number];
 type Box = { x: number; y: number; w: number; h: number };
-type Spot = { x: number; y: number };
 type Avoid = { dots: Spot[]; line: Spot[] };
 type Hover = { key: string; box: Box; avoid?: Avoid };
 type OnHover = (key: string | null, el?: Element, avoid?: Avoid) => void;
@@ -154,15 +153,15 @@ function padPath(spots: Spot[], slots: number) {
 
 let canvas: CanvasRenderingContext2D | null | undefined;
 /** Label width in the live font; server rendering falls back to an estimate. */
-function measurer(): (text: string) => number {
+function measurer(size = 10.5): (text: string) => number {
   canvas ??=
     typeof document !== "undefined" && typeof document.createElement === "function"
       ? document.createElement("canvas").getContext("2d")
       : null;
   const ctx = canvas;
-  if (!ctx) return (text) => text.length * 6;
+  if (!ctx) return (text) => text.length * (size > 11 ? 7 : 6);
   // Skins set the app font on body; html keeps the browser default.
-  ctx.font = `500 10.5px ${getComputedStyle(document.body).fontFamily}`;
+  ctx.font = `600 ${size}px ${getComputedStyle(document.body).fontFamily}`;
   return (text) => ctx.measureText(text).width;
 }
 
@@ -246,16 +245,17 @@ function placeLabels(
   bounds: { left: number; top: number; right: number; bottom: number },
   measure: (text: string) => number,
   r = 3,
+  paths: Segment[] = [],
 ) {
   const placed = [...taken];
   const leaders: Array<[Spot, Spot]> = [];
   const out = new Map<string, Spot & { anchor: Spot; leader?: [Spot, Spot] }>();
   for (const item of items) {
     const w = measure(item.text) + 2;
-    const h = 13;
+    const h = 15;
     const hug = item.anchors.flatMap((anchor) => {
       const { x, y } = anchor;
-      const [side, corner] = [r + 4, r + 2];
+      const [side, corner] = [r + 6, r + 4];
       return [
         { x: x + side, y: y - h / 2 },
         { x: x - side - w, y: y - h / 2 },
@@ -289,12 +289,14 @@ function placeLabels(
         c.y >= bounds.top &&
         c.y + h <= bounds.bottom &&
         !placed.some((other) => overlaps(box, other)) &&
+        !items.some((other) => other !== item && other.anchors.some((a) => overlaps(box, { x: a.x - 18, y: a.y - 18, w: 36, h: 36 }))) &&
         !leaders.some(([a, b]) => crosses(a, b, box)) &&
+        !paths.some(([a, b]) => crosses(a, b, box)) &&
         !(line && placed.some((other) => !own(other) && crosses(line[0], line[1], other)))
       );
     });
     if (!spot) continue;
-    placed.push({ x: spot.x - 2, y: spot.y - 1, w: w + 4, h: h + 2 });
+    placed.push({ x: spot.x - 10, y: spot.y - 3, w: w + 20, h: h + 6 });
     const leader = "from" in spot ? leaderOf(spot) : undefined;
     if (leader) leaders.push(leader);
     out.set(item.id, { x: spot.x, y: spot.y + 10, anchor: spot.anchor, leader });
@@ -340,7 +342,10 @@ function placeTooltip(anchor: Box, tip: { w: number; h: number }, frame: { w: nu
 function Scatter({
   index,
   marks,
-  points,
+  rows,
+  active,
+  focused,
+  onPick,
   width,
   fitHeight,
   full = false,
@@ -349,10 +354,10 @@ function Scatter({
   hover,
   onHover,
   t,
-}: {
+}: ChartSelection & {
+  focused: boolean;
   index: ModelIndexKey;
   marks: Mark[];
-  points: ModelIndexPoint[];
   width: number;
   /** Full screen hands the chart its height instead of deriving one from the width. */
   fitHeight?: number;
@@ -363,9 +368,8 @@ function Scatter({
   onHover: OnHover;
   t: Translate;
 }) {
-  const [picked, setPicked] = useState<string | null>(null);
   useFontLoads();
-  const plotted = points.filter((point) => point.cost !== undefined && point.cost > 0);
+  const plotted = rows.flatMap((row) => row.priced);
   const left = MARGIN.left;
   const right = width - MARGIN.right;
   const top = MARGIN.top;
@@ -373,7 +377,7 @@ function Scatter({
   const caption = wrapLines(`${t(COST_KEY.get(index) ?? "modelIndex.axis.cost", benchmarkVersion(index))}\u00a0→`, right - left, (text) => (measure(text) * 11) / 10.5);
   const height =
     fitHeight ??
-    Math.round(Math.min(420, Math.max(300, width * 0.62))) + (caption.length - 1) * CAPTION_LINE;
+    Math.round(Math.min(380, Math.max(285, width * 0.51))) + (caption.length - 1) * CAPTION_LINE;
   const bottom = height - (caption.length - 1) * CAPTION_LINE - MARGIN.bottom;
   const svgRef = useRef<SVGSVGElement>(null);
   const input = full ? "touch" : phone ? undefined : "mouse";
@@ -412,55 +416,45 @@ function Scatter({
   const visible = plotted.filter((point) => inZoom(zoom, { x: (Math.log10(point.cost!) - xBase[0]) / (xBase[1] - xBase[0]), y: 1 - (point.score - baseY.domain[0]) / (baseY.domain[1] - baseY.domain[0]) }));
   const at = new Map(visible.map((point) => [point.key, { x: x(point.cost!), y: y(point.score) }]));
   const allAt = new Map(plotted.map((point) => [point.key, { x: x(point.cost!), y: y(point.score) }]));
-  const byModel = new Map<string, ModelIndexPoint[]>();
-  for (const point of visible) byModel.set(point.model, [...(byModel.get(point.model) ?? []), point]);
-  for (const list of byModel.values()) list.sort((a, b) => effortRank(a.effort) - effortRank(b.effort));
   const models = [...new Map(marks.map((mark) => [mark.model, mark])).values()];
-  // One badge per model at its best effort; the other efforts show only for the model in focus.
-  const best = new Map<string, ModelIndexPoint>();
-  for (const point of plotted) if (point.score > (best.get(point.model)?.score ?? -Infinity)) best.set(point.model, point);
-  const badges = new Set([...best.values()].map((point) => point.key));
+  const byModel = new Map(rows.map((row) => [row.model, row.priced]));
+  const tops = rows.map((row) => row.dot);
+  const badges = new Set(tops.map((point) => point.key));
   const rest = (): Spot => ({ x: left, y: bottom });
-  // A pick outlives a benchmark switch; only honor it while that model is plotted.
-  const kept = plotted.some((point) => point.model === picked) ? picked : null;
-  const focus = (hover ? marks.find((mark) => mark.key === hover)?.model : undefined) ?? kept;
+  const focus = focused ? active?.model : hover ? marks.find((mark) => mark.key === hover)?.model : undefined;
   const dim = (model: string) => (focus && focus !== model ? "dim" : "");
-  const shown = (key: string, model: string) => badges.has(key) || model === focus;
-  const tops = [...best.values()];
   const badgeAt = tops.filter((point) => at.has(point.key));
-  const nudged = new Map(dodge(badgeAt.map((point) => at.get(point.key)!), BADGE, { left, top, right, bottom }).map((spot, i) => [badgeAt[i]!.key, spot]));
-  const drawn = (key: string) => nudged.get(key) ?? at.get(key)!;
+  const nudged = spreadEfforts(at, badges, { left, top, right, bottom });
+  const drawn = (key: string) => nudged.get(key) ?? allAt.get(key)!;
+  const tracks = rows.map((row) => row.priced.map((point) => ({
+    point, ...drawn(point.key), radius: effortRadius(point === row.dot, point === active),
+  })));
+  const visibleTracks = tracks.map((track) => track.filter((stop) => at.has(stop.point.key)));
   const avoidFor = (key: string): Avoid => {
     const model = plotted.find((point) => point.key === key)?.model;
     return { dots: [...at.keys()].map(drawn), line: (byModel.get(model ?? "") ?? []).map((point) => drawn(point.key)) };
   };
-  const nearestDot = (pointer: Spot) => {
-    let nearest: string | null = null;
-    let reach = 22;
-    for (const key of at.keys()) {
-      if (!shown(key, plotted.find((point) => point.key === key)!.model)) continue;
-      const spot = drawn(key);
-      const gap = Math.hypot(spot.x - pointer.x, spot.y - pointer.y);
-      if (gap < reach) [nearest, reach] = [key, gap];
-    }
-    return nearest;
-  };
+  const nearestDot = (pointer: Spot) => nearestEffort(pointer, visibleTracks, active?.model);
 
   const quad = tops.length >= 3 ? { x: x(10 ** median(tops.map((point) => Math.log10(point.cost!)))), y: y(median(tops.map((point) => point.score))) } : undefined;
   const bestValue = t("modelIndex.bestValue");
-  const frontier = paretoFrontier(tops).map((point) => allAt.get(point.key)!);
+  const frontier = paretoFrontier(tops).map((point) => drawn(point.key));
   const labels = placeLabels(
     [...badgeAt]
       .sort((a, b) => b.score - a.score)
       .map((point) => ({ id: point.model, text: shortLabel(point.label), anchors: [drawn(point.key)] })),
     [
-      // The badge's halo reaches 1.5px past its radius.
-      ...badgeAt.map((point) => drawn(point.key)).map((spot) => ({ x: spot.x - BADGE - 2, y: spot.y - BADGE - 2, w: BADGE * 2 + 4, h: BADGE * 2 + 4 })),
+      ...visible.map((point) => {
+        const spot = drawn(point.key);
+        const r = badges.has(point.key) ? BADGE + 4 : 6;
+        return { x: spot.x - r, y: spot.y - r, w: r * 2, h: r * 2 };
+      }),
       ...(quad ? [{ x: left + 2, y: top + 2, w: bestValue.length * 7 + 10, h: 14 }] : []),
     ],
     { left, top, right, bottom },
-    measurer(),
+    measurer(11.5),
     BADGE,
+    effortSegments(tracks),
   );
 
   return (
@@ -562,20 +556,23 @@ function Scatter({
             className="stroke-ink"
             style={{ d: `path("${padPath(frontier.length ? frontier : [{ x: left, y: bottom }], FRONTIER_SLOTS)}")`, opacity: frontier.length > 1 ? 0.08 : 0 } as React.CSSProperties}
           />
-          {models.map((mark) => {
-            const list = plotted.filter((point) => point.model === mark.model).sort((a, b) => effortRank(a.effort) - effortRank(b.effort));
+          {models.toSorted((a, b) => Number(a.model === active?.model) - Number(b.model === active?.model)).map((mark) => {
+            const list = byModel.get(mark.model) ?? [];
+            const primary = mark.model === active?.model;
             return (
               <g key={`line-${mark.model}`} data-mi-focus={dim(mark.model)}>
                 <path
                   data-mi-line
                   fill="none"
-                  strokeWidth={1.25}
+                  data-mi-effort={list.length > 1 ? mark.model : undefined}
+                  data-mi-selected={primary && list.length > 1 ? "" : undefined}
+                  strokeWidth={primary ? 3.5 : 2}
                   strokeLinejoin="round"
                   strokeLinecap="round"
                   style={{
                     stroke: color(mark.provider),
-                    opacity: list.length > 1 && mark.model === focus ? 0.9 : 0,
-                    d: `path("${padPath(list.length ? list.map((point) => nudged.get(point.key) ?? allAt.get(point.key)!) : [rest()], LINE_SLOTS)}")`,
+                    opacity: list.length > 1 ? (primary ? 1 : 0.75) : 0,
+                    d: `path("${padPath(list.length ? list.map((point) => drawn(point.key)) : [rest()], LINE_SLOTS)}")`,
                   } as React.CSSProperties}
                 />
               </g>
@@ -584,6 +581,7 @@ function Scatter({
         </g>
         {marks.map((mark) => {
           const spot = at.get(mark.key);
+          const selected = active?.key === mark.key;
           const actual = allAt.get(mark.key);
           const moved = nudged.get(mark.key);
           const nudge = moved && spot && { x: moved.x - spot.x, y: moved.y - spot.y };
@@ -605,12 +603,13 @@ function Scatter({
                   <g data-mi-pop style={{ transform: `scale(${hover === mark.key ? (badges.has(mark.key) ? 1.2 : 1.6) : 1})` }}>
                     <circle
                       data-mi-paint
-                      r={2.5}
-                      strokeWidth={1}
-                      style={{ fill: color(mark.provider), stroke: "var(--color-card)", opacity: !badges.has(mark.key) && mark.model === focus ? 1 : 0 }}
+                      r={selected ? 4.5 : 3.5}
+                      strokeWidth={1.25}
+                      style={{ fill: color(mark.provider), stroke: "var(--color-card)", opacity: badges.has(mark.key) ? 0 : 1 }}
                     />
                     <g data-mi-paint data-mi-badge={badges.has(mark.key) ? "" : undefined} style={{ opacity: badges.has(mark.key) ? 1 : 0 }}>
-                      <PhoneBadge provider={chartProvider(mark.provider)} r={BADGE} />
+                      <rect x={-9} y={-9} width={18} height={18} rx={9} className={full ? "fill-panel" : "fill-card"} />
+                      <PhoneBadge provider={chartProvider(mark.provider)} r={BADGE + 1} />
                     </g>
                   </g>
                   <circle
@@ -618,11 +617,21 @@ function Scatter({
                       if (el) dots.current.set(mark.key, el);
                       else dots.current.delete(mark.key);
                     }}
-                    r={12}
+                    r={badges.has(mark.key) ? 11 : 7}
                     fill="transparent"
+                    role="button"
+                    aria-pressed={selected}
+                    data-mi-stop={spot ? mark.key : undefined}
+                    stroke={selected ? "var(--color-ink)" : "none"}
+                    strokeWidth={2}
                     tabIndex={spot ? 0 : -1}
                     aria-label={`${mark.label} ${mark.effort}`}
-                    className="pointer-events-none outline-none"
+                    className="pointer-events-none outline-none focus-visible:stroke-focus"
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" && event.key !== " ") return;
+                      event.preventDefault();
+                      onPick(plotted.find((point) => point.key === mark.key) ?? null);
+                    }}
                     onFocus={(e) => onHover(mark.key, e.currentTarget, avoidFor(mark.key))}
                     onBlur={() => onHover(null)}
                   />
@@ -642,15 +651,14 @@ function Scatter({
           if (suppress.current || !(full || input === "mouse")) return;
           const frame = svgRef.current!.getBoundingClientRect();
           const nearest = nearestDot({ x: e.clientX - frame.left, y: e.clientY - frame.top });
-          const model = nearest ? plotted.find((point) => point.key === nearest)!.model : null;
-          setPicked(model === kept ? null : model);
-          if (full) onHover(nearest, nearest ? dots.current.get(nearest) : undefined, nearest ? avoidFor(nearest) : undefined);
+          onPick(nearest);
+          if (full && nearest) onHover(nearest.key, dots.current.get(nearest.key), avoidFor(nearest.key));
         }}
         onMouseMove={(e) => {
           if (suppress.current) return;
           const frame = e.currentTarget.getBoundingClientRect();
           const pointer = { x: e.clientX - frame.left + left - 14, y: e.clientY - frame.top + top - 14 };
-          const nearest = nearestDot(pointer);
+          const nearest = nearestDot(pointer)?.key ?? null;
           if (nearest !== hover) onHover(nearest, nearest ? dots.current.get(nearest) : undefined, nearest ? avoidFor(nearest) : undefined);
         }}
         onMouseLeave={() => onHover(null)}
@@ -659,7 +667,8 @@ function Scatter({
         {models.map((mark) => {
           const list = byModel.get(mark.model);
           const label = labels.get(mark.model);
-          const { x: lx, y: ly } = label ?? (list ? at.get(list[list.length - 1]!.key)! : rest());
+          const current = active?.model === mark.model;
+          const { x: lx, y: ly } = label ?? (list ? drawn(list[list.length - 1]!.key) : rest());
           const [from, to] = label?.leader ?? [{ x: lx, y: ly }, { x: lx, y: ly }];
           const anchor = input === "mouse" && label ? { "data-mi-ax": label.anchor.x, "data-mi-ay": label.anchor.y } : {};
           return (
@@ -670,24 +679,31 @@ function Scatter({
                 data-mi-live-lines={zoomable ? "" : undefined}
                 vectorEffect={zoomable ? "non-scaling-stroke" : undefined}
                 fill="none"
-                strokeWidth={1}
-                className="stroke-ink-secondary"
-                style={{ d: `path("M${from.x.toFixed(1)} ${from.y.toFixed(1)}L${to.x.toFixed(1)} ${to.y.toFixed(1)}")`, opacity: label?.leader ? 0.55 : 0 } as React.CSSProperties}
+                strokeWidth={current ? 1.75 : 1.25}
+                pointerEvents="none"
+                stroke={color(mark.provider)}
+                style={{ d: `path("M${from.x.toFixed(1)} ${from.y.toFixed(1)}L${to.x.toFixed(1)} ${to.y.toFixed(1)}")`, opacity: label?.leader ? (current ? 1 : 0.65) : 0 } as React.CSSProperties}
               />
               <text
                 {...anchor}
                 data-mi-move
-                data-mi-label={zoomable && label ? "" : undefined}
+                data-mi-label={zoomable && label ? mark.model : undefined}
+                data-mi-current={current && label ? "" : undefined}
                 data-mi-x={lx}
                 data-mi-y={ly}
-                className="pointer-events-none fill-ink text-[10.5px] font-medium"
+                className="cursor-pointer fill-ink text-[11.5px] font-medium"
+                onClick={() => {
+                  if (!suppress.current && label) onPick(tops.find((point) => point.model === mark.model) ?? null);
+                }}
                 style={{
-                  stroke: "var(--color-card)",
+                  ...seriesStyle(mark.provider),
+                  pointerEvents: label ? "auto" : "none",
+                  stroke: full ? "var(--color-panel)" : "var(--color-card)",
                   strokeWidth: 3,
                   strokeLinejoin: "round",
                   paintOrder: "stroke",
                   transform: `translate(${lx}px, ${ly}px)`,
-                  opacity: label ? 0.92 : 0,
+                  opacity: label ? 1 : 0,
                 }}
               >
                 {shortLabel(mark.label)}
@@ -773,6 +789,7 @@ export function ModelIndexSection() {
   // Phones open on the ranked list; the chart is one tab away.
   const [view, setView] = useState<View>(() => (isPhone() ? "bars" : "scatter"));
   const [only, setOnly] = useState<ChartProvider | null>(null);
+  const [picked, setPicked] = useState<ModelIndexPoint | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const [place, setPlace] = useState<{ key: string; left: number; top: number } | null>(null);
   const [full, setFull] = useState(false);
@@ -792,8 +809,6 @@ export function ModelIndexSection() {
   const sources = [...new Map(points.map((point) => [point.source, point])).values()];
   const hovered = hover ? points.find((point) => point.key === hover.key) : undefined;
   const frontier = shown === "scatter" && paretoFrontier(points).length > 1;
-  const charted = shown === "scatter" ? points.filter((point) => point.cost) : points;
-  const lines = shown === "scatter" && new Set(charted.map((point) => point.model)).size < charted.length;
   const source = Object.values(MODEL_INDEX_SOURCES).find((entry) => entry.index === index);
   // Date-only, read as UTC so no time zone shifts the day; kept on one line.
   const day = (iso: string) =>
@@ -830,6 +845,17 @@ export function ModelIndexSection() {
   const phoneValueText = (point: ModelIndexPoint) => formatValue(index, point, basePriceText);
   const phoneTierText = (point: ModelIndexPoint) => (index === "cost" && point.price ? tierText(point.price) : null);
   const costUnit = t(COST_UNIT_KEY[index] ?? "modelIndex.unit.task");
+  const rows = chartModels(phone ? phoneRows : ranked);
+  const active = picked?.index === index ? rows.find((row) => row.model === picked.model)?.efforts.find((point) => point.key === picked.key) : undefined;
+  const selection = {
+    rows,
+    active: active ?? rows[0]?.dot,
+    onPick: (point: ModelIndexPoint | null) => {
+      setPicked(point);
+      setHover(null);
+    },
+  };
+  const details = <ChartDetails {...selection} valueText={valueText} unit={costUnit} t={t} />;
   const stale = (date: string) => {
     const now = new Date();
     return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.parse(date.slice(0, 10)) > STALE_DAYS * DAY_MS;
@@ -1019,19 +1045,14 @@ export function ModelIndexSection() {
               <div key={shown} ref={chartRef} data-mi-view className={full ? "min-h-0 flex-1 overflow-y-auto" : undefined}>
                 {shown === "scatter" && phone && !full ? (
                   <PhoneChart
-                    rows={phoneRows}
+                    {...selection}
                     width={width}
                     title={t(AXIS_KEY[index], benchmarkVersion(index))}
                     percent={PERCENT.has(index)}
                     tick={(value) => formatTick(unitOf(index), value)}
                     chips={chips}
-                    foot={
-                      <>
-                        {t("modelIndex.chart.line")}
-                        {noCost > 0 && ` ${t("modelIndex.noCost", { count: noCost })}`}
-                      </>
-                    }
-                    valueText={valueText}
+                    foot={noCost > 0 && t("modelIndex.noCost", { count: noCost })}
+                    details={details}
                     unit={costUnit}
                     onFull={() => {
                       setHover(null);
@@ -1041,9 +1062,10 @@ export function ModelIndexSection() {
                   />
                 ) : shown === "scatter" ? (
                   <Scatter
+                    {...selection}
+                    focused={!!active}
                     index={index}
                     marks={MARKS}
-                    points={lab ? points.filter((point) => chartProvider(point.provider) === lab) : points}
                     width={full ? chartWidth : width}
                     fitHeight={full ? chartHeight || height : undefined}
                     full={full}
@@ -1076,6 +1098,7 @@ export function ModelIndexSection() {
                 )}
               </div>
             )}
+            {shown === "scatter" && (!phone || full) && details}
             {hovered && hover && (
               <div
                 ref={tipRef}
@@ -1144,7 +1167,7 @@ export function ModelIndexSection() {
               ))}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-secondary/80">
-              {lines && (
+              {shown === "scatter" && rows.some((row) => row.priced.length > 1) && (
                 <span className="flex items-center gap-1.5">
                   <svg width="20" height="12" viewBox="0 0 20 12" aria-hidden>
                     <path d="M3 9.5L17 2.5" className="stroke-ink-secondary" strokeWidth={1.25} strokeLinecap="round" />
