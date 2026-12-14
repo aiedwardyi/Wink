@@ -391,7 +391,7 @@ const WorkerCrest = memo(function WorkerCrest({ face, size }: { face?: WorkerFac
 });
 
 /** The side pane's Workers tab: the chat's one worker list. */
-export function WorkerPage({ source, maximized, kept, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; onClose: () => void }) {
+export function WorkerPage({ source, maximized, kept, behind, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; behind?: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   useEffect(() => { trackScreen("workers"); }, []);
@@ -403,7 +403,9 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   }, [onClose, phone]);
   const listed = source ? listedFor(source) : [];
   const read = source?.jobs?.read;
-  const jobs = useMemo(() => read ? workerJobs(read()) : [], [read]);
+  const shownJobs = useRef<GroupJob[]>([]);
+  // Behind another tab the page keeps its last rows: a read there converts the whole history on every update.
+  const jobs = useMemo(() => behind ? shownJobs.current : (shownJobs.current = read ? workerJobs(read()) : []), [read, behind]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
