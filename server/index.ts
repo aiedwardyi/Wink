@@ -68,7 +68,7 @@ import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, la
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed, sharedTurn } from "./rooms/guards.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
-import { askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
+import { askAnswer, askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
@@ -8539,7 +8539,7 @@ async function runClaimedGroupMemberTurn(
   // Do not clear busy or start the next member on that same thread early.
   if (outcome === "stalled" && authority) void endAsk(authority, "failed", undefined, "stalled");
   if (outcome === "stalled" || outcome === "timed_out") return false;
-  const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, chainAsk);
+  const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, chainAsk ? askAnswer(chainAsk) : turnRootId);
   if (outcome === "settled" && !group.dm) writeRoomEcho(store, store.bot(bot.id) ?? bot, group, threadId, messagesAtStart, userName, dispatchedInstructionId);
   if (outcome === "settled" && handedOff && !isCancelled?.()) {
     queueBusyRoomMember(groupId, threadId, bot, 0, new Set(), laneHandoffNote(group.name, handedOff.asker, handedOff.ask), undefined, dispatchedInstructionId, rootId, undefined, authority ?? true, asked);

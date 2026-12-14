@@ -68,14 +68,15 @@ export function teammatesLine(group: { hosted?: { roomId: string } }): string {
 const shown = (message: Message, botId: string) =>
   message.role === "bot" && message.kind === "text" && message.from?.botId === botId && !message.summarized && !message.queued && !message.quick && !message.comm && !message.roomEntryId && Boolean(message.text?.trim());
 
-function askAnswer(askId: string): string | undefined {
+/** The line an ask's turn was answered with, which each later hop of its chain follows. */
+export function askAnswer(askId: string): string | undefined {
   const ask = askById(askId);
   const asked = ask && roomEntry(ask.roomId, ask.entryId);
   return asked ? roomBotReplies(ask.roomId, ask.botId, asked.seq).find((reply) => reply.askId === askId)?.id : undefined;
 }
 
-/** A settled turn's shown words as one bot entry. Its thread row is linked by `roomEntryId`, never copied. */
-export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, chainAsk?: string): boolean {
+/** A settled turn's shown words as one bot entry. Its thread row is linked by `roomEntryId`, never copied. A chained hop without `follows` names no request. */
+export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string): boolean {
   if (threadId !== group.threadId) return false;
   const turn = store.messagesFor(threadId).slice(since);
   const rows = turn.filter((message) => shown(message, bot.id));
@@ -88,8 +89,6 @@ export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessa
     return pictured;
   }
   const end = rows.at(-1)!.askEnd;
-  // a chained hop follows the answer its chain's ask got, else the line that started it
-  const follows = ask ? undefined : chainAsk ? askAnswer(chainAsk) : turnRootId;
   const entry = appendRoomEntry(group.hosted.roomId, {
     author: { kind: "bot", id: bot.id, name: bot.name },
     text,

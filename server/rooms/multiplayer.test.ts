@@ -19,7 +19,7 @@ import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, 
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
-import { askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
+import { askAnswer, askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
@@ -960,11 +960,17 @@ describe("the answer", () => {
     botRow("@Relay check it");
     publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, ask!.id);
     const answer = botEntries().at(-1)!;
+    expect(askAnswer(ask!.id)).toBe(answer.id);
     since = store.messagesFor(group.threadId).length;
     store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Checked.", from: { botId: relay.id, name: "Relay", color: "teal" } });
-    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, ask!.entryId, ask!.id);
+    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, ask!.entryId, askAnswer(ask!.id));
     expect(botEntries().at(-1)).toMatchObject({ text: "Checked.", turnRootId: ask!.entryId, requestIds: [answer.id] });
     expect(fresh().filter((frame) => frame.kind === "entry").at(-1)!.entry).toMatchObject({ requestIds: [answer.id] });
+    since = store.messagesFor(group.threadId).length;
+    store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Checked again.", from: { botId: relay.id, name: "Relay", color: "teal" } });
+    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, ask!.entryId);
+    expect(botEntries().at(-1)).toMatchObject({ text: "Checked again.", turnRootId: ask!.entryId });
+    expect(botEntries().at(-1)).not.toHaveProperty("requestIds");
     const run = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
     let publish: ts.CallExpression | undefined;
     const visit = (node: ts.Node) => {
@@ -972,7 +978,7 @@ describe("the answer", () => {
       ts.forEachChild(node, visit);
     };
     visit(run);
-    expect(publish!.arguments.at(-1)!.getText(index)).toBe("chainAsk");
+    expect(publish!.arguments.at(-1)!.getText(index)).toBe("chainAsk ? askAnswer(chainAsk) : turnRootId");
   });
 
   it("keeps an ask's own end line out of the answer that follows it", async () => {
