@@ -234,7 +234,9 @@ export class MyRoomBotTurns {
         return queueMicrotask(() => this.drain());
       }
       const window = since(roomId, row.after, entry.seq);
-      const { state } = room;
+      // the room as it is now: it can change while the files download
+      const state = joinedRoom(roomId)?.state;
+      if (!state) throw new Error("left the room");
       const ownerOf = (owner?: string) => (!owner || state.hostSeats?.includes(owner) ? state.host : state.people.find((person) => person.id === owner)?.name);
       const others = [
         ...state.bots.map((other) => [other.name, state.host] as const),
