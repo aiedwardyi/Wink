@@ -34,6 +34,8 @@ export interface OfflineJob {
   question?: boolean;
   /** The last line known when the bot was present. */
   through?: string;
+  /** When that line was said, to place a later reply once the line is gone. */
+  heard?: number;
 }
 
 export interface GroupJobsInput {
@@ -171,15 +173,17 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const bot = botOf.get(lost.id);
     if (!bot || bot.hidden || bot.owner !== lost.owner || roomBotHere(bot, input)) continue;
     const through = lost.through ? index.get(lost.through) : -1;
+    // A line hidden since (a turn's answer covers its notes) or deleted is placed by when it was said.
+    const after = (at: number) => through === undefined ? lost.heard === undefined || lines[at]!.at > lost.heard : at > through;
     if (!lost.question) {
       const reply = lastReply?.get(bot.id);
-      if (reply !== undefined && (through === undefined || reply > through)) continue;
+      if (reply !== undefined && after(reply)) continue;
       add(lost, "unreachable");
       continue;
     }
     // A later answer or cancellation cannot inherit the old question.
     const last = newest.get(bot.id);
-    if (last?.state !== "done" || !last.answerId || through === undefined || index.get(last.answerId)! > through) continue;
+    if (last?.state !== "done" || !last.answerId || after(index.get(last.answerId)!)) continue;
     const author = lines[last.line]!.author;
     if (author.kind === "person" && author.id !== me.id && !people.some(person => person.id === author.id)) continue;
     if (!now.some(each => each.botId === bot.id)) last.state = "unreachable";

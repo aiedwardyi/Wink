@@ -644,5 +644,23 @@ it.each(['options','text','no-prior'])('real last stream close with %s tail cont
  await delta({room:presence(),messages:[...messages,{...previous,id:'latest',at:ask.at+4,replyToId:'now',roomEntryId:'e-latest'}]})
  expect(rows().find(r=>r[0]==='live:peer')).toBeUndefined()
 })
-
-
+it('host peer row stays when the line it was lost at is summarized or deleted',async()=>{
+ motion()
+ const ask=line('old',{id:'host',kind:'host',name:'Host'},'Previous task')
+ const previous={id:'finished',role:'bot',kind:'text',at:ask.at+1,text:'Complete',author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},replyToId:ask.id,roomEntryId:'e-finished'}
+ const next={...ask,id:'now',roomEntryId:'e-now',at:ask.at+2,text:'New task'}
+ const note={id:'note',role:'bot',kind:'text',at:ask.at+3,text:'Looking at the files first.',from:source,turnLineId:next.id}
+ await startHost([{...groupA,messages:[ask,previous,next,note],room:roomWith(true,true),busyBotId:nova.id,working:true}])
+ await hot();await peopleTab()
+ await delta({room:roomWith(false,false)})
+ expect(rows().find(r=>r[0]==='live:peer')?.[1]).toBe('unreachable')
+ await delta({room:roomWith(false,false),busyBotId:null,working:false,messages:[ask,previous,next,{...note,summarized:true}]})
+ trace('through-summarized',[labels(),rows()])
+ expect.soft(rows().find(r=>r[0]==='live:peer')?.[1],'note summarized').toBe('unreachable')
+ await delta({room:roomWith(false,false),messages:[ask,previous,next]})
+ trace('through-deleted',[labels(),rows()])
+ expect(rows().find(r=>r[0]==='live:peer')?.[1],'note deleted').toBe('unreachable')
+ expect(labels()[1]).toMatch(/reach/)
+ await delta({room:roomWith(false,false),messages:[ask,previous,next,{...previous,id:'latest',at:ask.at+4,replyToId:'now',roomEntryId:'e-latest'}]})
+ expect(rows().find(r=>r[0]==='live:peer')).toBeUndefined()
+})

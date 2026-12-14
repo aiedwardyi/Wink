@@ -40,13 +40,14 @@ function pendingJobs(view: Room | null | undefined, last?: Pending) {
   }
   const jobs = new Map(offline.map(job => [job.id, job]));
   if (confirmed) {
-    const through = joined ? joined.entries.at(-1)?.id : group?.messages.findLast((message) => hostJobLine(message, ""))?.id;
+    const tail = joined ? joined.entries.at(-1) : group?.messages.findLast((message) => hostJobLine(message, ""));
+    const through = tail?.id, heard = tail?.at;
     for (const id of waiting) {
-      if (bots.has(id) && through) jobs.set(id, { id, through, question: true });
+      if (bots.has(id) && through) jobs.set(id, { id, through, heard, question: true });
     }
     for (const { id, since } of working) {
       const owner = owners.get(id);
-      if (eligible(id, owner)) jobs.set(id, { id, owner, since, through });
+      if (eligible(id, owner)) jobs.set(id, { id, owner, since, through, heard });
     }
   }
   if (jobs.size) return { pending: { roomId, threadId, seat, host, jobs: [...jobs.values()] }, offline };
