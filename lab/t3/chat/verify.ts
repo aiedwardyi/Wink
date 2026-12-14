@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { constants, freemem, setPriority } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { constants, setPriority } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkHeavy } from "../heavy.mjs";
 
 const gate = resolve(process.argv[2] ?? "");
 if (basename(gate) !== "ram-gate.mjs" || !existsSync(gate)) {
@@ -39,11 +40,11 @@ try {
   const lock = join(dirname(gate), "HEAVY.lock");
   function checkMemory() {
     run(gate);
-    if (freemem() < 6 * 2 ** 30) throw new Error("Insufficient free RAM for the trial");
-    if (existsSync(lock) && readFileSync(lock, "utf8").startsWith("GO-")) throw new Error("Heavy work is reserved");
+    checkHeavy(lock);
   }
   const suites = {
     types: ["node_modules/typescript/bin/tsc", "-p", "lab/t3/chat/tsconfig.json"],
+    heavy: ["lab/t3/heavy.test.mjs"],
     chat: ["lab/t3/chat/bridge.test.ts", "lab/t3/chat/browser.test.ts"],
     isolation: ["lab/t3/runtime/isolation.test.mjs"],
     runtime: ["lab/t3/runtime/*.test.mjs"],

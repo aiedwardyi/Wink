@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { freemem, setPriority, constants } from "node:os";
+import { setPriority, constants } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { build, normalizePath } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwind from "@tailwindcss/vite";
+import { checkHeavy } from "../heavy.mjs";
 
 const pin = "868996e45ba85072b743a4944a6c2f74e1099240";
 const here = "lab/t3/setup";
@@ -15,7 +16,7 @@ const mime = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html
   ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp" };
 
 function available() {
-  if (existsSync(lock) || freemem() < 6 * 2 ** 30) throw new Error("Wait for the heavy lock and 6 GB free RAM");
+  checkHeavy(lock);
   if (import.meta.main && process.argv.includes("--check")) {
     const now = new Date();
     const minute = now.getHours() * 60 + now.getMinutes();

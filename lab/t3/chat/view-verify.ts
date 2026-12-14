@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { constants, freemem, setPriority } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { constants, setPriority } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { checkHeavy } from "../heavy.mjs";
 
 const gate = resolve(process.argv[2] ?? "");
 if (basename(gate) !== "ram-gate.mjs" || !existsSync(gate)) throw new Error("Pass Orbit-cards/ram-gate.mjs");
@@ -34,9 +35,7 @@ try {
   }
   run(gate);
   const lock = join(dirname(gate), "HEAVY.lock");
-  if (freemem() < 6 * 2 ** 30 || (existsSync(lock) && readFileSync(lock, "utf8").startsWith("GO-"))) {
-    throw new Error("Heavy work unavailable");
-  }
+  checkHeavy(lock);
   run("--test", "--test-concurrency=1", "--test-isolation=none", "lab/t3/chat/view*.test.ts");
 } finally {
   rmSync(home, { recursive: true, force: true });
