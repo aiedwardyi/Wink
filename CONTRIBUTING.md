@@ -32,7 +32,7 @@ pnpm package:win      # installer in release/
 Three layers:
 
 - **vitest**: `*.test.ts` and `*.test.mjs` under `server/`, `src/`, `shared/`, `electron/`, `companion/`, `scripts/` and `site/`. Files run one at a time; each test has a 20 s ceiling. `server/testing/setup.ts` points `HOME` at a throwaway directory, so tests never touch your real `~/.orbit`.
-- **node:test**: `electron/*.node-test.mjs`, run with `node --test <file>`. `pnpm test:terminal`, `pnpm test:updater` and the other `test:*` scripts in `package.json` group them. A few files are in no group yet, so run the one you touched directly.
+- **node:test**: `electron/*.node-test.mjs`, run with `node --test --require=./scripts/node-test-windows.cjs <file>`. `pnpm test:terminal`, `pnpm test:updater` and the other `test:*` scripts in `package.json` group them. Keep the preload on direct runs. It prevents a terminal window per test file when the Windows runner has no console.
 - **relay**: `relay/` has its own lockfile and suite. Run `pnpm check` and `pnpm test` from that directory.
 
 `pnpm test` runs vitest behind `scripts/test-floor.mjs`, which fails the run when fewer tests register than a fixed floor. That catches a config or glob change that drops a large part of the suite, not one missing file.
@@ -41,7 +41,7 @@ Some suites boot the real server: `server/index.test.ts` and the others that imp
 
 ```powershell
 pnpm exec vitest run server/foo.test.ts src/lib/bar.test.ts
-node --test electron/foo.node-test.mjs
+node --test --require=./scripts/node-test-windows.cjs electron/foo.node-test.mjs
 ```
 
 New server behavior comes with a test. Driver changes keep the contract tests in `server/drivers/*.test.ts` green.
