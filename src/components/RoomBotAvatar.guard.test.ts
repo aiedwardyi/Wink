@@ -45,6 +45,7 @@ describe("room bot faces", () => {
     const image = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
     expect(face(image)).toContain(image);
     expect(face("https://example.com/avatar")).not.toContain("example.com");
+    expect(face(image.replace("UklGRk", "UklGRE"))).not.toContain("UklGRE");
   });
 
   it("draws a teammate's pick, and one default for a record without one", async () => {

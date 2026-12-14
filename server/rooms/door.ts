@@ -94,6 +94,7 @@ let door: {
   reacts: RateLimiter;
   notices: RateLimiter;
   statuses: RateLimiter;
+  looks: RateLimiter;
   versions: Map<string, { version: number; shared: string }>;
   /** Group id to room id, for rooms that had a stream. */
   watched: Map<string, string>;
@@ -118,6 +119,7 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
     statuses: new RateLimiter(60, MINUTE, now),
+    looks: new RateLimiter(20, MINUTE, now),
     versions: new Map(),
     watched: new Map(),
     status: new Map(),
@@ -358,7 +360,7 @@ async function addBot(req: IncomingMessage, res: ServerResponse, roomId: string,
 
 /** A teammate's own bot's picture and pick, sent whenever they change on its PC. */
 async function botLook(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
-  if (!door!.names.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  if (!door!.looks.take(person.id)) return send(res, 429, { error: "rate-limited" });
   const call = await guestFields(req, res, roomId, person, LOOK_BODY_BYTES);
   if (!call) return;
   if (typeof call.fields.id !== "string") return notFound(res);

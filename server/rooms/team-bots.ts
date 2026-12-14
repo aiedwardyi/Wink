@@ -53,9 +53,9 @@ export function teamBots(roomId: string): TeamBot[] {
 function validPortrait(value: unknown): value is string {
   if (!isRoomPortrait(value)) return false;
   const b = Buffer.from(value.slice(PORTRAIT_PREFIX.length), "base64");
-  if (b.length < 30 || b.readUInt32LE(4) !== b.length - 8 || b.toString("latin1", 8, 12) !== "WEBP") return false;
+  if (b.length < 30 || b.toString("latin1", 0, 4) !== "RIFF" || b.readUInt32LE(4) !== b.length - 8 || b.toString("latin1", 8, 12) !== "WEBP") return false;
   const kind = b.toString("latin1", 12, 16);
-  if (kind === "VP8 ") return b.readUInt16LE(26) === 64 && b.readUInt16LE(28) === 64;
+  if (kind === "VP8 ") return !(b[20]! & 1) && b.toString("hex", 23, 26) === "9d012a" && b.readUInt16LE(26) === 64 && b.readUInt16LE(28) === 64;
   return kind === "VP8X" && !(b[20]! & 2) && b.readUIntLE(24, 3) === 63 && b.readUIntLE(27, 3) === 63;
 }
 
@@ -64,14 +64,14 @@ export function updateTeamBotLook(roomId: string, owner: string, id: string, fie
   const bots = teamBots(roomId);
   const bot = bots.find((each) => each.owner === owner && each.id === id);
   if (!bot) throw new RoomError(404, "not found");
-  const style = botAvatarChoiceSchema.optional().safeParse(fields.mascotStyle);
+  const style = botAvatarChoiceSchema.safeParse(fields.mascotStyle).data;
   const portrait = fields.portrait;
-  if (!style.success || (portrait !== undefined && !validPortrait(portrait))) throw new RoomError(400, "bad portrait");
-  if (bot.mascotStyle === style.data && bot.portrait === portrait) return false;
+  if (portrait !== undefined && !validPortrait(portrait)) throw new RoomError(400, "bad portrait");
+  if (bot.mascotStyle === style && bot.portrait === portrait) return false;
   // the whole roster stays well inside the stream's 256 KB frame
   const total = bots.reduce((sum, each) => sum + (each.id === id ? 0 : each.portrait?.length ?? 0), 0);
   if (total + (portrait?.length ?? 0) > 96 * 1024) throw new RoomError(413, "room portraits too large");
-  db().prepare("UPDATE room_bots SET mascot = ?, portrait = ? WHERE room_id = ? AND owner = ? AND id = ?").run(style.data ?? null, portrait ?? null, roomId, owner, id);
+  db().prepare("UPDATE room_bots SET mascot = ?, portrait = ? WHERE room_id = ? AND owner = ? AND id = ?").run(style ?? null, portrait ?? null, roomId, owner, id);
   return true;
 }
 
