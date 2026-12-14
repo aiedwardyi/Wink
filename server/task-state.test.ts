@@ -248,14 +248,16 @@ describe("task resume packets", () => {
       return result.asks.find((row) => row.status === "done")?.id;
     };
     const outcome = (book: TaskResumePacket | null) => book && [book.asks?.[0].ref, target(book, a), target(book, b)];
-    const failRead = (file: string, nth: number, code: string, run: () => unknown) => {
-      const read = fs.readFileSync;
+    let faultCalls = 0;
+    // a busy code keeps failing for `times` calls: one short hold, or a hold that outlasts the read's retries
+    const failRead = (file: string, nth: number, code: string, run: () => unknown, { call = "readFileSync", times = 1 }: { call?: "readFileSync" | "lstatSync"; times?: number } = {}) => {
+      const read = fs[call] as (...args: unknown[]) => unknown;
       let calls = 0;
       let error: unknown;
-      const fault = vi.spyOn(fs, "readFileSync").mockImplementation(((path: string, ...rest: []) => {
-        if (path === file && ++calls === nth) throw Object.assign(new Error(`${code}: read failed`), { code });
+      const fault = vi.spyOn(fs, call).mockImplementation(((path: string, ...rest: unknown[]) => {
+        if (path === file && ++calls >= nth && calls < nth + times) throw Object.assign(new Error(`${code}: read failed`), { code });
         return read(path, ...rest);
-      }) as typeof fs.readFileSync);
+      }) as never);
       syncBuiltinESMExports();
       try {
         run();
@@ -266,16 +268,18 @@ describe("task resume packets", () => {
         syncBuiltinESMExports();
       }
       expect(calls, "the injected read ran").toBeGreaterThanOrEqual(nth);
+      faultCalls = calls;
       return error;
     };
     const saved = () => join(dir, "thread-1.json");
 
     it.each([
-      ["EBUSY", 0], ["EBUSY", 1], ["EIO", 0], ["EIO", 1],
-    ] as const)("keeps the saved identity when the saved record cannot be read while staging (%s, +%i ms)", (code, delta) => {
+      ["readFileSync", "EBUSY", 0], ["readFileSync", "EBUSY", 1], ["readFileSync", "EIO", 0], ["readFileSync", "EIO", 1],
+      ["lstatSync", "EBUSY", 0], ["lstatSync", "EIO", 0], ["lstatSync", "EIO", 1],
+    ] as const)("keeps the saved identity when %s of the saved record fails while staging (%s, +%i ms)", (call, code, delta) => {
       const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
       const raw = readFileSync(saved(), "utf8");
-      const error = failRead(saved(), 1, code, () => stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir }));
+      const error = failRead(saved(), 1, code, () => stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir }), { call, times: Infinity });
       settleTaskResumePacket("thread-1", { dir });
       const restored = readTaskResumePacket("thread-1", { dir });
       expect(outcome(restored)).toEqual(["job-1", "A1", "A2"]);
@@ -301,6 +305,47 @@ describe("task resume packets", () => {
         expect(settleTaskResumePacket("thread-1", { dir })).toEqual(renamed);
         expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
       }
+    });
+
+    it.each([
+      ["first saved read", "readFileSync", ".json", 1, true],
+      ["first stage stat", "lstatSync", ".json.staged", 1, true],
+      ["marks read before the main write", "readFileSync", ".promises.json", 2, true],
+      ["marks read after the main write", "readFileSync", ".promises.json", 3, false],
+    ] as const)("keeps a valid stage and its marks together when its %s fails during settlement", (_, call, end, nth, stillStaged) => {
+      for (const delta of [0, 1]) {
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir);
+        const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+        const renamed = stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir });
+        const error = failRead(join(dir, "thread-1" + end), nth, "EIO", () => settleTaskResumePacket("thread-1", { dir }), { call });
+        expect(outcome(readTaskResumePacket("thread-1", { dir })), `+${delta} ms`).toEqual(["job-2", "A2", "A1"]);
+        expect(error).toMatchObject({ code: "EIO" });
+        // a fault after the main write already saved the record: its stage no longer matches and is dropped, not committed again
+        expect(settleTaskResumePacket("thread-1", { dir })).toEqual(stillStaged ? renamed : null);
+        expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+        expect(existsSync(join(dir, "thread-1.json.staged"))).toBe(false);
+      }
+    });
+
+    it.each([
+      ["readFileSync", "EBUSY"], ["readFileSync", "EPERM"], ["lstatSync", "EBUSY"], ["lstatSync", "EPERM"],
+    ] as const)("reads, stages and settles through a short hold when %s answers %s", (call, code) => {
+      const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      let read: unknown;
+      expect(failRead(saved(), 1, code, () => (read = readTaskResumePacket("thread-1", { dir })), { call, times: 3 })).toBeUndefined();
+      expect(read).toEqual(original);
+      let renamed: unknown;
+      expect(failRead(saved(), 1, code, () => (renamed = stageTaskResumePacket(change(original, b, "job-2", 100, "A1"), { dir })), { call, times: 3 })).toBeUndefined();
+      expect(failRead(saved(), 1, code, () => settleTaskResumePacket("thread-1", { dir }), { call, times: 3 })).toBeUndefined();
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+      expect(outcome(readTaskResumePacket("thread-1", { dir }))).toEqual(["job-2", "A2", "A1"]);
+    });
+
+    it("gives up on a read that stays busy and never takes it for a missing record", () => {
+      writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      expect(failRead(saved(), 1, "EBUSY", () => readTaskResumePacket("thread-1", { dir }), { times: Infinity })).toMatchObject({ code: "EBUSY" });
+      expect(faultCalls, "the same six tries as a busy rename").toBe(6);
     });
 
     it.each([

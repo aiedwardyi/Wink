@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { z } from "zod";
 
-import { writeFileAtomic } from "./atomic.ts";
+import { retryingBusy, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
@@ -340,10 +340,13 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
 
 function fileText(path: string, maxBytes = TASK_STATE_READ_MAX_BYTES): string | null {
   try {
-    const status = lstatSync(path);
-    if (!status.isFile() || status.isSymbolicLink() || status.size > maxBytes) return null;
-    const raw = readFileSync(path, "utf8");
-    return Buffer.byteLength(raw, "utf8") > maxBytes ? null : raw;
+    // a short hold (a scanner, an indexer) is waited out the way a save's rename is; a lasting one still throws
+    return retryingBusy(() => {
+      const status = lstatSync(path);
+      if (!status.isFile() || status.isSymbolicLink() || status.size > maxBytes) return null;
+      const raw = readFileSync(path, "utf8");
+      return Buffer.byteLength(raw, "utf8") > maxBytes ? null : raw;
+    });
   } catch (error) {
     // only a missing file is absent: a failed read taken as empty would replace its marks or drop its stage
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
