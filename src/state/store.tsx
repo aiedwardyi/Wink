@@ -2391,6 +2391,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
       const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
+      if (import.meta.env.WINK_T3 && sending.botId) continue;
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);

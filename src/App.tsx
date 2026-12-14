@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
@@ -74,6 +74,7 @@ import { useUsageOrderSync } from "@/lib/usage-order";
 import { statsOnUnlessChosen, trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
 
+const BotChat = import.meta.env.WINK_T3 ? lazy(() => import("@/components/T3Chat")) : ChatView;
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const SettingsPanel = lazyView(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
 const RoomDetailsPanel = lazyView(() => import("@/components/RoomDetailsPanel").then((m) => ({ default: m.RoomDetailsPanel })));
@@ -965,14 +966,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
                   {roomId ? <JoinedRoomView key={roomId} roomId={roomId} hidden={nativeViewOverlayOpen} />
                     : pageGroup && isTeamRoom(pageGroup) ? <TeamRoomView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
                     : pageGroup ? <GroupView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
-                    : pageBot && <ChatView
+                    : pageBot && <Suspense fallback={null}><BotChat
                       bot={pageBot}
                       hidden={terminalCovers || nativeViewOverlayOpen}
                       focusComposerBlocked={preview || paletteOpen || terminalOpen}
                       findBlocked={preview || paletteOpen || terminalCovers}
                       onOpenTerminal={openMainTerminal}
                       onOpenTerminalPane={openTerminalPane}
-                    />}
+                    /></Suspense>}
                 </ChatPreviewContext.Provider>
               </div>;
             }}

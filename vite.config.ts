@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { pdfjsData } from "./scripts/pdfjs-data.mjs";
 
 export default defineConfig({
+  define: { "import.meta.env.WINK_T3": process.env.WINK_T3 === "1" },
   plugins: [react(), tailwindcss(), pdfjsData()],
   build: {
     // Electron 43 ships Chromium 140; skip legacy transforms and the

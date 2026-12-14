@@ -39,6 +39,12 @@ export function pickerInstances(instances: InstanceInfo[]): InstanceInfo[] {
 }
 
 export function pickerRows(instances: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
+  if (instances.length && instances.every(instance => instance.models.nativeCatalog)) {
+    return instances.map(instance => ({
+      instance, label: instance.displayName,
+      cells: instance.models.options.map(option => ({ label: option.label, options: [option] })),
+    }));
+  }
   instances = pickerInstances(instances);
   const ordered: Array<{ instance: InstanceInfo; label: string }> = ENGINES.flatMap(([kind, label]) => instances
     .filter((instance) => instance.driverKind === kind)
@@ -110,6 +116,9 @@ export function pickerModels(rows: PickerRow[]) {
 export type PickerEffort = { id: string; label: string; model?: string; effort?: ModelSelection["effort"] };
 
 export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] {
+  if (row.instance.models.nativeCatalog) {
+    return (cell.options[0]?.effortLevels ?? []).map(effort => ({ id: effort, label: effort, effort }));
+  }
   if (row.instance.driverKind === "antigravityAgent") {
     if (cell.options.length < 2) return [];
     return ["low", "medium", "high", "xhigh"].flatMap((tier) => cell.options
@@ -125,6 +134,11 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
   if (!instance) return selection;
+  if (instance.models.nativeCatalog) {
+    const { effort, ...rest } = selection;
+    const options = instance.models.options.find(option => option.id === selection.model);
+    return effort && options?.effortLevels?.includes(effort) ? selection : rest;
+  }
   const effort = currentModelEffort(instance.driverKind, selection.effort)
     ?? defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
   return effort === selection.effort ? selection : { ...selection, effort };
@@ -139,6 +153,7 @@ export function selectPickerEffort(current: ModelSelection, option: PickerEffort
 export function selectPickerModel(instance: InstanceInfo, model: string, previous: ModelSelection): ModelSelection {
   if (previous.instanceId === instance.instanceId && previous.model === model) return withPickerEffort(instance, previous);
   const next: ModelSelection = { instanceId: instance.instanceId, model, mode: "pinned" };
+  if (instance.models.nativeCatalog) return withPickerEffort(instance, { ...next, effort: previous.effort });
   // Keep the effort when the target engine supports it, even across engines:
   // changing effort keeps the model list, so jumping models must keep the
   // effort instead of snapping the plane back to the edge. The check is
