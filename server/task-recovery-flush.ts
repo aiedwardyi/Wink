@@ -117,6 +117,19 @@ export function shutdownStampsForClose(input: {
   return stamps;
 }
 
+/** Close saves each record still waiting on its own: one that throws is logged, so the rest and the final save still run. */
+export function persistPendingAtClose<T>(threadIds: readonly string[], packetFor: (threadId: string) => T | undefined, persist: (packet: T) => void): void {
+  for (const threadId of threadIds) {
+    const packet = packetFor(threadId);
+    if (!packet) continue;
+    try {
+      persist(packet);
+    } catch (error) {
+      console.error(`task state: close save failed for ${threadId}`, error);
+    }
+  }
+}
+
 export function lastUserInstruction(
   messages: ReadonlyArray<{ id: string; role: string; kind?: string; text?: string; at: number }>,
   skipIds?: ReadonlySet<string>,

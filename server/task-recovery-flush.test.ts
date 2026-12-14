@@ -10,6 +10,7 @@ import {
   lastUserInstruction,
   owedRoomResponders,
   packetAfterInterruption,
+  persistPendingAtClose,
   shouldStampRecoveryDismiss,
   shutdownStampsForClose,
   turnCompletionDisposition,
@@ -244,7 +245,24 @@ describe("normal-reopen shutdown stamps", () => {
       log.mockRestore();
     }
     // a stamp that fails still lets the pending records and the store's saves run
-    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/for \(const stamp of shutdownStampsForClose\([\s\S]*?\}\)\) \{\n\s*try \{\n\s*flushInterruptedTask\(stamp\.threadId, stamp\.botId, stamp\.reason\);\n\s*\} catch \(error\) \{[\s\S]*?\n {2}for \(const threadId of \[\.\.\.pendingTaskPackets\.keys\(\)\]\)[\s\S]*?store\.flushSaves\(\);/);
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/for \(const stamp of shutdownStampsForClose\([\s\S]*?\}\)\) \{\n\s*try \{\n\s*flushInterruptedTask\(stamp\.threadId, stamp\.botId, stamp\.reason\);\n\s*\} catch \(error\) \{[\s\S]*?\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\][\s\S]*?store\.flushSaves\(\);/);
+  });
+
+  it("saves every other waiting record and still makes the final save when one save throws at close", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const waiting: Record<string, { threadId: string } | undefined> = { first: { threadId: "first" }, held: { threadId: "held" }, gone: undefined, last: { threadId: "last" } };
+    const saved: string[] = [];
+    try {
+      persistPendingAtClose(Object.keys(waiting), (threadId) => waiting[threadId], (packet) => {
+        if (packet.threadId === "held") throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+        saved.push(packet.threadId);
+      });
+      expect(saved).toEqual(["first", "last"]);
+      expect(log.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining("held")]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\], [^\n]*\);\n {2}store\.flushSaves\(\);/);
   });
 
   it("waits for the done log before quitting", () => {

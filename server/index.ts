@@ -285,6 +285,7 @@ import {
   owedRoomResponders,
   packetAfterInterruption,
   PendingTurnInterrupts,
+  persistPendingAtClose,
   roomRepliers,
   shutdownStampsForClose,
   TaskResumeScheduler,
@@ -11063,10 +11064,7 @@ hostShutdown = () => {
       console.error(`task state: close stamp failed for ${stamp.threadId}`, error);
     }
   }
-  for (const threadId of [...pendingTaskPackets.keys()]) {
-    const packet = pendingTaskPackets.get(threadId)?.packet;
-    if (packet) persistTaskPacket(packet);
-  }
+  persistPendingAtClose([...pendingTaskPackets.keys()], (threadId) => pendingTaskPackets.get(threadId)?.packet, persistTaskPacket);
   store.flushSaves();
   for (const idle of localVmIdles.values()) idle.cancel();
   vps.closeAllVpsDesktopTunnels();
