@@ -26,7 +26,7 @@ export async function roomPortrait(url: string): Promise<string> {
 
 // Only explicit local membership links can publish a face. Names are not identities.
 export function useRoomPortraits(rooms: JoinedView[], bots: readonly Bot[]) {
-  const jobs = useRef(new Map<string, { source: string; sent?: string }>());
+  const jobs = useRef(new Map<string, { source: string }>());
   useEffect(() => {
     const active = new Set<string>();
     for (const room of rooms) {
@@ -48,7 +48,10 @@ export function useRoomPortraits(rooms: JoinedView[], bots: readonly Bot[]) {
           if (jobs.current.get(key) !== job) return;
           if (portrait === listed.portrait && (bot.mascotStyle ?? undefined) === listed.mascotStyle) return;
           await request(key, { method: "POST", body: JSON.stringify({ portrait }) });
-        })().catch(() => { /* Keep the previous picture when the file or host is unavailable. */ });
+        })().catch((error: { status?: number }) => {
+          // Keep the previous picture when the file or host is unavailable; a rate limit passes, so the next room update sends it again.
+          if (error.status === 429 && jobs.current.get(key) === job) jobs.current.delete(key);
+        });
       }
     }
     for (const key of jobs.current.keys()) if (!active.has(key)) jobs.current.delete(key);
