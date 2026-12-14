@@ -59,7 +59,13 @@ export async function openT3({ root, onEvent, browser = false }) {
   function failed(error) {
     if (closing || exited) return;
     exited = true;
-    for (const thread of threads.values()) publish(thread, error);
+    try {
+      for (const thread of threads.values()) publish(thread, error);
+    } finally {
+      // Losing the subscription must not leave a provider running with no usable Stop.
+      // The bridge still awaits this same shutdown promise and reports any close failure.
+      void close().catch(() => {});
+    }
   }
 
   async function launch(clientRequestId, modelSelection) {

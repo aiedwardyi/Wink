@@ -36,7 +36,8 @@ test("the preload rejects outbound sockets, DNS, alternate binds, child commands
   probe(root, ["--permission", "--allow-fs-read=" + root, "--allow-fs-write=" + root, "--require", guard,
     "--input-type=module", "-e", `
       import assert from "node:assert/strict";
-      import { lookup } from "node:dns";
+      import { lookup, Resolver, promises } from "node:dns";
+      import { Socket as Datagram } from "node:dgram";
       import { Socket, createServer } from "node:net";
       import { spawnSync } from "node:child_process";
       import { readdirSync } from "node:fs";
@@ -44,6 +45,9 @@ test("the preload rejects outbound sockets, DNS, alternate binds, child commands
       const blocked = { code: "EACCES" };
       assert.throws(() => new Socket().connect(0, "127.0.0.1"), blocked);
       assert.throws(() => lookup("localhost", () => {}), blocked);
+      assert.throws(() => new Resolver(), blocked);
+      assert.throws(() => new promises.Resolver(), blocked);
+      assert.throws(() => new Datagram("udp4"), blocked);
       assert.throws(() => createServer().listen(0, "127.0.0.1"), blocked);
       assert.throws(() => spawnSync("trial-negative-control"), blocked);
       assert.throws(() => readdirSync(".."), { code: "ERR_ACCESS_DENIED" });
@@ -52,6 +56,44 @@ test("the preload rejects outbound sockets, DNS, alternate binds, child commands
       assert.ok(hostname() === "trial", "exposed hostname");
       assert.ok(userInfo().username === "trial" && userInfo().homedir === process.env.HOME, "exposed identity");
     `]);
+});
+
+test("losing the runtime event socket closes the isolated server even before the bridge is closed", { timeout: 30000 }, async t => {
+  const root = await fresh();
+  const initial = globalThis.WebSocket;
+  let observer;
+  globalThis.WebSocket = class extends initial {
+    constructor(url, options) {
+      super(url, options);
+      if (new URL(url).searchParams.has("wsTicket")) observer = this;
+    }
+  };
+  const streaming = Promise.withResolvers();
+  const disconnected = Promise.withResolvers();
+  let server;
+  try {
+    server = await openT3({ root, onEvent(event) {
+      if (event.type === "delta") streaming.resolve();
+      if (event.type === "error") disconnected.resolve(event.text);
+    } });
+  } finally {
+    globalThis.WebSocket = initial;
+  }
+  t.after(() => server.close());
+  await server.send({ threadId: "t", messageId: "held", mode: "queue", text: "hold", engine: "codex", model: "gpt-5.4" });
+  await streaming.promise;
+  observer.close();
+  assert.match(await disconnected.promise, /disconnected/);
+  const file = join(root, "t3/userdata/server-runtime.json");
+  const until = Date.now() + 10000;
+  while (Date.now() < until && await readFile(file).then(() => true, e => {
+    if (e.code !== "ENOENT") throw e;
+    return false;
+  })) await new Promise(resolve => setTimeout(resolve, 50));
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  await server.close();
+  const trace = (await readFile(join(root, "fixture.ndjson"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(trace.at(-1).method, "exit");
 });
 
 test("isolated homes, revoked sessions, closed listener and no surviving fixture", { timeout: 60000 }, async t => {

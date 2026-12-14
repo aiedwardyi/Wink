@@ -250,6 +250,57 @@ test("queued receipts are restored at most once and in queue order", async (t) =
   assert.equal((await bot()).busy, false);
 });
 
+test("a failed session close reports the error but discards its own trial root", async () => {
+  const fixture = eventFixture();
+  const bridge = await startBridge(async options => ({
+    ...await fixture.open(options),
+    async close() { throw new Error("close failed"); },
+  }), new Map());
+  assert.ok(existsSync(fixture.root));
+  await assert.rejects(bridge.close(), /close failed/);
+  await assert.rejects(bridge.close(), /close failed/);
+  assert.equal(existsSync(fixture.root), false);
+});
+
+test("an uncertain send cannot become a steer of another turn when replayed", async (t) => {
+  const { send, fixture, bot } = await setup(t);
+  fixture.send = async () => { throw new Error("receipt missing"); };
+  assert.equal((await send("lost")).status, 502);
+  fixture.send = async () => ({ runId: "fixture-2", delivery: "started" });
+  assert.equal((await send("other")).status, 200);
+  assert.equal((await send("lost")).status, 409);
+  assert.deepEqual(fixture.calls.map(item => item.mode), ["queue", "queue"]);
+  assert.equal((await bot()).messages.at(-1).text, "other");
+});
+
+test("an explicit replay in the same context owns the original receipt and later events", async (t) => {
+  const { send, fixture, bot } = await setup(t);
+  fixture.send = async () => { throw new Error("lost acknowledgement"); };
+  assert.equal((await send("lost")).status, 502);
+  assert.equal(fixture.calls.length, 1);
+  fixture.send = async () => ({ runId: "fixture-1", delivery: "started" });
+  assert.equal((await send("lost")).status, 200);
+  assert.deepEqual(fixture.calls[0], fixture.calls[1]);
+  fixture.event(0, "done", "Only once");
+  assert.deepEqual((await bot()).messages.map((row: { text: string }) => row.text), ["lost", "Only once"]);
+});
+
+test("a refused cancellation replays the provider pickup and never returns its draft", async (t) => {
+  const { send, fixture, path, post, bot, snapshot, threadId } = await setup(t);
+  await send("active");
+  fixture.send = async () => ({ runId: "fixture-2", delivery: "queued" });
+  await send("later", { deliver: "after" });
+  fixture.stop = async () => {
+    fixture.event(1, "delta", "Answer in flight");
+    return [];
+  };
+  assert.equal((await post(path + "/queue/later", {}, "DELETE")).status, 409);
+  assert.equal((await snapshot()).queued[threadId]?.length ?? 0, 0);
+  assert.equal((await bot()).messages.at(-1).text, "later");
+  fixture.event(1, "done", "Answer in flight.");
+  assert.equal((await bot()).messages.at(-1).text, "Answer in flight.");
+});
+
 test("a fast queue completion returns the final user row to a repeat POST", async (t) => {
   const { send, fixture, bot } = await setup(t);
   fixture.send = async () => {

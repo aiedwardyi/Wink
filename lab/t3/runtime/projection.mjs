@@ -86,14 +86,15 @@ export function observe(state, { run, attempt, items }) {
   state.attemptId = attempt?.id;
 
   const events = [];
-  const answer = current.findLast(item => item.type === "assistant_message" &&
-    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal));
-  if (answer) {
-    const prior = state.answer?.id === answer.id ? state.answer.text : "";
-    if (answer.text.startsWith(prior) && answer.text.length > prior.length) {
-      events.push({ type: "delta", text: answer.text.slice(prior.length) });
-      state.answer = answer;
-    }
+  // A provider can finish one answer item and start another in the same attempt.
+  // Keep the same ordered text for the live stream and the persisted final row.
+  const answer = current.filter(item => item.type === "assistant_message" &&
+    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal))
+    .map(item => item.text).join("");
+  const prior = state.answer ?? "";
+  if (answer.length > prior.length && answer.startsWith(prior)) {
+    events.push({ type: "delta", text: answer.slice(prior.length) });
+    state.answer = answer;
   }
   const prompt = current.findLast(item => item.status === "waiting" && item.requestId);
   if (prompt && prompt.requestId !== state.waiting) {
@@ -103,7 +104,7 @@ export function observe(state, { run, attempt, items }) {
   const terminal = ["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(run.status);
   if (!terminal || (attempt && run.status !== "rolled_back" && attempt.status !== run.status)) return events;
   if (run.status === "completed") {
-    events.push({ type: "done", text: answer?.text ?? "" });
+    events.push({ type: "done", text: answer });
   } else if (run.status === "failed") {
     const error = current.findLast(item => item.type === "error");
     events.push({ type: "error", text: error?.failure?.message ?? error?.title ?? "T3 run failed" });

@@ -146,9 +146,12 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: ChatO
   async function shutdown() {
     server.close();
     server.closeAllConnections();
-    await commands;
-    await chat.close();
-    await discard();
+    try {
+      await commands;
+      await chat.close();
+    } finally {
+      await discard();
+    }
   }
   try {
     await new Promise<void>((resolve, reject) => {

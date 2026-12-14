@@ -107,6 +107,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   const messages: Message[] = [];
   const queued = new Map<string, Attempt>();
   const receipts = new Map<string, { key: string; body: object }>();
+  const unacknowledged = new Map<string, string>();
   const runtime = await openT3({ root, onEvent });
 
   const currentTurn = () => active ?? queued.values().next().value;
@@ -259,6 +260,14 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (messages.some((row) => row.id === sendId)) throw new Refusal(409, "Message ID already used");
     const target = pendingModelSelection ?? modelSelection;
     const mode = currentTurn() && !deliver ? "steer" : "queue";
+    // An explicit retry may replay the original request. Never retarget a missing receipt
+    // at a new model, a different turn or a changed history.
+    const signature = JSON.stringify([key, target.instanceId, target.model, mode,
+      currentTurn()?.row.id, messages.at(-1)?.id]);
+    if (unacknowledged.has(sendId) && unacknowledged.get(sendId) !== signature) {
+      throw new Refusal(409, "Previous delivery unconfirmed. The chat has changed.");
+    }
+    unacknowledged.set(sendId, signature);
     const early: RunEvent[] = [];
     pending = { id: sendId, events: early };
     let receipt: Receipt;
@@ -283,6 +292,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       ? { queued: true, threadId, queueId: sendId, actedAt: row.at }
       : { threadId, message: row } };
     receipts.set(sendId, accepted);
+    unacknowledged.delete(sendId);
     if (delivery === "queued") {
       row.queueId = sendId;
       queued.set(sendId, turn);

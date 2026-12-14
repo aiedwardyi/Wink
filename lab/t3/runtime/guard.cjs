@@ -33,8 +33,11 @@ net.Server.prototype.listen = function (...args) {
   return listen.apply(this, args);
 };
 globalThis.fetch = async () => { throw denied("fetch"); };
-require("node:dgram").createSocket = block("datagram");
+const datagrams = require("node:dgram");
+datagrams.createSocket = block("datagram");
+datagrams.Socket = new Proxy(datagrams.Socket, { construct: block("datagram"), apply: block("datagram") });
 for (const api of [dns, dns.promises]) {
+  api.Resolver = new Proxy(api.Resolver, { construct: block("dns"), apply: block("dns") });
   for (const key of Object.keys(api)) {
     if (!/^(lookup|resolve|reverse)/.test(key)) continue;
     const lookup = api[key];

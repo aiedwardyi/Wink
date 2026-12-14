@@ -32,6 +32,22 @@ test("a steering restart keeps the run ID but suppresses the previous attempt an
   assert.deepEqual(observe(state, done), []);
 });
 
+test("the final reply keeps all synchronous answer items from this attempt in order", () => {
+  const state = { threadId: "thread", runId: "reused", messageId: "a", delivery: "started" };
+  const current = snapshot(1, "a", "First part. ");
+  assert.deepEqual(observe(state, current), [{ type: "delta", text: "First part. " }]);
+  const next = { type: "assistant_message", rootNodeId: "node-1", text: "ignored" };
+  current.items.push(
+    { ...next, id: "background", delivery: "async", ordinal: 3 },
+    { ...next, id: "aside", phase: "commentary", ordinal: 4 },
+    { ...next, id: "second", text: "Second part.", ordinal: 5 },
+  );
+  current.attempt.status = current.run.status = "completed";
+  assert.deepEqual(observe(state, current), [
+    { type: "delta", text: "Second part." }, { type: "done", text: "First part. Second part." },
+  ]);
+});
+
 test("steering in place excludes text that preceded this message", () => {
   const state = { threadId: "thread", runId: "reused", messageId: "steer", delivery: "steered" };
   const before = snapshot(1, "original", "earlier");

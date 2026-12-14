@@ -45,9 +45,10 @@ try {
   const suites = {
     types: ["node_modules/typescript/bin/tsc", "-p", "lab/t3/chat/tsconfig.json"],
     chat: ["lab/t3/chat/bridge.test.ts", "lab/t3/chat/browser.test.ts"],
+    isolation: ["lab/t3/runtime/isolation.test.mjs"],
     runtime: ["lab/t3/runtime/*.test.mjs"],
     contracts: ["lab/t3/compare/contracts.test.ts"],
-    stop: ["lab/t3/runtime/control.test.mjs", "lab/t3/chat/bridge.test.ts"],
+    stop: ["lab/t3/runtime/control.test.mjs", "lab/t3/runtime/projection.test.mjs", "lab/t3/chat/bridge.test.ts"],
     compare: ["lab/t3/compare/browser.test.ts"],
     shared: ["lab/t3/compare/shared.test.ts"],
   };
