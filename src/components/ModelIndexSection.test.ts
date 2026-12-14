@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, applyLocale, localeTag, t } from "@/lib/i18n";
+import { formatCost, indexView } from "@/lib/model-index";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { MODEL_INDEX_ENTRIES, MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 
@@ -14,7 +15,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 
 import { ModelIndexSection } from "./ModelIndexSection";
-import { PhoneBadge, ProviderChips, dodge, placeNames } from "./ModelIndexPhone";
+import { dodge, nearestEffort } from "./ModelIndexPlot";
+import { PhoneBadge, ProviderChips, placeNames } from "./ModelIndexPhone";
 import { ProviderMark } from "./ProviderIcons";
 
 let root: Root;
@@ -329,6 +331,37 @@ describe("promo price on the cost tab", () => {
 });
 
 describe("score vs cost", () => {
+  it("shows the model rank only for its best effort and highlights the selected series", () => {
+    const model = host.querySelector<HTMLSelectElement>("[data-mi-model]")!;
+    act(() => {
+      model.value = "gpt-6.3-astra";
+      model.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const details = () => host.querySelector("[data-mi-details]")!;
+    const rank = details().textContent!.match(/#\d+/)?.[0];
+    expect(rank).toBeTruthy();
+    act(() => host.querySelector<HTMLButtonElement>('[data-mi-choice="medium"]')!.click());
+    expect(details().textContent).not.toMatch(/#\d+/);
+    expect(details().querySelector("[data-mi-callout]")?.textContent).toContain("57.2");
+    expect(host.querySelector('[data-mi-stop="gpt-6.3-astra:medium"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector("[data-mi-effort][data-mi-selected]")?.getAttribute("data-mi-effort")).toBe("gpt-6.3-astra");
+    act(() => host.querySelector<HTMLButtonElement>('[data-mi-choice="max"]')!.click());
+    expect(details().textContent).toContain(rank);
+  });
+
+  it("shows every effort before hover and keeps a keyboard pick after blur", () => {
+    const line = host.querySelector('[data-mi-effort="gpt-6.3-astra"]');
+    expect(Number(line?.getAttribute("stroke-width"))).toBeGreaterThanOrEqual(2);
+    const low = host.querySelector<SVGElement>('[aria-label="GPT-6.3 Astra low"]')!;
+    expect(low.closest("[data-mi-point]")?.querySelector<SVGCircleElement>("circle[data-mi-paint]")?.style.opacity).toBe("1");
+    act(() => low.focus());
+    press(low, { key: "Enter", code: "Enter", altKey: false, shiftKey: false });
+    act(() => low.blur());
+    expect(host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe("gpt-6.3-astra:low");
+    expect(host.querySelector('[data-mi-choice="low"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
   it("draws Design against published page cost with the Rams scale in both locales", async () => {
     for (const locale of ["en", "ko"] as const) {
       try {
@@ -1083,6 +1116,50 @@ describe("phone model index", () => {
     await mount();
   };
   const rows = () => [...host.querySelectorAll<HTMLButtonElement>("[data-mi-row]")];
+  it("uses the original tap when the browser delivers the click to a neighboring dot", async () => {
+    await rebuild();
+    pick("Chart", "Chart");
+    const chart = host.querySelector("[data-mi-phone-chart] svg[role=group]")!;
+    const low = chart.querySelector('[data-mi-stop="gpt-6.3-astra:low"]')!;
+    const terra = chart.querySelector('[data-mi-stop="gpt-6.1-terra:xhigh"]')!;
+    const selected = () => host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout");
+    const clientX = Number(low.getAttribute("cx"));
+    const clientY = Number(low.getAttribute("cy")) - 3;
+    const click = () => act(() => void terra.dispatchEvent(new MouseEvent("click", {
+      bubbles: true, detail: 1, clientX: Number(terra.getAttribute("cx")), clientY: Number(terra.getAttribute("cy")),
+    })));
+    const before = selected();
+    // Chromium kept the contact coordinates but retargeted both events to Terra.
+    for (const type of ["touchstart", "touchend"]) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "touches", { value: type === "touchstart" ? [{ clientX, clientY }] : [] });
+      act(() => void terra.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+      expect(selected()).toBe(before);
+    }
+    click();
+    expect(selected()).toBe("gpt-6.3-astra:low");
+    click();
+    expect(selected()).toBe("gpt-6.1-terra:xhigh");
+  });
+
+  it("handles a mouse click delivered to the plot after a canceled touch", async () => {
+    await rebuild();
+    pick("Chart", "Chart");
+    const chart = host.querySelector("[data-mi-phone-chart] svg[role=group]")!;
+    const terra = chart.querySelector('[data-mi-stop="gpt-6.1-terra:xhigh"]')!;
+    const start = new Event("touchstart", { bubbles: true });
+    Object.defineProperty(start, "touches", { value: [{ clientX: 0, clientY: 0 }] });
+    act(() => {
+      chart.dispatchEvent(start);
+      chart.dispatchEvent(new Event("touchcancel", { bubbles: true }));
+      chart.dispatchEvent(new MouseEvent("click", {
+        bubbles: true, detail: 1, clientX: Number(terra.getAttribute("cx")), clientY: Number(terra.getAttribute("cy")),
+      }));
+    });
+    expect(terra.getAttribute("aria-pressed")).toBe("true");
+  });
+
   const intelligence = () => {
     const models = new Map<string, string>();
     for (const entry of MODEL_INDEX_ENTRIES) if (entry.index === "intelligence") models.set(entry.model, entry.label);
@@ -1140,24 +1217,66 @@ describe("phone model index", () => {
     expect(dots.some((id) => retired.has(id))).toBe(false);
   });
 
-  it("names more than the top 3, draws no effort line until a dot is tapped, then shows its callout and efforts", async () => {
+  it("draws each measured progression up front and selects a lower effort from the chart", async () => {
     await rebuild();
     pick("Chart", "Chart");
     const chart = host.querySelector("[data-mi-phone-chart]")!;
-    const names = [...chart.querySelectorAll("text[data-mi-name]")].map((el) => el.getAttribute("data-mi-name"));
-    expect(names.length).toBeGreaterThan(3);
-    expect(chart.textContent).toContain(`${names.length} named.`);
-    expect(chart.querySelectorAll("[data-mi-effort], [data-mi-line], line[stroke-dasharray]")).toHaveLength(0);
-    const efforts = (model: string) => MODEL_INDEX_ENTRIES.filter((entry) => entry.index === "intelligence" && entry.model === model && entry.cost);
-    const first = chart.querySelector('[aria-pressed="true"]')!.closest("[data-mi-dot]")!.getAttribute("data-mi-dot");
-    const model = [...intelligence().keys()].find((id) => id !== first && efforts(id).length > 1)!;
-    const dot = chart.querySelector<SVGElement>(`[data-mi-dot="${model}"] [role="button"]`)!;
-    act(() => void dot.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(chart.querySelector("[data-mi-callout]")!.textContent).toContain(intelligence().get(model));
-    expect(dot.getAttribute("aria-pressed")).toBe("true");
-    const numbers = (text: string | null) => (text ?? "").match(/-?[\d.]+/g)!.map(Number);
-    expect(numbers(chart.querySelector(`[data-mi-effort="${model}"] polyline`)!.getAttribute("points"))).toHaveLength(efforts(model).length * 2);
-    expect(chart.querySelectorAll(`[data-mi-effort="${model}"] circle`)).toHaveLength(efforts(model).length - 1);
+    expect(chart.querySelectorAll("text[data-mi-name]").length).toBeGreaterThan(3);
+    const models = [...chart.querySelectorAll("[data-mi-dot]")].map((dot) => dot.getAttribute("data-mi-dot")!);
+    for (const model of models) {
+      const efforts = MODEL_INDEX_ENTRIES.filter((entry) => entry.index === "intelligence" && entry.model === model && entry.cost);
+      const path = chart.querySelector(`[data-mi-effort="${model}"] polyline`);
+      if (efforts.length > 1) expect(path?.getAttribute("points")?.split(" "), model).toHaveLength(efforts.length);
+      else expect(path).toBeNull();
+    }
+    const low = chart.querySelector<SVGElement>('[data-mi-stop="gpt-6.3-astra:low"]')!;
+    act(() => void low.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(low.getAttribute("aria-pressed")).toBe("true");
+    expect(chart.querySelector("[data-mi-callout]")?.textContent).toContain("GPT-6.3 Astra");
+    expect(chart.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe("gpt-6.3-astra:low");
+    const max = chart.querySelector<SVGElement>('[data-mi-dot="gpt-6.3-astra"] [role=button]')!;
+    press(max, { key: " ", code: "Space", altKey: false, shiftKey: false });
+    expect(max.getAttribute("aria-pressed")).toBe("true");
+    expect(low.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("selects coincident efforts individually and keeps the exact selection through full screen", async () => {
+    const model = "gpt-6.3-astra";
+    const efforts = MODEL_INDEX_ENTRIES.filter((entry) => entry.index === "intelligence" && entry.model === model);
+    const low = efforts.find((entry) => entry.effort === "low")!;
+    const medium = efforts.find((entry) => entry.effort === "medium")!;
+    const score = medium.score;
+    medium.score = low.score;
+    medium.cost = low.cost;
+    try {
+      await rebuild();
+      pick("Chart", "Chart");
+      const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
+      expect(select.options).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
+      act(() => {
+        select.value = model;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-mi-choice]")];
+      expect(buttons().map((el) => el.dataset.miChoice)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      for (const button of buttons().reverse()) {
+        const entry = efforts.find((point) => point.effort === button.dataset.miChoice)!;
+        act(() => button.click());
+        const readout = host.querySelector("[data-mi-callout]")!;
+        expect(readout.getAttribute("data-mi-callout")).toBe(`${model}:${entry.effort}`);
+        expect(readout.textContent).toContain(entry.score.toFixed(1));
+        expect(readout.textContent).toContain(`${formatCost(entry.cost!)} per task`);
+        expect(host.querySelector("[data-mi-details]")?.textContent?.includes("#")).toBe(entry.effort === "max");
+        expect(buttons().filter((el) => el.getAttribute("aria-pressed") === "true")).toEqual([button]);
+      }
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Full Screen"]')!.click());
+      expect(host.querySelector('[data-mi-full] [data-mi-choice="low"]')?.getAttribute("aria-pressed")).toBe("true");
+      act(() => buttons()[1]!.click());
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Exit Full Screen"]')!.click());
+      expect(host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe(`${model}:medium`);
+    } finally {
+      medium.score = score;
+    }
   });
 
   it("titles the phone Cost list with the input / output prices it shows", async () => {
@@ -1166,6 +1285,23 @@ describe("phone model index", () => {
     const meta = host.querySelector("[data-mi-row]")!.closest(".model-index")!.textContent!;
     expect(meta).toContain("Price per 1M, in / out");
     expect(meta).not.toContain("Blended");
+  });
+
+  it("keeps the log axis readable after narrowing the cost range to one provider", async () => {
+    await rebuild();
+    pick("Chart", "Chart");
+    for (const provider of ["Google", "Anthropic", "Meta", "xAI"]) {
+      const chip = [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((el) => el.textContent === provider)!;
+      act(() => chip.click());
+      const ticks = [...host.querySelectorAll("[data-mi-phone-chart] svg text")]
+        .filter((el) => el.textContent?.startsWith("$"))
+        .map((el) => ({ x: Number(el.getAttribute("x")), width: el.textContent!.length * 7 }));
+      expect(ticks.length, provider).toBeGreaterThan(1);
+      for (const [i, next] of ticks.slice(1).entries()) {
+        const prev = ticks[i]!;
+        expect(next.x - prev.x, provider).toBeGreaterThanOrEqual((prev.width + next.width) / 2);
+      }
+    }
   });
 
   it("rounds the phone chart's score ticks on a one-model lab", async () => {
@@ -1182,6 +1318,17 @@ describe("phone model index", () => {
     await rebuild();
     act(() => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((el) => el.textContent === "Anthropic")!.click());
     pick("Chart", "Chart");
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Full Screen"]')!.click());
+    const labels = [...host.querySelectorAll('[data-mi-full] svg [aria-label][tabindex="0"]')].map((el) => el.getAttribute("aria-label")!);
+    expect(labels.some((label) => label.startsWith("Claude"))).toBe(true);
+    expect(labels.filter((label) => /GPT|Gemini|Grok|Muse/.test(label))).toEqual([]);
+  });
+
+  it("keeps the lab filter when full screen crosses the landscape breakpoint", async () => {
+    await rebuild();
+    act(() => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((el) => el.textContent === "Anthropic")!.click());
+    pick("Chart", "Chart");
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
     act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Full Screen"]')!.click());
     const labels = [...host.querySelectorAll('[data-mi-full] svg [aria-label][tabindex="0"]')].map((el) => el.getAttribute("aria-label")!);
     expect(labels.some((label) => label.startsWith("Claude"))).toBe(true);
@@ -1206,6 +1353,43 @@ describe("phone model index", () => {
 });
 
 describe("chart layout", () => {
+  it("hits clipped effort paths without selecting hidden dots or connecting nonadjacent stops", () => {
+    const { points } = indexView("intelligence", []);
+    const stop = (effort: string, x: number, y: number) =>
+      ({ point: points.find((p) => p.key === "gpt-6.3-astra:" + effort)!, x, y, radius: 5 });
+    const frame = { left: 0, top: 0, right: 100, bottom: 100 };
+    const low = stop("low", -40, 50), medium = stop("medium", 90, 50);
+    const hit = (track: typeof low[], x: number, y: number) => nearestEffort({ x, y }, [track], undefined, frame);
+    expect(hit([low, medium], 40, 50)).toBe(medium.point);
+    expect(hit([low, stop("medium", 140, 50)], 20, 50)).toBe(low.point);
+    expect(hit([stop("low", 10, 50), stop("medium", 50, -60), stop("high", 90, 50)], 50, 50)).toBeNull();
+    expect(hit([stop("low", -2, 50)], 1, 50)).toBeNull();
+    expect(hit([low, medium], -10, 50)).toBeNull();
+  });
+
+  it("prefers the visible effort stroke at phone and desktop crossings but keeps real dot hits", () => {
+    const { points } = indexView("intelligence", []);
+    const stop = (key: string, x: number, y: number, radius = 4.125) =>
+      ({ point: points.find((p) => p.key === key)!, x, y, radius });
+    const model = "gpt-6.3-astra";
+    const low = model + ":low", medium = model + ":medium", terra = "gpt-6.1-terra:xhigh";
+    const phone = [
+      [stop(low, 192, 345.28), stop(medium, 220, 298.33), stop(model + ":high", 243.1, 278.06)],
+      [stop(terra, 193.37, 336.87), stop("gpt-6.1-terra:max", 220.8, 314.3, 9)],
+      [stop("gpt-6.2-sol:max", 225, 286.3, 9)],
+    ];
+    const desktop = [[stop(low, 828.74, 460.89), stop(medium, 879.32, 424.28)], [stop(terra, 831.74, 453)]];
+    const hit = (tracks: typeof phone, x: number, y: number) => nearestEffort({ x, y }, tracks, model)?.key;
+    expect.soft(hit(phone, 198, 336)).toBe(low);
+    expect.soft(hit(phone, 200, 331)).toBe(low);
+    expect.soft(hit(desktop, 836, 455)).toBe(low);
+    expect(hit(phone, 193, 337)).toBe(terra);
+    expect(hit(desktop, 835, 455)).toBe(terra);
+    expect(hit(phone, 213, 310)).toBe("gpt-6.1-terra:max");
+    expect(hit(phone, 226, 293)).toBe("gpt-6.2-sol:max");
+    expect(hit(phone, 0, 0)).toBeUndefined();
+  });
+
   type Box = { x: number; y: number; w: number; h: number };
   type Disc = { x: number; y: number; r: number };
   // The charts' own estimate when there is no canvas to measure with.

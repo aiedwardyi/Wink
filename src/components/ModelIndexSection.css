@@ -36,7 +36,19 @@
   transition: opacity var(--motion-moderate) var(--ease-standard);
 }
 .model-index [data-mi-focus="dim"] {
-  opacity: 0.25;
+  opacity: 0.62;
+}
+.model-index text[data-mi-current] {
+  fill: color-mix(in srgb, var(--mi-series) 60%, var(--color-ink));
+  font-weight: 600;
+}
+.model-index [data-mi-selected] {
+  filter: drop-shadow(0 0 1px var(--color-panel));
+}
+.model-index [data-mi-choice][aria-pressed="true"] {
+  border-color: var(--mi-series);
+  background: color-mix(in srgb, var(--mi-series) 16%, var(--color-panel));
+  box-shadow: inset 0 0 0 1px var(--mi-series);
 }
 .model-index [data-mi-leave] {
   transition: opacity var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
