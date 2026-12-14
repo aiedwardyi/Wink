@@ -2062,6 +2062,23 @@ it("lists archived members in People exactly like Group Details", async () => {
   expect(names).toEqual(["You", "Juno", "Scout", "Archive"]);
 });
 
+it("draws a teammate's bot in People with its own picture, and the new one once it arrives", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  const portrait = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+  const team = (bot: { id: string; name: string; owner: string; portrait?: string }) => {
+    const identity = { name: "Crew", directory: [], instances: [], t: fakeT, teamBots: [bot] };
+    return crew({ rosterIdentity: identity, readRoster: () => buildPeopleRoster({ ...identity, room: { ...rosterRoom, bots: [bot] } }) });
+  };
+  const pete = { id: "tb-1", name: "Pete-Coder", owner: "p1" };
+  const picture = () => host.querySelector('[data-member="bot"] img')?.getAttribute("src");
+  await showWithCrew(team(pete), { workers: true, source, hidden: false });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  expect(picture()).not.toBe(portrait);
+  await showWithCrew(team({ ...pete, portrait }), { workers: true, source, hidden: false });
+  expect(picture()).toBe(portrait);
+});
+
 it("reads People only on open and refreshes its roster on reopen", async () => {
   seenRosters.length = 0;
   await openTabs();
