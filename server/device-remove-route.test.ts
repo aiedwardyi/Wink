@@ -234,6 +234,60 @@ it("returns an online peer's load on the first pc_load call with an empty cache"
 }, 30_000);
 
 describe("GET /api/devices", () => {
+  it.each([false, true])("includes a newly listed peer in the first signed load snapshot (local route renamed: %s)", async (renamed) => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const peer = { deviceId: "studio", name: "Studio", host: "studio.tail1234.ts.net" };
+    const setup = join(home, "studio.mjs");
+    const previous = { deviceId: "home", name: "Home", host: "before.tail1234.ts.net", loadKey: seatKey(join(home, "data")) };
+    if (renamed) writeDeviceRecord(sync, previous, Date.now());
+    writeFileSync(setup, `
+      import child from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      import { readFileSync } from "node:fs";
+      import { createPcLoadPeerAuth, createPcLoadSampler } from "${pathToFileURL(join(root, "server/pc-load.ts")).href}";
+      const exec = child.execFile;
+      child.execFile = (file, args, options, done) => {
+        if (!/tailscale/i.test(file)) return exec(file, args, options, done);
+        const status = {
+          BackendState: "Running", Self: { DNSName: "after.tail1234.ts.net.", UserID: 1 },
+          Peer: { studio: { DNSName: "${peer.host}.", UserID: 1, OS: "windows", Online: true } },
+        };
+        const serve = { TCP: { 443: { HTTPS: true } }, Web: { "${previous.host}:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:${port}" } } } } };
+        if (args.join(" ") === "status --json") return done(null, JSON.stringify(status));
+        if (args.join(" ") === "serve status --json") return done(null, JSON.stringify(serve));
+        throw Error("unexpected command");
+      };
+      syncBuiltinESMExports();
+      const auth = createPcLoadPeerAuth(${JSON.stringify(home)});
+      const sensor = createPcLoadSampler();
+      const viewer = () => JSON.parse(readFileSync(${JSON.stringify(join(sync, "devices", "home.json"))}, "utf8")).loadKey;
+      const fetch = globalThis.fetch;
+      globalThis.fetch = async (input, options) => {
+        if (input === "https://${peer.host}/api/health") {
+          const proof = new Headers(options?.headers).get("${PC_LOAD_PROOF_HEADER}");
+          const signed = proof && auth.verifies(proof, "${peer.host}", id => id === "home" && viewer());
+          const sample = sensor.latest() ?? sensor.sample();
+          return Response.json({ app: "openmausbot", ...sensor.health(), load: signed ? sample : undefined });
+        }
+        if (typeof input === "string" && input.endsWith(".tail1234.ts.net/api/health")) return Response.json({}, { status: 503 });
+        return fetch(input, options);
+      };
+    `);
+    const token = await start(home, port, renamed ? { ORBIT_REMOTE_AUTO: "1" } : { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+    writeDeviceRecord(sync, { ...peer, loadKey: seatKey(home) }, Date.now());
+    const auth = { authorization: `Bearer ${token}` };
+    if (renamed) {
+      expect((await call(port, "GET", "/api/health", { host: "after.tail1234.ts.net" })).status).toBe(403);
+      expect((await call(port, "PUT", "/api/devices/name", auth, { name: "Desk" })).status).toBe(200);
+    }
+    const snapshot = JSON.parse((await call(port, "GET", "/api/devices?load=1", auth)).body);
+    expect(snapshot.loads?.studio).toEqual({ cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) });
+    expect(snapshot.loadTtlMs.studio).toBeGreaterThan(0);
+    expect(snapshot.devices.find((item: { deviceId: string }) => item.deviceId === "studio")).toMatchObject({ checking: false, offline: false });
+    expect((await call(port, "GET", "/api/devices", auth)).body).not.toContain('"load');
+  }, 30_000);
+
   it.each([
     [false, false, -600_000], [false, true, 600_000],
     [true, false, 600_000], [true, true, -600_000],
@@ -308,6 +362,49 @@ describe("GET /api/devices", () => {
     expect(JSON.parse(snapshot.body)).toEqual({ ...JSON.parse(roster.body), loads: { home: { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) } }, loadTtlMs: { home: expect.any(Number) } });
     expect((await call(port, "GET", "/api/devices/load", auth)).status).toBe(404);
   }, 120_000);
+
+  it("serves the first local and signed peer reads after 100 seconds awake without load polling", async () => {
+    const { home, sync } = makeHome();
+    const port = await freePort();
+    const host = "home.tail1234.ts.net";
+    const viewer = createFixtureHome("pc-load-viewer-");
+    const peer = createPcLoadPeerAuth(viewer);
+    const setup = join(home, "awake.mjs");
+    writeFileSync(setup, `
+      import "${pathToFileURL(join(root, "server/testing/clock-hook.ts")).href}";
+      import { mock } from "node:test";
+      mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+      process.on("message", (message) => {
+        if (message !== "awake") return;
+        for (let i = 0; i < 10; i++) mock.timers.tick(10_000);
+        process.send("advanced");
+      });
+      globalThis.fetch = async () => Response.json({}, { status: 503 });
+    `);
+    const token = await start(home, port, {
+      ORBIT_REMOTE_HOST: host, CLOCK_FILE: join(home, "clock"), CLOCK_CPU_COUNTERS: "1",
+    }, setup);
+    const server = child!;
+    const idle = () => new Promise<void>((resolve) => {
+      server.once("message", (message) => { expect(message).toBe("advanced"); resolve(); });
+      server.send("awake");
+    });
+    const work = "work.tail1234.ts.net";
+    writeDeviceRecord(sync, { deviceId: "work", name: "Work", host: work, loadKey: seatKey(viewer) }, Date.now());
+    const remote = listDevices(sync, "work", Date.now()).find((device) => device.host === host)!;
+    const health = vi.fn(async (_url: Parameters<typeof fetch>[0], options?: RequestInit) => {
+      const res = await call(port, "GET", "/api/health", { host, ...Object.fromEntries(new Headers(options?.headers)) });
+      return Response.json(JSON.parse(res.body), { status: res.status });
+    });
+    const presence = createDevicePresence(health, undefined, (device) => peer.headers("work", device.host, device.loadKey!));
+    await idle();
+    const local = await call(port, "GET", "/api/devices?load=1", { authorization: `Bearer ${token}` });
+    expect(JSON.parse(local.body).loads?.home).toMatchObject({ cpu: 0, memTotal: expect.any(Number) });
+    await idle();
+    await presence.refreshLoads([remote], work);
+    expect(presence.liveLoad(host, work)?.sample).toMatchObject({ cpu: 0, memTotal: expect.any(Number) });
+    expect(health).toHaveBeenCalledTimes(2);
+  }, 30_000);
 
   it("shares a live sample on health only with a synced peer that proves its identity", async () => {
     const { home, sync } = makeHome();

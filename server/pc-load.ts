@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { awakeInterval } from "./pc-wake.ts";
 import { deviceSharedKey, seatKey } from "./rooms/seat-key.ts";
 
 export { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
@@ -132,7 +133,7 @@ export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }
     sample(): PcLoadSample | undefined {
       const at = now();
       const next = os.cpus();
-      const delta = at - lastAt > PC_LOAD_MS + 60_000 ? undefined : cpuDelta(last, next);
+      const delta = awakeInterval(lastAt, at, PC_LOAD_MS) ? cpuDelta(last, next) : undefined;
       last = next;
       lastAt = at;
       latest = undefined;

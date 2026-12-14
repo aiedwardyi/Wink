@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DeviceListItem } from "./device-sync.ts";
-import { createDevicePresence } from "./device-presence.ts";
+import { createDevicePresence, loadScope, retainedLoadKey } from "./device-presence.ts";
+import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "./pc-load.ts";
 
 const pc = (deviceId: string, extra: Partial<DeviceListItem> = {}): DeviceListItem => ({
   deviceId, name: deviceId, host: `${deviceId}.tail1234.ts.net`, lastSeen: 0, current: false, offline: false, ...extra,
@@ -132,11 +133,182 @@ it("does not probe relay hosts, unknown tailnets or another tailnet", () => {
   expect(request).not.toHaveBeenCalled();
 });
 
+it("only keeps this PC's own previously published key during host detection", () => {
+  const own = pc("home", { current: true, loadKey: "prior" });
+  const key = vi.fn(() => "prior");
+  expect(retainedLoadKey(undefined, key)).toBeUndefined();
+  expect(retainedLoadKey({ ...own, loadKey: undefined }, key)).toBeUndefined();
+  expect(retainedLoadKey({ ...own, relayHost: own.host }, key)).toBeUndefined();
+  expect(key).not.toHaveBeenCalled();
+  expect(retainedLoadKey(own, key)).toBe("prior");
+  expect(retainedLoadKey(own, () => "rotated")).toBeUndefined();
+});
+
+it("limits outbound load checks to confirmed, synced peers when local Serve is unavailable", async () => {
+  const home = pc("home", { current: true, loadKey: "own" });
+  const work = pc("work", { loadKey: "peer" });
+  const keyed = { loadKey: "other" };
+  const items = [home, work, pc("legacy"), pc("checking", { ...keyed, checking: true }), pc("offline", { ...keyed, offline: true }),
+    pc("foreign", { ...keyed, host: "foreign.other.ts.net" }), pc("relay", { ...keyed, host: "aaaaaaaaaaaaaaaa.wink.test" })];
+  const setup = { state: "error" as const, backendState: "Running", pcs: items };
+  const request = vi.fn(async () => Response.json(liveHealth));
+  const presence = createDevicePresence(request, undefined, () => ({ proof: "signed" }));
+  for (const state of ["disabled", "checking", "missing", "serve-disabled", "not-running"] as const) {
+    expect(loadScope(undefined, { ...setup, state }, items)).toBeUndefined();
+  }
+  expect(loadScope(undefined, { ...setup, backendState: "Stopped" }, items)).toBeUndefined();
+  expect(loadScope(undefined, setup, [work])).toBeUndefined();
+  const roster = [...items, pc("undiscovered", keyed)];
+  const scope = loadScope(undefined, setup, roster);
+  expect(scope).toEqual(new Set([work.host]));
+  expect(await presence.refreshLoads(roster, scope)).toEqual([{ ...home, checking: false }, ...roster.slice(1)]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(presence.liveLoad(work.host, scope)).toBeUndefined();
+});
+
+it("withholds a pre-disconnect sample when discovery finds the same PC again", async () => {
+  let clock = 0;
+  const home = pc("home", { current: true, loadKey: "own" });
+  const work = pc("work", { loadKey: "peer" });
+  const request = vi.fn(async (...[, options]: Parameters<typeof fetch>) => {
+    const seq = clock < PC_LOAD_MS ? 101 : 102;
+    const sampleAgeMs = clock % PC_LOAD_MS;
+    const load = options?.headers ? { session, seq, at: clock - sampleAgeMs, cpu: 8, memUsed: 1, memTotal: 2 } : undefined;
+    return Response.json({ ...liveHealth, sampleAgeMs, sampleSeq: seq, load });
+  });
+  const presence = createDevicePresence(request, () => clock, () => ({ proof: "signed" }));
+  const read = async (at: number, pcs: DeviceListItem[]) => {
+    clock = at;
+    const scope = loadScope(undefined, { state: "error", backendState: "Running", pcs }, [home, work]);
+    await presence.refreshLoads([home, work], scope);
+    return presence.liveLoad(work.host, scope)?.sample.seq;
+  };
+  expect(await read(0, [work])).toBe(101);
+  expect(await read(10_000, [])).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(await read(20_000, [work])).toBeUndefined();
+  expect(await read(PC_LOAD_MS, [work])).toBe(102);
+});
+
 it.each([Response.json({ app: "other" }), Response.json(null), new Response("not json")])("rejects a non-Wink health answer", async (response) => {
   const presence = createDevicePresence(vi.fn().mockResolvedValue(response));
   const items = [pc("work")];
   presence(items, local);
   await vi.waitFor(() => expect(presence(items, local)[0].offline).toBe(true));
+});
+
+it.each([false, true])("returns the current signed sample across a plain probe (pending: %s)", async (pending) => {
+  let clock = 0;
+  let finish!: () => void;
+  const work = pc("work", { loadKey: "key" });
+  const request = vi.fn(async (...[, options]: Parameters<typeof fetch>) => {
+    const seq = clock < PC_LOAD_MS ? 101 : 102;
+    const load = options?.headers ? { session, seq, at: clock, cpu: seq - 100, memUsed: 1, memTotal: 2 } : undefined;
+    const body = { ...liveHealth, sampleSeq: seq, sampleAgeMs: clock % PC_LOAD_MS, load };
+    if (pending && clock === PC_LOAD_MS - 500) await new Promise<void>((resolve) => { finish = resolve; });
+    return Response.json(body);
+  });
+  const presence = createDevicePresence(request, () => clock, () => ({ proof: "signed" }));
+  await presence.refreshLoads([work], local);
+  expect(presence.liveLoad(work.host, local)?.sample.seq).toBe(101);
+  clock = PC_LOAD_MS - 500;
+  presence([work], local);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  clock = PC_LOAD_MS;
+  const snapshot = presence.refreshLoads([work], local);
+  if (pending) finish();
+  await snapshot;
+  expect(presence.liveLoad(work.host, local)?.sample.seq).toBe(102);
+  expect(request.mock.calls.map(([, options]) => Boolean(options?.headers))).toEqual([false, true, false, true]);
+});
+
+it("drops the current signed sample on a missing reply and signals when a fresh one arrives", async () => {
+  let clock = 0;
+  const work = pc("work", { loadKey: "key" });
+  const request = vi.fn(async (...[, options]: Parameters<typeof fetch>) => {
+    const seq = clock ? 102 : 101;
+    const load = options?.headers && clock !== PC_LOAD_MS ? { session, seq, at: clock, cpu: 0, memUsed: 1, memTotal: 2 } : undefined;
+    return Response.json({ ...liveHealth, sampleSeq: seq, sampleAgeMs: clock % PC_LOAD_MS, load });
+  });
+  const presence = createDevicePresence(request, () => clock, () => ({ proof: "signed" }));
+  const revision = () => presence.barrier(work.host, local)?.revision;
+  await presence.refreshLoads([work], local);
+  const initial = revision();
+  clock = PC_LOAD_MS;
+  await presence.refreshLoads([work], local);
+  expect(presence.liveLoad(work.host, local)).toBeUndefined();
+  const missing = revision();
+  expect(missing).not.toBe(initial);
+  clock += 2_000;
+  presence([work], local);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(presence.liveLoad(work.host, local)?.sample.seq).toBe(102);
+  expect(revision()).not.toBe(missing);
+});
+
+it("withholds the current signed sample when a delayed response crosses expiry", async () => {
+  let clock = 0;
+  const work = pc("work", { loadKey: "key" });
+  const request = vi.fn(async (...[, options]: Parameters<typeof fetch>) => {
+    if (options?.headers) clock += 600;
+    return Response.json({ ...liveHealth, sampleAgeMs: PC_LOAD_STALE_MS - 500,
+      load: { session, seq: 101, at: Date.now(), cpu: 30, memUsed: 1, memTotal: 2 } });
+  });
+  const presence = createDevicePresence(request, () => clock, () => ({ proof: "signed" }));
+  await presence.refreshLoads([work], local);
+  expect(presence.liveLoad(work.host, local)).toBeUndefined();
+  expect(presence.barrier(work.host, local)).toBeUndefined();
+});
+
+it("counts sync lag and never renews a repeated sequence on receipt", async () => {
+  let clock = 0;
+  const work = pc("work");
+  const request = vi.fn(async () => Response.json(liveHealth));
+  const presence = createDevicePresence(request, () => clock);
+  const sample = { session, seq: 96, at: Date.now(), cpu: 2, memUsed: 1, memTotal: 2 };
+  await presence.refreshLoads([work], local);
+  expect(presence.barrier(work.host, local, sample)?.ttlMs).toBe(PC_LOAD_MS - liveHealth.sampleAgeMs);
+  clock = PC_LOAD_MS;
+  await presence.refreshLoads([work], local);
+  expect(presence.allowsLoad(work.host, local, sample)).toBe(false);
+  clock = PC_LOAD_STALE_MS;
+  await presence.refreshLoads([work], local);
+  expect(presence.barrier(work.host, local)).toBeUndefined();
+});
+
+it("does not repeat an unsigned request when this PC cannot sign", async () => {
+  const request = vi.fn(async () => Response.json(liveHealth));
+  const presence = createDevicePresence(request, undefined, () => undefined);
+  const work = pc("work", { loadKey: "peer" });
+  const [row] = await presence.refreshLoads([work], local);
+  expect(row).toMatchObject({ offline: false, checking: false });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(presence.liveLoad(work.host, local)).toBeUndefined();
+});
+
+it("does not send proof to an older peer and waits for a post-reconnect sample", async () => {
+  let clock = 0;
+  const older = pc("old", { loadKey: "old" });
+  const work = pc("work", { loadKey: "key" });
+  const request = vi.fn(async (...[url, options]: Parameters<typeof fetch>) => {
+    if (String(url).includes(older.host)) return Response.json({ app: "openmausbot" });
+    if (clock === PC_LOAD_MS) return Response.json({}, { status: 503 });
+    const seq = clock < PC_LOAD_MS ? 101 : clock < 2 * PC_LOAD_MS ? 102 : 103;
+    const sampleAgeMs = seq === 102 ? 10_000 : 0;
+    const load = options?.headers ? { session, seq, at: clock - sampleAgeMs, cpu: 17, memUsed: 1, memTotal: 2 } : undefined;
+    return Response.json({ ...liveHealth, sampleSeq: seq, sampleAgeMs, load });
+  });
+  const presence = createDevicePresence(request, () => clock, () => ({ proof: "signed" }));
+  const snapshot = async (at: number) => {
+    clock = at;
+    await presence.refreshLoads([older, work], local);
+    return presence.liveLoad(work.host, local)?.sample.seq;
+  };
+  expect(await snapshot(0)).toBe(101);
+  expect(await snapshot(PC_LOAD_MS)).toBeUndefined();
+  expect(await snapshot(PC_LOAD_MS + 2_000)).toBeUndefined();
+  expect(await snapshot(2 * PC_LOAD_MS)).toBe(103);
+  expect(request.mock.calls.filter(([url]) => String(url).includes(older.host)).every(([, options]) => !options?.headers)).toBe(true);
 });
 
 function hangingProbe() {
