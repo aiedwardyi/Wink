@@ -1823,34 +1823,38 @@ export function Sidebar({
                   </button>
                   {newSectionOpen ? (
                     <form
-                      className="flex items-center gap-1.5 px-2.5 py-1"
+                      className={cn("flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink", MENU_ITEM_HOVER)}
                       onSubmit={(e) => {
                         e.preventDefault();
                         createSection(newSectionName);
                       }}
                     >
-                      <input
-                        ref={newSectionRef}
-                        autoFocus
-                        maxLength={60}
-                        value={newSectionName}
-                        onChange={(e) => setNewSectionName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            e.stopPropagation();
-                            setNewSectionOpen(false);
-                            setNewSectionName("");
-                          }
-                        }}
-                        placeholder={t("chrome.newContextName")}
-                        aria-label={t("chrome.newContextName")}
-                        className="w-full rounded-lg bg-raised/70 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none max-md:text-[16px]"
-                      />
+                      <FolderPlus size={16} className="text-ink-secondary" />
+                      {/* One label line tall; phones draw a 16 px field at 14 px, since iOS zooms into anything smaller. */}
+                      <span className="h-[1lh] min-w-0 flex-1">
+                        <input
+                          ref={newSectionRef}
+                          autoFocus
+                          maxLength={60}
+                          value={newSectionName}
+                          onChange={(e) => setNewSectionName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.stopPropagation();
+                              setNewSectionOpen(false);
+                              setNewSectionName("");
+                            }
+                          }}
+                          placeholder={t("chrome.newContextName")}
+                          aria-label={t("chrome.newContextName")}
+                          className="block size-full text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none max-md:w-[calc(100%/0.875)] max-md:origin-left max-md:scale-[0.875] max-md:text-[16px]"
+                        />
+                      </span>
                       <button
                         type="submit"
                         disabled={!newSectionName.trim()}
                         className={cn(
-                          "shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] font-medium",
+                          "h-5 shrink-0 rounded-lg px-2 text-[12px] font-medium",
                           newSectionName.trim() ? "bg-accent text-panel" : "bg-raised/70 text-ink-secondary",
                         )}
                       >

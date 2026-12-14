@@ -919,7 +919,7 @@ export const en = {
   "chrome.renameChannel": "Rename {name}",
   "chrome.saveChannelName": "Save group name",
   "chrome.cancelChannelRename": "Cancel group rename",
-  "chrome.newContextName": "New section name",
+  "chrome.newContextName": "Section name",
   "chrome.waitingForYou": "Waiting for you…",
   "chrome.working": "Working…",
   "chrome.workingIn": "Working in {name}",

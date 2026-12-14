@@ -43,6 +43,17 @@ const typeInto = (input: HTMLInputElement, value: string) => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
+const classNumber = (node: Element, prefix: string) => {
+  const name = [...node.classList].find((candidate) => candidate.startsWith(prefix));
+  return name === undefined ? undefined : Number.parseFloat(name.slice(prefix.length));
+};
+
+// Phones keep fields at 16 px so iOS doesn't zoom the page, and may scale one down to look smaller.
+const drawnTextPx = (field: Element, phone: boolean) =>
+  phone
+    ? (classNumber(field, "max-md:text-[") ?? classNumber(field, "text-[")!) * (classNumber(field, "max-md:scale-[") ?? 1)
+    : classNumber(field, "text-[");
+
 function stubFetch(patchCalls: Array<{ path: string; body: unknown }>, bots: ReturnType<typeof bot>[], syncedSections?: string[]) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
@@ -152,6 +163,29 @@ describe("bot list new section", () => {
       expect(host.querySelector("[data-new-menu] input")).toBeNull();
       expect(host.querySelector('[data-sidebar-section-id="section:Fresh"]')).toBeNull();
       expect(window.localStorage.getItem(SIDEBAR_EXTRA_SECTIONS_KEY)).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("opens the name box in place of the New section row, at the menu's text size on phone and desktop", async () => {
+    stubFetch([], [bot("a")]);
+    const { host, root } = await renderSidebar();
+    try {
+      await act(async () => plusButton(host).click());
+      const item = [...host.querySelectorAll<HTMLButtonElement>("[data-new-menu] button")].find((node) => node.textContent === "New section")!;
+      const rowClass = item.className;
+      const icon = item.querySelector("svg")!.outerHTML;
+      const rowPx = classNumber(item, "text-[");
+      await act(async () => item.click());
+      const input = host.querySelector<HTMLInputElement>("[data-new-menu] input")!;
+      expect(drawnTextPx(input, true)).toBe(rowPx);
+      expect(drawnTextPx(input, false)).toBe(rowPx);
+      expect(classNumber(input, "max-md:text-[")).toBe(16);
+      const row = input.closest("form")!;
+      expect(row.firstElementChild!.outerHTML).toBe(icon);
+      expect(row.className).toBe(rowClass);
     } finally {
       await act(async () => root.unmount());
       host.remove();
