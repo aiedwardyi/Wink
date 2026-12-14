@@ -22,8 +22,10 @@ export interface MyRoomBotDeps {
   /** The bot's task thread still exists. */
   hasTask(botId: string, threadId: string): boolean;
   createTask(botId: string, title: string): { threadId: string } | null;
-  /** `prompt` goes to the model; `typed` is the task's user row. `readOnly` when the asker can't make bots work; `guest` when anyone but this PC's person asked; `repliedTo` names who wrote the line a Reply answers. */
-  startTurn(botId: string, threadId: string, prompt: string, typed: string, failed: () => void, readOnly: boolean, guest: boolean, repliedTo?: string): Promise<unknown>;
+  /** `prompt` goes to the model; `typed` is the task's user row. `readOnly` when the asker can't make bots work; `guest` when anyone but this PC's person asked; `repliedTo` names who wrote the line a Reply answers; `lane` asks for the busy bot's room lane. */
+  startTurn(botId: string, threadId: string, prompt: string, typed: string, failed: () => void, readOnly: boolean, guest: boolean, repliedTo?: string, lane?: boolean): Promise<unknown>;
+  /** The busy bot's room lane could take a read-only turn now, by the host's lane rules. */
+  lane?(botId: string, threadId?: string): boolean;
   /** The bot's engine can run a read-only turn. */
   readOnlyTurns(botId: string, threadId: string): boolean;
   messagesFor(threadId: string): Message[];
@@ -31,7 +33,8 @@ export interface MyRoomBotDeps {
   interrupt(botId: string, threadId: string): Promise<void>;
 }
 
-type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry };
+/** `main`: the ask needs full access, so it waits for the bot's own turn. */
+type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; main?: boolean };
 type Running = Waiting & { since: number; pictureAbort: AbortController };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
@@ -173,6 +176,8 @@ export class MyRoomBotTurns {
   }
 
   drain(): void {
+    // a bot's asks keep their order: one that waits holds the ones behind it
+    const held = new Set<string>();
     for (const row of [...this.waiting]) {
       const room = joinedRoom(row.roomId);
       const bot = myRoomBots(row.roomId).find((candidate) => candidate.id === row.id && candidate.botId === row.botId);
@@ -191,13 +196,17 @@ export class MyRoomBotTurns {
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, undefined);
         continue;
       }
-      if (this.active.has(row.botId) || this.deps.busy(row.botId)) {
+      const busy = this.active.has(row.botId) || this.deps.busy(row.botId);
+      // a bot busy with its own turn answers a read-only ask on its room lane, as the host's bots do
+      const lane = busy && !this.active.has(row.botId) && !held.has(row.botId) && !row.main && this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true;
+      if (busy && !lane) {
+        held.add(row.botId);
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, { waiting: true });
         continue;
       }
       this.waiting.splice(this.waiting.indexOf(row), 1);
       this.active.set(row.botId, row);
-      void this.run(row, bot, listed.name);
+      void this.run(row, bot, listed.name, lane);
     }
   }
 
@@ -208,7 +217,7 @@ export class MyRoomBotTurns {
     this.deps.changed(roomId);
   }
 
-  private async run(row: Waiting, bot: MyRoomBot, roomName: string): Promise<void> {
+  private async run(row: Waiting, bot: MyRoomBot, roomName: string, lane = false): Promise<void> {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
     const local = this.deps.bot(bot.botId);
@@ -217,7 +226,8 @@ export class MyRoomBotTurns {
       this.active.delete(bot.botId);
       return this.set(roomId, bot.id, { error: "failed" });
     }
-    this.set(roomId, bot.id, { working: true, since: Date.now() });
+    // a lane run shows working once its ask is known to be read-only
+    if (!lane) this.set(roomId, bot.id, { working: true, since: Date.now() });
     let mine: Running | undefined;
     try {
       let threadId = bot.threadId && this.deps.hasTask(local.id, bot.threadId) ? bot.threadId : null;
@@ -250,6 +260,16 @@ export class MyRoomBotTurns {
         this.set(roomId, bot.id, posted.ok ? undefined : { error: "failed" });
         return queueMicrotask(() => this.drain());
       }
+      if (lane) {
+        // a lane turn is read-only: an ask with full access waits for the bot's own turn, ahead of the asks behind it
+        if (!readOnly) {
+          row.main = true;
+          this.active.delete(bot.botId);
+          this.waiting.unshift(row);
+          return queueMicrotask(() => this.drain());
+        }
+        this.set(roomId, bot.id, { working: true, since: Date.now() });
+      }
       const trusted = [...(works.has("host") ? [state.host] : []), ...state.people.filter((person) => works.has(person.id)).map((person) => person.name)].map((name) => JSON.stringify(name));
       const hostWorks = state.people.every((person) => person.works !== undefined)
         ? inert` "Can make bots work" on ${JSON.stringify(state.host)}'s Wink: ${state.people.map((person) => `${JSON.stringify(person.name)} ${person.works ? "on" : "off"}`).join(", ")}; your @ to ${JSON.stringify(state.host)}'s bots asks as ${me}.`
@@ -273,7 +293,7 @@ export class MyRoomBotTurns {
       this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController() }));
       await this.deps.startTurn(local.id, threadId, prompt, entry.text, () => {
         if (this.running.get(threadId) === mine) void this.settled(threadId, false);
-      }, readOnly, readOnly || sender !== room.me.id, quote?.author.name);
+      }, readOnly, readOnly || sender !== room.me.id, quote?.author.name, lane);
       // a Stop before dispatch cancels the turn without a turn.completed
       if (this.stopped.has(threadId) && this.running.get(threadId) === mine && !this.deps.busy(local.id)) void this.settled(threadId, false);
     } catch (error) {

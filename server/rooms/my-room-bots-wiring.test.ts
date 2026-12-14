@@ -26,3 +26,13 @@ it("lets the memory pass save from a joined room's task like any other task", ()
 it("routes a sent line to this PC's bots off the send path", () => {
   expect(source).toContain("onSent: (roomId, entry) => setImmediate(() => myRoomBotTurns.sent(roomId, entry)),");
 });
+
+it("gives a joined room's read-only asks the host's room lane", () => {
+  expect(source).toContain("  lane: roomLaneOpen,");
+  expect(between("function claimRoomLane(", "\n}\n")).toContain("roomLanes.claim(botId, threadId)");
+  expect(between("async function startTurn(", "\n}\n")).toContain("claimRoomLane(botId, opts.threadId)");
+  expect(between("const myRoomBotTurns: MyRoomBotTurns", "\n});\n")).toContain("laneKey(bot.id)");
+  // a lane turn's end leaves the bot's own turn working, with its live screen
+  expect(source).toContain("if (roomLanes.thread(bot.id) === event.threadId) queueMicrotask(drainQueuedSends);");
+  expect(source).toContain("if (screenPollers.has(bot.id) && roomLanes.thread(bot.id) !== event.threadId) {");
+});

@@ -597,7 +597,74 @@ describe("a room bot's @ to this PC's bot", () => {
 
   it("waits behind a busy bot, then answers", async () => {
     let busy = true;
-    Object.assign(deps, { busy: () => busy });
+    Object.assign(deps, { busy: () => busy, lane: () => true });
+    const turns = new MyRoomBotTurns(deps);
+    // this PC's person asks with full access, which never runs on the lane
+    turns.sent(ROOM, line(peter, "@Pete-Coder over to you", now()));
+    await settle();
+    expect(turns.turn(ROOM, PETE.id)).toEqual({ waiting: true });
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    busy = false;
+    await turns.settled("private-task", true);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(1);
+    // full access, on the bot's own turn
+    expect(deps.startTurn.mock.calls[0][5]).toBe(false);
+    expect(deps.startTurn.mock.calls[0][8]).toBeFalsy();
+  });
+
+  it("answers a read-only ask on the room lane while its owner's 1:1 turn runs", async () => {
+    Object.assign(deps, { busy: () => true, lane: () => true });
+    const turns = new MyRoomBotTurns(deps);
+    const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder is the deck ready?", now());
+    turns.heard(ROOM, ask);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(1);
+    // read-only, asked by someone else, no quote, on the lane
+    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([true, true, undefined, true]);
+    thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Yes, it's in the shared folder." });
+    await turns.settled("task-1", true);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Yes, it's in the shared folder.", ask.id);
+    expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
+  });
+
+  it("keeps the asks behind a full-access one waiting, in order", async () => {
+    let busy = true;
+    Object.assign(deps, { busy: () => busy, lane: () => true });
+    const turns = new MyRoomBotTurns(deps);
+    turns.sent(ROOM, line(peter, "@Pete-Coder ship it", now()));
+    turns.heard(ROOM, line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder is it shipped?", now()));
+    await settle();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    busy = false;
+    await turns.settled("private-task", true);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual(["@Pete-Coder ship it"]);
+  });
+
+  it("answers a mention on the lane once, not again when the bot's own turn ends", async () => {
+    let busy = true;
+    Object.assign(deps, { busy: () => busy, lane: () => true });
+    const turns = new MyRoomBotTurns(deps);
+    const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder status?", now());
+    turns.heard(ROOM, ask);
+    await settle();
+    const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "On track.", { ...now(), replyToId: ask.id });
+    deps.client.botSend.mockResolvedValueOnce({ ok: true, value: answer });
+    thread.push({ id: "a", at: answer.at, role: "bot", kind: "text", text: answer.text });
+    await turns.settled("task-1", true);
+    turns.heard(ROOM, line(edbot, "@Pete-Coder status?", { ...now(), turnRootId: ask.id }));
+    busy = false;
+    await turns.settled("private-task", true);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(1);
+    expect(deps.client.botSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a lane ask waiting when the lane is taken, then answers it once", async () => {
+    let busy = true;
+    Object.assign(deps, { busy: () => busy, lane: () => true });
+    deps.startTurn.mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "BOT_BUSY" }));
     const turns = new MyRoomBotTurns(deps);
     turns.heard(ROOM, line(edbot, "@Pete-Coder over to you", now()));
     await settle();
@@ -605,7 +672,8 @@ describe("a room bot's @ to this PC's bot", () => {
     busy = false;
     await turns.settled("private-task", true);
     await settle();
-    expect(deps.startTurn).toHaveBeenCalledTimes(1);
+    expect(deps.startTurn).toHaveBeenCalledTimes(2);
+    expect(deps.startTurn.mock.calls[1][8]).toBe(false);
   });
 
   it("ends the chain on Stop until a person speaks", async () => {
