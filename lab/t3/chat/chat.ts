@@ -281,7 +281,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       || !["started", "queued", "steered", "restarted"].includes(receipt.delivery)) {
       throw new Refusal(502, "Invalid delivery receipt");
     }
-    const row: Message = {
+    const row: Message & { trialSelection: ModelSelection } = {
+      trialSelection: target,
       id: sendId, sendId, text, role: "user", kind: "text", at: Date.now(),
       parentId: fork?.parentId, waited: deliver === "after" || undefined,
     };

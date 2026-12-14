@@ -9,6 +9,7 @@ import { chromium, type BrowserContextOptions, type Page } from "playwright";
 import { build } from "vite";
 import { startBridge, type Assets } from "./bridge.ts";
 import type { ChatOptions, OpenT3 } from "./chat.ts";
+import { trialView } from "./view-build.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const scratch = join(root, ".omb-scratch");
@@ -16,7 +17,7 @@ const scratch = join(root, ".omb-scratch");
 async function buildChat() {
   const result = await build({
     root, configFile: false, envFile: false, logLevel: "error",
-    plugins: [tailwindcss({ optimize: false })],
+    plugins: [trialView, tailwindcss({ optimize: false })],
     resolve: { alias: { "@": join(root, "src") } },
     cacheDir: join(scratch, "vite"),
     worker: { format: "es" },
