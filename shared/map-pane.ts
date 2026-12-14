@@ -14,6 +14,8 @@ export interface MapWorker {
   editedAt: number;
   /** Identifies a completed working tree read, even when file times repeat. */
   revision?: string;
+  /** Tracks project paths even when the file list only includes the bot's writes. */
+  repoRevision?: string;
   path?: string;
   reason?: string;
   files: MapFile[];

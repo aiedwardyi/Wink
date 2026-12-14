@@ -180,6 +180,26 @@ it("adds and drops files in an open All files tree as the helper's changes land"
   expect(rows()).toEqual([]);
 });
 
+it("updates an open bot tree for a new manual file without giving it a change marker", async () => {
+  const bot = { ...workers[0], id: "self-project", path: "task.txt", files: [{ path: "task.txt", added: 1, removed: 0 }] };
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...bot, revision: "one", repoRevision: "initial" }]);
+  await click(filesToggle());
+  await click(named('[role="radio"]', "All files"));
+  expect(rows()).not.toContain("personal.txt");
+  repo.paths.push("personal.txt");
+  onTestFinished(() => void repo.paths.pop());
+  await emit([{ ...bot, revision: "two", repoRevision: "added" }]);
+  await emit([{ ...bot, revision: "three", repoRevision: "added" }]);
+  await type("personal");
+  expect(rows()).toEqual(["personal.txt"]);
+  expect(asked().filter(url => url.includes("/repo?"))).toHaveLength(2);
+  const manual = named(".code-tree-row", "personal.txt");
+  expect(manual?.querySelector("i")).toBeNull();
+  await click(manual);
+  expect(paneTabs("t1")).toContainEqual(expect.objectContaining({ path: "personal.txt", src: "/api/bots/bot/map/raw?worker=self-project&path=personal.txt" }));
+});
+
 it("keeps the last diff up under a failed label with Retry once the stream drops", async () => {
   await show();
   await act(async () => { stream.onerror?.(); });

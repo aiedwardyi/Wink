@@ -117,14 +117,14 @@ export function createMapPane(deps: MapPaneDeps) {
         const { pane } = record;
         const fork = pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
         const common = [...panes.values()].find(value => value.base)?.base ?? undefined;
-        const { files, more } = await mapFiles(record.root, fork, common, pane.self);
+        const { files, more, repoRevision } = await mapFiles(record.root, fork, common, pane.self);
         if (closed || !record.watcher) return;
         const latest = record.path && files.some(file => file.path === record.path)
           ? { path: record.path, at: Date.now() } : await latestMapFile(record.root, files);
         const reason = await deps.reason?.(botId, pane, latest.at);
         if (closed || !record.watcher || record.pane !== pane) return;
         record.fork = fork;
-        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), editedAt: latest.at, path: latest.path, reason };
+        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), repoRevision, editedAt: latest.at, path: latest.path, reason };
         record.path = undefined;
         if (!quiet) send();
       } catch {
@@ -283,8 +283,9 @@ export function createMapPane(deps: MapPaneDeps) {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
       const read = record.base ? mapRepoFiles(root).then(paths => { lists.set(root, paths); return { paths }; }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
-      // A Git list drifts mostly by the worker's own edits, which Map adds from the snapshot: the last list paints at once, this read serves the next open.
-      const last = lists.get(root);
+      // Helpers overlay live changes on the cached list. The bot's snapshot
+      // omits manual changes, so its tree needs the current read.
+      const last = record.pane.self ? undefined : lists.get(root);
       if (last) { read.catch(() => lists.delete(root)); return json(res, 200, { name: basename(root), paths: last }); }
       try { return json(res, 200, { name: basename(root), ...await read }); }
       catch { return json(res, 503, { error: "Could not list the files" }); }

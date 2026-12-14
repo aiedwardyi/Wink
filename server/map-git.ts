@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -110,7 +111,7 @@ export async function mapTrunkFork(cwd: string): Promise<string | null> {
   return /^[a-f0-9]{40,64}$/.test(fork) ? fork : head;
 }
 
-export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number }> {
+export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number; repoRevision?: string }> {
   const [numstat, untracked, { ranges }] = await Promise.all([
     mapGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", base, "--"]),
     mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], LIST_LIMIT),
@@ -123,10 +124,15 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
   const key = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
   const own = writes && new Set(writes.map(key));
   const include = (path: string) => !own || own.has(key(path));
+  // All files needs to hear about paths outside the bot's writes. Use the Git
+  // reads above so edits to the same paths don't keep reloading the whole tree.
+  const pathHash = own && createHash("sha256").update(base).update(untracked).update("\0");
   const files: MapFile[] = [];
   for (const line of numstat.split("\0").filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
-    if (match && include(match[3])) {
+    if (!match) continue;
+    pathHash?.update(match[3]).update("\0");
+    if (include(match[3])) {
       const file: MapFile = { path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
       if (!file.added && await lstat(resolve(cwd, file.path)).then(() => false, () => true)) file.deleted = true;
@@ -148,7 +154,7 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
       files.push(file);
     } catch {}
   }
-  return { files, more: fresh.length - shown };
+  return { files, more: fresh.length - shown, repoRevision: pathHash?.digest("hex") };
 }
 
 type Hunk = [start: number, count: number, at: number, length: number];

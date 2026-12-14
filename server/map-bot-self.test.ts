@@ -597,6 +597,27 @@ it("marks only recorded writes and keeps unrelated changes in All files", async 
   map.close();
 });
 
+it("lists a new manual file on the first read after a bot snapshot without marking it", async () => {
+  const { root } = repo();
+  writeFileSync(join(root, "task.txt"), "automated");
+  const map = await open([edited(["task.txt"])], root);
+  const [first] = (await map.until(() => true)).workers;
+  const list = () => fetch(`${map.url}/repo?worker=${first.id}`).then(res => res.json());
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["task.txt"]) });
+
+  writeFileSync(join(root, "personal.txt"), "manual");
+  const [next] = (await map.until(data => data.workers[0]?.revision !== first.revision)).workers;
+  expect(next.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["personal.txt", "task.txt"]) });
+  expect(next.repoRevision).not.toBe(first.repoRevision);
+  expect(await fetch(`${map.url}/raw?worker=${first.id}&path=personal.txt`).then(res => res.text())).toBe("manual");
+
+  writeFileSync(join(root, "task.txt"), "revised\ntask");
+  const [editedTask] = (await map.until(data => data.workers[0]?.files[0]?.added === 2)).workers;
+  expect(editedTask.repoRevision).toBe(next.repoRevision);
+  map.close();
+});
+
 it("finds a bot write beyond 200 unrelated untracked files", async () => {
   const { root } = repo();
   for (let i = 0; i < 200; i++) writeFileSync(join(root, `out-${i}.txt`), "");
