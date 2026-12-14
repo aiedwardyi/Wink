@@ -1,6 +1,7 @@
 import { unlinkSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
+import { rankSchema } from "../shared/sidebar-rank.ts";
 
 import { BOT_AVATAR_PICKER_ORDER, botAvatarChoiceSchema, botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
@@ -352,6 +353,11 @@ export function createBotRoutes(deps: BotRouteDeps) {
         else if (typeof body.pinnedMessageId === "string" && /^[\w-]+$/.test(body.pinnedMessageId)) {
           patch.pinnedMessageId = body.pinnedMessageId;
         } else return json(res, 400, { error: "pinnedMessageId must be a message id" });
+      }
+      if (body.rank !== undefined) {
+        const rank = rankSchema.safeParse(body.rank);
+        if (!rank.success) return json(res, 400, { error: "Invalid rank" });
+        patch.rank = rank.data;
       }
       if (section !== undefined) patch.section = section ?? undefined;
       if (body.chiefOfStaff === false) patch.chiefOfStaff = false;

@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import type { BotHooks } from "./bot-hooks.ts";
+import { seedRows } from "./sidebar-ranks.ts";
 import { TrashList } from "./bot-trash.ts";
 import { indexMailRow, rebuildMailIndex } from "./mail-index.ts";
 import type { UsageWaitView } from "./limit-wait-store.ts";
@@ -379,6 +380,7 @@ export interface GroupRecord {
   /** sidebar section heading this room is filed under; shares the bots'
    * namespace so one heading can hold a project's room and its people */
   section?: string;
+  rank?: string;
   pinned?: boolean;
   /** New rooms start with setup skipped, so older builds skip the setup page
    * too; both null is a room still pending from before. Records from before
@@ -681,6 +683,7 @@ export interface BotRecord {
   hidden?: boolean;
   /** Optional labeled divider used to organize this bot in the sidebar. */
   section?: string;
+  rank?: string;
   /** the one message pinned to the top of this bot's active thread; a pin
    * that no longer resolves (branch switched away, deleted) renders nothing */
   pinnedMessageId?: string;
@@ -1045,6 +1048,14 @@ export class Store {
     writeFileAtomic(file, json, { mode: 0o600 });
   }
 
+  seedRanks(ranks: Record<string, string>, onRoom: (group: GroupRecord, rank: string) => void) {
+    seedRows(this.bots, "bot:", ranks, () => this.saveBots(), (bot) => this.emit({ type: "bot", botId: bot.id }));
+    seedRows(this.groups, "group:", ranks, () => this.saveGroups(), (group) => {
+      onRoom(group, group.rank!);
+      this.emit({ type: "group", groupId: group.id });
+    });
+  }
+
   saveBots() {
     this.botsSave.now();
   }
@@ -1225,9 +1236,10 @@ export class Store {
     ).sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1))[0];
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "rank" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
+    const before = patch.rank ? { ...group } : undefined;
     const wasBusy = Boolean(group.busyBotId);
     const lead = group.defaultResponder;
     if (patch.unread === false) group.readAt = Date.now();
@@ -1251,7 +1263,12 @@ export class Store {
         this.removedLeads.delete(id);
       }
     }
-    this.saveGroups();
+    try {
+      this.saveGroups();
+    } catch (error) {
+      if (before) this.groups[this.groups.indexOf(group)] = before;
+      throw error;
+    }
     if (Object.prototype.hasOwnProperty.call(patch, "memberIds")) this.repairRoomTaskPacketOwners(group);
     this.emit({ type: "group", groupId: group.id });
     return group;
@@ -1902,14 +1919,20 @@ export class Store {
     // earlier chat lines from re-remembering the folder on a later turn.
     const clearingCwd = Object.prototype.hasOwnProperty.call(patch, "cwd") && patch.cwd == null;
     if (patch.unread === false) bot.readAt = Date.now();
+    const before = patch.rank ? { ...bot } : undefined;
     Object.assign(bot, patch);
     if (clearingCwd) {
       delete bot.cwd;
       delete bot.lastProjectCwd;
       bot.projectFolderClearedAt = Date.now();
     }
-    if (opts.soon) this.saveBotsSoon();
-    else this.saveBots();
+    try {
+      if (opts.soon) this.saveBotsSoon();
+      else this.saveBots();
+    } catch (error) {
+      if (before) this.bots[this.bots.indexOf(bot)] = before;
+      throw error;
+    }
     this.emit({ type: "bot", botId: id });
     return bot;
   }

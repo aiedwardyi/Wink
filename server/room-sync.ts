@@ -8,6 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { seedRankSchema } from "../shared/sidebar-rank.ts";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
@@ -45,7 +46,7 @@ const MEMBER = "member.";
 const SEAT = "seat.";
 const SEAL = "seal.";
 const DEVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
-const FIELDS = ["name", "bulletin", "section", "pinned", "pinnedMessageId", "setupCompletedAt", "setupSkippedAt", "defaultResponder"] as const;
+const FIELDS = ["name", "bulletin", "section", "rank", "pinned", "pinnedMessageId", "setupCompletedAt", "setupSkippedAt", "defaultResponder"] as const;
 const CLEARED_BY_NULL = new Set(["section", "pinnedMessageId"]);
 
 const pendingSchema = z.object({
@@ -130,12 +131,15 @@ function record(host: RoomSyncHost, entry: Pending): void {
 export function roomEdited(host: RoomSyncHost, before: GroupRecord, patch: Partial<GroupRecord>): void {
   if (before.hosted) return;
   const changes: Record<string, unknown> = {};
-  for (const field of FIELDS) if (field in patch) changes[field] = patch[field] ?? null;
+  for (const field of FIELDS) if (field in patch && (field !== "rank" || patch.rank !== before.rank)) changes[field] = patch[field] ?? null;
   if (patch.memberIds) {
     for (const id of patch.memberIds) if (!before.memberIds.includes(id)) changes[`${MEMBER}${id}`] = true;
     for (const id of before.memberIds) if (!patch.memberIds.includes(id)) changes[`${MEMBER}${id}`] = false;
   }
-  if (Object.keys(changes).length) record(host, { groupId: before.id, at: host.now(), changes });
+  const fields = Object.keys(changes);
+  if (!fields.length) return;
+  const seed = fields.length === 1 && changes.rank && seedRankSchema.safeParse(changes.rank).success;
+  record(host, { groupId: before.id, at: seed ? 1 : host.now(), changes });
 }
 
 export function roomRemoved(host: RoomSyncHost, group: GroupRecord): void {
@@ -218,7 +222,11 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
       const { sync, held } = toSync(store, settings.botMap, createChanges(group));
       if (!write(group.id, sync, group.createdAt)) continue;
       marked.add(group.id);
-      file.pending = file.pending.filter((entry) => entry.groupId !== group.id || entry.deleted);
+      // Creation covers the regular fields. Keep the rank edit's original time.
+      for (const entry of file.pending) {
+        if (entry.groupId === group.id && entry.changes.rank) entry.changes = { rank: entry.changes.rank };
+      }
+      file.pending = file.pending.filter((entry) => entry.groupId !== group.id || entry.deleted || entry.changes.rank);
       if (Object.keys(held).length) file.pending.push({ groupId: group.id, at: group.createdAt, changes: held });
     }
   }
