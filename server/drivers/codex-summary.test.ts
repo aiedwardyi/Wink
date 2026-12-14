@@ -205,8 +205,18 @@ describe("Codex summaries", () => {
     }
   });
 
-  it("R10 compacts with a model summary instead of the fallback", async () => {
-    const prepared = await prepareModelContext({ messages: history(), contextWindow: 200_000, taskRecordText: "Verify the pending research", summarize: inlineSummarizer(instance, 0) });
+  it("keeps a foreground Codex send independent of summary generation", async () => {
+    const summarize = inlineSummarizer(instance, 0);
+    expect(summarize).toBeUndefined();
+    const prepared = await prepareModelContext({ messages: history(), contextWindow: 200_000, taskRecordText: "Verify the pending research", summarize });
+    expect(prepared.status).toBe("ready");
+    if (prepared.status !== "ready") throw new Error("context preparation failed");
+    expect(isFallbackSummary(prepared.compaction!.summary)).toBe(true);
+    expect(calls.some((call) => call.method === "thread/start")).toBe(false);
+  });
+
+  it("R10 compacts with a model summary when explicitly requested", async () => {
+    const prepared = await prepareModelContext({ messages: history(), contextWindow: 200_000, taskRecordText: "Verify the pending research", summarize: (prompt) => instance.generateText!(prompt) });
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") throw new Error("context preparation failed");
     expect(prepared.compaction).toBeDefined();
