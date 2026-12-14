@@ -6,6 +6,11 @@ import { hostJobLine, type OfflineJob } from "./group-jobs";
 type Room = Group | JoinedRoomDetail;
 type Pending = { roomId: string; threadId?: string; seat?: string; host?: boolean; jobs: OfflineJob[] };
 
+// The door registers the reader before it sends status. A link alone has no presence list.
+export function hasRoomPresence(room: JoinedRoomDetail) {
+  return room.link === "live" && Boolean(room.online?.length || room.working?.length || room.waiting?.length);
+}
+
 function pendingJobs(view: Room | null | undefined, last?: Pending) {
   if (!view) return;
   const joined = "roomId" in view ? view : undefined;
@@ -24,8 +29,7 @@ function pendingJobs(view: Room | null | undefined, last?: Pending) {
   if (joined && (joined.status !== "joined" || (!host && !people.has(joined.me.id)))) return;
 
   const online = new Set(joined?.online ?? room?.online);
-  // The door registers the reader before it sends status. A link alone has no presence list.
-  const confirmed = !joined || (joined.link === "live" && (online.size > 0 || working.length > 0 || waiting.length > 0));
+  const confirmed = !joined || hasRoomPresence(joined);
   const owners = new Map(roster.teamBots?.map(bot => [bot.id, bot.owner]));
   const bots = new Set(joined?.state?.bots?.map(bot => bot.id));
   const eligible = (id: string, owner: string | undefined) => owner

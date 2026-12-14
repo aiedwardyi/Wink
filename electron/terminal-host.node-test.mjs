@@ -13,6 +13,7 @@ import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
+import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
@@ -39,6 +40,51 @@ function fixture(options = {}) {
   });
   return { host, event, owner, children, events, input: { botId: "bot-1", cols: 80, rows: 24 } };
 }
+
+for (const failure of ["missing folder", "oversized prompt"]) {
+  test(`registered launch rejects ${failure} before publishing a pane and permits retry`, { skip: process.platform !== "win32" }, async t => {
+    let ready = failure !== "missing folder";
+    const f = fixture({ platform: "win32", owner: () => f.owner,
+      mailbox: () => ({ profile: os.tmpdir(), token: "fixture", url: "http://127.0.0.1:9" }),
+      resolveCwd: async () => ready ? os.tmpdir() : path.join(os.tmpdir(), randomUUID()) });
+    const bridge = createTerminalBridge({ host: f.host });
+    t.after(async () => { await bridge.close(); await f.host.dispose(); });
+    const access = await bridge.start();
+    const open = (prompt) => fetch(access.url + "/v1/bots/bot-1/terminal/open", {
+      method: "POST", headers: { authorization: "Bearer " + terminalReadGrant(access.token, "bot-1") },
+      body: JSON.stringify({ label: "Review", command: "codex " + prompt, helperRun: randomUUID() }),
+    });
+    const rejected = await open(ready ? "a".repeat(9500) : "review");
+    assert.equal(rejected.ok, false);
+    const body = await rejected.json();
+    assert.match(body.error, ready ? /too long/ : /folder is unavailable/);
+    assert.equal(f.events.filter(([name]) => name === "terminal:opened").length, 0);
+    assert.equal(f.children.length, 0);
+    assert.equal(body.notDispatched, true);
+    ready = true;
+    assert.equal((await open("review")).ok, true);
+    assert.equal(f.children.length, 1);
+    assert.equal(f.children[0].writes.length, 1);
+  });
+}
+
+test("a possible first write never permits a second launch", { skip: process.platform !== "win32" }, async t => {
+  let writes = 0;
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  f.owner.send = channel => {
+    if (channel === "terminal:opened") f.children[0].write = () => { writes++; throw new Error("write interrupted"); };
+  };
+  const bridge = createTerminalBridge({ host: f.host });
+  t.after(async () => { await bridge.close(); await f.host.dispose(); });
+  const access = await bridge.start();
+  const response = await fetch(access.url + "/v1/bots/bot-1/terminal/open", {
+    method: "POST", headers: { authorization: "Bearer " + terminalReadGrant(access.token, "bot-1") },
+    body: JSON.stringify({ label: "Review", command: "codex review", helperRun: randomUUID() }),
+  });
+  assert.equal(writes, 1);
+  assert.equal(response.ok, false);
+  assert.equal((await response.json()).notDispatched, undefined);
+});
 
 describe("captured worker account projections", () => {
   test("normalizes supported engines and excludes other managed engines from account runs", async (t) => {

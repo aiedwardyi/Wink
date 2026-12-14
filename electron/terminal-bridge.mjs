@@ -268,6 +268,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
       const typing = live && grantMatches(req.headers.authorization, terminalInputGrant(token, botId));
       if (!sendOnly && !typing && !bearerMatches(req.headers.authorization, token, botId)) return json(res, 401, { error: "Unauthorized" });
       if (live && !typing) return json(res, 403, { error: "Forbidden" });
+      let notDispatched = false;
       try {
         let sessionId = parsed.searchParams.get("sessionId");
         if (match[2] === "map-events") {
@@ -313,7 +314,11 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           await host.closeBotPanes(botId);
           return json(res, 200, { closed: true });
         }
-        if (req.method === "POST" && match[2] === "open") return json(res, 200, await host.openForBot(botId, await readJson(req)));
+        if (req.method === "POST" && match[2] === "open") {
+          notDispatched = true;
+          const pane = await host.openForBot(botId, await readJson(req), null, () => { notDispatched = false; });
+          return json(res, 200, pane);
+        }
         if (req.method === "POST" && match[2] === "main") {
           await host.openMainForBot(botId);
           return json(res, 200, host.readBot(botId));
@@ -337,9 +342,8 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         return json(res, 405, { error: "Method not allowed" });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (error?.status === 413) return json(res, 413, { error: message });
-        const status = /stale|No active|exited|Unknown terminal/i.test(message) ? 409 : /Invalid|unavailable/i.test(message) ? 400 : 500;
-        return json(res, status, { error: message });
+        const status = error?.status === 413 ? 413 : /stale|No active|exited|Unknown terminal/i.test(message) ? 409 : /Invalid|unavailable/i.test(message) ? 400 : 500;
+        return json(res, status, notDispatched ? { error: message, notDispatched } : { error: message });
       }
     });
     server.once("error", reject);

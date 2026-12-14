@@ -9441,13 +9441,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       if (method === "POST" && path === "/api/internal/helper-jobs") {
         const id = z.string().regex(/^[\w-]{1,128}$/).optional();
-        const body = z.object({ jobId: id, lookup: id, after: id, host: z.string().max(80).optional() }).strict().safeParse(await readBody(req));
+        const body = z.object({ jobId: id, lookup: id, after: id, host: z.string().max(80).optional(), release: z.string().uuid().optional() }).strict().safeParse(await readBody(req));
         if (!body.success) return json(res, 400, { error: "invalid job" });
         const source = commsCallers.resolve(req.headers.authorization);
         if (!source || !store.bot(source.botId)) return json(res, 403, { error: "unknown caller" });
         const group = store.groupByThread(source.threadId);
-        const { jobId, after, host, lookup } = body.data;
-        if (lookup && jobId) return json(res, 400, { error: "conflicting request" });
+        const { jobId, after, host, lookup, release } = body.data;
+        if ((lookup && jobId) || (release && (!jobId || after || host !== undefined))) return json(res, 400, { error: "conflicting request" });
         if (jobId && (readOnlyRoomTurn(source.botId, source.threadId) || store.bot(source.botId)?.shareTerminalWithChat === false)) return json(res, 403, { error: "read-only turn" });
         const pc = host ?? deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname());
         if (!group?.hosted || group.dm || !group.memberIds.includes(source.botId)) {
@@ -9459,6 +9459,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           if (helpers && !jobId) return json(res, 200, { helpers });
           if (helpers && jobId) {
+            if (release) {
+              const ack = await guestClient.helperPost(source.botId, source.threadId, { jobId, release });
+              return ack && "ok" in ack ? json(res, 200, ack) : json(res, 409, { error: "release unconfirmed" });
+            }
             const result = await guestClient.helperPost(source.botId, source.threadId, { jobId, after, pc });
             if (!result || "ok" in result) return json(res, 503, { error: "no reservation" });
             if ("run" in result) rememberHelperOrigin(result.run, source.botId, source.threadId);
@@ -9470,6 +9474,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!jobId) return json(res, 200, { helpers: sharedHelpers(roomId, source.botId, lookup) });
         const owner = { roomId, personId: "host", botId: source.botId };
         const jobs = roomHelpers();
+        if (release) {
+          if (!jobs.release(owner, jobId, release)) return json(res, 409, { error: "job conflict" });
+          pushRoomStatus(roomId);
+          return json(res, 200, { ok: true });
+        }
         if (!jobs.reserve(owner, jobId, pc, after)) return json(res, 409, { error: "conflicting job or missing predecessor" });
         const run = globalThis.crypto.randomUUID();
         const claimed = jobs.take(owner, jobId, run);

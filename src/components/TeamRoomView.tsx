@@ -10,6 +10,7 @@ import { useOlderMessages } from "@/lib/message-pages";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { hostLines, hostRoomBase, reactionNames, roomHostSeats, roomMentionPeople, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice, type TeamRoom } from "@/lib/team-rooms";
 import { useStore } from "@/state/store";
@@ -48,11 +49,13 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const call = useCallControls(roomCallBot(state.bots), hidden, { id: group.hosted.roomId, kind: "host", name: group.name });
   const jumpRef = useRef<((id: string) => void) | null>(null);
   const offline = useOfflineJobs(group);
+  const helpers = useHelperReceipts(group.helpers, group.threadId);
   const readJobs = useCallback((): GroupJobsInput => {
     const room = group.room && "people" in group.room ? group.room : undefined;
     return {
       lines: hostJobLines(group.messages, host ?? ""),
       offline,
+      helpers,
       bots: teamBots,
       people: room?.people ?? [],
       host: host ?? "",
@@ -60,7 +63,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
       working: room?.working ?? [],
       online: room ? room.online ?? [] : undefined,
     };
-  }, [group, teamBots, host, offline]);
+  }, [group, teamBots, host, offline, helpers]);
   const picture = roomPictureUrl(base, group.picture);
   const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture } : undefined }), [group.name, readJobs, picture]);
   return (

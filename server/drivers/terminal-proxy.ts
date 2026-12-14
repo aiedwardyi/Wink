@@ -280,11 +280,13 @@ function readDeadlineMs(route: { waitFor?: string; timeoutMs?: number }): number
   return bounded + READ_WAIT_HTTP_MARGIN_MS;
 }
 
+class LaunchRejected extends Error {}
+
 async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
   const host = config.host ?? HOST;
   const token = config.token ?? TOKEN;
   const botId = config.botId ?? BOT_ID;
-  if (!host || !token || !botId) throw new Error("the shared terminal is not enabled for this bot");
+  if (!host || !token || !botId) throw new LaunchRejected("the shared terminal is not enabled for this bot");
   const url = `${host}/v1/bots/${encodeURIComponent(botId)}/terminal`;
   const post = route.send ? { path: "send", body: route.send } : route.spawn ? { path: "open", body: route.spawn } : route.close ? { path: "close", body: route.close } : null;
   const signal = AbortSignal.timeout(route.spawn ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
@@ -309,6 +311,7 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
       // oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- The condition above checks the response object and error field.
       ? (payload as { error: string }).error
       : `terminal host: HTTP ${response.status}`;
+    if (route.spawn && payload && typeof payload === "object" && "notDispatched" in payload && payload.notDispatched === true) throw new LaunchRejected(message);
     throw new Error(message);
   }
   // oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- The proxy accepts the documented terminal envelopes.
@@ -320,16 +323,16 @@ export function readTerminalSnapshot(fetchImpl: typeof fetch = fetch, config: Te
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-function spawnTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, helperRun?: string): Promise<{ sessionId: string; generation: number; hold?: string; line?: string }> {
+function spawnInput(args: Record<string, unknown>): SpawnInput {
   const { label, cwd, command, host } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || (cwd !== undefined && typeof cwd !== "string") || (command !== undefined && typeof command !== "string") || (host !== undefined && typeof host !== "string")) {
-    return Promise.reject(new Error("terminal_spawn needs a label, with optional string cwd, command and host"));
+    throw new Error("terminal_spawn needs a label, with optional string cwd, command and host");
   }
-  return terminalRequest(fetchImpl, config, { spawn: { label, cwd, command, host, ...(helperRun ? { helperRun } : {}) } });
+  return { label, cwd, command, host };
 }
 
-async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: { jobId: string; after?: unknown; host?: unknown } | { lookup: unknown }) {
+async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: { jobId: string; after?: unknown; host?: unknown } | { jobId: string; release: string } | { lookup: unknown }) {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) throw new Error("Shared job status unavailable");
@@ -338,7 +341,11 @@ async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, arg
     body: JSON.stringify(args ?? {}), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Shared job unavailable (HTTP ${response.status})`);
-  const data = await response.json() as { run?: unknown; helpers?: unknown } | null;
+  const data = await response.json() as { run?: unknown; helpers?: unknown; ok?: unknown } | null;
+  if (args && "release" in args) {
+    if (data?.ok !== true) throw new Error("Missing release confirmation");
+    return { released: true };
+  }
   if (args && "jobId" in args && typeof data?.run === "string" && /^[a-f0-9-]{36}$/.test(data.run)) return { run: data.run };
   if (!Array.isArray(data?.helpers)) throw new Error("Missing job confirmation");
   return { text: JSON.stringify(data.helpers) };
@@ -527,7 +534,7 @@ export async function callTool(
     if (name === "terminal_spawn") {
       const usage = await spawnUsage(fetchImpl, config, args);
       if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };
-      let run: string | undefined;
+      const spawn = spawnInput(args);
       const automatic = (config.sharedRoom ?? (process.env.OMB_SHARED_ROOM === "1")) && (config.platform ?? process.platform) === "win32"
         && typeof args.command === "string" && /^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command);
       const jobId = args.jobId ?? (automatic ? roundId(config) : undefined);
@@ -535,13 +542,24 @@ export async function callTool(
         if (typeof jobId !== "string" || !jobId || typeof args.command !== "string" || !/^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command)) throw new Error("Use a direct Claude or Codex command for a shared round");
         const job = await groupHelpers(fetchImpl, config, { jobId, after: args.after, host: args.host });
         if (!job.run) return { content: [{ type: "text", text: `No new launch. Last confirmation: ${job.text}` }] };
-        run = job.run;
+        spawn.helperRun = job.run;
       }
-      const pane = await spawnTerminalPane(args, fetchImpl, config, run).catch(error => {
+      const run = spawn.helperRun;
+      const release = async () => {
+        if (!run || typeof jobId !== "string") return false;
+        return groupHelpers(fetchImpl, config, { jobId, release: run }).then(() => true, () => false);
+      };
+      type Opened = { sessionId: string; generation: number; hold?: string; line?: string };
+      const pane = await terminalRequest<Opened>(fetchImpl, config, { spawn }).catch(async error => {
         if (!run) throw error;
+        // A timeout or a lost reply can hide a successful write. Only an explicit refusal permits a retry.
+        if (error instanceof LaunchRejected && await release()) throw new Error(`Shared jobId ${jobId}: not launched. ${error.message}`);
         throw new Error(`Shared jobId ${jobId}: launch unconfirmed. Check this ID before retrying. ${error.message}`);
       });
-      if (pane.hold) return { content: [{ type: "text", text: pane.hold }] };
+      if (pane.hold) {
+        await release();
+        return { content: [{ type: "text", text: pane.hold }] };
+      }
       void postLaunchNote(fetchImpl, config, pane.sessionId);
       const opened = `Opened pane "${String(args.label).trim()}": sessionId ${pane.sessionId} (generation ${pane.generation}).${run ? ` Shared jobId ${jobId}. Check status for execution evidence.` : ""} Use terminal_read and terminal_send with this sessionId.`;
       const line = pane.line ?? usage.line;

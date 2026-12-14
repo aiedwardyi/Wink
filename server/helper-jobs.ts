@@ -36,6 +36,8 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
   const claim = db.prepare(`UPDATE helper_jobs SET claimed=1, run=? WHERE roomId=? AND id=? AND claimed=0
     AND state='queued' AND (predecessor IS NULL OR EXISTS (
       SELECT 1 FROM helper_jobs p WHERE p.roomId=helper_jobs.roomId AND p.id=helper_jobs.predecessor AND p.state='done'))`);
+  const unclaim = db.prepare(`UPDATE helper_jobs SET claimed=0, run=NULL
+    WHERE roomId=? AND id=? AND personId=? AND botId=? AND run=? AND claimed=1 AND state='queued' AND pane IS NULL`);
   const change = db.prepare(`UPDATE helper_jobs SET state=?, at=?
     WHERE roomId=? AND id=? AND claimed=1 AND state=?`);
   // A restart cannot confirm that an executor is still connected.
@@ -49,7 +51,8 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     if (row?.personId === seat.personId && row.botId === seat.botId) return row;
   }
   function reserve(seat: Owner, id: string, pc: string, after?: string) {
-    if (!allowed(seat) || !seat.botId || !key.test(id) || !/^[\p{L}\p{N}._ -]{1,80}$/u.test(pc) || !pc.trim()) return false;
+    // The PC is a display label. Only the room and job ID identify a reservation.
+    if (!allowed(seat) || !seat.botId || !key.test(id) || pc.length > 80 || !pc.trim()) return false;
     if (after !== undefined && (after === id || !owned(seat, after))) return false;
     insert.run(seat.roomId, id, seat.personId, seat.botId, pc, now(), after ?? null);
     const row = owned(seat, id);
@@ -57,6 +60,9 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
   }
   function take(seat: Owner, id: string, run?: string) {
     return !!owned(seat, id) && claim.run(run ?? null, seat.roomId, id).changes === 1;
+  }
+  function release(seat: Owner, id: string, run: string) {
+    return allowed(seat) && unclaim.run(seat.roomId, id, seat.personId, seat.botId, run).changes === 1;
   }
   // Only the launch adapter calls these with the observed command's lifecycle.
   function started(seat: Owner, id: string) {
@@ -126,5 +132,5 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     }
     return rooms;
   }
-  return { reserve, take, started, disconnected, exited, read, receipt, expire, active: () => connected.size };
+  return { reserve, take, release, started, disconnected, exited, read, receipt, expire, active: () => connected.size };
 }

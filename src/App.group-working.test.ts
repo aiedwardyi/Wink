@@ -271,6 +271,18 @@ it('controlled G3 live session and explicit receipt', async()=>{
   expect.soft(rows()[0][1],tag).toBe(tag==='explicit'?'working':'done')
  }
 })
+it("does not reopen a helper after newer finishes push it out of recent history", async () => {
+  motion()
+  await startHost([groupA])
+  await hot()
+  const done = { id: "old", botId: nova.id, pc: "Home", state: "done", at: 20 }
+  await delta({ helpers: [done] })
+  await delta({ helpers: Array.from({ length: 20 }, (_, i) => ({ ...done, id: "new" + i, at: 21 + i })) })
+  expect(rows()).toHaveLength(20)
+  expect(rows().some(row => row[0] === "helper:old")).toBe(false)
+  await delta({ helpers: [{ ...done, state: "working", at: 10 }] })
+  expect(rows()).toEqual([["helper:old", "done", "-"]])
+})
 it('count scans by pane and after switching groups',async()=>{
  motion()
  const second={...groupA,id:'g2',threadId:'t2',hosted:{roomId:'other'},name:'Second'}
@@ -412,6 +424,13 @@ it('joined phone swipe, offline navigation, no remote mutation',async()=>{
 })
 const owner={id:'owner',name:'Peer'}
 const roomWith=(here:boolean,busy:boolean)=>({name:'Group',people:[owner],joins:[],teamBots:[{id:'peer',owner:'owner',name:'Remote',color:'blue'}],online:here?['owner']:[],working:busy?[{id:'peer',since:minute}]:[]})
+it("shows a teammate's registered helper on a host with no local bots", async () => {
+  motion()
+  await startHost([{ ...groupA, memberIds: [], room: roomWith(true, false) }])
+  await hot()
+  await delta({ helpers: [{ id: "run", botId: "peer", pc: "Home", state: "working", at: minute }] })
+  expect(rows()).toEqual([["helper:run", "working", "-"]])
+})
 it.each([true,false])('host phone disconnect behind closed pane local %s',async local=>{
  motion(true)
  await startHost([{...groupA,memberIds:local?[nova.id]:[],room:roomWith(true,true)}])
@@ -577,6 +596,24 @@ it('host active peer after previous reply with approval as latest line',async()=
  trace('tail-text',[labels(),rows()])
  expect(rows().find(r=>r[0]==='live:peer')?.[1]).toBe('unreachable')
 })
+it("updates People on an append and an approval change without scanning unrelated rows", async () => {
+  motion()
+  await startHost([groupA])
+  await delta({ messages: historyOf(5000) })
+  await act(async () => showPane(groupA.threadId))
+  await act(async () => { await vi.dynamicImportSettled() })
+  await peopleTab()
+  expect($("[data-worker-list]")).toBeNull()
+  expect(labels()).toEqual(["Needs someone"])
+  const checks = vi.spyOn(questions, "isOpenRequest")
+  await sendFrame({ kind: "message", threadId: groupA.threadId, message: line("new", { kind: "host", id: "host", name: "Host" }, "Check") })
+  expect(labels()).toEqual(["Needs someone"])
+  expect(checks.mock.calls.filter(([m]) => /^m\d+$/.test(m.id ?? "")).length).toBe(0)
+  await sendFrame({ kind: "message.patch", threadId: groupA.threadId, message: { ...approval, card: { ...approval.card, answered: "Allow" } } })
+  expect(labels()).toEqual(["Idle"])
+  await sendFrame({ kind: "message.patch", threadId: groupA.threadId, message: approval })
+  expect(labels()).toEqual(["Needs someone"])
+})
 it('pending host approval without active or queued job',async()=>{
  motion()
  await startHost([groupA])
@@ -584,6 +621,8 @@ it('pending host approval without active or queued job',async()=>{
  await hot()
  await peopleTab()
  trace('approval-only',[labels(),rows()])
+ expect(labels()).toEqual(['Needs someone'])
+ expect(rows()).toEqual([['live:'+nova.id,'waiting','-']])
  await delta({waitingBotIds:[nova.id,nova.id]})
  trace('approval-queue',[labels(),rows()])
  onlyOne()
@@ -717,6 +756,26 @@ it('joined remembered host work survives a chat round trip',async()=>{
  if(!$('[data-worker-list]'))await hot()
  trace('joined-round-trip',rows())
  expect(rows()).toEqual([['live:review','unreachable','-']])
+})
+it("keeps a lone teammate unreachable while reconnecting until presence arrives", async () => {
+  motion()
+  const { id, status, client, frame, state, me, link } = await joinedWorkers()
+  onTestFinished(() => client.stop())
+  const other = { id: "other", name: "Peer" }
+  await frame({ kind: "state", state: { ...state, version: 2, people: [me, other], teamBots: [{ id: "tb", owner: other.id, name: "Team", color: "blue" }] } })
+  await status({ working: [{ id: "tb", since: minute }], online: [me.id, other.id] })
+  await joinedFrame(id)
+  await peopleTab()
+  await link("offline")
+  await link("live")
+  expect(rows()).toEqual([["live:tb", "unreachable", "-"]])
+  expect(labels()).toContain("Can't reach Peer's PC")
+  await status({ online: [me.id] })
+  await joinedFrame(id)
+  expect(labels()).toEqual(["Idle", "Can't reach Peer's PC"])
+  await status({ online: [me.id, other.id] })
+  await joinedFrame(id)
+  expect(labels()).toEqual(["Idle", "Idle"])
 })
 it('joined lost teammate bot keeps its last update while others keep talking',async()=>{
  motion()

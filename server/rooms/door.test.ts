@@ -316,10 +316,17 @@ describe("door routes", () => {
     const first = { jobId: "one", pc: "Home" };
     expect((await status(peer.key, first)).status).toBe(403);
     expect((await status(stranger.key, first)).status).not.toBe(200);
+    const previous = (await status(owner.key, first)).body.run;
+    const release = { jobId: first.jobId, release: previous };
+    expect((await status(peer.key, release)).status).toBe(403);
+    expect((await status(owner.key, release)).status).toBe(200);
     const { run } = (await status(owner.key, first)).body;
     expect(run).toBeTruthy();
+    expect(run).not.toBe(previous);
+    expect((await status(owner.key, release)).status).toBe(409);
     const receipt = { pane: "a".repeat(64), run };
     expect((await status(owner.key, { ...receipt, event: "start" })).status).toBe(200);
+    expect((await status(owner.key, { jobId: first.jobId, release: run })).status).toBe(409);
     expect((await status(owner.key, { jobId: "two", pc: "Home", after: "one" })).body.helpers[0].state).toBe("queued");
     const stream = await openStream(room, peer.key, 0, false, true);
     try {

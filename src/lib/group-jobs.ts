@@ -156,7 +156,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   const now: GroupJob[] = [];
   // rows that remember when their own bot was last heard; the room's time says nothing about that PC
   const heardOwn = new Set<GroupJob>();
-  const add = (entry: LiveBot, state: "working" | "queued" | "unreachable") => {
+  const add = (entry: LiveBot, state: "working" | "queued" | "waiting" | "unreachable") => {
     const bot = botOf.get(entry.id);
     if (!bot || now.some((each) => each.botId === bot.id)) return;
     const asker = entry.asker === undefined ? undefined : roomByName(entry.asker, { me, host, people });
@@ -171,6 +171,8 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   for (const botId of needs ?? []) {
     const last = newest.get(botId);
     if (last?.state === "done" && !now.some((each) => each.botId === botId)) last.state = "waiting";
+    // An open request may be the only loaded evidence. Never turn a cancellation into a waiting row.
+    if (!last) add({ id: botId }, "waiting");
   }
   for (const lost of input.offline ?? []) {
     const bot = botOf.get(lost.id);

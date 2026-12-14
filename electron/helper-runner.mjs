@@ -1,4 +1,5 @@
 import { quoteWindows } from "./worker-session.mjs";
+import { parseCmdShim, windowsFile, windowsNode } from "../shared/windows-path.mjs";
 
 // Only literal arguments survive crossing from a pane command to a native process.
 export function helperArgv(command) {
@@ -36,7 +37,7 @@ export function helperScript(run, [program, ...args], profile) {
       "      [void][IO.Directory]::CreateDirectory($dir)",
       "      $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()",
       "      $tmp = [IO.Path]::Combine($profileDir, ($body.run + '.tmp'))",
-      "      $entry = @{ url = $env:ORBIT_URL; headers = $headers; payload = $body } | ConvertTo-Json -Depth 5 -Compress",
+      "      $entry = @{ url = $env:ORBIT_URL; headers = $headers; payload = $body; retryStart = !$started } | ConvertTo-Json -Depth 5 -Compress",
       "      [IO.File]::WriteAllText($tmp, $entry, (New-Object Text.UTF8Encoding $false))",
       "      [IO.File]::Move($tmp, [IO.Path]::Combine($dir, ($stamp.ToString() + '-' + $body.run + '.json')))",
       "    } catch {}",
@@ -55,13 +56,29 @@ export function helperScript(run, [program, ...args], profile) {
     "while (!$child.WaitForExit(30000)) { if ($started) { $null = Send-HelperReceipt 'pulse' } else { $started = Send-HelperReceipt 'start' } }",
     "$code = $child.ExitCode",
     "$child.Dispose()",
-    "if (!$started -or !(Send-HelperReceipt 'exit' $code)) { Write-Warning 'Worker exit receipt unconfirmed' }",
+    "if (!$started) { $started = Send-HelperReceipt 'start' }",
+    "if (!(Send-HelperReceipt 'exit' $code)) { Write-Warning 'Worker exit receipt unconfirmed' }",
     "exit $code",
   ].join("\n");
 }
 
-export function helperLine(run, command, profile) {
-  const script = helperScript(run, helperArgv(command), profile);
+// Resolve on the launching PC, using the pane's PATH. Never send a local path to a remote pane.
+function localArgv(command, env) {
+  const argv = helperArgv(command);
+  const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+  const find = cli => windowsFile(cli, path, env.PATHEXT);
+  const file = find(argv[0]);
+  if (file && /\.(cmd|bat)$/i.test(file)) {
+    const direct = parseCmdShim(file, dir => windowsNode(dir, find));
+    if (!direct) throw new Error("Cannot resolve shared worker command");
+    return [direct.command, ...direct.args, ...argv.slice(1)];
+  }
+  if (file && /\.exe$/i.test(file)) argv[0] = file;
+  return argv;
+}
+
+export function helperLine(run, command, profile, env = process.env) {
+  const script = helperScript(run, localArgv(command, env), profile);
   if (script.length > 11000) throw new Error("Shared worker command too long");
   return "powershell.exe -NoProfile -EncodedCommand " + Buffer.from(script, "utf16le").toString("base64");
 }

@@ -402,6 +402,7 @@ async function addBot(req: IncomingMessage, res: ServerResponse, roomId: string,
 const helperId = z.string().regex(/^[\w-]{1,128}$/);
 const helperUpdate = z.union([
   z.object({ botId: helperId, lookup: helperId }).strict(),
+  z.object({ botId: helperId, jobId: helperId, release: z.string().uuid() }).strict(),
   z.object({ botId: helperId, jobId: helperId, pc: z.string().min(1).max(80), after: helperId.optional() }).strict(),
   z.object({ botId: helperId, run: z.string().uuid(), pane: z.string().regex(/^[a-f0-9]{64}$/), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict(),
 ]);
@@ -425,6 +426,11 @@ async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: st
       return send(res, ok ? 200 : 403, { ok });
     }
     const jobs = roomHelpers();
+    if ("release" in update) {
+      if (!jobs.release(owner, update.jobId, update.release)) return send(res, 409, { error: "job conflict" });
+      pushRoomStatus(roomId);
+      return send(res, 200, { ok: true });
+    }
     if (!jobs.reserve(owner, update.jobId, update.pc, update.after)) return send(res, 409, { error: "job conflict" });
     const run = globalThis.crypto.randomUUID();
     const claimed = jobs.take(owner, update.jobId, run);

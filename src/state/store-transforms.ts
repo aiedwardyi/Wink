@@ -1,6 +1,7 @@
 import type { MausMotion } from "@/lib/mascot";
 import type { NotificationTarget } from "@/lib/notify";
 import { isShownMessage } from "@/lib/shown-message";
+import { updateOpenRequests } from "@/lib/open-question";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { unseenWakeChat } from "@/lib/routine-ring";
 import type { AppState, Bot, ConfigStatus, ConfigStatusFrame, Group, Message, ModelSelection, NotificationRoutingState, OptionCardData, QueueReceiptSnapshot, TerminalAttention, TerminalAttentionMap } from "./store-types";
@@ -231,12 +232,21 @@ function patchCard(state: AppState, botId: string, messageId: string, patch: Par
   }));
 }
 
+export function patchGroupMessage(messages: Message[], id: string, patch: (row: Message) => Message) {
+  const index = messages.findIndex(row => row.id === id);
+  if (index < 0) return messages;
+  const changed = patch(messages[index]);
+  const next = messages.with(index, changed);
+  updateOpenRequests(messages, next, changed);
+  return next;
+}
+
 function patchGroupCard(state: AppState, groupId: string, messageId: string, patch: Partial<OptionCardData>): AppState {
   return {
     ...state,
     groups: state.groups.map((g) =>
       g.id === groupId
-        ? { ...g, messages: g.messages.map((m) => (m.id === messageId && m.card ? { ...m, card: { ...m.card, ...patch } } : m)) }
+        ? { ...g, messages: patchGroupMessage(g.messages, messageId, m => m.card ? { ...m, card: { ...m.card, ...patch } } : m) }
         : g,
     ),
   };

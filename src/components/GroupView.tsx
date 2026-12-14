@@ -36,8 +36,7 @@ import { useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
-import { isOpenRequest } from "../../shared/open-question";
+import { isAskUserCard, needsYou, openRequests, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
@@ -1222,7 +1221,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return () => {
       if (ids) return ids;
       const open = needsYou({ messages: history, pageHead, hasMore });
-      const requests = open.request ? history.filter(isOpenRequest) : [];
+      const requests = open.request ? openRequests(history) : [];
       ids = [...new Set([...open.questions, ...requests].flatMap((message) => message.from?.botId ?? []))];
       return ids;
     };

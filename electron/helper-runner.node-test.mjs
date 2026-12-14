@@ -1,10 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { helperScript } from "./helper-runner.mjs";
+import { dirname, join } from "node:path";
+import { helperLine, helperScript } from "./helper-runner.mjs";
+
+test("registered npm shim runs once with literal arguments and reports its exit", { skip: process.platform !== "win32" }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "helper shim's "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "codex.cmd"), '@node "%~dp0\\cli.js" %*\r\n');
+  writeFileSync(join(dir, "cli.js"), 'require("fs").appendFileSync("marker", JSON.stringify(process.argv.slice(2))); process.exit(7)');
+  const env = { SystemRoot: process.env.SystemRoot, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
+  const line = helperLine("a".repeat(36), "codex 'a & $b' 'don''t' ''", undefined, env);
+  const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) [Console]::WriteLine($Body) }\n"
+    + Buffer.from(line.split(" ").at(-1), "base64").toString("utf16le");
+  const powershell = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    { cwd: dir, env, windowsHide: true, encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 7, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "marker"), "utf8")), ["a & $b", "don't", ""]);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line)).map(r => [r.event, r.code]), [["start", undefined], ["exit", 7]]);
+});
+
+test("short helper retries a lost start acknowledgment before delivering exit", { skip: process.platform !== "win32" }, () => {
+  const script = [
+    "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) [Console]::WriteLine($Body); if (++$script:calls -eq 1) { throw 'lost' } }",
+    "$script:calls = 0",
+    helperScript("b".repeat(36), [process.execPath, "-e", "process.exit(0)"]),
+  ].join("\n");
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" },
+    windowsHide: true, encoding: "utf8", timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line).event), ["start", "start", "exit"]);
+});
+
+test("a short offline helper queues its start and exit together", { skip: process.platform !== "win32" }, t => {
+  const profile = mkdtempSync(join(tmpdir(), "helper-offline-"));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const script = "function Invoke-RestMethod { throw 'offline' }\n" + helperScript("c".repeat(36), [process.execPath, "-e", "process.exit(0)"], profile);
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ORBIT_URL: "http://127.0.0.1:9", ORBIT_MSG_AUTH: "fixture" },
+    windowsHide: true, encoding: "utf8", timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const dir = join(profile, "mailbox-outbox");
+  const files = readdirSync(dir);
+  assert.equal(files.length, 1);
+  const entry = JSON.parse(readFileSync(join(dir, files[0]), "utf8"));
+  assert.equal(entry.retryStart, true);
+  assert.deepEqual(entry.payload, { run: "c".repeat(36), event: "exit", code: 0 });
+});
 
 for (const local of [true, false]) {
   test(`lost exit receipt leaves promptly and queues only at origin (local=${local})`, { skip: process.platform !== "win32" }, () => {

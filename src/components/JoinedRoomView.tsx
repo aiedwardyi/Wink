@@ -12,7 +12,7 @@ import { useJoinedRoom } from "@/lib/joined-rooms";
 import { takeNoteHome } from "@/lib/notes-home";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
-import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { joinedJobLines, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
@@ -107,7 +107,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const jumpRef = useRef<((id: string) => void) | null>(null);
   const offline = useOfflineJobs(room);
   // Until the host confirms its status, work remembered from before stays unreachable in People as in Workers.
-  const live = phase === "live" && !offline?.some((job) => !job.owner);
+  const live = phase === "live" && (!offline?.length || Boolean(room && hasRoomPresence(room)));
   // An older host sends no list, and an offline one says nothing about who is here.
   const online = live && room?.online?.length ? room.online : undefined;
   const readMembers = useCallback(() => ({

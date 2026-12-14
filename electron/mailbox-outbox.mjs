@@ -91,12 +91,19 @@ async function drain(profile, url, budgetMs) {
   for (const { file, entry, report } of entries) {
     if (Date.now() >= deadline) break;
     try {
-      const response = await fetch(`${url}/api/mailbox`, {
-        method: "POST", headers: { ...entry.headers, "content-type": "application/json" },
-        body: JSON.stringify(entry.payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-      });
-      await response.arrayBuffer();
-      if (!response.ok) continue;
+      const post = async payload => {
+        const response = await fetch(`${url}/api/mailbox`, {
+          method: "POST", headers: { ...entry.headers, "content-type": "application/json" },
+          body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        });
+        await response.arrayBuffer();
+        return response.ok;
+      };
+      // Keep both receipts together until the exit is acknowledged. Either reply may have been lost.
+      if (entry.retryStart === true && entry.payload.event === "exit" && entry.headers["X-Orbit-Helper"] === "1") {
+        await post({ run: entry.payload.run, event: "start" }).catch(() => false);
+      }
+      if (!await post(entry.payload)) continue;
       if (report) {
         const retired = await new Promise(resolve => {
           parentPort.once("message", resolve);

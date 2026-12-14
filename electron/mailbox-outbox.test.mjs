@@ -61,6 +61,16 @@ it("replays a signed helper exit once without retiring a pane or sending a repor
   expect(f.posts).toEqual([payload]);
 });
 
+it("replays a short helper's unconfirmed start before its exit", async () => {
+  const f = await fixture();
+  const payload = { run: randomUUID(), event: "exit", code: 0 };
+  const headers = { ...f.entry(Date.now()).headers, "X-Orbit-Helper": "1" };
+  await f.write(Date.now(), { url: f.url, payload, headers, retryStart: true });
+  expect((await deliverMailboxOutbox(f.profile, f.url)).delivered).toBe(1);
+  expect(f.posts).toEqual([{ run: payload.run, event: "start" }, payload]);
+  expect((await deliverMailboxOutbox(f.profile, f.url)).delivered).toBe(0);
+});
+
 it("keeps unacknowledged entries and their IDs for the next delivery", async () => {
   const f = await fixture(503);
   const file = await f.write(Date.now());
