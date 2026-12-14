@@ -8,6 +8,7 @@ import type { Readable } from "node:stream";
 import { z } from "zod";
 
 import { handsOff } from "../../shared/bot-chain.ts";
+import { PORTRAIT_BYTES } from "../../shared/room-portrait.ts";
 import { hostFor, LABEL_RE, labelFromHost, ROOM_CODE_RE } from "../../shared/relay-protocol.ts";
 import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step.ts";
 import { cleanRoomText, roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
@@ -112,7 +113,7 @@ const stateSchema = z.object({
   hostSeats: z.array(id).optional(),
   people: z.array(personSchema.extend({ works: z.boolean().optional() })).max(100),
   bots: z.array(z.object({ id, name, color: z.string().max(64), mascotStyle: z.string().max(64).optional() })).max(100).default([]),
-  teamBots: z.array(z.object({ id, name, color: z.string().max(64), owner: id, mascotStyle: z.string().max(64).optional() })).max(200).optional(),
+  teamBots: z.array(z.object({ id, name, color: z.string().max(64), owner: id, portrait: z.string().max(PORTRAIT_BYTES).optional(), mascotStyle: z.string().max(64).optional() })).max(200).optional(),
 });
 const joinSchema = z.object({ roomId: id, person: meSchema, key: z.string().regex(/^wkg_[A-Za-z0-9_-]{43}$/), code: z.string().regex(CODE).optional() });
 const snapshotSchema = z.object({ head: z.number().int().nonnegative(), entries: z.array(entrySchema).max(1_000), state: stateSchema });
@@ -509,6 +510,14 @@ export class GuestClient {
     saveMyRoomBot(roomId, bot.data.bot.id, botId);
     this.changed(roomId);
     return { ok: true, value: bot.data.bot };
+  }
+
+  /** This PC's bot's picture and pick, sent again whenever its owner changes them. */
+  async updateLook(roomId: string, id: string, look: { mascotStyle?: string; portrait?: string }): Promise<GuestResult<boolean>> {
+    const creds = joinedKey(roomId);
+    if (!creds || !myRoomBots(roomId).some((bot) => bot.id === id)) return failed(404, "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/bot-look`, creds.key, JSON.stringify({ id, mascotStyle: look.mascotStyle, portrait: look.portrait }));
+    return reply.ok ? { ok: true, value: true } : reply;
   }
 
   /** The owner's Invite from this PC: the host hands back the room's code. */

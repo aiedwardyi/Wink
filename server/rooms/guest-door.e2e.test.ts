@@ -348,6 +348,21 @@ describe("teammate and the real door", () => {
     expect(invites.shortCodeTarget(short)).toBeFalsy();
   });
 
+  it("shows a teammate's bot with its own picture and updates it in place", async () => {
+    const { c, roomId } = await joinedTeam();
+    const added = await c.addBot(roomId, "desk", "Helper", "white", "icon-31");
+    if (!added.ok) throw new Error(added.error);
+    const { id } = added.value;
+    const portrait = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+    expect(await c.updateLook(roomId, id, { portrait, mascotStyle: "icon-31" })).toMatchObject({ ok: true });
+    await until(() => c.rooms()[0]?.state?.teamBots?.[0]?.portrait === portrait);
+    expect(teamBots(roomId)).toEqual([expect.objectContaining({ id, portrait })]);
+    expect(await c.updateLook(roomId, id, { portrait: "https://example.com/avatar" })).toMatchObject({ ok: false });
+    expect(await c.updateLook(roomId, id, { mascotStyle: "icon-35" })).toMatchObject({ ok: true });
+    await until(() => c.rooms()[0]?.state?.teamBots?.[0]?.mascotStyle === "icon-35");
+    expect(c.rooms()[0]?.state?.teamBots?.[0]?.portrait).toBeUndefined();
+  });
+
   it("counts neither PC's own room lines as unread", async () => {
     const group = teamRoom();
     const { roomId } = group.hosted;

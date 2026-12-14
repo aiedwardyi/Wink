@@ -44,7 +44,7 @@ export interface DoorState {
   people: Array<{ id: string; name: string; works: boolean }>;
   bots: Array<{ id: string; name: string; color: string; mascotStyle?: string }>;
   /** Teammates' own bots; only a host that takes them sends this. */
-  teamBots: Array<{ id: string; name: string; color: string; owner: string; mascotStyle?: string }>;
+  teamBots: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string }>;
   myAsks: never[];
 }
 

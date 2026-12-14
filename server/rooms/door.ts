@@ -41,12 +41,14 @@ import { barRoomPerson, guestByKey, inviteRoomId, joinRoom, removeGuest, roomCod
 import { OWNER_SEAT_PREFIX } from "./seat-key.ts";
 import { hostedSend, teamBotSend } from "./send.ts";
 import { recordRoomJoin } from "./share.ts";
-import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots } from "./team-bots.ts";
+import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots, updateTeamBotLook } from "./team-bots.ts";
 
 const MINUTE = 60_000;
 /** A line at the limit in any script (JSON spends at most 6 bytes a unit) and its other fields. */
 const BODY_BYTES = ROOM_TEXT_MAX * 6 + 16 * 1024;
 const JOIN_BODY_BYTES = 1024;
+/** A bot's 4 KB room picture and its fields. */
+const LOOK_BODY_BYTES = 5 * 1024;
 const SNAPSHOT_ENTRIES = 200;
 /** Under the 4 MiB reply cap older guests read, with room left for state. */
 const SNAPSHOT_BYTES = 3 * 1024 * 1024;
@@ -54,8 +56,8 @@ const REPLAY_ENTRIES = 1_000;
 const MAX_STREAMS = 2;
 /** Under the 256 KB frame cap guests read. */
 const REACTION_FRAME_BYTES = 192 * 1024;
-const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|invites|bots|bot-send|bot-picture|status|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove)$/;
-const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
+const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|invites|bot-look|bots|bot-send|bot-picture|status|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove)$/;
+const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SHORT = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/i;
 const JOIN_STATUS = {
@@ -215,7 +217,7 @@ function sharedState(group: HostedGroup) {
     const bot = door!.deps.store.bot(id);
     return bot && !bot.hidden ? [{ id: bot.id, name: bot.name, color: bot.color, ...(bot.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}) }] : [];
   });
-  const teamBotList = teamBots(group.hosted.roomId).map(({ id, name, color, owner, mascotStyle }) => ({ id, name, color, owner, ...(mascotStyle ? { mascotStyle } : {}) }));
+  const teamBotList = teamBots(group.hosted.roomId).map(({ id, name, color, owner, mascotStyle, portrait }) => ({ id, name, color, owner, ...(portrait ? { portrait } : {}), ...(mascotStyle ? { mascotStyle } : {}) }));
   return {
     roomName: group.name, instructions: group.bulletin ?? "", answers: group.defaultResponder, host: door!.deps.hostName(), people, bots, teamBots: teamBotList,
     ...(hostSeats.length ? { hostSeats } : {}),
@@ -294,8 +296,8 @@ async function rename(req: IncomingMessage, res: ServerResponse, roomId: string,
 }
 
 /** A react or notice body, once the room and person are checked again after the upload. */
-async function guestFields(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<{ group: HostedGroup; fields: Record<string, unknown> } | null> {
-  const body = await readJson(req, JOIN_BODY_BYTES);
+async function guestFields(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, bytes = JOIN_BODY_BYTES): Promise<{ group: HostedGroup; fields: Record<string, unknown> } | null> {
+  const body = await readJson(req, bytes);
   const group = doorGroup(roomId);
   const still = guestByKey(bearerOf(req) ?? "");
   if (!body.ok) bodyError(res, body.status);
@@ -348,6 +350,24 @@ async function addBot(req: IncomingMessage, res: ServerResponse, roomId: string,
     pushRoomState(roomId);
     tellHost(roomId);
     send(res, 200, { bot });
+  } catch (error) {
+    if (!(error instanceof RoomError)) throw error;
+    send(res, error.status, { error: error.message });
+  }
+}
+
+/** A teammate's own bot's picture and pick, sent whenever they change on its PC. */
+async function botLook(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
+  if (!door!.names.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  const call = await guestFields(req, res, roomId, person, LOOK_BODY_BYTES);
+  if (!call) return;
+  if (typeof call.fields.id !== "string") return notFound(res);
+  try {
+    if (updateTeamBotLook(roomId, person.id, call.fields.id, call.fields)) {
+      pushRoomState(roomId);
+      tellHost(roomId);
+    }
+    send(res, 200, { ok: true });
   } catch (error) {
     if (!(error instanceof RoomError)) throw error;
     send(res, error.status, { error: error.message });
@@ -727,6 +747,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (action === "name") return rename(req, res, guest.roomId, guest.person);
   if (action === "react") return react(req, res, guest.roomId, guest.person);
   if (action === "notice") return pinNotice(req, res, guest.roomId, guest.person);
+  if (action === "bot-look") return botLook(req, res, guest.roomId, guest.person);
   if (action === "bots") return addBot(req, res, guest.roomId, guest.person);
   if (action === "remove-bot") return removeBot(req, res, guest.roomId, guest.person, route![3]!);
   if (action === "invites") return ownerInvite(req, res, guest.roomId, guest.person, relay.host);

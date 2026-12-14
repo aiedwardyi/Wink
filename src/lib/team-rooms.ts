@@ -26,6 +26,7 @@ export interface RoomLine {
   reactions?: ReactionMark[];
   message?: Message;
   color?: string;
+  portrait?: string;
   mascotStyle?: string;
 }
 
@@ -74,9 +75,10 @@ export const hostLines = (messages: readonly Message[], bots: readonly TeamBot[]
     // A bot's answer row carries `from`, not `author`; it stays once the room is back to no bots.
     const bot = !message.author && message.from;
     const author = bot ? { kind: "bot" as const, id: bot.botId, name: bot.name } : message.author;
-    const mascotStyle = author?.kind === "bot" ? bots.find((candidate) => candidate.id === author.id)?.mascotStyle : undefined;
+    const look = author?.kind === "bot" ? bots.find((candidate) => candidate.id === author.id) : undefined;
+    const mascotStyle = look?.mascotStyle;
     return author && message.roomEntryId
-      ? [{ id: message.id, entryId: message.roomEntryId, at: message.at, author, text: message.text ?? "", files: message.roomFiles ?? [], replyToId: message.replyToId, ...(bot ? { color: bot.color } : {}), ...(mascotStyle ? { mascotStyle } : {}), message }]
+      ? [{ id: message.id, entryId: message.roomEntryId, at: message.at, author, text: message.text ?? "", files: message.roomFiles ?? [], replyToId: message.replyToId, ...(bot ? { color: bot.color } : {}), ...(mascotStyle ? { mascotStyle } : {}), ...(look?.portrait ? { portrait: look.portrait } : {}), message }]
       : [];
   });
 
@@ -114,6 +116,7 @@ export interface JoinedView {
 }
 
 export interface JoinedBot {
+  portrait?: string;
   id: string;
   name: string;
   color: string;
@@ -166,7 +169,7 @@ export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly Join
     const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
     const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
     const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate) : entry.text;
-    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}) };
+    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
   });
 
 /** Reactor names by mark `by`, for chip hovers. */

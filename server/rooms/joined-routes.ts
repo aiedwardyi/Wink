@@ -7,6 +7,7 @@ const REACT = /^\/api\/joined\/rooms\/([\w-]{1,64})\/entries\/([\w-]{1,64})\/rea
 const BOTS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots(?:\/([\w-]{1,64}))?$/;
 const WORKS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})\/works$/;
 const PERSON = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})$/;
+const LOOK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/look$/;
 const INVITES = /^\/api\/joined\/rooms\/([\w-]{1,64})\/invites$/;
 
 type Reply = { status: number; body: unknown };
@@ -22,7 +23,7 @@ const field = (body: unknown, name: string): unknown =>
   body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>)[name] : undefined;
 
 export async function joinedRoute(
-  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "setWorks" | "invite" | "removePerson">, body: () => Promise<unknown>,
+  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "setWorks" | "invite" | "removePerson" | "updateLook">, body: () => Promise<unknown>,
   query = new URLSearchParams(),
   localBot: (botId: string) => { id: string; name: string; color: string; mascotStyle?: string | null } | null = () => null,
   stopMine: (roomId: string) => Promise<void> = async () => {},
@@ -44,6 +45,15 @@ export async function joinedRoute(
     const botId = field(await body(), "botId");
     const bot = typeof botId === "string" ? localBot(botId) : null;
     return bot ? reply(await client.addBot(bots[1]!, bot.id, bot.name, bot.color, bot.mascotStyle), "bot") : { status: 404, body: { error: "no such bot" } };
+  }
+  const look = LOOK.exec(path);
+  if (look) {
+    if (method !== "POST") return notFound;
+    const mine = client.rooms().find((room) => room.roomId === look[1])?.myBots?.find((bot) => bot.id === look[2]);
+    const bot = mine && localBot(mine.botId);
+    const portrait = field(await body(), "portrait");
+    if (!bot || (portrait !== undefined && typeof portrait !== "string")) return notFound;
+    return reply(await client.updateLook(look[1]!, look[2]!, { mascotStyle: bot.mascotStyle ?? undefined, portrait }), "updated");
   }
   const invite = INVITES.exec(path);
   if (invite) {

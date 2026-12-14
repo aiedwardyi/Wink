@@ -33,6 +33,7 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
+import { useRoomPortraits } from "@/lib/room-portraits";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
@@ -155,6 +156,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     latestState.current = state;
   }, [state]);
   const joinedRooms = useJoinedRooms();
+  useRoomPortraits(joinedRooms, state.bots);
   const latestJoined = useRef(joinedRooms);
   useLayoutEffect(() => {
     latestJoined.current = joinedRooms;
