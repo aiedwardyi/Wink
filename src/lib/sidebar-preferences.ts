@@ -254,14 +254,14 @@ function parseSidebarOrder(raw: string | null): SidebarOrder | null {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const record = parsed as { sectionOrder?: unknown; itemOrder?: unknown };
     const sectionOrder = Array.isArray(record.sectionOrder)
-      ? [...new Set(record.sectionOrder.filter((id): id is string => typeof id === "string" && id.length > 0))].slice(0, 100)
+      ? [...new Set(record.sectionOrder.filter((id): id is string => typeof id === "string" && id.length > 0))]
       : [];
     const itemOrder: Record<string, string[]> = {};
     if (record.itemOrder && typeof record.itemOrder === "object" && !Array.isArray(record.itemOrder)) {
       for (const [sectionId, rawItems] of Object.entries(record.itemOrder)) {
         if (sectionId.length === 0 || !Array.isArray(rawItems)) continue;
         const items = rawItems.filter((id): id is string => typeof id === "string" && id.length > 0);
-        itemOrder[sectionId] = [...new Set(items)].slice(0, 100);
+        itemOrder[sectionId] = [...new Set(items)];
       }
     }
     return { sectionOrder, itemOrder };
@@ -287,11 +287,11 @@ export function saveSidebarOrder(
 ): void {
   try {
     const target = storage === undefined ? (globalThis.localStorage ?? null) : storage;
-    const sectionOrder = [...new Set(order.sectionOrder.filter((id) => id.length > 0))].slice(0, 100);
+    const sectionOrder = [...new Set(order.sectionOrder.filter((id) => id.length > 0))];
     const itemOrder: Record<string, string[]> = {};
     for (const [sectionId, ids] of Object.entries(order.itemOrder)) {
       if (!sectionId) continue;
-      itemOrder[sectionId] = [...new Set(ids.filter((id) => id.length > 0))].slice(0, 100);
+      itemOrder[sectionId] = [...new Set(ids.filter((id) => id.length > 0))];
     }
     target?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ sectionOrder, itemOrder }));
     // Keep the pre-v1.0.25 section preference readable by older builds.
