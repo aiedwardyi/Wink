@@ -50,6 +50,7 @@ try {
     native: ["lab/t3/compare/native*.test.ts", "lab/t3/inner/native.test.ts", "lab/t3/setup/isolated/*.test.mjs"],
     sidebar: ["lab/t3/chat/shell-native.test.ts"],
     joined: ["lab/t3/compare/joined-display.test.ts"],
+    followup: ["lab/t3/compare/followup.test.ts"],
     adapters: ["lab/t3/live/*.test.mjs", "lab/t3/chat/join.test.ts",
       "lab/t3/chat/live-chat.test.ts", "lab/t3/chat/paging.test.ts", "lab/t3/chat/bridge.test.ts",
       "lab/t3/runtime/subscribe.test.mjs", "lab/t3/runtime/live-host.test.mjs"],
