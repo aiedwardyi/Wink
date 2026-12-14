@@ -302,6 +302,18 @@ describe("task resume packets", () => {
         expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
       }
     });
+
+    it.each([
+      ["write", writeTaskResumePacket],
+      ["stage", stageTaskResumePacket],
+    ] as const)("restores the saved version when its exact plain text is given back on %s over a different stage", (_, save) => {
+      const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      const plain = JSON.parse(readFileSync(saved(), "utf8"));
+      stageTaskResumePacket(change(original, b, "job-2", 100, "A1"), { dir });
+      expect(outcome(save(plain, { dir }))).toEqual(["job-1", "A1", "A2"]);
+      expect(outcome(readTaskResumePacket("thread-1", { dir }))).toEqual(["job-1", "A1", "A2"]);
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(original);
+    });
   });
 
   it.each([

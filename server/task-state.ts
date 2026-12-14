@@ -285,7 +285,10 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
   const stage = stagedRecord(path, saved.threadId, header);
   const base = committed ? recordOf(committed, saved.threadId) : null;
   const prior = base && marked(base, marksFor(stored, committed));
-  const active = stage ? marked(stage.packet, marksFor(stored, stage.text)) : prior;
+  const pending = stage && marked(stage.packet, marksFor(stored, stage.text));
+  // An exact replay of the saved text restores that version, not a different stage's marks.
+  const superseded = stage && raw === committed && stage.raw !== raw;
+  const active = superseded ? prior : pending ?? prior;
   const packet = active?.asks ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks) })) : saved;
   const next = marksOf(packet.asks);
   // Identical committed bytes cannot signal a rename. The atomic sidecar replacement commits it.
@@ -303,11 +306,11 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
         occupied.add(ask.id);
       }
     };
-    if (stage && stage.text !== text) add(stage.text, active?.asks);
+    if (stage && stage.text !== text) add(stage.text, pending?.asks);
     add(text, packet.asks);
     setMarks(path, kept);
   }
-  return { packet, next, text, alreadyStaged: stage?.text === text, superseded: stage && raw === committed && stage.raw !== raw };
+  return { packet, next, text, alreadyStaged: stage?.text === text, superseded };
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
