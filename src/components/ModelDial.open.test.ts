@@ -160,7 +160,7 @@ describe("the dial's idle warm", () => {
   it.each([
     ["precision-arcade-light", "theme", true],
     ["notebook", "light", true],
-    ["notebook", "theme", false],
+    ["notebook", "theme", true],
     ["precision-arcade-light", "dark", false],
   ] as const)("decodes silk only at idle for the light dial (%s, %s) and opens even if decoding fails", async (skin, look, silk) => {
     desktop();

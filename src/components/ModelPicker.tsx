@@ -113,13 +113,12 @@ export function ModelPickerControl({
   const drawn = (next: ModelPickerView): ModelPickerView => !dial || (!dialFits && next !== "quick") ? "list" : next;
   const shown = drawn(view);
   const dialView = shown === "dial";
-  const lightDial = picked === "light" || (picked === "theme" && skin === "precision-arcade-light");
   const chartView = shown === "chart";
   const quickView = shown === "quick";
   const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(dial, open);
-  const dialSurface = lightDial ? "silk" : look === "dark" || look === "light" ? undefined : look;
-  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, lightDial || look === "astra-dark");
+  const dialSurface = look === "light" ? "silk" : look === "dark" ? undefined : look;
+  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, dialSurface === "silk" || dialSurface === "astra-dark");
   const warmStageRef = useRef<HTMLDivElement>(null);
   const warmDialRef = useRef<ModelDialHandle>(null);
   useEffect(() => {

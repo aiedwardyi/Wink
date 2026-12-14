@@ -3178,8 +3178,8 @@ html:lang(ko) {
 
 /* These labels sit outside the solid bubbles. */
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
-  [data-worker-run], [data-orbit-note], [data-room-speaker], [data-image-caption],
-  [data-message-hover-actions], [data-day-separator], button[aria-expanded].bg-inset\/25,
+  [data-orbit-note], [data-room-speaker], [data-image-caption],
+  [data-day-separator], button[aria-expanded].bg-inset\/25,
   [data-run] div.px-3.text-ink-secondary
 ) {
   background-color: var(--color-app);
@@ -3205,7 +3205,24 @@ html:lang(ko) {
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message] button.cursor-default.tabular-nums {
   color: var(--color-ink-secondary);
+}
+
+[data-skin="astra"] [data-orbit-transcript] :is([data-worker-run], [data-message-hover-actions]),
+[data-skin="astra"] [data-orbit-message] button.cursor-default.tabular-nums {
   background-color: var(--color-app);
+}
+
+/* Keep the small text and icons legible where the silk turns bright. */
+[data-skin="astra-dark"] [data-orbit-transcript] :is(
+  [data-worker-run] button, [data-orbit-worker], [data-orbit-message] button.cursor-default.tabular-nums
+) {
+  text-shadow: 0 0 1px var(--color-app), 0 0 2px var(--color-app), 0 0 4px var(--color-app);
+}
+
+[data-skin="astra-dark"] [data-orbit-transcript] :is(
+  [data-worker-mark], [data-worker-run] svg.text-ink-secondary, [data-message-hover-actions] svg
+) {
+  filter: drop-shadow(0 0 1px var(--color-app)) drop-shadow(0 0 1px var(--color-app)) drop-shadow(0 0 2px var(--color-app));
 }
 
 /* ── Code Review ───────────────────────────────────────────────────────────

@@ -41,12 +41,12 @@ vi.mock("./ChatScene", async (original) => ({ ...(await original<typeof import("
 const { SkinPicker } = await import("./SkinPicker");
 
 let root: Root;
-const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow", "Precision Arcade", "GitHub Dimmed", "Tokyo Night", "Terminal", "Astra", "Precision Arcade Light", "Atelier", "Ledger"];
+const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow Night", "Precision Arcade", "GitHub Dimmed", "Astra Dark", "Terminal", "Astra", "Precision Arcade Light", "Atelier", "Ledger"];
 const lightStart = featured.indexOf("Astra");
 const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
 const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Lagoon", "Snow"];
 const allAnimated = ["circuit", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
-const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow"];
+const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow-night"];
 const animated = [...movingOrder].sort();
 const taggedOld = () => tagged().filter((name) => !scene.includes(name!));
 const sections = () => [...document.querySelectorAll(".grid")].map((grid) => ({
@@ -101,16 +101,28 @@ describe("featured themes", () => {
     for (const skin of SKINS) expect(nextSkin(skin.id)).not.toBe(id);
   });
 
-  it("adds Astra Dark at the end of the still dark themes under More", async () => {
+  it("features Astra Dark as a still dark theme", async () => {
     await mount("precision-arcade");
-    expect(names()).not.toContain("Astra Dark");
-    await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
-    expect(sections().filter((section) => section.title === "Dark").at(-1)?.skins.at(-1)).toBe("astra-dark");
+    expect(sections().find((section) => section.title === "Dark")?.skins[2]).toBe("astra-dark");
     const tile = tiles().find((button) => button.dataset.skinTile === "astra-dark")!;
     expect(tile.querySelector("[data-mini-scene]")).toBeNull();
     await act(async () => tile.click());
     expect(readSkin()).toBe("astra-dark");
     expect(tile.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it.each([["tokyo-night", 7], ["snow", 3]] as const)("keeps %s under More and pins it when saved", async (skin, slot) => {
+    await mount("precision-arcade");
+    expect(tiles().some((tile) => tile.dataset.skinTile === skin)).toBe(false);
+    const more = document.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => more.click());
+    const tile = tiles().find((button) => button.dataset.skinTile === skin)!;
+    await act(async () => tile.click());
+    expect(readSkin()).toBe(skin);
+    await act(async () => root.unmount());
+    await render();
+    expect(tiles()[slot]?.dataset.skinTile).toBe(skin);
+    expect(tiles()[slot]?.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("switches between Astra and Messenger as separate still Light themes", async () => {
@@ -315,7 +327,7 @@ describe("New tag", () => {
   };
   it.each(["en", "ko"] as const)("marks the new themes until tried in %s", async (locale) => {
     await mount("precision-arcade", "en");
-    expect(tagged()).toEqual(["Glass Waves", "Samurai Ink", "Warp", "Snow"]);
+    expect(tagged()).toEqual(["Glass Waves", "Samurai Ink", "Warp", "Snow Night"]);
     await act(async () => root.unmount());
     await mount("precision-arcade", locale);
     expect(document.querySelector("[data-skin-new]")?.textContent).toBe(locale === "en" ? "New" : "신규");
@@ -587,10 +599,10 @@ describe("Scene themes", () => {
   it.each([
     ["en", ["Lagoon Night", "Snow Night"], ["Lagoon", "Snow"]],
     ["ko", ["라군 나이트", "스노우 나이트"], ["라군", "스노우"]],
-  ] as const)("keeps Snow up front and offers all four day and night tiles with the New tag in %s", async (locale, night, day) => {
+  ] as const)("keeps Snow Night up front and offers all four day and night tiles with the New tag in %s", async (locale, night, day) => {
     await mount("precision-arcade", locale);
-    expect(names()).toContain(day[1]);
-    expect(names()).not.toContain(night[1]);
+    expect(names()).toContain(night[1]);
+    expect(names()).not.toContain(day[1]);
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
     const shown = names();
     for (const name of [...night, ...day]) {
