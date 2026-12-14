@@ -37,9 +37,9 @@ export function alignLabel(at: Spot, x: number, y: number, w: number, h: number,
   const dx = Math.max(x - at.x, at.x - x - w, 0);
   const dy = Math.max(y - at.y, at.y - y - h, 0);
   if (dy > dx) {
-    x = Math.max(frame.left, at.x - w + 4, Math.min(x, at.x - 4, frame.right - w));
+    x = Math.min(frame.right - w, Math.max(frame.left, at.x - w + 4, Math.min(x, at.x - 4)));
   } else {
-    y = Math.max(frame.top, at.y - h + 3, Math.min(y, at.y - 3, frame.bottom - h));
+    y = Math.min(frame.bottom - h, Math.max(frame.top, at.y - h + 3, Math.min(y, at.y - 3)));
   }
   return { x, y };
 }

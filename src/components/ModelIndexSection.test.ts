@@ -15,7 +15,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 
 import { ModelIndexSection } from "./ModelIndexSection";
-import { dodge, nearestEffort } from "./ModelIndexPlot";
+import { alignLabel, dodge, nearestEffort } from "./ModelIndexPlot";
 import { PhoneBadge, ProviderChips, placeNames } from "./ModelIndexPhone";
 import { ProviderMark } from "./ProviderIcons";
 
@@ -567,6 +567,17 @@ describe("index tabs", () => {
   });
 });
 
+function measureLabels(fonts: string[] = []) {
+  const ctx = {
+    set font(value: string) {
+      fonts.push(value);
+    },
+    measureText: (text: string) => ({ width: text.length * 6 }),
+  };
+  // SAFETY: the chart only sets `font` and calls `measureText` on its 2D context.
+  return vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+}
+
 describe("score vs cost axis", () => {
   const rebuild = async (width: number) => {
     vi.stubGlobal(
@@ -646,14 +657,7 @@ describe("score vs cost axis", () => {
 
   it("measures labels in the font the app is drawn in", async () => {
     const fonts: string[] = [];
-    const ctx = {
-      set font(value: string) {
-        fonts.push(value);
-      },
-      measureText: (text: string) => ({ width: text.length * 6 }),
-    };
-    // SAFETY: the chart only sets `font` and calls `measureText` on its 2D context.
-    const getContext = vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+    const getContext = measureLabels(fonts);
     document.documentElement.style.fontFamily = "serif";
     document.body.style.fontFamily = '"Space Grotesk", sans-serif';
     try {
@@ -1467,6 +1471,39 @@ describe("chart layout", () => {
       expect([x1, y1]).not.toEqual([x2, y2]);
       expect(line.hasAttribute("stroke-dasharray")).toBe(true);
     }
+  });
+
+  it("keeps desktop connectors at least four pixels long after rounding the path", async () => {
+    measureLabels();
+    await render(false, 620);
+    pick("Benchmark", "General Work");
+    const labels = [...host.querySelectorAll("svg[role=img] text[data-mi-label]")].filter(shown);
+    const lines = labels.map((label) => label.previousElementSibling!).filter(shown);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [x1, y1, x2, y2] = numbers(line.getAttribute("style")!.split(")")[0]!);
+      expect.soft([x1, y1]).not.toEqual([x2, y2]);
+      expect(Math.hypot(x2! - x1!, y2! - y1!)).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it("keeps a phone fallback label outside the selection ring with a connector", () => {
+    const at = { x: 45, y: 60 };
+    const text = "Model Alpha";
+    const frame = { left: 0, right: 134, top: 0, bottom: 120 };
+    // The frame blocks the sides and two marks block the nearby spots above and below.
+    const taken = [49, 74].map((y) => ({ x: 53, y, w: 2, h: 2 }));
+    const label = placeNames([{ id: "model", text, at }], [at], frame, taken).get("model")!;
+    const w = width(text, 12.5);
+    expect(label.anchor).toBe("middle");
+    expect.soft(covers({ x: label.x - w / 2, y: label.y - 12, w, h: 16 }, { ...at, r: 12 })).toBe(false);
+    expect(label.leader).toBeDefined();
+  });
+
+  it("keeps aligned labels inside the right and bottom edges", () => {
+    const frame = { left: 0, top: 0, right: 200, bottom: 150 };
+    expect.soft(alignLabel({ x: 197, y: 50 }, 160, 80, 40, 15, frame).x + 40).toBe(200);
+    expect(alignLabel({ x: 50, y: 149 }, 80, 135, 40, 15, frame).y + 15).toBe(150);
   });
 
   it("keeps an offset phone label above or below its own badge when the chart edge is close", () => {

@@ -279,12 +279,15 @@ function placeLabels(
     const leaderOf = (c: Spot): [Spot, Spot] | undefined => {
       const to = { x: Math.min(Math.max(end.x, c.x), c.x + w), y: Math.min(Math.max(end.y, c.y), c.y + h) };
       const along = Math.hypot(to.x - end.x, to.y - end.y);
-      return along ? [{ x: end.x + ((to.x - end.x) / along) * (r + 4), y: end.y + ((to.y - end.y) / along) * (r + 4) }, to] : undefined;
+      const start = r + 4;
+      if (along - start < 4) return undefined;
+      return [{ x: end.x + ((to.x - end.x) / along) * start, y: end.y + ((to.y - end.y) / along) * start }, to];
     };
     const own = (box: Box) => box.x < end.x && box.x + box.w > end.x && box.y < end.y && box.y + box.h > end.y;
     const spot = [...hug, ...rings].find((c) => {
       const box = { x: c.x, y: c.y, w, h };
       const line = "from" in c ? leaderOf(c) : undefined;
+      if ("from" in c && !line) return false;
       return (
         c.x >= bounds.left &&
         c.x + w <= bounds.right &&
@@ -671,7 +674,7 @@ function Scatter({
           const label = labels.get(mark.model);
           const current = active?.model === mark.model;
           const { x: lx, y: ly } = label ?? (list ? drawn(list[list.length - 1]!.key) : rest());
-          const [from, to] = label?.leader ?? [{ x: lx, y: ly }, { x: lx, y: ly }];
+          const [from, to] = label?.leader ?? [];
           const anchor = input === "mouse" && label ? { "data-mi-ax": label.anchor.x, "data-mi-ay": label.anchor.y } : {};
           return (
             <g key={`label-${mark.model}`} data-mi-focus={dim(mark.model)}>
@@ -685,7 +688,10 @@ function Scatter({
                 strokeDasharray="3 2"
                 pointerEvents="none"
                 className="stroke-ink-secondary"
-                style={{ d: `path("M${from.x.toFixed(1)} ${from.y.toFixed(1)}L${to.x.toFixed(1)} ${to.y.toFixed(1)}")`, opacity: label?.leader ? (current ? 1 : 0.65) : 0 } as React.CSSProperties}
+                style={{
+                  d: from && to ? `path("M${from.x.toFixed(1)} ${from.y.toFixed(1)}L${to.x.toFixed(1)} ${to.y.toFixed(1)}")` : "none",
+                  opacity: label?.leader ? (current ? 1 : 0.65) : 0,
+                } as React.CSSProperties}
               />
               <text
                 {...anchor}

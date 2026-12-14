@@ -348,6 +348,7 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
     };
     const fits = ({ box, far }: { box: Box; far: boolean }) => {
       const line = far ? leaderOf(box) : undefined;
+      if (far && !line) return false;
       return (
         box.x >= frame.left &&
         box.x + box.w <= frame.right &&
