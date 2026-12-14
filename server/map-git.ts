@@ -124,18 +124,20 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
   const key = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
   const own = writes && new Set(writes.map(key));
   const include = (path: string) => !own || own.has(key(path));
-  // A modified path stays in numstat when deleted. Include Git's deletion
-  // tags in the tree revision, but only preview untracked (?) entries.
+  // ls-files tags unstaged deletions, but staged removals have left the index.
   const pathHash = own && createHash("sha256").update(base).update(changes).update("\0");
   const files: MapFile[] = [];
   for (const line of numstat.split("\0").filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
     if (!match) continue;
-    pathHash?.update(match[3]).update("\0");
-    if (include(match[3])) {
-      const file: MapFile = { path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 };
+    const path = match[3];
+    const added = Number(match[1]) || 0;
+    const deleted = !added && await lstat(resolve(cwd, path)).then(() => false, () => true);
+    pathHash?.update(deleted ? "D " : "M ").update(path).update("\0");
+    if (include(path)) {
+      const file: MapFile = { path, added, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
-      if (!file.added && await lstat(resolve(cwd, file.path)).then(() => false, () => true)) file.deleted = true;
+      if (deleted) file.deleted = true;
       const lines = ranges.get(file.path)?.map(launch);
       const moved = shift?.ranges.get(file.path);
       // A failed or cut-off move would publish launch lines as common ones.

@@ -618,23 +618,31 @@ it("lists a new manual file on the first read after a bot snapshot without marki
   map.close();
 });
 
-it.each(["clean", "modified"])("updates All files when a manually deleted %s tracked file is restored", async state => {
+it.each([
+  { state: "clean", content: undefined, staged: false },
+  { state: "modified", content: "manual", staged: false },
+  { state: "staged modified", content: "manual", staged: true },
+  { state: "staged empty", content: "", staged: true },
+  { state: "staged binary", content: "\0manual", staged: true },
+])("updates All files on manual deletion and restoration of a tracked file ($state)", async ({ content, staged }) => {
   const { root, git } = repo();
   const path = join(root, "file.ts");
-  if (state === "modified") writeFileSync(path, "manual");
+  if (content !== undefined) writeFileSync(path, content);
   writeFileSync(join(root, "task.txt"), "automated");
   const map = await open([edited(["task.txt"])], root);
   const [first] = (await map.until(() => true)).workers;
   const list = () => fetch(`${map.url}/repo?worker=${first.id}`).then(res => res.json());
   expect(await list()).toMatchObject({ paths: expect.arrayContaining(["file.ts", "task.txt"]) });
 
-  unlinkSync(path);
+  if (staged) git("rm", "-f", "--", "file.ts");
+  else unlinkSync(path);
   const [deleted] = (await map.until(data => data.workers[0]?.revision !== first.revision)).workers;
   expect(deleted.files.map(file => file.path)).toEqual(["task.txt"]);
   expect(deleted.repoRevision).not.toBe(first.repoRevision);
   expect(await list()).toMatchObject({ paths: expect.not.arrayContaining(["file.ts"]) });
 
-  if (state === "modified") writeFileSync(path, "manual");
+  if (staged) git("restore", "--staged", "--", "file.ts");
+  if (content !== undefined) writeFileSync(path, content);
   else git("restore", "file.ts");
   const [restored] = (await map.until(data => data.workers[0]?.revision !== deleted.revision)).workers;
   expect(restored.files.map(file => file.path)).toEqual(["task.txt"]);
