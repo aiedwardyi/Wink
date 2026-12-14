@@ -1,6 +1,7 @@
 // Wink server: the harness host. Clients hold no transports
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
+import "./t3/environment.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9403,6 +9404,21 @@ applyBrandLeadBot({
   applyProfile: botRoutes.applyProfile,
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
+const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createApp({
+  root: DATA_DIR,
+  lookup(id, byThread) {
+    const bot = byThread ? store.bots.find(row => row.threadId === id) : store.bot(id);
+    if (!bot || !ownerChats(bot, notOwnerChats()).includes(bot.threadId)) return;
+    const pinned = store.taskByThread(bot.id, bot.threadId)?.cwd;
+    const cwd = (pinned === undefined ? bot.cwd : pinned) ?? ensureWorkspace(bot.id);
+    return { ...bot, cwd };
+  },
+  context({ id, cwd }) {
+    const bot = store.bot(id)!;
+    return projectFolderPrompt(cwd, ensureWorkspace(id)) + projectNotesPrompt(bot.projectNotes) +
+      aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
+  },
+}) : undefined;
 const botChatRoutes = createBotChatRoutes({
   continuations: bus,
   liveDivertedThread,
@@ -9550,6 +9566,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
+    }
+    if (t3 && (path.startsWith("/api/t3/") ||
+        /^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path))) {
+      return await t3.handle(req, res, url);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;
     if (verifyRunId) return await verifySite.handleDecision(req, res, verifyRunId, { relay, phoneSession: credentials.phoneSession });
@@ -11149,7 +11169,7 @@ const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (star
 void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
   const bot = openChat ? store.bot(openChat) : undefined;
   const instance = bot && !bot.busy ? botAccounts.instance(bot, bot.threadId) : null;
-  if (bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
+  if (!t3 && bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
 });
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
@@ -11262,7 +11282,7 @@ hostShutdown = () => {
   memorySleep.dispose();
   accountRuntime.dispose();
   // a close saved just before quitting still reaches the bot's done log
-  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
+  void Promise.allSettled([flushDoneLogAfter(registry.disposeAll()), t3?.close()]).finally(() => {
     store.flushSaves();
     process.exit(0);
   });
@@ -11270,3 +11290,4 @@ hostShutdown = () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, hostShutdown);
 }
+if (t3) process.on("message", message => { if (isUtilityShutdownMessage(message)) hostShutdown(); });

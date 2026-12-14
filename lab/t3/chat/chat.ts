@@ -104,7 +104,7 @@ function selection(value: unknown, profiles: InstanceInfo[]): ModelSelection {
   return { instanceId, model, effort };
 }
 
-function runtimeFrame(turn: Attempt, event: { type: "turn.started" } | { type: "turn.completed"; ok: boolean }
+function frameFor(threadId: string, turn: Attempt, event: { type: "turn.started" } | { type: "turn.completed"; ok: boolean }
   | { type: "content.delta"; streamKind: "assistant_text"; delta: string }) {
   return { kind: "runtime", event: {
     eventId: randomUUID(), provider: turn.provider, threadId, turnId: turn.turnId,
@@ -115,8 +115,10 @@ function runtimeFrame(turn: Attempt, event: { type: "turn.started" } | { type: "
 
 export const threadId = "trial-thread";
 export const botId = "trial-bot";
+const trial = { botId, threadId };
 
 export type ChatOptions = {
+  identity?: { botId: string; threadId: string };
   sidebar?: true;
   engine?: "codex" | "acp";
   onDelta?: (event: RunEvent, partial: string) => void;
@@ -134,6 +136,8 @@ export type ChatOptions = {
 };
 
 export async function openChat(openT3: OpenT3, root: string, publish: Publish, options: ChatOptions = {}) {
+  const { botId, threadId } = options.identity ?? trial;
+  const runtimeFrame = frameFor.bind(null, threadId);
   const { engine = "codex", onDelta, live } = options;
   if (engine !== "codex" && engine !== "acp") throw new Refusal(400, "Unsupported trial engine");
   if (live !== undefined && (!Array.isArray(live?.instances) || !live.instances.length ||
@@ -221,7 +225,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   }
 
   function keepPartial(turn: Attempt) {
-    if (turn.partial.trim()) {
+    if (turn.partial.trim() || options.identity) {
       append({ id: randomUUID(), role: "bot", kind: "text", text: turn.partial, stopped: true, at: Date.now() });
     }
     finish(turn, false);

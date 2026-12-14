@@ -1,0 +1,58 @@
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+
+type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null;
+  at: number; card?: { requestId?: string; dismissed?: boolean; answered?: string } };
+type Frame = { kind: string; message?: Row; event?: { type: string; delta?: string } };
+
+export function history(root: string) {
+  const db = new DatabaseSync(join(root, "chat.sqlite"));
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+  `);
+  const get = db.prepare("SELECT body FROM state WHERE key = ?");
+  const put = db.prepare("INSERT INTO state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body");
+  const save = db.prepare("INSERT INTO messages VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body");
+  const read = (key: string) => JSON.parse(String(get.get(key)?.body ?? "null"));
+  function rows(): Row[] {
+    return db.prepare("SELECT body FROM messages ORDER BY rowid").all().map(row => JSON.parse(String(row.body)));
+  }
+  function record(frame: Frame) {
+    const { event, message } = frame;
+    if (message && (frame.kind === "message" || frame.kind === "message.patch")) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        save.run(message.id, JSON.stringify(message));
+        if (frame.kind === "message") {
+          if (message.role === "user") {
+            if (read("partial") === null) put.run("partial", '""');
+          } else if (message.kind !== "options") put.run("partial", "null");
+        }
+        db.exec("COMMIT");
+      } finally {
+        if (db.isTransaction) db.exec("ROLLBACK");
+      }
+    } else if (event?.type === "content.delta" && event.delta) {
+      put.run("partial", JSON.stringify((read("partial") ?? "") + event.delta));
+    }
+  }
+  function recover() {
+    const partial = read("partial");
+    if (partial !== null) {
+      const messages = rows();
+      for (const row of messages) {
+        if (row.card?.requestId && !row.card.answered && !row.card.dismissed) {
+          row.card.dismissed = true;
+          save.run(row.id, JSON.stringify(row));
+        }
+      }
+      record({ kind: "message", message: { id: randomUUID(), parentId: messages.at(-1)?.id ?? null,
+        role: "bot", kind: "text", stopped: true, text: partial, at: Date.now() } });
+    }
+    return rows();
+  }
+  return { record, recover, selection: () => read("selection"),
+    select: (choice: object) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
+}

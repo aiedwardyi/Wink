@@ -5,7 +5,7 @@ import { contextMessage, createContext } from "../live/context.mjs";
 import { createDrafts } from "../live/drafts.mjs";
 import { type catalog, selectModel } from "../live/models.mjs";
 import type { BridgeOptions } from "./bridge.ts";
-import { botId, Refusal, threadId, type OpenT3, type RunEvent, type Send } from "./chat.ts";
+import { botId as trialBot, Refusal, threadId as trialThread, type OpenT3, type RunEvent, type Send } from "./chat.ts";
 
 type Identity = { ownerId: string; actorId: string };
 type Access = Identity & { botId: string; threadId: string };
@@ -34,6 +34,8 @@ type Hooks = {
 type Helper = (row: Readonly<Record<string, unknown>>, scope: Readonly<Activity>) => unknown;
 type Dependency<T> = (scope: Readonly<Access>) => T | Promise<T>;
 export type ConnectionOptions = {
+  identity?: { botId: string; threadId: string };
+  prepareProvider?: (instructions: string, text: string) => Promise<{ text: string }>;
   root: string;
   instances: ReturnType<typeof catalog>;
   selection: ModelSelection;
@@ -67,6 +69,7 @@ function matches({ run, attempt, items }: Projection, scope: Scope, input: Send)
 }
 
 export function createConnection(options: ConnectionOptions) {
+  const { botId, threadId } = options.identity ?? { botId: trialBot, threadId: trialThread };
   const { root, instances, session, clientIdForPage, loadBot, loadMemory, loadMembership, command, helpers } = options;
   const { ownerId, actorId, sessionId } = session;
   if (!id(sessionId) || !present(ownerId) || actorId !== ownerId ||
@@ -119,6 +122,7 @@ export function createConnection(options: ConnectionOptions) {
   }
 
   const chatOptions: BridgeOptions = {
+    identity: options.identity,
     live: {
       instances: structuredClone(instances) as InstanceInfo[], selection,
       history: options.history, onMessages: options.onMessages,
@@ -170,6 +174,7 @@ export function createConnection(options: ConnectionOptions) {
       const prepared = await context({ ...access, groupId: undefined, text: input.text });
       owner(send.page);
       send.prepared = true;
+      if (options.prepareProvider) return options.prepareProvider(prepared.instructions, prepared.text);
       return { text: contextMessage(prepared) };
     }
 

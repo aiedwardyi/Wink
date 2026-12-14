@@ -10,7 +10,7 @@ import { nativeHistory } from "../compare/native-history.ts";
 import { createProfile } from "./profile.mjs";
 import { takeSetup } from "../setup/live.mjs";
 
-async function freePort() {
+export async function freePort() {
   const server = createServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -110,19 +110,22 @@ async function launch(root, browser, profile) {
   const port = await freePort();
   const env = environment(root, port, profile);
   const cwd = join(root, "work");
+  return launchConfigured({ root, port, env, cwd, browser, profile, executable,
+    servingEnv: { TRIAL_SERVER: "1", NODE_OPTIONS: env.NODE_OPTIONS + " --allow-net --allow-child-process" } });
+}
+
+export async function launchConfigured({ root, port, env, cwd, browser, profile, executable, servingEnv, attach }) {
   const state = join(root, "t3/userdata/server-runtime.json");
   const origin = "http://127.0.0.1:" + port;
 
   function run(args, serving = false) {
     if (serving || args[0] === "--version") profile?.check({ starting: true });
     const child = spawn(executable, args, {
-      cwd, windowsHide: true, stdio: ["pipe", serving ? "ignore" : "pipe", "ignore"],
-      env: serving ? {
-        ...env, TRIAL_SERVER: "1", NODE_OPTIONS: env.NODE_OPTIONS + " --allow-net --allow-child-process",
-      } : env,
+      cwd, windowsHide: true, stdio: ["pipe", serving && !attach ? "ignore" : "pipe", "ignore"],
+      env: serving ? { ...env, ...servingEnv } : env,
     });
     let out = "";
-    child.stdout?.on("data", data => { out += data; });
+    if (!serving) child.stdout?.on("data", data => { out += data; });
     const closed = new Promise(finish => {
       child.once("error", () => finish(-1));
       child.once("close", finish);
@@ -232,6 +235,7 @@ async function launch(root, browser, profile) {
   try {
     server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
       "--auto-bootstrap-project-from-cwd"], true);
+    attach?.(server.child);
     const until = Date.now() + 20000;
     while (Date.now() < until) {
       if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) throw server.failure();
@@ -240,10 +244,16 @@ async function launch(root, browser, profile) {
       });
       if (data) {
         const info = JSON.parse(data);
+        if (attach && info.pid !== server.child.pid) {
+          await delay(40);
+          continue;
+        }
         if (info.pid !== server.child.pid || info.origin !== origin || info.serverVersion !== "0.1.16") {
           throw new Error("Unexpected T3 server identity");
         }
-        return { origin, token: client.token, readToken: observer.token, access, control, close, closed: server.closed, cwd };
+        const addProject = path => command(["project", "add", "--base-dir", env.T3CODE_HOME, path]);
+        return { origin, token: client.token, readToken: observer.token, access, control, close, closed: server.closed, cwd,
+          ...(attach && { addProject }) };
       }
       await delay(40);
     }
