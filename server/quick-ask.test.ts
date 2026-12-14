@@ -1505,6 +1505,19 @@ describe("one voice per mid-turn send", () => {
     expect(_queuedCount(h.bot.threadId)).toBe(0);
   });
 
+  it.each([
+    ["a statement", "the header should be blue"],
+    ["an order", "merge both"],
+    ["a report", REPORT_Q],
+    ["a question the helper hands off", QUESTION],
+  ])("puts no reaction of its own on %s sent while the bot works", async (_kind, text) => {
+    const h = harness({ consumed: true, result: { route: "handoff", ms: 3 } });
+    await h.send({ text });
+    await settle(h);
+    expect(h.rows().filter((row) => row.role === "user" && row.text === text)).toHaveLength(1);
+    expect(marks(h, text)).toEqual([]);
+  });
+
   it("picks the mark in code: thumbs up by default, then the salute and the fire", async () => {
     const { ON_IT_REACTIONS, onItReaction } = await import("./quick-ask.ts");
     expect(ON_IT_REACTIONS.map(([emoji]) => emoji)).toEqual(MARKS);
