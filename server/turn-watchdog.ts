@@ -79,8 +79,10 @@ export class TurnWatchdog {
   }
 
   /** A turn was dispatched on this thread. */
-  watch(threadId: string, botId: string): void {
-    this.turns.set(threadId, this.newTurn(threadId, botId));
+  watch(threadId: string, botId: string): WatchedTurn {
+    const turn = this.newTurn(threadId, botId);
+    this.turns.set(threadId, turn);
+    return turn;
   }
 
   /** A retained engine shares the sweep but never owns the foreground slot
@@ -132,7 +134,8 @@ export class TurnWatchdog {
   }
 
   /** The turn settled normally — stop watching it. */
-  settle(threadId: string): void {
+  settle(threadId: string, expected?: WatchedTurn): void {
+    if (expected && this.turns.get(threadId) !== expected) return;
     this.turns.delete(threadId);
   }
 

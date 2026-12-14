@@ -63,6 +63,23 @@ describe("provider settings reload", () => {
     expect((await registry.describe())[0].cli).toBe("muse-preset");
   });
 
+  it("ignores an old settlement on the same thread and instance", async () => {
+    const driver = makeFakeDriver({ kind: "museAgent" });
+    const registry = new ProviderRegistry([driver.driver]);
+    const initial = { muse: { driver: "museAgent" } };
+    await registry.load(initial);
+    const reload = new ProviderReload(registry, new EventBus(() => {}), initial);
+    const first = {}, second = {};
+    reload.started("thread", "muse", first);
+    const live = reload.started("thread", "muse", second);
+    expect(reload.settled("thread", first)).toBe(false);
+    expect(reload.current("thread")).toBe(live);
+    expect(reload.inUse("muse")).toBe(true);
+    expect(reload.settled("thread", second)).toBe(true);
+    expect(reload.inUse("muse")).toBe(false);
+    await registry.disposeAll();
+  });
+
   it("dispatches onto the replacement when a reload lands before dispatch", async () => {
     const muse = makeFakeDriver({ kind: "museAgent" });
     const registry = new ProviderRegistry([muse.driver]);
@@ -151,7 +168,7 @@ describe("reload wait at dispatch", () => {
   it("skips the wait for a nested turn whose caller still holds the instance", () => {
     // ask_bot: the caller's turn stays active on the instance until the reply
     // lands, so a pending reload never resolves while the callee waits on it.
-    expect(indexSource).toContain('if (opts?.runOn !== "cloud" && !commsDepth) await providerReload.wait(selection.instanceId);');
+    expect(indexSource).toMatch(/if \(opts\?\.runOn !== "cloud" && !commsDepth\) \{\s*await providerReload\.wait\(selection\.instanceId\);\s*if \(!ownsSend\(\)\) return startedTurn/);
     expect(indexSource).not.toContain('if (opts?.runOn !== "cloud") await providerReload.wait(');
   });
 });

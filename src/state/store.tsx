@@ -100,6 +100,7 @@ import {
   type TurnEvent,
   type TurnStreamState,
 } from "@/lib/turn-stage";
+import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
@@ -270,6 +271,11 @@ function setPreSwitchMessageIds(state: AppState, botId: string, ids?: ReadonlySe
   return { ...state, preSwitchMessageIds };
 }
 
+function rememberBranch(state: AppState, botId: string): AppState {
+  const generation = state.taskSwitches[botId];
+  return generation === undefined ? state : { ...state, branchChoices: { ...state.branchChoices, [botId]: generation } };
+}
+
 function mergeTaskPage(
   bot: Bot, snapshot: Message[], frame: BotAnnouncement,
   preSwitchIds?: ReadonlySet<string>, choseBranchSince = false,
@@ -285,8 +291,8 @@ function mergeTaskPage(
   const liveLeaf = messages.find((message) => message.id === bot.activeLeafId);
   const snapshotLeaf = messages.find((message) => message.id === frame.activeLeafId);
   const keepLiveLeaf = Boolean(
+    (choseBranchSince && bot.activeLeafId) ||
     liveLeaf && (
-      choseBranchSince ||
       !snapshotLeaf ||
       messageIsAncestor(messages, liveLeaf.id, snapshotLeaf.id) ||
       (!messageIsAncestor(messages, snapshotLeaf.id, liveLeaf.id) && liveLeaf.at >= snapshotLeaf.at)
@@ -295,8 +301,36 @@ function mergeTaskPage(
   const pageHead = !preSwitchIds && bot.pageHead && snapshotIds.has(bot.pageHead) ? bot.pageHead : undefined;
   return {
     ...freshMessagePage(messages, frame.hasMore, pageHead),
+    workerPermissions: keepLiveLeaf && choseBranchSince ? bot.workerPermissions : frame.workerPermissions,
     activeLeafId: keepLiveLeaf ? bot.activeLeafId : frame.activeLeafId,
   };
+}
+
+// Fold one loaded page into the worker state saved alongside the 50-row
+// reload cache. Ordinary appends leave this projection alone, even when the
+// event that settled a request is now hundreds of rows off screen.
+function workerEvent(message: Message) {
+  return message.kind === "launch" || !!message.workerPermission || (message.kind === "note" && !!message.text?.startsWith("[pane "));
+}
+
+function withWorkerProjection<T extends Bot | Group>(chat: T, replacement?: Message): T {
+  const tail = chat.messages.slice(-WORKER_STATUS_LIMIT);
+  if (!replacement && !tail.some(workerEvent)) return chat;
+  const leaf = "activeLeafId" in chat && chat.activeLeafId;
+  const branch = leaf ? walkVisible(tail, leaf, true) : tail;
+  if (!replacement && !branch.length) return chat;
+  const older = replacement
+    ? chat.workerPermissions?.map(m => m.id === replacement.id ? replacement : m)
+    : chat.workerPermissions;
+  return { ...chat, workerPermissions: workerProjection(branch, older) };
+}
+
+function patchMessage<T extends Bot | Group>(chat: T, message: Message): T {
+  const messages = chat.messages.map(m => m.id === message.id ? message : m);
+  const projected = chat.workerPermissions?.some(m => m.id === message.id);
+  const next = { ...chat, messages };
+  if (projected) return withWorkerProjection(next, message);
+  return workerEvent(message) ? withWorkerProjection(next) : next;
 }
 
 export function reducer(state: AppState, action: Action): AppState {
@@ -316,8 +350,8 @@ export function reducer(state: AppState, action: Action): AppState {
       const hydrated = reconcileSnapshotQueues(
         {
           ...state,
-          bots: action.bots.map((b) => (b.messages ? { ...b, ...freshMessagePage(keepNewestScreenFrames(b.messages), b.hasMore) } : b)),
-          groups: action.groups.map((g) => ({ ...g, ...freshMessagePage(g.messages, g.hasMore) })),
+          bots: action.bots.map((b) => (b.messages ? withWorkerProjection({ ...b, ...freshMessagePage(keepNewestScreenFrames(b.messages), b.hasMore) }) : b)),
+          groups: action.groups.map((g) => withWorkerProjection({ ...g, ...freshMessagePage(g.messages, g.hasMore) })),
           preSwitchMessageIds: {},
           olderPatches: {},
           pendingQueued,
@@ -408,10 +442,11 @@ export function reducer(state: AppState, action: Action): AppState {
       const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
       const pageHead = before?.pageHead;
       const keepHead = !switchedThread && pageHead && messages?.some((message) => message.id === pageHead);
+      if (switchedThread || messages) patch.workerPermissions = action.group.workerPermissions;
       const page = messages && freshMessagePage(messages, hasMore, keepHead ? pageHead : undefined);
       const groups = before
-        ? state.groups.map((g) => g.id === patch.id ? { ...g, ...patch, ...page } : g)
-        : [{ ...(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }, ...state.groups];
+        ? state.groups.map((g) => g.id !== patch.id ? g : page ? withWorkerProjection({ ...g, ...patch, ...page }) : { ...g, ...patch })
+        : [withWorkerProjection({ ...(patch as Group), ...(page ?? freshMessagePage([], hasMore)) }), ...state.groups];
       const patchedGroup = groups.find((group) => group.id === patch.id);
       if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
       // a turn that fails before any member starts ends without a busyBotId frame
@@ -490,7 +525,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...setPreSwitchMessageIds(state, action.bot.id),
         // An HTTP create/import response and its SSE broadcast can race. Fold
         // both paths without ever showing the same bot twice.
-        bots: [{ ...action.bot, ...freshMessagePage(action.bot.messages, action.bot.hasMore) }, ...state.bots.filter((bot) => bot.id !== action.bot.id)],
+        bots: [withWorkerProjection({ ...action.bot, ...freshMessagePage(action.bot.messages, action.bot.hasMore) }), ...state.bots.filter((bot) => bot.id !== action.bot.id)],
         selectedId: activate ? action.bot.id : state.selectedId,
         createBotOpen: false,
         composerFocusBotId: activate && action.focusComposer ? action.bot.id : state.composerFocusBotId,
@@ -568,12 +603,15 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!before) {
         const added = {
           ...state,
-          bots: [{ ...patch, ...freshMessagePage(messages ?? [], hasMore) }, ...state.bots],
+          bots: [withWorkerProjection({ ...patch, ...freshMessagePage(messages ?? [], hasMore) }), ...state.bots],
         };
         return reconcileSnapshotQueues(added, [action.bot]);
       }
       const switchedThread = typeof action.bot.threadId === "string" && action.bot.threadId !== before.threadId;
-      if (switchedThread) state = consumeFocus(state, before.threadId);
+      if (switchedThread) {
+        state = consumeFocus(state, before.threadId);
+        patch.workerPermissions = action.bot.workerPermissions;
+      }
       const kind =
         action.bot.unread && !before?.unread
           ? "surprise"
@@ -606,7 +644,7 @@ export function reducer(state: AppState, action: Action): AppState {
         // Keep the old transcript mounted until the full switch snapshot arrives.
         tracked = setPreSwitchMessageIds(next, patch.id, new Set(before.messages.map((message) => message.id)));
       }
-      const patched = updateBot(tracked, patch.id, (b) => ({ ...b, ...patch, ...page }));
+      const patched = updateBot(tracked, patch.id, (b) => page ? withWorkerProjection({ ...b, ...patch, ...page }) : { ...b, ...patch });
       const reconciled = page ? reconcileSnapshotQueues(patched, [action.bot]) : patched;
       const patchedThread =
         typeof action.bot.threadId === "string" ? action.bot.threadId : before.threadId;
@@ -631,16 +669,18 @@ export function reducer(state: AppState, action: Action): AppState {
         if (group.messages.some((m) => m.id === action.message.id)) return state;
         return {
           ...state,
-          groups: state.groups.map((g) =>
-            g.id === group.id ? { ...g, messages: [...g.messages, action.message] } : g,
-          ),
+          groups: state.groups.map((g) => {
+            if (g.id !== group.id) return g;
+            const chat = { ...g, messages: [...g.messages, action.message] };
+            return workerEvent(action.message) ? withWorkerProjection(chat) : chat;
+          }),
         };
       }
       // The POST response and the canonical SSE frame may arrive in either
       // order. A repeated message is already folded; moving the active leaf
       // back to it can hide a newer assistant reply that won the race.
       if (bot.messages.some((message) => message.id === action.message.id)) return state;
-      const next = updateBot(state, bot.id, (b) => {
+      const next = updateBot(action.workerPermissions ? rememberBranch(state, bot.id) : state, bot.id, (b) => {
         const appended = [...b.messages, action.message];
         const messages = action.message.kind === "screen" ? keepNewestScreenFrames(appended) : appended;
         const currentLeaf = b.activeLeafId ? b.messages.find((message) => message.id === b.activeLeafId) : undefined;
@@ -654,7 +694,11 @@ export function reducer(state: AppState, action: Action): AppState {
             (action.message.at < currentLeaf.at && parentId !== currentLeafId)
           ),
         );
-        return { ...b, messages, activeLeafId: keepCurrentLeaf ? b.activeLeafId : action.message.id };
+        const chat = {
+          ...b, messages, activeLeafId: keepCurrentLeaf ? b.activeLeafId : action.message.id,
+          workerPermissions: keepCurrentLeaf ? b.workerPermissions : action.workerPermissions ?? b.workerPermissions,
+        };
+        return !keepCurrentLeaf && workerEvent(action.message) ? withWorkerProjection(chat) : chat;
       });
       const motion =
         action.message.kind === "options"
@@ -680,7 +724,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...holdOlderPatch(state, group, action.message),
           groups: state.groups.map((g) =>
             g.id === group.id
-              ? { ...g, messages: g.messages.map((m) => (m.id === action.message.id ? action.message : m)) }
+              ? patchMessage(g, action.message)
               : g,
           ),
         };
@@ -695,10 +739,7 @@ export function reducer(state: AppState, action: Action): AppState {
           : null;
       const held = holdOlderPatch(state, bot, action.message);
       const next = motion ? withMascotMotion(held, bot.id, motion) : held;
-      return updateBot(next, bot.id, (b) => ({
-        ...b,
-        messages: b.messages.map((m) => (m.id === action.message.id ? action.message : m)),
-      }));
+      return updateBot(next, bot.id, (b) => patchMessage(b, action.message));
     }
     case "screenFrame":
       return {
@@ -834,9 +875,10 @@ export function reducer(state: AppState, action: Action): AppState {
     case "threadActive": {
       const bot = state.bots.find((b) => b.threadId === action.threadId);
       if (!bot) return state;
-      return updateBot(state, bot.id, (b) => ({
+      return updateBot(rememberBranch(state, bot.id), bot.id, (b) => ({
         ...b,
         activeLeafId: action.activeLeafId,
+        workerPermissions: action.workerPermissions,
       }));
     }
     // optimistic leaf move; the server's thread frame confirms it later
@@ -849,10 +891,9 @@ export function reducer(state: AppState, action: Action): AppState {
         if (!children.length) break;
         cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
       }
-      const generation = state.taskSwitches[action.botId];
-      const chosen =
-        generation === undefined ? state : { ...state, branchChoices: { ...state.branchChoices, [action.botId]: generation } };
-      return updateBot(chosen, action.botId, (b) => ({ ...b, activeLeafId: cur }));
+      return updateBot(rememberBranch(state, action.botId), action.botId, (b) => ({
+        ...b, activeLeafId: cur, workerPermissions: cur === b.activeLeafId ? b.workerPermissions : undefined,
+      }));
     }
     // optimistic room edits; the server's group frame confirms them later
     case "patchGroup":
@@ -1086,7 +1127,7 @@ export function reducer(state: AppState, action: Action): AppState {
         const page = bot.threadId === action.bot.threadId
           ? mergeTaskPage(bot, snapshot, action.bot, preSwitchIds, choseBranchSince)
           : freshMessagePage(snapshot, action.bot.hasMore);
-        return { ...bot, ...action.bot, ...page };
+        return withWorkerProjection({ ...bot, ...action.bot, workerPermissions: action.bot.workerPermissions, ...page });
       });
       return reconcileSnapshotQueues(switched, [action.bot]);
     }
@@ -1398,11 +1439,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!threadId || !messageId) return;
     streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
   };
-  const appendStreamRow = (threadId: string, message: Message) => {
+  const appendStreamRow = (threadId: string, message: Message, workerPermissions?: Message[]) => {
     const carriesStream = message.kind === "launch" || message.quick?.state === "answer" ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
-    rawDispatch({ type: "messageAdded", threadId, message });
+    rawDispatch({ type: "messageAdded", threadId, message, workerPermissions });
     noteStreamTail(threadId, message.id);
     if (fromTail !== undefined && fromTail !== message.id) retargetStream(threadId, fromTail, message.id);
   };
@@ -2622,7 +2663,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "message": {
           viewedReplies.current.note(stateRef.current, frame.threadId, frame.message, document.visibilityState === "visible" && document.hasFocus());
           if (frame.message) {
-            appendStreamRow(frame.threadId, frame.message);
+            appendStreamRow(frame.threadId, frame.message, frame.workerPermissions);
             updateOrigin({ threadId: frame.threadId, event: { type: "row", row: frame.message, now } });
           }
           // the sidebar's one-shot arrival glow; per-chat, store state untouched
@@ -2665,7 +2706,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "thread":
-          rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId });
+          rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId, workerPermissions: frame.workerPermissions });
           // a rewind also invalidates any half-streamed text from the old branch
           clearStream(frame.threadId, "rewound");
           if (frame.activeLeafId) noteStreamTail(frame.threadId, frame.activeLeafId);

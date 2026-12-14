@@ -16,6 +16,9 @@ import {
   type ContextCompactionV1,
 } from "../shared/context-compaction.ts";
 import { VOICE_SAID, VOICE_UNHEARD } from "../shared/live-call.ts";
+import { parsePaneNote } from "../shared/pane-note.ts";
+import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
+import { workerEventsByPath } from "./thread-cache.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 
 export const MODEL_CONTEXT_FALLBACK = 128_000;
@@ -369,6 +372,19 @@ const isContextNote = (message: Message) => !message.verify && !message.roomEcho
 // every row quoted, so no row of group text can start with the turn's own "Current message:" marker
 const quotedRows = (text: string) => text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((row) => `> ${row}`).join("\n");
 
+function isPermissionNote(message: Message): boolean {
+  return message.kind === "note" && message.role === "bot" && !!message.workerPermission;
+}
+
+/** A replay can end between an open and its close. Only the current request carries instructions. */
+function replayNoteText(message: Message): string {
+  if (isPermissionNote(message)) {
+    const { pane8 } = parsePaneNote(message.text!);
+    if (pane8) return paneNoteText(`[pane ${pane8}] A previous permission request ${message.workerPermission === "open" ? "opened" : "closed"}.`);
+  }
+  return wakeNoteText(message);
+}
+
 function wakeNoteText(message: Message): string {
   // Wink's own words, marked on the server: no pane wrote them.
   if (message.noteType === "held-spawn") return redactSecretsInText(message.text!);
@@ -384,13 +400,80 @@ export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: Read
   return pendingPaneNotes(messages, excludeIds, deliveredId, wakeOnly, pendingIds).map((note) => note.text);
 }
 
-function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): Array<{ id: string; text: string; mail?: boolean }> {
-  const notes: Array<{ id: string; text: string; mail?: boolean }> = [];
+interface PendingPaneNote { id: string; text: string; mail?: boolean; permission?: boolean }
+
+function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): PendingPaneNote[] {
+  const notes: PendingPaneNote[] = [];
   for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, excludeIds)) {
-    if (message.verify) continue;
-    if ((wakeOnly ? isWakeNote(message) : isContextNote(message)) && message.text?.trim()) notes.unshift({ id: message.id, text: wakeNoteText(message), ...(message.comm?.mailKey && message.comm.peer === "reply" ? { mail: true } : {}) });
+    if (message.verify || !(wakeOnly ? isWakeNote(message) : isContextNote(message)) || !message.text?.trim()) continue;
+    notes.push({
+      id: message.id, text: wakeNoteText(message),
+      mail: !!message.comm?.mailKey && message.comm.peer === "reply",
+      permission: isPermissionNote(message),
+    });
   }
-  return notes;
+  return notes.reverse();
+}
+
+/** Earlier events can identify a legacy request or close a delayed one across a receipt. */
+function permissionTimeline(messages: Message[], firstId: string, deliveredId?: string) {
+  const recent: Message[] = [];
+  const seen = new Map<string, boolean>();
+  let needsHistory = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (row.role !== "bot" || row.verify || row.roomEcho) continue;
+    const note = row.kind === "note" && row.text ? parsePaneNote(row.text) : undefined;
+    if (row.kind !== "launch" && !row.workerPermission && !note?.status) continue;
+    recent.push(row);
+    if (!needsHistory) {
+      const prefix = row.kind === "launch" ? parseWorkerLaunch(row).pane8 : note?.pane8;
+      const key = `${row.from?.botId ?? ""}:${prefix}`;
+      const legacy = row.kind === "note" && row.workerSessionId === undefined;
+      const previous = seen.get(key);
+      needsHistory = previous !== undefined && (legacy || previous);
+      seen.set(key, legacy);
+    }
+    if (row.id !== firstId) continue;
+    const events = workerEventsByPath.get(messages);
+    if (!events && !needsHistory && deliveredId === undefined) break;
+    const before = events?.findIndex(event => event.id === firstId) ?? -1;
+    if (!events || before < 0) return workerTimeline(messages, i);
+    return workerTimeline(events.slice(0, before).concat(recent.reverse()), before);
+  }
+  return workerTimeline(recent.reverse());
+}
+
+/** A newer event may already have crossed the watermark or a user turn on this branch. */
+function preparePermissions(messages: Message[], pending: PendingPaneNote[], deliveredId?: string) {
+  const events = new Map(pending.filter(note => note.permission).map(note => [note.id, note]));
+  const firstId = events.keys().next().value;
+  if (firstId === undefined) return;
+  const waits = new Set<string>();
+  const reports = new Set<string>();
+  const newer = new Set<string>();
+  const rows = permissionTimeline(messages, firstId, deliveredId);
+  rows.sort((a, b) => b.at - a.at || b.index - a.index);
+  for (const { message, pane, note, launch, settled } of rows) {
+    if (!message.workerPermission) {
+      if (note?.status === "done" || note?.status === "failed") reports.add(pane);
+      if (launch?.resumedAt !== undefined || reports.has(pane)) newer.add(pane);
+      continue;
+    }
+    const entry = events.get(message.id);
+    const prefix = note?.pane8;
+    if (entry && prefix) {
+      if (message.workerPermission === "closed") {
+        if (newer.has(pane)) entry.text = `[Pane ${prefix}, superseded permission close]`;
+      } else if (settled === "resolved") entry.text = `[Pane ${prefix}, resolved request]`;
+      else if (settled || reports.has(pane)) entry.text = `[Pane ${prefix}, superseded permission request]`;
+      else waits.add(message.id);
+    }
+    newer.add(pane);
+  }
+  // Matching runs newest first. Deliver simultaneous waits in transcript order.
+  if (waits.size < 2) return waits;
+  return new Set([...events.keys()].filter(id => waits.has(id)));
 }
 
 /** A teammate's turn leaves pending worker notes for the next wake or user turn, so their ids join `skip`.
@@ -446,14 +529,30 @@ function routineCardLanded(card: RoutineRunCardData): boolean {
     (card.runOn === "cloud" && (card.status === "completed" || card.status === "failed"));
 }
 
-/** Oldest first, up to what leaves history room for a summary; a lone oversized note is clipped. */
-export function fitPaneNotes(notes: Array<{ id: string; text: string; mail?: boolean }>, cap: number): Array<{ id: string; text: string }> {
-  const sent: Array<{ id: string; text: string }> = [];
+/** Reserve current waits first, then take ordinary notes in order. Keep the watermark chronological. */
+export function fitPaneNotes(notes: PendingPaneNote[], cap: number, waitIds?: ReadonlySet<string>): PendingPaneNote[] {
+  if (waitIds?.size) {
+    const reserved = new Set<string>();
+    let room = cap;
+    for (const note of notes) {
+      if (!waitIds.has(note.id)) continue;
+      const tokens = messageTokens(note);
+      if (tokens > room) continue;
+      room -= tokens;
+      reserved.add(note.id);
+    }
+    return notes.filter((note) => {
+      if (waitIds.has(note.id)) return reserved.has(note.id);
+      room -= messageTokens(note);
+      return room >= 0;
+    });
+  }
+  const sent: PendingPaneNote[] = [];
   let used = 0;
   for (const note of notes) {
     const tokens = messageTokens(note);
     if (used + tokens > cap) {
-      if (!sent.length && !note.mail) {
+      if (!sent.length && !note.mail && !note.permission) {
         const ref = `\n[Full worker note in chat row ${note.id}]`;
         const room = cap - messageTokens({ text: ref });
         if (room > 0) sent.push({ ...note, text: clipText(note.text, room) + ref });
@@ -472,6 +571,8 @@ interface PaneNoteBatch {
   ids?: string[];
   tokens?: number;
   pendingIds?: string[];
+  waitIds?: ReadonlySet<string>;
+  sent?: PendingPaneNote[];
 }
 
 /** A native transcript replay already carries every note, so it delivers them without a prefix.
@@ -487,11 +588,14 @@ export function paneNotesForTurn(
 ): PaneNoteBatch {
   const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId, false, pendingIds);
   const budget = contextWindow ? contextBudget(contextWindow) : 0;
-  const sent = budget ? fitPaneNotes(pending, budget - Math.floor(budget * SUMMARY_BUDGET_SHARE)) : pending;
+  const waitIds = preparePermissions(messages, pending, deliveredId);
+  const cap = budget ? budget - Math.floor(budget * SUMMARY_BUDGET_SHARE) : Infinity;
+  const sent = fitPaneNotes(pending, cap, waitIds);
   // held mail replies still reach this turn through mailForTurn
-  const held = pending.slice(sent.length).filter((note) => !note.mail).length;
+  const workerIds = pending.filter((note) => !note.mail).map((note) => note.id);
+  const held = workerIds.length - sent.filter((note) => !note.mail).length;
   const notes = [...sent.map((note) => note.text), ...(held ? [`[+${held} worker note${held === 1 ? "" : "s"} waiting, next turn]`] : [])];
-  // Held-back notes stay pending: the watermark stops at the last one sent.
+  // Explicit pending ids carry any gaps behind the watermark.
   const newestId = sent.length < pending.length
     ? sent.at(-1)?.id
     : notes.length || replaysTranscript
@@ -499,8 +603,8 @@ export function paneNotesForTurn(
       : undefined;
   if (!contextWindow) return { notes, newestId };
   return {
-    notes, newestId, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent),
-    pendingIds: pending.filter((note) => !note.mail).map((note) => note.id),
+    notes, newestId, waitIds, sent, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent),
+    pendingIds: workerIds,
   };
 }
 
@@ -642,7 +746,7 @@ export function replayUnits(
       return [{ id: message.id, pathIndex, role: "assistant", text: redactSecretsInText(message.text), label: "Assistant: ", card: true }];
     }
     if (isContextNote(message) && message.text?.trim()) {
-      return [{ id: message.id, pathIndex, role: "user", text: wakeNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
+      return [{ id: message.id, pathIndex, role: "user", text: replayNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
     }
     const delegation = delegations.get(message.id);
     if (message.kind === "activity" && message.tool && (message.tool.ok !== undefined || delegation)) {
@@ -1302,7 +1406,7 @@ export function fitsOnNativePrompt(plan: CompactionPlan): boolean {
 
 /** A send that cannot resume replans on the estimate, which the real size may have cleared. */
 export function summarizesOnEstimate(plan: CompactionPlan): boolean {
-  return plan.needed || fitsOnNativePrompt(plan);
+  return plan.needed || fitsOnNativePrompt(plan) || (plan.status === "fits" && plan.nativeReplay === true);
 }
 
 // A rejected resume replays this transcript, so it has to fit even when the real prompt does.
@@ -1383,7 +1487,7 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
 }
 
 /** `goals` is read once the summary is back, so a goal finished during the build is not written as open. */
-function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[]): ContextCompactionV1 {
+function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[], previousId = plan.previous?.messageId ?? null): ContextCompactionV1 {
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
     summary: withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
@@ -1393,7 +1497,7 @@ function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () =>
     estimatedTokensBefore: plan.estimatedTokensBefore,
     sourceMessageCount: (plan.previous?.value.sourceMessageCount ?? 0) + plan.old.length,
   };
-  if (plan.previous) compaction.previousCompactionId = plan.previous.messageId;
+  if (previousId !== null) compaction.previousCompactionId = previousId;
   if (plan.deferredMail?.length) compaction.deferredMail = plan.deferredMail;
   return compaction;
 }
@@ -1404,6 +1508,7 @@ export async function prepareModelContext(input: {
   taskRecordText: string;
   summarize?: (prompt: string) => Promise<string>;
   beforeSummarize?: () => void | Promise<void>;
+  preserveSummary?: boolean;
   excludeIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
@@ -1446,6 +1551,10 @@ export async function prepareModelContext(input: {
     };
   }
   const { previous, previousSummary, old, tail, coveredThrough, budgetTokens, summaryBudget, contextWindow, typedLines, valuesRoom } = plan;
+  const preserve = input.preserveSummary && previous && !isFallbackSummary(previous.value.summary);
+  if (preserve && !input.summarize) {
+    return failedContext("There was too little time to refresh the conversation summary.", previous);
+  }
   let summary = previousSummary;
   try {
     await input.beforeSummarize?.();
@@ -1498,6 +1607,7 @@ export async function prepareModelContext(input: {
     });
     if (segment.status === "ok") summary = segment.summary;
     else if (segment.status === "error") {
+      if (preserve) return failedContext("The conversation summary could not be refreshed.", previous);
       console.warn(
         `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
       );
@@ -1539,6 +1649,8 @@ export type BuiltModelContext =
 /** The row a send would land for this plan; a failed summarizer lands nothing, no fallback digest off the send path. */
 export async function buildCompaction(input: {
   plan: CompactionNeeded;
+  /** A held prefix contributes its coverage but only a saved row can be linked. */
+  previousCompactionId?: string | null;
   messages: Message[];
   taskRecordText: string;
   summarize: (prompt: string) => Promise<string>;
@@ -1561,7 +1673,7 @@ export async function buildCompaction(input: {
   });
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const record = compactionRecord(plan, segment.summary, input.goals);
+  const record = compactionRecord(plan, segment.summary, input.goals, input.previousCompactionId);
   const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...plan.tail.map(replayMessage)];
   if (estimateContextTokens(transcript) > plan.budgetTokens) return { status: "failed", result: "over-budget" };
   const validated = readContextCompaction({ value: record });

@@ -4,13 +4,15 @@
 // can hide it behind Custom. `codex app-server` thread/start takes
 // `model` + `modelProvider` separately; picker ids encode both.
 import type { ChildProcess } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
 import { CODEX_ASTRA, currentModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
+import { CODEX_CREDIT_ID } from "../codex-credit.ts";
+import { DATA_DIR } from "../config.ts";
 import { parseCodexAccount, type CodexAccount } from "./codex-account.ts";
 import { codexDirect } from "./codex-direct.ts";
 
@@ -98,6 +100,7 @@ interface CodexAppServerModel {
 
 interface CodexCatalogPolicy {
   account?: AccountContext;
+  baseHome?: string;
   onAccount?: (value: CodexAccount) => void;
   onCatalog?: (catalog: ModelCatalog | null, userAgent: string | undefined) => void;
 }
@@ -450,11 +453,27 @@ export async function readCodexModelCatalog(
   policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
-  // A model's window is the same on every account, so an added account's home stays unread.
-  const home = codexHome(policy?.account ? { ...env, CODEX_HOME: undefined } : env);
-  const official = withCodexContextWindows(
-    advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS, home);
-  if (policy?.account) return official;
+  const catalog = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;
+  if (policy?.account) {
+    // accountLaunch has already replaced CODEX_HOME in the CLI environment.
+    const home = policy.baseHome ?? codexHome({ ...env, CODEX_HOME: process.env.CODEX_HOME });
+    const directory = canonicalAccountHome(home) + sep;
+    const privateHomes = [policy.account.home, join(DATA_DIR, "accounts"), join(DATA_DIR, CODEX_CREDIT_ID)];
+    if (privateHomes.some((root) => directory.startsWith(canonicalAccountHome(root) + sep))) return catalog;
+    // Check the file too. Either the home or the cache can be a link.
+    try {
+      const cache = canonicalAccountHome(realpathSync(join(home, "models_cache.json")));
+      for (const root of privateHomes) {
+        let physical = root;
+        try { physical = realpathSync(root); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return catalog; }
+        if (cache.startsWith(canonicalAccountHome(physical) + sep)) return catalog;
+      }
+    } catch { return catalog; }
+    return withCodexContextWindows(catalog, home);
+  }
+  const home = codexHome(env);
+  const official = withCodexContextWindows(catalog, home);
   const mainText = readText(join(home, "config.toml"));
   if (!mainText) return mergeLocalInject(official, env, fetchImpl);
 

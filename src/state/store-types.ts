@@ -80,7 +80,10 @@ export interface Message {
   /** Saved Markdown picture targets and their immutable attachment filenames. */
   pictures?: Record<string, string>;
   noteType?: "team-report";
+  workerSessionId?: string | null;
   workerPermission?: "open" | "closed";
+  workerPermissionSettled?: true;
+  queuedReport?: { sentAt: number; historical?: true };
   /** Versioned model-context state. Unknown versions stay intact on disk. */
   compaction?: unknown;
   card?: OptionCardData;
@@ -232,6 +235,7 @@ export interface Group {
   waitingBotIds?: string[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
+  workerPermissions?: Message[];
   messages: Message[];
   /** The server holds older messages than `messages` starts with. */
   hasMore?: boolean;
@@ -402,6 +406,7 @@ export interface Bot {
   shareTerminalWithChat?: boolean;
   /** null = off. Server-owned; toggled through /keep-going, never the bot PATCH. */
   keepGoing?: { paused: "no-progress" | "bot-paused" | "other-pc" | "task-changed" | "usage-unknown" | "usage-stale" | null } | null;
+  workerPermissions?: Message[];
   messages: Message[];
   /** The server holds older messages than `messages` starts with. */
   hasMore?: boolean;
@@ -740,7 +745,7 @@ export type Action =
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
   | { type: "editMessage"; botId: string; messageId: string; text: string; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "switchBranch"; botId: string; messageId: string }
-  | { type: "threadActive"; threadId: string; activeLeafId: string }
+  | { type: "threadActive"; threadId: string; activeLeafId: string; workerPermissions?: Message[] }
   | { type: "answerCard"; botId: string; messageId: string; answer: string }
   | { type: "dismissCard"; botId: string; messageId: string }
   /** rooms: a member's ask_user question, answered by a room message */
@@ -791,7 +796,7 @@ export type Action =
   | { type: "setTerminalPanes"; panes: Record<string, string[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
-  | { type: "messageAdded"; threadId: string; message: Message }
+  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[] }
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }

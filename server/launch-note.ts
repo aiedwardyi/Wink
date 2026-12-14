@@ -9,11 +9,7 @@ const line = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
 
 export type LaunchNote = { text: string } | { error: "Unknown terminal" | "main terminal" };
 
-const paneList = z.array(z.object({ sessionId: z.string(), main: z.boolean().optional() }));
-
-function isMainSession(sessionId: string, snapshotSessionId: string, panes: z.infer<typeof paneList>): boolean {
-  return panes.some((pane) => pane.main === true && (pane.sessionId === sessionId || pane.sessionId === snapshotSessionId));
-}
+const paneIdentity = z.object({ sessionId: z.string(), main: z.boolean().optional() });
 
 /** The chat row for a pane a bot spawned, read back from the bridge so it names a real pane. Display only, never model input. */
 export async function launchNoteFor(
@@ -27,10 +23,23 @@ export async function launchNoteFor(
   if (!sessionId) return { error: "Unknown terminal" };
   const snapshot = await terminalSnapshotResponse(access, botId, sessionId, fetchImpl);
   if (snapshot.status !== 200) return { error: "Unknown terminal" };
-  const panes = paneList.safeParse(snapshot.body.panes);
-  const snapshotSessionId = z.string().min(1).safeParse(snapshot.body.sessionId);
-  if (resumed && panes.success && isMainSession(sessionId, snapshotSessionId.success ? snapshotSessionId.data : sessionId, panes.data)) {
-    return { error: "main terminal" };
+  if (resumed) {
+    const { sessionId: actual, panes } = snapshot.body;
+    // Older hosts omit the list. A malformed sibling must never hide the main terminal.
+    const prefix = typeof actual === "string" && actual !== sessionId && sessionId.length >= 8 && actual.startsWith(sessionId);
+    let matches = 0;
+    let listed = panes === undefined && actual === sessionId;
+    if (Array.isArray(panes)) {
+      for (const entry of panes) {
+        const pane = paneIdentity.safeParse(entry);
+        if (!pane.success) continue;
+        const { sessionId: id, main } = pane.data;
+        if (main && (id === sessionId || id === actual)) return { error: "main terminal" };
+        if (prefix && id.startsWith(sessionId)) matches++;
+        if (id === actual) listed = true;
+      }
+    }
+    if (!listed || (actual !== sessionId && !(prefix && matches === 1))) return { error: "Unknown terminal" };
   }
   const label = line(String(snapshot.body.label ?? "")) || "pane";
   const text = [
@@ -71,11 +80,15 @@ export async function commitLaunchNote(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ error: "Unknown terminal" | "main terminal" } | { skipped: true } | { messageId: string }> {
   const submittedAt = Date.now() - (input.submittedAgo ?? 0);
-  const reads = () => latestPaneRun(workerRuns(input.activePath(input.threadId)), sessionId);
-  const settled = resumed ? reads() : undefined;
+  const before = resumed ? workerRuns(input.activePath(input.threadId)) : [];
   const note = await launchNoteFor(input.access, input.botId, sessionId, resumed, fetchImpl);
   if ("error" in note) return note;
-  if (resumed && (!samePaneRun(settled, reads()) || reportedSince(settled, submittedAt))) return { skipped: true };
+  if (resumed) {
+    const actual = note.text.split("\nSession: ").at(-1)!;
+    const settled = latestPaneRun(before, actual);
+    const current = latestPaneRun(workerRuns(input.activePath(input.threadId)), actual);
+    if (!samePaneRun(settled, current) || reportedSince(settled, submittedAt)) return { skipped: true };
+  }
   const message = input.appendMessage(input.threadId, resumed ? submittedResumeText(note.text, submittedAt) : note.text);
   return { messageId: message.id };
 }

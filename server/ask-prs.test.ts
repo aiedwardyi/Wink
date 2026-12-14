@@ -514,7 +514,7 @@ describe("a closing turn in index.ts", () => {
     const shown = (record: typeof stored | null) => record && { ...record, asks: withClosed?.(record.asks, ["A1035"], 2) ?? record.asks };
     const scope: Record<string, unknown> = {
       threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, statusTurn: false,
-      ownerHandoff: false, deferSummary: false,
+      ownerHandoff: false, deferSummary: false, ownsSend: () => true,
       task: { usage: { turns: 1 }, resumeCursors: {}, reactionsDelivered: undefined }, instanceId: "claude", model: "m", instance: {}, cfg: {}, reactions: {},
       skipTranscript: new Set(), inlineNotes: null, nativeAt: null, planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
       storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", sessionPrompt: undefined,

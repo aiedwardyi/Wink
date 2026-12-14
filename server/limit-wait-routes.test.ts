@@ -51,6 +51,7 @@ function harness() {
     ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(bot.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
     routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, closeOpenApprovals: noop,
+    turnStartClaims: new Map(), dispatchedAt: () => undefined,
     bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop, releaseInterruptedBot: noop,
     cancelUsageWait: (botId: string, id?: string) => waits.cancel(botId, id),
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);

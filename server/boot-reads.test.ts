@@ -9,7 +9,7 @@ import { testHome } from "./testing/test-home.ts";
 
 import { DATA_DIR } from "./config.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
-import { closeMessageDb, messageDatabase } from "./message-db.ts";
+import { closeMessageDb, messageDatabase, workerReportFilter } from "./message-db.ts";
 import { loadProfileSyncSettings, PROFILE_SYNC_CHANGES_DIR, PROFILE_SYNC_FORMAT, PROFILE_SYNC_VERSION, saveProfileSyncSettings, writeSyncOperation } from "./profile-sync.ts";
 import { Store, type Message } from "./store.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
@@ -134,6 +134,15 @@ function keyed(row: Statement, plan: string[] | undefined): boolean {
     .filter((name) => !/^(WHERE|JOIN|ON|SET|ORDER|GROUP|LIMIT|CROSS|LEFT|INNER|USING|VALUES)$/i.test(name))]);
   const reads = (plan ?? []).filter((detail) => /^(SCAN|SEARCH) (\w+)/.test(detail) && names.has(/^(?:SCAN|SEARCH) (\w+)/.exec(detail)![1]!));
   if (!plan || !reads.length) return false;
+  // These exact predicates are materialized by the partial indexes. Require
+  // a single indexed seek and a one-row limit, with no residual JSON filter.
+  const predicate = sql.split(" WHERE ")[1];
+  if (reads.length === 1 && plan.length === 1) {
+    if (predicate === "thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1"
+      && /^SEARCH messages USING (?:COVERING )?INDEX messages_wait \(thread_id=\?\)$/.test(reads[0]!)) return true;
+    if (predicate === `thread_id = ? AND rowid <= ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 1`
+      && /^SEARCH messages USING (?:COVERING )?INDEX messages_worker_reports \(thread_id=\? AND rowid<\?\)$/.test(reads[0]!)) return true;
+  }
   if (reads.every((detail) => /^SEARCH \w+ USING (?:COVERING )?(?:INDEX|PRIMARY KEY)\b.* \(thread_id=\? AND (?:id|<expr>)=\?\)$/.test(detail))) return true;
   const where = sql.split(/\bWHERE\b/i).slice(1).join(" WHERE ");
   return /\bORDER BY [\w.]+ DESC LIMIT\b/i.test(sql) && !/json_(extract|type)\(/i.test(where) && reads.every((detail) => detail.startsWith("SEARCH"));

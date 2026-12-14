@@ -184,6 +184,14 @@ function checkLaunches(f: ReturnType<typeof fixture>, kind: string) {
   }
 }
 
+it.each(["", "nested"])("skips the model cache when Main's CODEX_HOME points inside an added home (%s)", async (folder) => {
+  const f = fixture("codex");
+  f.environment.CODEX_HOME = join(f.account.home, folder);
+  const instance = await f.create();
+  await instance.refreshModels?.();
+  expect(f.forbidden).toEqual([]);
+});
+
 describe.each(["claudeAgent", "codex"] as const)("%s account boundaries", (kind) => {
   it("R4/R5 shares global rules on a recorded real turn without home reads/opens", async () => {
     const f = fixture(kind);

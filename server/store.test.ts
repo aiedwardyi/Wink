@@ -836,6 +836,20 @@ describe("Store", () => {
     write.mockRestore();
   });
 
+  it("keeps a replacement staged when an older dispatch of the same instruction settles", () => {
+    const store = new Store(selection);
+    const { id, threadId } = store.createBot();
+    const durable = store.writeTaskPacket(taskPacket(id, threadId));
+    const path = join(DATA_DIR, "task-state", `${threadId}.json`);
+    const first = store.writeTaskPacket(taskPacket(id, threadId, { updatedAt: 200 }), { staged: true });
+    const next = store.writeTaskPacket(taskPacket(id, threadId, { updatedAt: 300 }), { staged: true });
+    store.settleTaskPacket(threadId, first);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(durable);
+    expect(store.taskPacket(threadId)).toEqual(next);
+    store.settleTaskPacket(threadId, next);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(next);
+  });
+
   it("recovers the staged record when the app crashed right after the send", () => {
     const store = new Store(selection);
     const bot = store.createBot();

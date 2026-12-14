@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { createBotRoutes } from "./bot-routes.ts";
+import * as cold from "./cold-thread.ts";
 import { modelPickPatch } from "./pending-model.ts";
 import { _resetSteerQueue, queueSteeredMessage } from "./steer-queue.ts";
 import { Store } from "./store.ts";
@@ -33,6 +34,7 @@ function routes(deps = {}) {
     registry: { get: () => ({ adapter: { interruptTurn } }) },
     routines: { activeRunForBot: () => routine ? { id: "r1", threadId: bot.threadId } : null, cancelRun },
     botHasActiveTurn: () => Boolean(bot.busy),
+    turnStartClaims: new Map(), dispatchedAt: () => undefined,
     taskResumes: { forgetBot: vi.fn() },
     broadcast: vi.fn(), bumpTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), flushInterruptedTask: vi.fn(),
     closeOpenApprovals: vi.fn(), releaseInterruptedBot: release,
@@ -106,6 +108,59 @@ fragile("B5 Stop cancels a send held in route preparation before it can start", 
   const result = await send;
   expect(result.status).toBeLessThan(500);
   expectBehavior("B5", startTurn.mock.calls.map(([, text]) => text), [], ["Run the report"]);
+});
+
+it("cancels a send still looking up its receipt when Stop arrives before the claim", async () => {
+  store.setActivity(bot.id, "idle");
+  const entered = deferred<void>();
+  const lookup = deferred<undefined>();
+  const read = vi.spyOn(cold, "sentRow").mockImplementationOnce(() => {
+    entered.resolve();
+    return lookup.promise;
+  });
+  try {
+    const sent = request("send", { text: "Prepare the report", sendId: "send_lookup_123456" }, "", {
+      sendSequencer: new SendSequencer(), threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn(),
+      ensureChatLatency: vi.fn(), markChatLatency: vi.fn(), noteTalked: vi.fn(), noteSendLocale: vi.fn(),
+    });
+    await Promise.race([entered.promise, sent.then(() => { throw new Error("expected receipt lookup"); })]);
+    expect((await request("interrupt", {})).status).toBe(200);
+    lookup.resolve(undefined);
+    expect(await sent).toMatchObject({ status: 202, data: { cancelled: true } });
+    expect(startTurn).not.toHaveBeenCalled();
+  } finally {
+    lookup.resolve(undefined);
+    read.mockRestore();
+  }
+});
+
+it("stops the claimed task when another chat is open", async () => {
+  store.setActivity(bot.id, "idle");
+  const claimed = bot.threadId;
+  const other = store.createTask(bot.id, "Other", true)!;
+  expect(bot.threadId).toBe(other.threadId);
+  const flushInterruptedTask = vi.fn();
+  await request("interrupt", {}, "", {
+    botHasActiveTurn: () => true, turnStartClaims: new Map([[bot.id, claimed]]), flushInterruptedTask, closeOpenApprovals,
+  });
+  expect(flushInterruptedTask).toHaveBeenCalledExactlyOnceWith(claimed, bot.id, "stop");
+  expect(interruptTurn).toHaveBeenCalledExactlyOnceWith(claimed);
+  expect(closeOpenApprovals).toHaveBeenCalledExactlyOnceWith(claimed);
+});
+
+it("leaves a new dispatch and its approvals alone after a delayed interrupt", async () => {
+  const entered = deferred<void>();
+  const finish = deferred<void>();
+  let dispatched = 1;
+  interruptTurn.mockImplementationOnce(() => { entered.resolve(); return finish.promise; });
+  const stopped = request("interrupt", {}, "", { dispatchedAt: () => dispatched, closeOpenApprovals });
+  await Promise.race([entered.promise, stopped.then(() => { throw new Error("expected interrupt"); })]);
+  dispatched++;
+  finish.resolve();
+  expect((await stopped).status).toBe(200);
+  expect(closeOpenApprovals).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  expect(bot.busy).toBe(true);
 });
 
 describe("no reply switch acknowledgement", () => {
@@ -309,4 +364,26 @@ describe("no reply switch acknowledgement", () => {
     expect(store.activePath(bot.threadId)).toContainEqual(fork);
     expect(bot.modelSelection).toEqual(next);
   });
+});
+
+it("does not revive an unkeyed send after Stop and an edit", async () => {
+  store.setActivity(bot.id, "idle");
+  store.patchBot(bot.id, { pendingModelSelection: undefined });
+  const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "original" });
+  const entered = deferred<void>();
+  const resume = deferred<void>();
+  const pending = request("send", { text: "stale" }, "", {
+    threadSyncGate: { enabled: true }, sendSequencer: new SendSequencer(), markChatLatency: vi.fn(),
+    pullSyncedThread: () => { entered.resolve(); return resume.promise; },
+    noteTalked: vi.fn(), noteSendLocale: vi.fn(), syncHold: { until: () => undefined },
+  });
+  try {
+    await Promise.race([entered.promise, pending.then(() => { throw new Error("send missed sync"); })]);
+    expect((await request("interrupt", {})).status).toBe(200);
+    expect((await request("edit", { text: "replacement" }, source.id)).status).toBe(202);
+  } finally {
+    resume.resolve();
+  }
+  expect(await pending).toMatchObject({ status: 202, data: { cancelled: true } });
+  expect(startTurn.mock.calls.map(([, text]) => text)).toEqual(["replacement"]);
 });

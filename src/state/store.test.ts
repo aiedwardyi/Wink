@@ -2155,6 +2155,22 @@ describe("task switch snapshot", () => {
 
   const forked = () => [msg("r", 1), msg("a", 2, "r"), msg("b", 3, "r")];
 
+  it.each(["edit", "unloaded", "earlier"])("keeps the live branch and its waits over a late wake response (%s)", (change) => {
+    const wait: Message = { ...msg("wait", 0), kind: "note", workerPermission: "open", text: "[pane abc00001] PERMISSION: Review" };
+    const frame = { ...echo("t1", forked(), "b"), hasMore: true, workerPermissions: [wait] };
+    let state = { ...initialState, bots: [echo("t0", [], "old")] };
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });
+    state = reducer(state, { type: "botPatched", bot: frame });
+    expect(state.bots[0]!.workerPermissions).toEqual([wait]);
+    const leaf = change === "earlier" ? "a" : change;
+    state = reducer(state, change === "edit"
+      ? { type: "messageAdded", threadId: "t1", message: { ...msg(leaf, 4), role: "user" }, workerPermissions: [] }
+      : { type: "threadActive", threadId: "t1", activeLeafId: leaf, workerPermissions: [] });
+    expect(state.bots[0]).toMatchObject({ activeLeafId: leaf, workerPermissions: [] });
+    const next = reducer(state, { type: "taskSwitched", bot: frame, generation: 1 });
+    expect(next.bots[0]).toMatchObject({ activeLeafId: leaf, workerPermissions: [] });
+  });
+
   it("keeps a branch chosen after the switch request over its delayed snapshot", () => {
     let state = { ...initialState, bots: [echo("t1", forked(), "b")] };
     state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });

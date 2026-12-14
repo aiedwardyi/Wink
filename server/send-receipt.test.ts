@@ -53,7 +53,7 @@ describe("send POST receipt", () => {
 
   it("a turn stopped while it prepares is a cancelled send, never a plain receipt", () => {
     const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-    const stops = index.split("if (currentTurnEpoch(bot.id) !== epoch) {").slice(1).map((rest) => rest.slice(0, rest.indexOf("\n  }"))).filter((body) => body.includes("return startedTurn("));
+    const stops = index.split("if (!ownsSend()) {").slice(1).map((rest) => rest.slice(0, rest.indexOf("\n  }"))).filter((body) => body.includes("return startedTurn("));
     expect(stops).toHaveLength(2);
     expect(stops.filter((body) => body.includes("return startedTurn(userMessage, { cancelled: true });"))).toHaveLength(2);
   });
@@ -66,6 +66,7 @@ describe("send POST receipt", () => {
     });
     const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
     expect(index).not.toContain('new Error("this send was cancelled")');
-    expect(index).toContain("return startedTurn(opts.userMessage, { cancelled: true })");
+    const beforeAppend = index.slice(index.indexOf("async function startClaimedTurn("), index.indexOf("  let userMessage = opts?.userMessage;"));
+    expect(beforeAppend.split("if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });")).toHaveLength(4);
   });
 });

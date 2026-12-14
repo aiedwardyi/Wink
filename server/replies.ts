@@ -6,6 +6,7 @@ import {
   type ReactionMessage,
 } from "../shared/reactions.ts";
 import type { Message } from "./store.ts";
+import { mutableWorkerPath } from "./thread-cache.ts";
 
 const MAX_REPLY_EXCERPT = 900;
 
@@ -65,7 +66,10 @@ export const inert = (parts: TemplateStringsArray, ...values: readonly (string |
 export const lineWords = (line: Line, text: string, group = false) => ((group ? !typedByHost(line) : line.guest || typedByGuest(line.author)) ? inertMentions(text) : text);
 
 /** A room task's user row with no stamp predates it and may be anyone's, so it reads as a guest's. */
-export const unstampedAsGuest = (rows: Message[]) => rows.map((row) => (row.role === "user" && row.guest === undefined ? { ...row, guest: true } : row));
+export function unstampedAsGuest(rows: Message[]) {
+  const stamped = rows.map(row => row.role === "user" && row.guest === undefined ? { ...row, guest: true } : row);
+  return mutableWorkerPath(stamped, rows);
+}
 
 export const attachmentLabels = (text: string) =>
   text

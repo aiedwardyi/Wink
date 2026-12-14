@@ -760,7 +760,7 @@ describe("terminal pane shortcuts", () => {
     const pane = handler().slice(handler().indexOf("if (n !== null && e.altKey)"), handler().indexOf("sidebarBotIds()"));
     expect(pane).toContain("e.preventDefault()");
     expect(pane).toContain("e.stopPropagation()");
-    expect(pane).toContain("workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot)))[n - 1]");
+    expect(pane).toContain("workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot), bot.workerPermissions))[n - 1]");
     expect(pane).toContain("return;");
     expect(app).toContain("paneFocus={botPaneFocus}");
     expect(pane).toContain("openTerminalPane(sessionId)");

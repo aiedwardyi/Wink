@@ -997,10 +997,12 @@ describe("trusted worker accounts", () => {
     expect(dispatches).toHaveLength(2);
     const accounts = new AccountService(join(DATA_DIR, `mid-turn-${++serial}`), () => ({ codex: { driver: "codex" } }));
     const turns = captures!.createWorkerTurns();
+    const ownsSend = vi.fn(() => true);
     runInNewContext(ts.transpile(dispatches[index], { target: ts.ScriptTarget.ES2022 }), {
       accounts, workerTurns: turns, bot: { id: "bot" }, threadId: "thread", lane: false, live: { instanceId: "codex", driverKind: "codex" },
       input: { approval: "auto", attended: true }, access: { approval: "auto" }, works: true,
-      turnStartedByUser: () => true, opts: {}, store: { bot: () => ({ autoApprove: true }) }, isUnattended: () => false,
+      typed: true, notOwnerChats: () => new Set(), opts: {}, store: { bot: () => ({ autoApprove: true }) }, isUnattended: () => false,
+      ownsSend,
     });
     expect(turns.resolveWorkerTurn("bot")?.approval).toBe("auto");
     if (index === 1) {
@@ -1025,6 +1027,10 @@ describe("trusted worker accounts", () => {
     if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
     expect(worker.args.includes("approvals_reviewer='auto_review'")).toBe(index === 0);
     expect(worker.args.includes("sandbox_mode='workspace-write'")).toBe(index === 0);
+    if (index === 0) {
+      ownsSend.mockReturnValueOnce(false);
+      await expect(prepare(input)).rejects.toThrow(/permissions changed/);
+    }
     await accounts.add("codex");
     expect(await prepare(input)).toMatchObject({ kind: "managed", account: { id: "codex", generation: 0 } });
   });

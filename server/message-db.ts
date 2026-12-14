@@ -30,6 +30,12 @@ const changes = new Map<string, number>();
 let transactionKeys = 0;
 const changeListeners = new Set<(threadId: string, id: string, deleted: boolean) => void>();
 
+// A partial index lets a cold page seek past ordinary notes. The parser still
+// checks the report header and session before a candidate can affect status.
+export const workerReportFilter = "role = 'bot' AND kind = 'note' AND text GLOB '[[]pane *' " +
+  "AND (instr(text, 'DONE ') OR instr(text, 'FAIL ') OR instr(text, 'BLOCKED ')) " +
+  "AND json_extract(json, '$.workerSessionId') IS NOT NULL";
+
 function open(): DatabaseSync {
   const file = DB_FILE();
   // Transcripts can contain private conversations and tool output. Create
@@ -61,11 +67,51 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_bot_text_at ON messages(at) WHERE role = 'bot' AND kind = 'text';
     CREATE INDEX IF NOT EXISTS messages_bot_engine ON messages(thread_id, json_extract(json, '$.from.botId'), json_extract(json, '$.engine')) WHERE role = 'bot' AND kind = 'text';
     CREATE INDEX IF NOT EXISTS messages_routine_run ON messages(thread_id, json_extract(json, '$.routineRun.runId')) WHERE kind = 'routine.run';
+    CREATE INDEX IF NOT EXISTS messages_wait ON messages(thread_id) WHERE kind = 'note' AND json_extract(json, '$.workerPermission') = 'open';
+    CREATE TABLE IF NOT EXISTS worker_steps AS
+      SELECT m.thread_id, m.rowid AS position FROM messages AS m INDEXED BY messages_thread
+      WHERE m.thread_id IN (SELECT thread_id FROM messages INDEXED BY messages_wait
+        WHERE kind = 'note' AND json_extract(json, '$.workerPermission') = 'open')
+      AND (m.kind = 'launch' OR (m.kind = 'note' AND json_extract(m.json, '$.workerPermission') IS NOT NULL) OR
+        (json_type(m.json, '$.parentId') IS NOT NULL AND json_extract(m.json, '$.parentId') IS NOT
+          (SELECT id FROM messages WHERE thread_id = m.thread_id AND rowid < m.rowid ORDER BY rowid DESC LIMIT 1)));
+    CREATE UNIQUE INDEX IF NOT EXISTS worker_steps_position ON worker_steps(thread_id, position);
+    CREATE TRIGGER IF NOT EXISTS worker_step_insert AFTER INSERT ON messages
+      WHEN new.kind = 'launch' OR (new.kind = 'note' AND json_extract(new.json, '$.workerPermission') IS NOT NULL) OR
+        (json_type(new.json, '$.parentId') IS NOT NULL AND json_extract(new.json, '$.parentId') IS NOT
+          (SELECT id FROM messages WHERE thread_id = new.thread_id AND rowid < new.rowid ORDER BY rowid DESC LIMIT 1))
+      BEGIN
+        INSERT INTO worker_steps VALUES (new.thread_id, new.rowid) ON CONFLICT DO NOTHING;
+      END;
+    CREATE TRIGGER IF NOT EXISTS worker_step_update AFTER UPDATE ON messages
+      WHEN new.kind = 'launch' OR (new.kind = 'note' AND json_extract(new.json, '$.workerPermission') IS NOT NULL)
+        OR (old.json -> '$.parentId') IS NOT (new.json -> '$.parentId')
+      BEGIN
+        INSERT INTO worker_steps VALUES (new.thread_id, new.rowid) ON CONFLICT DO NOTHING;
+      END;
+    CREATE TRIGGER IF NOT EXISTS worker_step_delete AFTER DELETE ON messages BEGIN
+      DELETE FROM worker_steps WHERE thread_id = old.thread_id AND position = old.rowid;
+    END;
     CREATE TABLE IF NOT EXISTS thread_state (
       thread_id TEXT PRIMARY KEY,
       active_leaf_id TEXT
     );
   `);
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_worker_reports'").get()) {
+    // Include launch-only threads. A queued report may arrive for the first
+    // time after upgrade, after the user has already resumed that pane.
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE INDEX IF NOT EXISTS messages_worker_reports ON messages(thread_id) WHERE ${workerReportFilter};
+      INSERT OR IGNORE INTO worker_steps (thread_id, position)
+        SELECT m.thread_id, m.rowid FROM messages AS m INDEXED BY messages_thread
+        WHERE m.thread_id IN (SELECT thread_id FROM messages INDEXED BY messages_worker_reports WHERE ${workerReportFilter}
+          UNION SELECT thread_id FROM messages WHERE kind = 'launch')
+        AND (m.kind = 'launch' OR (json_type(m.json, '$.parentId') IS NOT NULL AND json_extract(m.json, '$.parentId') IS NOT
+          (SELECT id FROM messages WHERE thread_id = m.thread_id AND rowid < m.rowid ORDER BY rowid DESC LIMIT 1)));
+      COMMIT;
+    `);
+  }
   db.function("message_changed", (threadId, id, deleted) => {
     changes.set(String(threadId), (changes.get(String(threadId)) ?? 0) + 1);
     for (const listener of changeListeners) listener(String(threadId), String(id), deleted === 1);

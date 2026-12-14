@@ -76,7 +76,7 @@ function summarizedChat() {
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       text, userMessage, activeMessages, skipTranscript, prepared,
       latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt,
-      currentTurnEpoch: () => 0, epoch: 1,
+      currentTurnEpoch: () => 1, epoch: 1, ownsSend: () => true, claimMark: 0, foldPeerQueuedSends: () => [],
       ownerHandoff: false, handoffFallback: false,
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,

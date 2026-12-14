@@ -267,6 +267,17 @@ describe("queue pressure on a drained turn (Gemini, Muse)", () => {
     return { prompts, late, drained: () => pressure.drained(bot.id, bot.threadId, fold) };
   };
 
+  it("leaves waiting lines queued while looking up live panes", async () => {
+    let release!: (count: number) => void;
+    const panes = new Promise<number>(resolve => { release = resolve; });
+    const run = drainOnce(["replace the logo", "move the avatar", "swap the icons"], { livePanes: () => panes });
+    const result = run.drained();
+    expect.soft(run.late).toEqual([]);
+    release(0);
+    await result;
+    expect(run.late).toHaveLength(2);
+  });
+
   it("puts the note and the lines waiting behind it on the drained turn", async () => {
     const run = drainOnce(["replace the logo", "move the avatar", "swap the icons"]);
     expect(run.prompts).toEqual(["replace the logo"]);

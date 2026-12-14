@@ -22,10 +22,14 @@ import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
 // a Windows checkout has CRLF, and the end marker spans two lines
 const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const start = source.indexOf('      const body = await readBody(req);', source.indexOf('    send: async ('));
+const send = source.indexOf("    send: async (");
+const start = source.indexOf("      const body = await readBody(req);", send);
 const tail = "        return json(res, 202, receipt);\n      });";
 const end = source.indexOf(tail, start) + tail.length;
-const busy = source.slice(source.indexOf("  const deliverBusy = async ("), source.indexOf("  const startQuick = "));
+const busyStart = source.indexOf("  const deliverBusy = async (");
+const busyEnd = source.indexOf("  const startQuick = ", busyStart);
+if (send < 0 || start < send || end - tail.length <= start || busyStart < 0 || busyEnd <= busyStart) throw new Error("Missing send route");
+const busy = source.slice(busyStart, busyEnd);
 const route = ts.transpileModule(busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 // Run only the POST body; importing the server would boot its listeners.
 const runPost = new Function("scope", `return (async () => { with (scope) { ${route} } })();`) as (scope: object) => Promise<{ status: number; body: any }>;
@@ -53,7 +57,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const busyResumeThreads = new Set<string>();
   const scope = {
     ...queue, askUserCardPatchSchema, settledAsk, acceptedSendMatch, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), m: ["", bot.id], req: {}, res: {},
+    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
@@ -61,7 +65,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_SEEN: "[seen]", markTaken: vi.fn(), queuePressure: undefined,
-    userTurnReactionKeys: () => [], hasPeerWatch, clearUnattended: noop,
+    userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
   };

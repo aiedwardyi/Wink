@@ -5,7 +5,7 @@ import { ProviderRegistry } from "./registry.ts";
 export class ProviderReload {
   private loaded = new Map<string, string>();
   private desired: InstanceConfigMap;
-  private active = new Map<string, string>();
+  private active = new Map<string, { instanceId: string; owner?: object }>();
   private pending = new Map<string, { promise: Promise<void>; resolve: () => void }>();
   private queue: Promise<void> = Promise.resolve();
   private registry: ProviderRegistry;
@@ -19,20 +19,22 @@ export class ProviderReload {
   }
 
   /** Current instance for a dispatch; one captured before an await may already be disposed. */
-  started(threadId: string, instanceId: string): ProviderInstance | null {
+  started(threadId: string, instanceId: string, owner?: object): ProviderInstance | null {
     if (this.registry.accountBlocked(instanceId)) return null;
     const live = this.registry.get(instanceId);
-    if (live) this.active.set(threadId, instanceId);
+    if (live) this.active.set(threadId, { instanceId, owner });
     return live;
   }
 
-  inUse(instanceId: string): boolean { return [...this.active.values()].includes(instanceId); }
-  current(threadId: string): ProviderInstance | null { return this.registry.get(this.active.get(threadId) ?? ""); }
+  inUse(instanceId: string): boolean { return [...this.active.values()].some((entry) => entry.instanceId === instanceId); }
+  current(threadId: string): ProviderInstance | null { return this.registry.get(this.active.get(threadId)?.instanceId ?? ""); }
 
-  settled(threadId: string) {
-    const instanceId = this.active.get(threadId);
+  settled(threadId: string, owner?: object) {
+    const active = this.active.get(threadId);
+    if (!active || (owner && active.owner !== owner)) return false;
     this.active.delete(threadId);
-    if (instanceId && this.pending.has(instanceId)) void this.reload(this.desired).catch(console.error);
+    if (this.pending.has(active.instanceId)) void this.reload(this.desired).catch(console.error);
+    return true;
   }
 
   wait(instanceId: string): Promise<void> {
@@ -55,7 +57,7 @@ export class ProviderReload {
 
   private async apply() {
     const configs = this.desired;
-    const changed = [...this.pending.keys()].filter((id) => ![...this.active.values()].includes(id));
+    const changed = [...this.pending.keys()].filter((id) => !this.inUse(id));
     const replacements: InstanceConfigMap = {};
     const previous = changed.flatMap((id) => {
       const live = this.registry.get(id);
