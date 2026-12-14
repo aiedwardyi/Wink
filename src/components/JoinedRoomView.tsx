@@ -13,6 +13,7 @@ import { takeNoteHome } from "@/lib/notes-home";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { joinedJobLines, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
 import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice, workingLine } from "@/lib/team-rooms";
@@ -119,13 +120,14 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     online,
     live, needs: new Set(room?.waiting),
   }), [bots, people, host, meId, meHost, room?.working, myBots, online, live, room?.waiting]);
+  const helpers = useHelperReceipts(room?.helpers, room ? `${room.roomId}:${room.me.id}` : undefined);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     lines: joinedJobLines(entries ?? []),
     offline,
-    helpers: room?.helpers,
+    helpers,
     heard: entries?.at(-1)?.at,
-  }), [readMembers, entries, offline, room?.helpers]);
+  }), [readMembers, entries, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);

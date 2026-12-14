@@ -33,6 +33,7 @@ import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock,
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
@@ -1237,14 +1238,15 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     working, online, queued: queuedIds, needs: new Set(readWaitingIds()),
   }), [members, room, hostName, working, online, queuedIds, readWaitingIds]);
   const offline = useOfflineJobs(group);
+  const helpers = useHelperReceipts(group.helpers, group.threadId);
   const readJobs = useCallback((): GroupJobsInput => {
     return {
       ...readMembers(),
       lines: hostJobLines(group.messages, hostName),
       offline,
-      helpers: group.helpers,
+      helpers,
     };
-  }, [group, hostName, readMembers, offline]);
+  }, [group, hostName, readMembers, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;

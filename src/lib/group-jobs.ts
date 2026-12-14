@@ -105,6 +105,9 @@ export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters
 const FINISHED_MAX = 20;
 const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
 
+/** A helper's earlier receipt stands against a later one once it ended, or when the later one is no newer. */
+export const keepsReceipt = (prior: { state: GroupJobState; at: number }, at: number) => ENDED.has(prior.state) || prior.at >= at;
+
 function roomBotHere(bot: JobBot, { here, me }: Pick<GroupJobsInput, "here" | "me">): boolean {
   return here?.has(bot.id) ?? (me.host ? !bot.owner : bot.owner === me.id);
 }
@@ -205,7 +208,7 @@ export function workerJobs(input: GroupJobsInput): GroupJob[] {
     const bot = bots.get(botId);
     if (!bot || !id || !pc || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) continue;
     const prior = helpers.get(id);
-    if (prior && (ENDED.has(prior.state) || prior.since >= at)) continue;
+    if (prior && keepsReceipt({ state: prior.state, at: prior.since }, at)) continue;
     const offline = !ENDED.has(state) && !roomBotReachable(bot, input);
     helpers.set(id, { id: `helper:${id}`, botId, bot: bot.name, pc, state: offline ? "unreachable" : state, since: at });
   }
