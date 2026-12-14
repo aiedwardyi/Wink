@@ -226,33 +226,32 @@ export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
 export function hostJobLines(messages: readonly Message[], hostName: string): JobLine[] {
   const out: JobLine[] = [];
   for (const message of messages) {
-    if (message.role === "user" && message.kind === "text" && !message.placeholder) {
-      out.push({ id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName } });
-      continue;
-    }
-    if (message.role !== "bot") continue;
-    const own = !message.author;
-    const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
-    if (author.kind !== "bot") continue;
-    const ended = Boolean(message.roomEntryId || message.turnEnd);
-    const tied = message.turnLineId ?? message.replyToId;
-    const tie = tied ? { tie: tied } : {};
-    if (message.kind === "activity" && message.tool?.name.startsWith("error:")) {
-      out.push({ id: message.id, at: message.at, author, ...tie, end: "failed" });
-      continue;
-    }
-    if (message.kind === "screen") {
-      out.push({ id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) });
-      continue;
-    }
-    if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) continue;
-    const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
-    out.push({
-      id: message.id, at: message.at, author, ...tie,
-      ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
-      ...(end ? { end } : {}),
-      ...(message.askEnd && message.askWhy ? { why: message.askWhy } : {}),
-    });
+    const line = hostJobLine(message, hostName);
+    if (line) out.push(line);
   }
   return out;
+}
+
+/** One host message as a log line; undefined for a message that is none, such as an approval card. */
+export function hostJobLine(message: Message, hostName: string): JobLine | undefined {
+  if (message.role === "user" && message.kind === "text" && !message.placeholder) {
+    return { id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName } };
+  }
+  if (message.role !== "bot") return;
+  const own = !message.author;
+  const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
+  if (author.kind !== "bot") return;
+  const ended = Boolean(message.roomEntryId || message.turnEnd);
+  const tied = message.turnLineId ?? message.replyToId;
+  const tie = tied ? { tie: tied } : {};
+  if (message.kind === "activity" && message.tool?.name.startsWith("error:")) return { id: message.id, at: message.at, author, ...tie, end: "failed" };
+  if (message.kind === "screen") return { id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) };
+  if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) return;
+  const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
+  return {
+    id: message.id, at: message.at, author, ...tie,
+    ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
+    ...(end ? { end } : {}),
+    ...(message.askEnd && message.askWhy ? { why: message.askWhy } : {}),
+  };
 }

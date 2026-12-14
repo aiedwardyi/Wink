@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { Group } from "@/state/store-types";
 import type { JoinedRoomDetail } from "./joined-rooms";
-import type { OfflineJob } from "./group-jobs";
+import { hostJobLine, type OfflineJob } from "./group-jobs";
 
 type Room = Group | JoinedRoomDetail;
 type Pending = { roomId: string; threadId?: string; seat?: string; host?: boolean; jobs: OfflineJob[] };
@@ -40,7 +40,7 @@ function pendingJobs(view: Room | null | undefined, last?: Pending) {
   }
   const jobs = new Map(offline.map(job => [job.id, job]));
   if (confirmed) {
-    const through = (joined?.entries ?? group?.messages)?.at(-1)?.id;
+    const through = joined ? joined.entries.at(-1)?.id : group?.messages.findLast((message) => hostJobLine(message, ""))?.id;
     for (const id of waiting) {
       if (bots.has(id) && through) jobs.set(id, { id, through, question: true });
     }
