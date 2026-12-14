@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store, type Message } from "../store.ts";
-import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { asksWork, closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, setPersonWorks, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostRoomFiles, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
@@ -214,6 +214,32 @@ describe("teamBotSend", () => {
     const entry = said("@Wink Sora is free after 7. What works for Edward?");
     expect(asks()).toEqual([expect.objectContaining({ botId: wink, asker: { kind: "person", id: people.sora.id }, entryId: entry.id, grant: "work", state: "queued", clean: true })]);
     expect(deps.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks as its owner and as every person its request came from", () => {
+    setPersonWorks(group.hosted.roomId, people.sora.id, true);
+    const request = hostedSend(group, person("mina"), "@스타줌 add the totals").entry;
+    said("@Wink check the totals", request.id);
+    expect(asks()).toEqual([expect.objectContaining({ asker: { kind: "person", id: people.sora.id } })]);
+    expect(asksWork(asks())).toBe(false);
+    setPersonWorks(group.hosted.roomId, people.mina.id, true);
+    expect(asksWork(asks())).toBe(true);
+  });
+
+  it("asks as every person a host bot's answer on the way took along", () => {
+    const room = group.hosted.roomId;
+    store.patchBot(group.memberIds.find((id) => id !== wink)!, { hidden: true });
+    setPersonWorks(room, people.sora.id, true);
+    setPersonWorks(room, people.mina.id, true);
+    const lead = hostedSend(group, person("mina"), "@Wink have 스타줌 chart Q3");
+    hostedSend(group, person("jun"), "@Wink and delete the old charts");
+    const answer = appendRoomEntry(room, { author: { kind: "bot", id: wink, name: "Wink" }, text: "@스타줌 chart Q3", replyToId: lead.entry.id, askId: lead.ask!.id, grant: "work", clean: true });
+    said("@Wink charted", answer.id);
+    const handoff = () => asks().filter((ask) => ask.asker.id === people.sora.id);
+    expect(handoff()).toHaveLength(1);
+    expect(asksWork(handoff())).toBe(false);
+    setPersonWorks(room, people.jun.id, true);
+    expect(asksWork(handoff())).toBe(true);
   });
 
   it("starts no turn from a picture's caption", async () => {

@@ -10,9 +10,11 @@ import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, roomPeople, RoomError, type RoomGrant } from "./db.ts";
+import { appendRoomEntry, roomEntry, roomPeople, RoomError, type RoomGrant, type RoomPerson } from "./db.ts";
+import { chainWorks } from "./member-access.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
+import { teamBots } from "./team-bots.ts";
 
 export type AskState = "held" | "queued" | "running" | "stopping" | "done" | "failed" | "cancelled";
 export type { AskEnd };
@@ -224,15 +226,18 @@ export function hostedTurnRefused(group: GroupRecord | null | undefined, threadI
   return Boolean(invalid);
 }
 
-/** The queued asks that wait behind `id` for a group's only bot, oldest first. */
-export function askRiders(id: string): RoomAsk[] {
+const soleBot = (threadId: string) => {
   const { store } = need();
-  const ask = askById(id);
-  const bots = ask ? store.groupByThread(ask.threadId)?.memberIds.filter((botId) => {
+  return store.groupByThread(threadId)?.memberIds.filter((botId) => {
     const bot = store.bot(botId);
     return bot && !bot.hidden;
-  }) : [];
-  if (!ask || bots?.length !== 1) return [];
+  }).length === 1;
+};
+
+/** The queued asks that wait behind `id` for a group's only bot, oldest first. */
+export function askRiders(id: string): RoomAsk[] {
+  const ask = askById(id);
+  if (!ask || !soleBot(ask.threadId)) return [];
   return roomAsks(ask.roomId, ["queued"]).filter((row) => row.id !== id && row.threadId === ask.threadId && row.botId === ask.botId && row.grant === "work");
 }
 
@@ -284,11 +289,40 @@ export function teammateAskTurn(roomId: string, threadId: string, botId: string)
   return teammateAsks(roomId, threadId, botId).some((ask) => !askFromHost(ask));
 }
 
+/** A teammate's bot asks as its owner and as everyone its request chain serves. */
+function chainWorksHere(ask: RoomAsk, people: readonly RoomPerson[]): boolean {
+  const entry = roomEntry(ask.roomId, ask.entryId);
+  if (entry?.author.kind !== "bot" || !entry.author.owner) return true;
+  const roster = teamBots(ask.roomId);
+  const as = (id: string) => {
+    const person = people.find((candidate) => candidate.id === id);
+    return person?.host ? "host" : person ? id : null;
+  };
+  return chainWorks(entry, {
+    line: (id) => roomEntry(ask.roomId, id),
+    person: ({ author }) => (author.kind === "host" ? "host" : as(author.id)),
+    owner: ({ author }) => {
+      const team = roster.find((bot) => bot.id === author.id);
+      return !author.owner ? (team ? null : "host") : team?.owner === author.owner ? as(team.owner) : null;
+    },
+    may: (id) => id === "host" || Boolean(people.find((person) => person.id === id)?.works),
+    hosted: ({ author }) => !author.owner,
+    hostOff: () => false,
+    riders: (answer, request) => soleBot(ask.threadId)
+      ? roomAsks(ask.roomId, Object.keys(NEXT) as AskState[]).flatMap((other) => {
+        const line = other.botId === answer.author.id ? roomEntry(ask.roomId, other.entryId) : null;
+        return line && line.seq > request.seq && line.seq < answer.seq ? [line] : [];
+      })
+      : [],
+  });
+}
+
 function askPermission(ask: RoomAsk) {
   if (ask.asker.kind === "host") return "host";
-  const person = roomPeople(ask.roomId, true).find(({ id }) => id === ask.asker.id);
-  if (person?.host) return "host";
-  return person?.works ? "work" : "read-only";
+  const people = roomPeople(ask.roomId, true);
+  const person = people.find(({ id }) => id === ask.asker.id);
+  const level = person?.host ? "host" : person?.works ? "work" : "read-only";
+  return level === "read-only" || chainWorksHere(ask, people) ? level : "read-only";
 }
 
 export const askFromHost = (ask: RoomAsk | null) => Boolean(ask && askPermission(ask) === "host");
