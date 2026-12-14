@@ -1,9 +1,10 @@
 import ts from "typescript";
-import { location, parseSource, readSource, runCheck, trackedFiles, walk } from "./repo-check.mjs";
+import { location, parseSource, readSource, runCheck, testFile, trackedFiles, walk } from "./repo-check.mjs";
 
 // On Windows a console child started without windowsHide by a parent that has no console opens a terminal window.
 const starts = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
-const scanned = /^(?:server|electron|shared)\/(?!vendor\/).+\.[cm]?[jt]s$/;
+const scanned = /^(?:server|electron|shared|test\/fixtures)\/(?!vendor\/).+\.[cm]?[jt]s$/;
+const testScripts = /^scripts\/(?:check-electron|model-index\/refresh|sim-tourney|smoke-cua-container|smoke-packaged-server|test-floor|vitest-shards)\.mjs$/;
 const moduleName = /^(?:node:)?child_process$/;
 const allowlist = [
   { file: "electron/build-speech-helper.mjs", starts: 4, reason: "macOS build step: swiftc, lipo and codesign do not exist on Windows." },
@@ -13,6 +14,8 @@ const allowlist = [
   { file: "server/codex-credit.test.ts", starts: 1, reason: "/bin/sh; only runs off Windows." },
   { file: "server/computer-proxy.test.ts", starts: 1, reason: "/bin/bash syntax check; only runs off Windows." },
   { file: "server/remote-computer.test.ts", starts: 1, reason: "/bin/bash syntax check; only runs off Windows." },
+  { file: "scripts/linux-after-install.test.mjs", starts: 1, reason: "Linux package hook runs only on Linux." },
+  { file: "scripts/model-watch.node-test.mjs", starts: 1, reason: "The process tree fixture skips Windows." },
 ];
 
 const isRequire = (node) => node && ts.isCallExpression(node) && node.expression.getText() === "require" &&
@@ -46,12 +49,25 @@ export function hiddenStartHits(file, text) {
     }
   });
   const hits = [];
+  const fixtures = testFile.test(file) && file !== "scripts/check-hidden-starts.test.mjs";
   walk(source, (node) => {
+    if (fixtures && (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node))) {
+      const script = ts.isTemplateExpression(node)
+        ? node.head.text + node.templateSpans.map((span) => "value" + span.literal.text).join("")
+        : node.text;
+      if (script.includes("child_process")) {
+        for (const hit of hiddenStartHits("fixture.js", script)) {
+          hits.push({ file, line: location(source, node) + hit.line - 1, name: hit.name });
+        }
+      }
+    }
     if (!ts.isCallExpression(node)) return;
     const callee = node.expression;
     let name;
     if (ts.isIdentifier(callee)) name = direct.get(callee.text);
-    else if (ts.isPropertyAccessExpression(callee) && starts.has(callee.name.text) &&
+    else if (ts.isCallExpression(callee) && callee.expression.getText(source) === "promisify") {
+      name = direct.get(callee.arguments[0]?.getText(source));
+    } else if (ts.isPropertyAccessExpression(callee) && starts.has(callee.name.text) &&
       ((ts.isIdentifier(callee.expression) && modules.has(callee.expression.text)) || isRequire(callee.expression))) name = callee.name.text;
     if (!name || node.arguments.some((argument) => /\bwindowsHide:\s*true\b/.test(argument.getText(source)))) return;
     hits.push({ file, line: location(source, node), name });
@@ -59,7 +75,11 @@ export function hiddenStartHits(file, text) {
   return hits;
 }
 
-export function checkHiddenStarts(files = trackedFiles(scanned), read = readSource) {
+function startFiles() {
+  return trackedFiles(/\.[cm]?[jt]sx?$/).filter((file) => scanned.test(file) || testFile.test(file) || testScripts.test(file));
+}
+
+export function checkHiddenStarts(files = startFiles(), read = readSource) {
   const counts = new Map();
   const unhidden = files.flatMap((file) => hiddenStartHits(file, read(file)))
     .filter((hit) => {

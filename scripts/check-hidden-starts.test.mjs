@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkHiddenStarts, hiddenStartHits } from "./check-hidden-starts.mjs";
+import { readSource, testFile, trackedFiles } from "./repo-check.mjs";
 
 const check = (source) => hiddenStartHits("server/fixture.ts", source);
 
@@ -29,6 +30,29 @@ describe("hidden process start gate", () => {
 
   it("ignores type imports, other modules and local functions with the same names", () => {
     expect(check('import type { ChildProcess } from "node:child_process"; import { spawn } from "node-pty"; spawn("pwsh", []); const exec = (s) => s; exec("x"); /re/.exec("x"); db.exec("select 1");')).toEqual([]);
+  });
+
+  it("checks generated CLI scripts and reports each start on its original line", () => {
+    const text = [
+      'const script = `const { spawnSync } = require("node:child_process");',
+      'spawnSync(process.execPath, [${JSON.stringify(cli)}]);',
+      'spawnSync(process.execPath, [], { windowsHide: true });`;',
+      'const other = "require(\'child_process\').spawn(process.execPath)";',
+    ].join("\n");
+    expect(hiddenStartHits("server/fixture.test.ts", text).map((hit) => hit.line)).toEqual([2, 4]);
+  });
+
+  it("checks promisified process starts", () => {
+    expect(check('import { execFile } from "node:child_process"; promisify(execFile)("node", []);')).toHaveLength(1);
+  });
+
+  it("keeps PowerShell fixture launches hidden", () => {
+    for (const file of trackedFiles(testFile)) {
+      const text = readSource(file);
+      for (const [, target] of text.matchAll(/\[System\.Diagnostics\.Process\]::Start\((\$\w+)\)/gi)) {
+        expect.soft(text.includes(`${target}.CreateNoWindow = $true`), `${file}: ${target}.CreateNoWindow`).toBe(true);
+      }
+    }
   });
 
   it("fails the gate for a new file and for an extra start in an allowlisted file", () => {
