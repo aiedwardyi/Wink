@@ -135,8 +135,13 @@ describe("skins", () => {
     const styles = (label: string) => rules.filter(([, selector]) => selector.includes(label)).map(([, , body]) => body).join("\n");
     expect(styles("[data-orbit-note]")).toContain("background-color: var(--color-app);");
     for (const label of ["[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums"]) {
-      if (id === "astra") expect(styles(label), label).toContain("background-color: var(--color-app);");
-      else expect.soft(styles(label), label).not.toMatch(/background(?:-color)?:\s*var\(--color-app\)/);
+      expect.soft(styles(label), label).not.toMatch(/background(?:-color)?:\s*var\(--color-app\)/);
+    }
+    for (const label of ["[data-worker-run] button", "[data-orbit-worker]", "button.cursor-default.tabular-nums"]) {
+      expect.soft(styles(label), label).toContain("text-shadow: 0 0 1px var(--color-app)");
+    }
+    for (const icon of ["[data-worker-mark]", "[data-worker-run] svg.text-ink-secondary", "[data-message-hover-actions] svg"]) {
+      expect.soft(styles(icon), icon).toContain("filter: drop-shadow(0 0 1px var(--color-app))");
     }
     expect(styles("button.cursor-default.tabular-nums")).toContain("color: var(--color-ink-secondary);");
     const app = cssToken(id, "--color-app")!;
