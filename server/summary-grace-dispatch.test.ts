@@ -27,14 +27,17 @@ import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 // Execute the production folds and dispatch without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const messaging = source.slice(source.indexOf("      const canMessage ="), source.indexOf("\n      // @mentions"));
-const preparation = source.slice(source.indexOf("  const folded = currentTurnEpoch"), source.indexOf("\n  const persona = [", source.indexOf("  const folded = currentTurnEpoch")));
+const preparation = source.slice(source.indexOf("  const folded = "), source.indexOf("\n  const persona = [", source.indexOf("  const folded = ")));
+const guard = source.slice(source.indexOf("    const checkPreparation ="), source.indexOf("\n    try {", source.indexOf("    const checkPreparation =")));
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const start = source.indexOf(marker) + marker.length;
 const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start));
 const delivery = source.slice(source.indexOf("      // a deferred recycle", start), source.indexOf("      store.markReactionsDelivered", start));
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
   ${messaging}
+  const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(latencySendId);
   ${preparation}
+  ${guard}
   const started = await (async () => {${dispatch}})();
   paneDeliveries.complete(threadId, started.turnId, true);
   ${delivery}
@@ -299,7 +302,11 @@ describe("summary grace dispatch", () => {
     }
   });
 
-  it.each([false, true])("fits a late send into native replay (owner handoff: %s)", async (ownerHandoff) => {
+  it.each(["replay", "handoff", "stop while waiting", "stop while loading", "stop while preparing", "stop by send ID", "stop during join"])("fits a late send into native replay (%s)", async (action) => {
+    const joining = action === "stop during join";
+    const ownerHandoff = action === "handoff" || joining;
+    let epoch = 1;
+    let cancelled = false;
     const messages: Message[] = Array.from({ length: 70 }, (_, index) => [
       { id: `u${index}`, at: index * 2, role: "user", kind: "text", text: `request ${index}` },
       { id: `b${index}`, at: index * 2 + 1, role: "bot", kind: "text", text: `outcome ${index} ${"x".repeat(4_500)}` },
@@ -338,8 +345,16 @@ describe("summary grace dispatch", () => {
     const summaryGrace = { knownWindow: 200_000, requestText: "next request", fresh: true, rewound: false, recycle: false, local: false };
     const graceInputs = { plan: planBeforeSummary, grace: summaryGrace, taskRecordText };
     const summarize = vi.fn(async () => "SUMMARY\nretained decisions");
-    const prepareContext = vi.fn(async (rows: Message[]) => prepareModelContext({ ...input, messages: rows, summarize }));
-    const summaryBuild = { settle: vi.fn(async () => 0) };
+    const prepareContext = vi.fn(async (rows: Message[]) => {
+      const context = await prepareModelContext({ ...input, messages: rows, summarize });
+      if (action === "stop while preparing") epoch++;
+      if (action === "stop by send ID") cancelled = true;
+      return context;
+    });
+    const summaryBuild = { settle: vi.fn(async () => {
+      if (action === "stop while waiting") epoch++;
+      return 0;
+    }) };
     const claimMark = queueMark();
     const payload = "y".repeat(150_000);
     const sendTurn = vi.fn(async (_turn: { text: string; nativeReplayPrefix?: string }) => ({ turnId: "turn" }));
@@ -348,7 +363,7 @@ describe("summary grace dispatch", () => {
     const model = "gpt-6.2-sol";
     const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
-      currentTurnEpoch: () => 1, epoch: 1, tracePart, trace: currentTurnTrace(),
+      currentTurnEpoch: () => epoch, epoch: 1, tracePart, trace: currentTurnTrace(),
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
       providerReload: { started: () => {
         queueSteeredMessage("bot", "thread", payload);
@@ -369,7 +384,7 @@ describe("summary grace dispatch", () => {
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", opts: {}, tagged: [],
       text: "next request", activeMessages, skipTranscript, userMessage, replaysTranscript: true, replaysNatively: false,
       reactions: {}, rewound: false, fresh: true, recycled: false, recycleReason: undefined, modelContextWindow: 200_000,
-      recycleDeferred: false, coldLoading: () => undefined,
+      recycleDeferred: false, coldLoading: () => action === "stop while loading" ? Promise.resolve().then(() => { epoch++; }) : undefined,
       transcript: planBeforeSummary.transcript, compactedThisTurn: false, taskRecord: undefined, durableTaskRecordText: taskRecordText,
       recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
       seedInputs: { instanceId: "codex", cursor: undefined, seed: undefined, latestCompactionId: null },
@@ -377,11 +392,25 @@ describe("summary grace dispatch", () => {
       finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       planNotes: (rows: Message[]) => planPaneDelivery(rows, skipTranscript, {}, 200_000),
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, {}, 200_000), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, askNotes: [], closes: { notes: () => [] },
-      onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: () => false,
+      onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: (id: string) => id === "send" && cancelled,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
       leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     };
+    if (joining) {
+      scope.opts = { userMessage: { sendId: "send" } };
+      scope.runningTurnIdByThread.set("thread", "running");
+      Object.assign(scope, { interruptedTurnIds: new Set() });
+      scope.joinRunningTurn = async () => { cancelled = true; return null; };
+    }
+    if (action.startsWith("stop")) {
+      await expect(runDispatch(scope)).rejects.toMatchObject({ cancelled: true });
+      expect(prepareContext).toHaveBeenCalledTimes(action === "stop while waiting" || action === "stop while loading" || joining ? 0 : 1);
+      expect(messages.some((row) => row.kind === "compaction")).toBe(false);
+      expect(store.clearResumeCursors).not.toHaveBeenCalled();
+      expect(sendTurn).not.toHaveBeenCalled();
+      return;
+    }
     await runDispatch(scope);
     if (ownerHandoff) {
       expect(summaryBuild.settle).not.toHaveBeenCalled();

@@ -1302,7 +1302,7 @@ export function fitsOnNativePrompt(plan: CompactionPlan): boolean {
 
 /** A send that cannot resume replans on the estimate, which the real size may have cleared. */
 export function summarizesOnEstimate(plan: CompactionPlan): boolean {
-  return plan.needed || fitsOnNativePrompt(plan);
+  return plan.needed || fitsOnNativePrompt(plan) || (plan.status === "fits" && plan.nativeReplay === true);
 }
 
 // A rejected resume replays this transcript, so it has to fit even when the real prompt does.
@@ -1383,7 +1383,7 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
 }
 
 /** `goals` is read once the summary is back, so a goal finished during the build is not written as open. */
-function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[]): ContextCompactionV1 {
+function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[], previousId = plan.previous?.messageId ?? null): ContextCompactionV1 {
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
     summary: withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
@@ -1393,7 +1393,7 @@ function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () =>
     estimatedTokensBefore: plan.estimatedTokensBefore,
     sourceMessageCount: (plan.previous?.value.sourceMessageCount ?? 0) + plan.old.length,
   };
-  if (plan.previous) compaction.previousCompactionId = plan.previous.messageId;
+  if (previousId !== null) compaction.previousCompactionId = previousId;
   if (plan.deferredMail?.length) compaction.deferredMail = plan.deferredMail;
   return compaction;
 }
@@ -1404,6 +1404,7 @@ export async function prepareModelContext(input: {
   taskRecordText: string;
   summarize?: (prompt: string) => Promise<string>;
   beforeSummarize?: () => void | Promise<void>;
+  preserveSummary?: boolean;
   excludeIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
@@ -1446,6 +1447,10 @@ export async function prepareModelContext(input: {
     };
   }
   const { previous, previousSummary, old, tail, coveredThrough, budgetTokens, summaryBudget, contextWindow, typedLines, valuesRoom } = plan;
+  const preserve = input.preserveSummary && previous && !isFallbackSummary(previous.value.summary);
+  if (preserve && !input.summarize) {
+    return failedContext("There was too little time to refresh the conversation summary.", previous);
+  }
   let summary = previousSummary;
   try {
     await input.beforeSummarize?.();
@@ -1498,6 +1503,7 @@ export async function prepareModelContext(input: {
     });
     if (segment.status === "ok") summary = segment.summary;
     else if (segment.status === "error") {
+      if (preserve) return failedContext("The conversation summary could not be refreshed.", previous);
       console.warn(
         `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
       );
@@ -1539,6 +1545,8 @@ export type BuiltModelContext =
 /** The row a send would land for this plan; a failed summarizer lands nothing, no fallback digest off the send path. */
 export async function buildCompaction(input: {
   plan: CompactionNeeded;
+  /** A held prefix contributes its coverage but only a saved row can be linked. */
+  previousCompactionId?: string | null;
   messages: Message[];
   taskRecordText: string;
   summarize: (prompt: string) => Promise<string>;
@@ -1561,7 +1569,7 @@ export async function buildCompaction(input: {
   });
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const record = compactionRecord(plan, segment.summary, input.goals);
+  const record = compactionRecord(plan, segment.summary, input.goals, input.previousCompactionId);
   const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...plan.tail.map(replayMessage)];
   if (estimateContextTokens(transcript) > plan.budgetTokens) return { status: "failed", result: "over-budget" };
   const validated = readContextCompaction({ value: record });

@@ -19,6 +19,16 @@ it("keeps a replacement turn when the previous turn settles late", () => {
   expect(registry.current("t")).toBeUndefined();
 });
 
+it("keeps a pending replacement when an older start fails", () => {
+  const registry = new TurnRegistry();
+  const turn = { botId: "a", threadId: "t", owner: "user" as const, depth: 0 };
+  const first = registry.prepare(turn);
+  registry.prepare(turn);
+  registry.cancel("t", first);
+  registry.started("two", "t");
+  expect(registry.current("t")?.turnId).toBe("two");
+});
+
 it("cancels a failed start without registering a live turn", () => {
   const registry = new TurnRegistry();
   registry.prepare({ botId: "a", threadId: "t", owner: "peer", depth: 1 });

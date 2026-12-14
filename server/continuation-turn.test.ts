@@ -289,6 +289,7 @@ describe("joinRunningTurn", () => {
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
       epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],
+      ownsSend: (): boolean => scope.currentTurnEpoch() === scope.epoch && !scope.isSendCancelled(),
       store: { bot: () => scope.bot, markPaneNotesDelivered: vi.fn() },
       runningTurnIdByThread: new Map([[threadId, turnId]]), disownedTurnIds: new Set([turnId]), interruptedTurnIds: new Set<string>(),
       turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() },

@@ -252,8 +252,10 @@ describe("startup timing", () => {
     const schedule = vi.fn(() => ({ unref() {} }));
     const startupTiming = createStartupTiming({ write: () => {} });
     const describeInstances = vi.fn(async () => []);
+    const warmEngines = vi.fn(async () => {});
     runInNewContext(statement, {
       startupTiming, serverServing: Promise.resolve(), setTimeout: schedule, describeInstances,
+      signInWarm: { arm: vi.fn() }, warmEngines, warmGates: {}, warmWanted: () => [],
       registry: { describeCached: async () => [] }, rememberAutomaticAvailability() {},
       broadcast() {}, botAccounts: { pickerInstances: (value: unknown) => value, accountInstances: (value: unknown) => value },
       withRateLimits: (value: unknown) => value, defaultSelection: async () => ({}), bootSelection: {}, console,
@@ -264,6 +266,7 @@ describe("startup timing", () => {
     startupTiming.paint();
     await startupTiming.waitFor("probes");
     expect(describeInstances).toHaveBeenCalledOnce();
+    expect(warmEngines).toHaveBeenCalledOnce();
   });
 
   it("does not await the native worker bridge before installing HTTP handlers", async () => {
@@ -368,7 +371,8 @@ describe("startup timing", () => {
     const source = ts.createSourceFile("index.ts", text, ts.ScriptTarget.Latest, true);
     const turn = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "startTurn")!;
     const start = text.indexOf("async function startClaimedTurn(");
-    const body = text.slice(text.indexOf("{\n", start) + 2, text.indexOf("  const bot =", start));
+    const body = ts.transpile(text.slice(text.indexOf("{\n", start) + 2, text.indexOf("  if (!opts?.limitWaitId", start)), { target: ts.ScriptTarget.ES2022 });
+    const task = { threadId: "t1" };
     const startupTiming = createStartupTiming({ write: () => {} });
     let release!: () => void;
     startupTiming.afterPaint("accounts", () => new Promise<void>((resolve) => { release = resolve; }));
@@ -376,7 +380,8 @@ describe("startup timing", () => {
     const claims = new Set<string>();
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
       async function startClaimedTurn(botId, text, opts) { ${body} dispatch(botId, text, opts); } startTurn`, {
-      startupTiming, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, store: { bot: () => ({ threadId: "t1" }) }, turnStartClaims: claims,
+      startupTiming, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
+      store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
       busyRejection: (message: string) => new Error(message), queueMicrotask() {},
@@ -398,10 +403,10 @@ describe("startup timing", () => {
     const source = ts.createSourceFile("index.ts", text, ts.ScriptTarget.Latest, true);
     const turn = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "startClaimedTurn") as ts.FunctionDeclaration;
     const statements = turn.body!.statements;
-    const botIndex = statements.findIndex((node) => node.getText(source).startsWith("const bot ="));
-    const prefix = statements.slice(0, botIndex).map((node) => node.getText(source)).join("\n");
+    const accepted = statements.findIndex((node) => node.getText(source).startsWith("if (!opts?.limitWaitId"));
+    const prefix = statements.slice(0, accepted).map((node) => node.getText(source)).join("\n");
     const folded = statements.find((node) => node.getText(source).startsWith("const folded ="))!.getText(source);
-    const stopped = statements.find((node) => ts.isIfStatement(node) && node.expression.getText(source) === "currentTurnEpoch(bot.id) !== epoch")!.getText(source);
+    const stopped = statements.find((node) => ts.isIfStatement(node) && node.expression.getText(source) === "!ownsSend()" && ts.isBlock(node.thenStatement))!.getText(source);
     const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
     const bot = store.createBot({}, { seedMessages: false });
     const threadId = bot.threadId;

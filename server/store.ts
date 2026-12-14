@@ -814,6 +814,7 @@ export class Store {
   /** Threads a driver still owns after Stop marked its bot idle; the cache keeps them. */
   private heldThreads: () => Iterable<string> = () => [];
   private taskPackets = new Map<string, TaskResumePacket | null>();
+  private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
   private writeListeners = new Set<(threadId: string) => void>();
@@ -2383,7 +2384,9 @@ export class Store {
     if (!this.conversationForBot(packet.botId, packet.threadId)) return null;
     const saved = this.savePacket(packet, opts, seen);
     this.emit({ type: "task.packet", threadId: packet.threadId });
-    return structuredClone(saved);
+    const receipt = structuredClone(saved);
+    if (opts.staged) this.stagedPackets.set(receipt, saved);
+    return receipt;
   }
 
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
@@ -2412,8 +2415,9 @@ export class Store {
     }
   }
 
-  settleTaskPacket(threadId: string): void {
+  settleTaskPacket(threadId: string, receipt?: TaskResumePacket | null): void {
     const staged = this.taskPackets.get(threadId);
+    if (receipt !== undefined && (!receipt || this.stagedPackets.get(receipt) !== staged)) return;
     try {
       if (staged) this.savePacket(staged, { settle: true });
     } catch (error) {

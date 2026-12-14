@@ -39,8 +39,10 @@ const marker = "const started = await dispatchAdapterTurn(threadId, async () => 
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
 const delivery = section("      // a deferred recycle's live session", "\n      store.markReactionsDelivered");
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(opts?.sendId);
   ${messaging}
   ${preparation}
+  ${section("    const checkPreparation =", "\n    try {")}
   const started = await (async () => { ${dispatch} })();
   ${delivery}
   return { started, recycled, resume };

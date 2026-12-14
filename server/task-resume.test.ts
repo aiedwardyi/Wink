@@ -88,7 +88,7 @@ function interruptRig() {
   const interruptedTurnIds = new Set<string>();
   const liveTurnIdByThread = new Map<string, string>();
   const pendingInterruptThreads = load("pendingInterruptThreads", { PendingTurnInterrupts: recovery.PendingTurnInterrupts, interruptedTurnIds });
-  const deps = { interruptedTurnIds, liveTurnIdByThread, pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} } };
+  const deps = { interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} } };
   return {
     interruptedTurnIds,
     liveTurnIdByThread,
@@ -175,6 +175,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     takeStartingHold: () => () => {},
     queueMicrotask,
     continueQueuedDrainIfIdle,
+    summaryBuild: { onSettled: vi.fn() },
     drainQueuedSends: () => drainQueuedSends(),
     paneWake,
     botHasActiveTurn,
@@ -234,9 +235,10 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     await interruptRoutineTurn(bot.id, routineRun.sourceThreadId, "maus");
     return routineRun;
   };
+  const latestStop = new WeakMap();
   const stopDeps = {
     store, taskResumes, botHasActiveTurn, cancelPeerUserReplies, cancelQueuedSends, cancelQuickAsks,
-    beginStop: load("beginStop", { latestStop: new WeakMap() }, botChatParsed),
+    latestStop, beginStop: load("beginStop", { latestStop }, botChatParsed), dispatchedAt: () => undefined,
     turnStartClaims: claims,
     broadcast: (frame: Record<string, unknown>) => frames.push(frame),
     readBody: async () => ({}),
@@ -257,13 +259,13 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     routines: { cancelRun: cancelRoutine },
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
   }, "const runMatch", "\n\n");
-  const subscriber = source.slice(source.indexOf('bus.subscribe((event: RuntimeEvent) => {\n  if (event.type !== "turn.completed") return;\n  providerReload.settled'));
+  const subscriber = source.slice(source.lastIndexOf("bus.subscribe(", source.indexOf("providerReload.settled(event.threadId)")));
   const fold = ts.transpileModule(subscriber.slice(0, subscriber.indexOf('\n});') + 4), {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
   let settle!: (event: { type: string; threadId: string }) => void;
   const deps = {
-    bus: { subscribe: (fn: typeof settle) => { settle = fn; } }, providerReload: { settled: noop },
+    bus: { subscribe: (fn: typeof settle) => { settle = fn; } }, providerReload: { settled: noop }, replacedCompletions: new WeakSet(),
     workerTurns: { capture() {}, settled() {} }, heldSpawns: { settled: noop }, drainQueuedSends, paneWake, routines: { tick: noop },
     followPendingSyncImports: noop, store, syncMemory: noop, publishSettledTurn: noop,
   };
