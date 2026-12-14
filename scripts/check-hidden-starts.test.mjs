@@ -16,6 +16,10 @@ describe("hidden process start gate", () => {
     'require("node:child_process").spawn("git", [], options);',
     'import { spawn } from "node:child_process"; spawn("git", [], { windowsHide: false });',
     'import { spawn } from "node:child_process"; spawn("node", ["-e", "spawn(cmd, [], { windowsHide: true })"]);',
+    'import { spawn } from "node:child_process"; spawn("git", [], { env: { MESSAGE: "windowsHide: true" } });',
+    'import { spawn } from "node:child_process"; spawn("git", [], { /* windowsHide: true */ });',
+    'import { spawn } from "node:child_process"; spawn("git", [], { env: { windowsHide: true } });',
+    'import { execFile } from "node:child_process"; import { promisify } from "node:util"; const check = promisify(execFile); check("node", ["--check", "a.js"]);',
   ])("rejects a start without the hidden flag: %s", (source) => {
     expect(check(source)).toHaveLength(1);
   });
@@ -25,6 +29,12 @@ describe("hidden process start gate", () => {
     'import { execFile } from "node:child_process"; execFile("git", [], { ...options, windowsHide: true }, done);',
     'import { spawn } from "node:child_process"; spawn("git", [], { ...(win ? { windowsHide: true } : { detached: true }) });',
     'const cp = require("child_process"); cp.spawnSync("git", [], { encoding: "utf8", windowsHide: true });',
+    'import { spawn } from "node:child_process"; spawn("git", [], { windowsHide: true } as SpawnOptions);',
+    'import { spawn } from "node:child_process"; spawn("git", [], { windowsHide: true } satisfies SpawnOptions);',
+    'import { spawn } from "node:child_process"; spawn("git", [], win ? { windowsHide: true } : { windowsHide: true, detached: true });',
+    'import { spawn } from "node:child_process"; spawn("git", [], Object.assign({}, options, { windowsHide: true }));',
+    'import { spawn } from "node:child_process"; spawn("git", [], ({ windowsHide: true }));',
+    'import { execFile } from "node:child_process"; import { promisify } from "node:util"; const run = promisify(execFile); run("git", [], { windowsHide: true });',
   ])("accepts a hidden start: %s", (source) => {
     expect(check(source)).toEqual([]);
   });
