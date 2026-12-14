@@ -263,7 +263,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   async create(input: DriverCreateInput<CodexConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
     const launchPolicy = input.account ? { account: input.account, accountDriver: DRIVER_KIND } : {};
-    const turnPolicy = input.account ? { ...launchPolicy, accountBaseHome: baseAccount(input.account.of, DRIVER_KIND, { ...process.env, ...input.environment }).home } : launchPolicy;
+    const baseHome = input.account ? baseAccount(input.account.of, DRIVER_KIND, { ...process.env, ...input.environment }).home : undefined;
+    const turnPolicy = input.account ? { ...launchPolicy, accountBaseHome: baseHome } : launchPolicy;
     let engineAccount: CodexAccount = {};
     let admitted = !input.account;
     let accountBlocked = false;
@@ -368,6 +369,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       try {
         const resolved = await readCodexModelCatalog(childEnv(), fetch, config.cli, {
           account: input.account,
+          baseHome,
           onAccount: input.account ? (account) => {
             observeEngineAccount(account);
             admitted = account.type === "chatgpt";

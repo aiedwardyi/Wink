@@ -59,6 +59,8 @@ const SKIN_CHROME = Object.freeze({
   "servo-gray": Object.freeze({ color: "#353a42", symbolColor: "#c4cbd3" }),
   notebook: Object.freeze({ color: "#ffffff", symbolColor: "#686862" }),
   messenger: Object.freeze({ color: "#f8f9fb", symbolColor: "#606671" }),
+  astra: Object.freeze({ color: "#f8f9fb", symbolColor: "#606671" }),
+  "astra-dark": Object.freeze({ color: "#0b0e19", symbolColor: "#c6cfe4" }),
   community: Object.freeze({ color: "#313338", symbolColor: "#b5bac1" }),
   "community-light": Object.freeze({ color: "#ebedef", symbolColor: "#4e5058" }),
   "code-review": Object.freeze({ color: "#ffffff", symbolColor: "#59636e" }),
@@ -96,12 +98,12 @@ function systemSkin(dark) {
   return dark === false ? "precision-arcade-light" : "precision-arcade";
 }
 
-const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
+const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "astra", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
 const SKIN_PREFERENCE_FILE = "skin-preference.json";
 const LOCAL_STORAGE_DIR = path.join("Local Storage", "leveldb");
 const OMB_SKIN_MARKER = Buffer.from("omb-skin");
 const KNOWN_SKIN_RE =
-  /^(wink-cyber|wink-violet|wink-black|wink-day|wink|midnight|atelier|foundry|lagoon-night|lagoon|ledger|catppuccin-frappe|catppuccin-mocha|tokyo-night|vesper|onyx|peach|coral|dracula|cobalt|gruvbox|kanagawa|hurtado|rose-pine|nord|github-dimmed|tui-black|tui-amber|tui-ice|tui-slate|tui-smoke|tui|terminal-dracula|terminal-ice|terminal|paper-tape|logfile|multiplexer|modal|vscode-dark|studio-gray|steel-gray|claude|precision-arcade-light|precision-arcade|precision-dimmed|precision|mono-hud|servo-gray|notebook|messenger|community-light|community|code-review|blueprint|blueprint-gray|blueprint-charcoal|instrument|matte|carbon|pewter|pewter-dusk|pewter-night|coal|folio|inkwell|graphite|merlot|moss|bronze|dim-sand|snow-night|snow|neon-grid|samurai-ink|night-rain|warp|circuit|glass-waves)(?![A-Za-z0-9_-])/;
+  /^(wink-cyber|wink-violet|wink-black|wink-day|wink|midnight|atelier|foundry|lagoon-night|lagoon|ledger|catppuccin-frappe|catppuccin-mocha|tokyo-night|vesper|onyx|peach|coral|dracula|cobalt|gruvbox|kanagawa|hurtado|rose-pine|nord|github-dimmed|tui-black|tui-amber|tui-ice|tui-slate|tui-smoke|tui|terminal-dracula|terminal-ice|terminal|paper-tape|logfile|multiplexer|modal|vscode-dark|studio-gray|steel-gray|claude|precision-arcade-light|precision-arcade|precision-dimmed|precision|mono-hud|servo-gray|notebook|messenger|astra-dark|astra|community-light|community|code-review|blueprint|blueprint-gray|blueprint-charcoal|instrument|matte|carbon|pewter|pewter-dusk|pewter-night|coal|folio|inkwell|graphite|merlot|moss|bronze|dim-sand|snow-night|snow|neon-grid|samurai-ink|night-rain|warp|circuit|glass-waves)(?![A-Za-z0-9_-])/;
 const MAX_SKIN_ID_LEN = Math.max(...Object.keys(SKIN_CHROME).map((id) => id.length));
 
 function migrateSkin(skin) {

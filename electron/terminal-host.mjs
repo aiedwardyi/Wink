@@ -2122,7 +2122,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       } else if (session && kind === "stall") session.stallReceiptAt = now();
       else if (session) session.noteAt = now();
       if (session && session.exitCode === null && kind === "auto" && typeof text === "string") {
-        if (!session.autoReported && !session.autoDelivered && !session.autoNote?.tries) session.autoNote = { at: now(), text, identity, tries: 0, retryAt: 0 };
+        if (!session.autoReported && !session.autoDelivered && !session.autoNote?.tries) {
+          const original = session.engine === "codex" && identity?.messageId && identity.sentAt !== undefined ? { ...identity, turnEnded: true } : identity;
+          session.autoNote = { at: now(), text, identity: original, tries: 0, retryAt: 0 };
+        }
         watchNotes();
         return true;
       }

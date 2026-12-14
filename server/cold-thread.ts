@@ -8,6 +8,7 @@ import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, row
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
+import { workerPage } from "./worker-permissions.ts";
 
 type Tail = ThreadRows & { options: Message[] };
 
@@ -79,7 +80,7 @@ export async function chatListPage(
   const { messages, options, activeLeafId } = chained(tail, limit + 1);
   const rows = offscreen ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
   const start = Math.max(0, messages.length - rows);
-  return { messages: messages.slice(start), hasMore: start > 0 };
+  return { messages: start ? workerPage(messages.slice(start), threadId, activeLeafId) : messages, hasMore: start > 0 };
 }
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
@@ -100,7 +101,7 @@ export async function coldPageBefore(store: Pick<Store, "loaded">, threadId: str
   if (store.loaded(threadId)) return null;
   const { messages } = chained(page, limit + 1);
   const start = Math.max(0, messages.length - limit);
-  return { messages: messages.slice(start), hasMore: start > 0 };
+  return { messages: start ? workerPage(messages.slice(start), threadId, page.activeLeafId) : messages, hasMore: start > 0 };
 }
 
 // per unloaded chat, Map's reads of one version of it: each Map refresh asks again, a change to its rows or a load drops them, and the two chats read last keep theirs

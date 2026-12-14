@@ -4,13 +4,15 @@
 // can hide it behind Custom. `codex app-server` thread/start takes
 // `model` + `modelProvider` separately; picker ids encode both.
 import type { ChildProcess } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
 import { CODEX_ASTRA, currentModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 import { canonicalAccountHome, type AccountContext } from "../account-policy.ts";
+import { CODEX_CREDIT_ID } from "../codex-credit.ts";
+import { DATA_DIR } from "../config.ts";
 import { parseCodexAccount, type CodexAccount } from "./codex-account.ts";
 import { codexDirect } from "./codex-direct.ts";
 
@@ -98,6 +100,7 @@ interface CodexAppServerModel {
 
 interface CodexCatalogPolicy {
   account?: AccountContext;
+  baseHome?: string;
   onAccount?: (value: CodexAccount) => void;
   onCatalog?: (catalog: ModelCatalog | null, userAgent: string | undefined) => void;
 }
@@ -408,6 +411,40 @@ export function withCurrentCodexModels(catalog: ModelCatalog): ModelCatalog {
   return { default: currentModel("codex", catalog.default), options };
 }
 
+const cachedModels = z.object({ models: z.array(z.unknown()) });
+const cachedModel = z.object({
+  slug: z.string(),
+  context_window: z.number().int().positive(),
+  effective_context_window_percent: z.number().positive().max(100).optional(),
+});
+
+/** The usable window the Codex CLI records for each of its models. */
+function cachedContextWindows(home: string): Map<string, number> {
+  const windows = new Map<string, number>();
+  try {
+    for (const entry of cachedModels.parse(JSON.parse(readFileSync(join(home, "models_cache.json"), "utf8"))).models) {
+      const model = cachedModel.safeParse(entry).data;
+      if (model) windows.set(model.slug, Math.floor(model.context_window * (model.effective_context_window_percent ?? 100) / 100));
+    }
+  } catch {
+    // no cache yet: the rows keep the fallback window
+  }
+  return windows;
+}
+
+/** Official rows planned on the window Codex really gives them, not the 128k fallback. */
+function withCodexContextWindows(catalog: ModelCatalog, home: string): ModelCatalog {
+  const windows = cachedContextWindows(home);
+  if (!windows.size) return catalog;
+  return {
+    ...catalog,
+    options: catalog.options.map((option) => {
+      const window = option.custom || option.contextWindow ? undefined : windows.get(option.id);
+      return window ? { ...option, contextWindow: window } : option;
+    }),
+  };
+}
+
 /** Local slugs Codex already knows, plus the official cloud rows. */
 export async function readCodexModelCatalog(
   env: Record<string, string | undefined> = process.env,
@@ -416,9 +453,27 @@ export async function readCodexModelCatalog(
   policy?: CodexCatalogPolicy,
 ): Promise<ModelCatalog> {
   const advertised = cli ? await readCodexAppServerModelCatalog(cli, env, 8_000, policy) : null;
-  const official = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;
-  if (policy?.account) return official;
+  const catalog = advertised ? withSuggestedCodexAstra(withCurrentCodexModels(advertised)) : STATIC_CODEX_MODELS;
+  if (policy?.account) {
+    // accountLaunch has already replaced CODEX_HOME in the CLI environment.
+    const home = policy.baseHome ?? codexHome({ ...env, CODEX_HOME: process.env.CODEX_HOME });
+    const directory = canonicalAccountHome(home) + sep;
+    const privateHomes = [policy.account.home, join(DATA_DIR, "accounts"), join(DATA_DIR, CODEX_CREDIT_ID)];
+    if (privateHomes.some((root) => directory.startsWith(canonicalAccountHome(root) + sep))) return catalog;
+    // Check the file too. Either the home or the cache can be a link.
+    try {
+      const cache = canonicalAccountHome(realpathSync(join(home, "models_cache.json")));
+      for (const root of privateHomes) {
+        let physical = root;
+        try { physical = realpathSync(root); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return catalog; }
+        if (cache.startsWith(canonicalAccountHome(physical) + sep)) return catalog;
+      }
+    } catch { return catalog; }
+    return withCodexContextWindows(catalog, home);
+  }
   const home = codexHome(env);
+  const official = withCodexContextWindows(catalog, home);
   const mainText = readText(join(home, "config.toml"));
   if (!mainText) return mergeLocalInject(official, env, fetchImpl);
 

@@ -17,7 +17,7 @@ import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
@@ -162,7 +162,13 @@ export interface Message {
   /** Saved Markdown picture targets and their immutable attachment filenames. */
   pictures?: Record<string, string>;
   mailbox?: { key: string };
+  /** Full pane identity. A null projection marks an ambiguous legacy prefix. */
+  workerSessionId?: string | null;
   workerPermission?: "open" | "closed";
+  /** Page projection only, never persisted on a live request. */
+  workerPermissionSettled?: true;
+  /** For queued reports and deferred Codex turn endings. Receipt and permission times remain server stamped. */
+  queuedReport?: { sentAt: number; historical?: true; turnEnded?: true };
   /** Versioned model-context state. Unknown versions stay intact on disk. */
   compaction?: unknown;
   card?: OptionCardData;
@@ -575,7 +581,7 @@ const ACTIVITY_BUSY: ReadonlySet<BotActivity> = new Set(["working", "waiting-on-
 export type RowMark = { count: number } | { after: number };
 
 export type StoreChange =
-  | { type: "message"; threadId: string; message: Message; imported?: true }
+  | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
   | { type: "message.patch"; threadId: string; message: Message }
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
@@ -778,10 +784,14 @@ export function normalizeGroupDefaultResponder(
 }
 
 
+const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
+  (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || !!row.text?.includes("DONE ")));
+
 /** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
  * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */
 function walkPath(messages: readonly Message[], leafId: string | null): Message[] {
   const path: Message[] = [];
+  const events: Message[] = [];
   let byId: Map<string, Message> | undefined;
   let at = messages.length;
   for (let id = leafId; id; ) {
@@ -794,8 +804,10 @@ function walkPath(messages: readonly Message[], leafId: string | null): Message[
     row ??= (byId ??= new Map(messages.map((m) => [m.id, m]))).get(id);
     if (!row) break;
     path.push(row);
+    if (workerEvent(row)) events.push(row);
     id = row.parentId ?? null;
   }
+  workerEventsByPath.set(path, events.reverse());
   return path.reverse();
 }
 
@@ -819,6 +831,7 @@ export class Store {
   private crashMarks = new Map<string, { botId: string; turnsAtWrite: number }>();
   private failedTaskReads = new FailedTaskReads();
   private taskPackets = new Map<string, TaskResumePacket | null>();
+  private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
   private writeListeners = new Set<(threadId: string) => void>();
@@ -1494,9 +1507,12 @@ export class Store {
     if (t.path && t.path.leafId === t.activeLeafId) return t.path.rows;
     const leaf = t.messages.at(-1);
     // a row appended under the last path's leaf extends it: a 237k-row chat's walk held the server ~110 ms per send
-    const path = t.path && leaf && leaf.id === t.activeLeafId && leaf.parentId && leaf.parentId === t.path.leafId
-      ? [...t.path.rows, leaf]
-      : walkPath(t.messages, t.activeLeafId);
+    let path: Message[];
+    if (t.path && leaf && leaf.id === t.activeLeafId && leaf.parentId && leaf.parentId === t.path.leafId) {
+      path = [...t.path.rows, leaf];
+      const events = workerEventsByPath.get(t.path.rows)!;
+      workerEventsByPath.set(path, workerEvent(leaf) ? [...events, leaf] : events);
+    } else path = walkPath(t.messages, t.activeLeafId);
     Object.freeze(path);
     t.path = { leafId: t.activeLeafId, rows: path };
     return path;
@@ -1702,14 +1718,11 @@ export class Store {
     t.activeLeafId = full.id;
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "row", value: full }, { kind: "head", value: full.id }], () => mdb.appendMessage(threadId, full));
-    this.emit({ type: "message", threadId, message: full });
+    this.emit({ type: "message", threadId, message: full, branched: true });
     return full;
   }
 
-  /** Point the visible conversation at the branch containing `messageId`,
-   * descending to that branch's most recently active leaf. */
-  setActiveLeaf(threadId: string, messageId: string): string | null {
-    const t = this.thread(threadId);
+  private branchLeaf(t: ThreadState, messageId: string): string | null {
     if (!t.messages.some((m) => m.id === messageId)) return null;
     let cur = messageId;
     for (;;) {
@@ -1717,6 +1730,20 @@ export class Store {
       if (!children.length) break;
       cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
     }
+    return cur;
+  }
+
+  branchPath(threadId: string, messageId: string): Message[] {
+    const t = this.thread(threadId);
+    return mutableWorkerPath(walkPath(t.messages, this.branchLeaf(t, messageId)));
+  }
+
+  /** Point the visible conversation at the branch containing `messageId`,
+   * descending to that branch's most recently active leaf. */
+  setActiveLeaf(threadId: string, messageId: string): string | null {
+    const t = this.thread(threadId);
+    const cur = this.branchLeaf(t, messageId);
+    if (!cur) return null;
     t.activeLeafId = cur;
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "head", value: cur }], () => mdb.setActiveLeaf(threadId, cur));
@@ -2424,7 +2451,9 @@ export class Store {
     if (!this.conversationForBot(packet.botId, packet.threadId)) return null;
     const saved = this.savePacket(packet, opts, seen);
     this.emit({ type: "task.packet", threadId: packet.threadId });
-    return structuredClone(saved);
+    const receipt = structuredClone(saved);
+    if (opts.staged) this.stagedPackets.set(receipt, saved);
+    return receipt;
   }
 
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
@@ -2453,8 +2482,9 @@ export class Store {
     }
   }
 
-  settleTaskPacket(threadId: string): void {
+  settleTaskPacket(threadId: string, receipt?: TaskResumePacket | null): void {
     const staged = this.taskPackets.get(threadId);
+    if (receipt !== undefined && (!receipt || this.stagedPackets.get(receipt) !== staged)) return;
     try {
       if (staged) this.savePacket(staged, { settle: true });
     } catch (error) {

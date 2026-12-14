@@ -10,7 +10,8 @@ import { createThreadRoutes } from "./thread-routes.ts";
 const secret = `sk-ant-${"a1B2".repeat(8)}`;
 const raw = (): Message => ({
   id: "m1", at: 1, role: "bot", kind: "options", text: `key ${secret}`, reactions: [{ emoji: "+", by: "user" }],
-  card: { title: "Pick", requestId: "r1", askUser: true },
+  // a real question card: a card answer must name one of its choices
+  card: { title: "Pick", options: ["x"], askUser: true },
 } as unknown as Message);
 const clientMessage = (message: Message) => redactBotAuthored(message);
 

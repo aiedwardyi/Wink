@@ -44,7 +44,8 @@ export function flowScene(spec: FlowSpec): SceneModule {
     const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
     const U: Record<string, WebGLUniformLocation | null> = {};
     let ready = false;
-    if (gl) {
+    const initialize = () => {
+      if (!gl) return;
       const shader = (type: number, src: string) => {
         const s = gl.createShader(type)!;
         gl.shaderSource(s, src);
@@ -78,9 +79,20 @@ export function flowScene(spec: FlowSpec): SceneModule {
         }
         ready = true;
       } else gl.deleteProgram(prog);
-    }
-    if (ready) main?.setAttribute("data-scene-painted", "");
-    else api.layer.style.background = "linear-gradient(180deg, var(--color-app), var(--color-panel))";
+      if (ready) {
+        main?.setAttribute("data-scene-painted", "");
+        canvas.style.visibility = "";
+        api.layer.style.background = "";
+      }
+    };
+    const fallback = () => {
+      ready = false;
+      canvas.style.visibility = "hidden";
+      main?.removeAttribute("data-scene-painted");
+      api.layer.style.background = "var(--scene-fallback, linear-gradient(180deg, var(--color-app), var(--color-panel)))";
+    };
+    initialize();
+    if (!ready) fallback();
 
     const render = () => {
       if (!gl || !ready) return;
@@ -131,6 +143,18 @@ export function flowScene(spec: FlowSpec): SceneModule {
       }
       render();
     };
+    const lost = (event: Event) => {
+      event.preventDefault();
+      fallback();
+    };
+    const restored = () => {
+      initialize();
+      if (ready) resize();
+    };
+    if (api.layer.hasAttribute("data-chat-scene")) {
+      canvas.addEventListener("webglcontextlost", lost);
+      canvas.addEventListener("webglcontextrestored", restored);
+    }
     const sizes = new ResizeObserver(resize);
     sizes.observe(api.layer);
 
@@ -184,6 +208,8 @@ export function flowScene(spec: FlowSpec): SceneModule {
         }
       },
       dispose() {
+        canvas.removeEventListener("webglcontextlost", lost);
+        canvas.removeEventListener("webglcontextrestored", restored);
         sizes.disconnect();
         if (--live === 0) plates = null;
         gl?.getExtension("WEBGL_lose_context")?.loseContext();

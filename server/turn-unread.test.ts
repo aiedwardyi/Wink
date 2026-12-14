@@ -73,7 +73,7 @@ function rig(target: "bot" | "group") {
     routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} },
     capturePictures: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
-    memoryPass, memorySleep: { onTurn() {} }, ownNoteEngine: () => true,
+    memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, ownNoteEngine: () => true,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),
     roomLanes: { thread: () => undefined }, lane: false, roomTurnLines: new Map(), turnEndStamp,
     pushMessage: (message: Omit<Message, "id" | "at">) => messages.push({ id: `message-${messages.length}`, at: 1, ...message }),

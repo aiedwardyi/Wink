@@ -1,7 +1,12 @@
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Atom, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hexagon, Leaf, MoonStar, Mountain, Orbit, Sparkle, Sparkles, Sun, X } from "lucide-react";
-import { shownModelSelection, useStore, type Bot, type ModelSelection } from "@/state/store";
+import { shownModelSelection, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
+import { usageAccount } from "@/lib/accounts";
+import { modelLimitReached } from "@/lib/usage";
+import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
+import { useVisibleClock } from "@/lib/use-visible-clock";
+import { meterTarget } from "./ChatPlanMeters";
 import { filterCustomModels } from "@/lib/custom-models";
 import { chipEffortLabel, chipEffortShortLabel, chipPhoneName,displayedChipEffort, engineBadgeText, modelChipText, modelChipTitle, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { movePicker, pickerColumn, pickerEfforts, pickerModels, pickerRows, selectPickerEffort, selectPickerModel, withPickerEffort } from "@/lib/cross-model-picker";
@@ -19,7 +24,7 @@ import { useI18n } from "@/lib/i18n";
 import { modelDialEnabled } from "@/lib/feature-flags";
 import { loadModelPickerView, saveModelPickerView, useModelPickerView, type ModelPickerView } from "@/lib/model-picker-view";
 import { showTouchPickerLegend } from "@/lib/friends-chrome";
-import { pickerLookSkin, savePickerLook, shownPickerLook, usePickedLook } from "@/lib/picker-look";
+import { isLightPickerLook, pickerLookSkin, savePickerLook, shownPickerLook, usePickedLook } from "@/lib/picker-look";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
 import { QuickMaxFlourish, QuickModelPicker, selectionFlowTier } from "./QuickModelPicker";
@@ -52,6 +57,25 @@ type PickerStore = {
   refreshInstances: () => Promise<void>;
 };
 
+function EngineBadge({ instances, instance, model, custom }: {
+  instances: InstanceInfo[]; instance: InstanceInfo; model: string; custom?: boolean;
+}) {
+  const { t } = useI18n();
+  const { board, status } = useSyncExternalStore(observeUsageBoard, usageBoardState, usageBoardState);
+  // Tick with the usage bar, but also honor a reset earlier in the minute we open.
+  useVisibleClock();
+  const main = usageAccount(instances, instance.instanceId);
+  const account = meterTarget(board, instances, instance.instanceId)?.account;
+  // A saved board can still name the previous Main until the first live read.
+  const windows = account && (status === "ready" || account.id === main?.instanceId)
+    ? account.windows : main?.rateLimits?.windows;
+  const kind = engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in"
+    : !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : "ready";
+  const color = kind === "checking" ? "bg-control text-ink-secondary" : kind === "limit" ? "bg-danger/10 text-danger"
+    : kind === "not-installed" || (kind === "sign-in" && !custom) ? "bg-warning/10 text-warning" : "bg-success/10 text-success";
+  return <span className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
+}
+
 export function ModelPicker(props: ModelPickerProps) {
   const store = useStore();
   return <ModelPickerControl {...props} store={store} accepted={store.state.acceptedSends[props.bot.threadId]} dial={modelDialEnabled(store.state.config)} />;
@@ -64,6 +88,7 @@ export function ModelPickerControl({
   const skin = useSkin();
   const picked = usePickedLook();
   const look = shownPickerLook(picked, skin);
+  const light = isLightPickerLook(look);
   const { state, dispatch, refreshInstances } = store;
   const shortcutEnabled = !contained && state.selectedId === bot.id;
   const selection = shownModelSelection(bot);
@@ -88,12 +113,12 @@ export function ModelPickerControl({
   const drawn = (next: ModelPickerView): ModelPickerView => !dial || (!dialFits && next !== "quick") ? "list" : next;
   const shown = drawn(view);
   const dialView = shown === "dial";
-  const lightDial = picked === "light" || (picked === "theme" && skin === "precision-arcade-light");
   const chartView = shown === "chart";
   const quickView = shown === "quick";
   const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(dial, open);
-  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, lightDial);
+  const dialSurface = look === "light" ? "silk" : look === "dark" ? undefined : look;
+  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, dialSurface === "silk" || dialSurface === "astra-dark");
   const warmStageRef = useRef<HTMLDivElement>(null);
   const warmDialRef = useRef<ModelDialHandle>(null);
   useEffect(() => {
@@ -438,7 +463,7 @@ export function ModelPickerControl({
   </>;
 
   const dialog = (
-    <div className="model-cross-backdrop animate-fade-in" data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-contained={contained || undefined} data-closing={presence.closing || undefined} inert={presence.closing} onMouseDown={(event) => {
+    <div className="model-cross-backdrop animate-fade-in" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={light || undefined} data-picker-family={family} data-contained={contained || undefined} data-closing={presence.closing || undefined} inert={presence.closing} onMouseDown={(event) => {
       if (styleOpen) {
         if (!(event.target instanceof Element && event.target.closest("[data-picker-style-strip], [data-picker-style-button]"))) closeStrip();
         return;
@@ -531,7 +556,7 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
-        {dialView ? <ModelDial light={lightDial} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+        {dialView ? <ModelDial surface={dialSurface} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
           <div className="model-cross-plane" style={planeStyle}>
@@ -613,9 +638,7 @@ export function ModelPickerControl({
             {price && <span data-model-price className="shrink-0 whitespace-nowrap" title={t("model.priceUnits")}>{price} {t("model.pricePerMillion")}</span>}
             {runCost != null && <span data-model-run-cost className="shrink-0 whitespace-nowrap">{formatCost(runCost)}{t("model.dial.perTask")}</span>}
             {!instance && <span>{t("model.offList")}</span>}
-            {instance && <span className={cn("rounded-full px-2 py-0.5", engineChecking(instance) ? "bg-control text-ink-secondary" : blocked ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
-              {engineBadgeText(instance.snapshot, engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in" : "ready", t)}
-            </span>}
+            {instance && <EngineBadge instances={state.instances} instance={instance} model={draft.model} custom={isCustom} />}
           </div>
           {setup}
         </div>
@@ -669,8 +692,8 @@ export function ModelPickerControl({
             {stripShown && (
               <div
                 className="picker-style-host"
-                data-skin={pickerLookSkin(skin, look)}
-                data-light={look !== "dark" || undefined}
+                data-look={look} data-skin={pickerLookSkin(skin, look)}
+                data-light={light || undefined}
                 style={stripHostStyle}
                 onKeyDownCapture={(event) => {
                   if (event.key === "Escape") {
@@ -706,9 +729,9 @@ export function ModelPickerControl({
         ) : null
       ) : (globalThis.document ? createPortal(dialog, document.body) : dialog))}
       {warmDial && !presence.mounted && createPortal(
-        <div className="model-cross-backdrop" data-skin={pickerLookSkin(skin, look)} data-light={look !== "dark" || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
+        <div className="model-cross-backdrop" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={light || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
           <div className="model-cross-dialog">
-            <ModelDial light={lightDial} rows={rows} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
+            <ModelDial surface={dialSurface} rows={rows} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
           </div>
         </div>,
         document.body,

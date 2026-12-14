@@ -19,8 +19,10 @@ export class TurnRegistry {
   private readonly threads = new Map<string, string>();
   private readonly starting = new Map<string, Omit<LiveTurn, "nowWatch">>();
 
-  prepare(turn: TurnStart): void {
-    this.starting.set(turn.threadId, { ...turn, rootId: turn.rootId ?? null });
+  prepare(turn: TurnStart) {
+    const pending = { ...turn, rootId: turn.rootId ?? null };
+    this.starting.set(turn.threadId, pending);
+    return pending;
   }
 
   started(turnId: string, threadId: string): void {
@@ -31,7 +33,8 @@ export class TurnRegistry {
     }
   }
 
-  cancel(threadId: string): void {
+  cancel(threadId: string, expected?: TurnStart): void {
+    if (expected && this.starting.get(threadId) !== expected) return;
     this.starting.delete(threadId);
   }
 

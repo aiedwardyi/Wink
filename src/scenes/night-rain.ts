@@ -84,8 +84,8 @@ function strip(_w: number, h: number, dpr: number) {
   if (!walk) return null;
   const k = Math.min(1, (0.3 * h * dpr) / WALK.h);
   const c = document.createElement("canvas");
-  c.width = Math.round(walk.width * k);
-  c.height = Math.round(walk.height * k);
+  c.width = Math.max(1, Math.round(walk.width * k));
+  c.height = Math.max(1, Math.round(walk.height * k));
   const s = c.getContext("2d", { willReadFrequently: true })!;
   s.imageSmoothingQuality = "high";
   s.drawImage(walk, 0, 0, c.width, c.height);

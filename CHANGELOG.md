@@ -2,6 +2,39 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.333] - 2026-12-14
+
+### Fixed
+- Long Codex chats handle new messages more reliably while Wink summarizes earlier work.
+- Stopping a send and editing the message no longer brings back the canceled send.
+- Codex jobs started while a background report arrives keep your Auto setting. Ask mode still asks for permission.
+- Finished jobs stop showing as Working, and pending permission requests stay visible.
+- The Workers button stays visible when a job needs permission.
+- The Model Index shows effort lines before you tap and makes lower effort levels easier to select.
+- The model picker follows light mode when set to Auto. Astra Dark no longer shows black backgrounds behind reactions and job details.
+- PC usage readings stay matched to the right device when connections change.
+
+### Changed
+- Settings features Snow Night and Astra Dark. Sage and Atelier are available under More looks in the model picker.
+- When available, GPT-6.3 Astra is the default for worker tasks, with High effort for builds and Max for audits and design.
+
+## [1.0.332] - 2026-12-14
+
+### Added
+- Wink adds light and dark Astra themes, a redesigned model dial and new picker colors including Sage.
+
+### Changed
+- Precision and Precision Arcade now use the same font as GitHub Dimmed.
+- Wink sends shorter instructions to Claude and tracks costs per turn.
+- Wink allows up to 15 minutes for Node.js tests on Windows.
+
+### Fixed
+- Switching models keeps recent instructions and results from background work.
+- Bots can find audio transcription tools and see only the actions available to them.
+- Codex workspaces follow your Auto setting and still ask for approval in Ask mode.
+- The model picker shows “Limit reached” when you reach your usage limit.
+- Long Codex chats stay responsive while Wink builds a summary.
+
 ## [1.0.331] - 2026-12-12
 
 ### Added

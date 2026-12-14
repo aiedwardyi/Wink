@@ -5,10 +5,11 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildCompaction, isFallbackSummary, planCompaction, prepareModelContext } from "./context-compaction.ts";
-import type { Message } from "./store.ts";
+import { Store, type Message, type TaskRecord } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summary-build.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
+import * as workspace from "./workspace.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
 const MINUTE = 60_000;
@@ -35,12 +36,16 @@ const day = `${String(new Date(1_000).getMonth() + 1).padStart(2, "0")}-${String
 const valuesBlock = (typed: string[]) => [TYPED_VALUES_HEADER, ...typed.map((text) => `- ${day} ${text}`)].join("\n");
 const requestBlock = valuesBlock(Array.from({ length: 36 }, (_, index) => `request ${index + 10}`));
 
-function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
+function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>, events?: Store) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; id: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText, window: WINDOW, nativeAt: undefined as number | null | undefined, nativePrompt: undefined as { last: number; growth: number } | undefined, cursor: "session", record: "Goal: build" };
+  const state = { busy: false, generateText, holdForReplay: false, repairGaveUp: false, window: WINDOW, nativeAt: undefined as number | null | undefined, nativePrompt: undefined as { last: number; growth: number } | undefined, cursor: "session", record: "Goal: build" };
   const store = {
-    taskByThread: () => ({ nativePrompt: state.nativePrompt && { cursor: "session", first: 1_000, ...state.nativePrompt } }) as never,
+    onChange: events?.onChange.bind(events),
+    taskByThread: (_botId: string, threadId: string): TaskRecord | undefined => ({
+      threadId, title: "Chat", createdAt: 1_000, resumeCursors: { claude: state.cursor },
+      nativePrompt: state.nativePrompt && { cursor: "session", first: 1_000, ...state.nativePrompt },
+    }),
     activePath: (threadId: string) => [...(threads.get(threadId) ?? [])],
     activeLeaf: (threadId: string) => threads.get(threadId)?.at(-1)?.id ?? null,
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
@@ -52,9 +57,10 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     },
   };
   const sendInputs = vi.fn(async (_botId: string, _threadId: string, _messages: Message[]) => ({
-      instance: { driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 },
+      instance: { driverKind: state.holdForReplay ? "codex" : "claudeAgent", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 },
       contextWindow: state.window,
       taskRecordText: state.record,
+      holdForReplay: state.holdForReplay,
       nativeAt: state.nativeAt,
       cursor: state.cursor,
   }));
@@ -62,6 +68,7 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
     store,
     sendInputs,
     busy: () => state.busy,
+    repair: { gaveUp: () => state.repairGaveUp, forgetThread: vi.fn(), forgetBot: vi.fn() },
     userName: () => "User",
   });
   const sendPrepares = (threadId: string, userId: string, inline?: { summarize: ((prompt: string) => Promise<string>) | undefined; summaryGrace?: typeof grace }) => {
@@ -88,6 +95,46 @@ function deferred() {
 }
 
 const tick = () => vi.advanceTimersByTimeAsync(0);
+async function lastRepair(events?: Store) {
+  const { threads, appended, state, store, sendPrepares } = setup(undefined, events);
+  threads.set("t", overBudgetThread("a"));
+  const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
+  if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+  threads.get("t")!.push({ id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! });
+  const { calls, generateText } = deferred();
+  const summarize = vi.fn(async () => "SUMMARY\nbuilt");
+  const busy = () => state.busy;
+  const repair = createSummaryRepair({
+    store, busy, userName: () => "User",
+    instanceFor: async () => ({ driverKind: "codex", generateText }),
+    taskRecordText: () => state.record,
+    onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
+  });
+  const build = createSummaryBuild({
+    store, busy, userName: () => "User",
+    sendInputs: async () => ({ instance: { driverKind: "codex", generateText: summarize }, contextWindow: WINDOW, taskRecordText: state.record }),
+    repair,
+  });
+  const settle = (threadId: string) => {
+    build.onSettled("bot", threadId);
+    repair.onSettled("bot", threadId);
+  };
+  for (const delay of [0, 10 * MINUTE]) {
+    await vi.advanceTimersByTimeAsync(delay);
+    settle("t");
+    await tick();
+    calls.at(-1)!.reject(new Error("unavailable"));
+    await repair.idle();
+  }
+  threads.get("t")!.push(...overBudgetThread("b"));
+  await vi.advanceTimersByTimeAsync(60 * MINUTE);
+  settle("t");
+  await tick();
+  expect(calls).toHaveLength(3);
+  expect(summarize).not.toHaveBeenCalled();
+  return { threads, appended, state, calls, summarize, build, repair, settle, sendPrepares };
+}
+
 const quiet = () => vi.advanceTimersByTimeAsync(2_000);
 const claudeSend = { generateText: async () => "SUMMARY\ninline", textTimeoutMs: 90_000 };
 const grace = {
@@ -124,6 +171,41 @@ async function settledBuild(messages: Message[]) {
   const built = await buildCompaction({ plan, messages, taskRecordText: "Goal: build", summarize: async (text) => digest(prompt = text) });
   if (built.status !== "ready") throw new Error("the fixture did not build");
   return { prompt, summary: built.compaction.summary };
+}
+
+async function parkedReplay(saved = true) {
+  const generateText = vi.fn(async (prompt: string) => digest(prompt));
+  const h = setup(generateText);
+  const report = (id: string, upto: number) => message(id, "ready. remaining report", {
+    kind: "note", role: "bot", comm: {
+      groupId: "dm", withBotId: "worker", withName: "Worker", withColor: "blue", peer: "reply", mailKey: id,
+      read: upto ? { state: "read", via: "fold", turnId: "turn", at: 1_000, upto } : undefined,
+    },
+  });
+  const rows = overBudgetThread("a", 60);
+  rows[0]!.text = "keep HARBOR-71";
+  rows[1]!.text = harbor(70_000);
+  rows.splice(2, 0, report("earlier", 0));
+  const prior = {
+    v: 1, summary: "Prior decisions", coveredThroughId: "root", firstKeptId: null,
+    contextWindow: WINDOW, estimatedTokensBefore: 30, sourceMessageCount: 1,
+  } satisfies ContextCompactionV1;
+  if (saved) rows.unshift(message("root", "plan"), message("saved", "", { role: "bot", kind: "compaction", compaction: prior }));
+  h.threads.set("t", rows);
+  Object.assign(h.state, { window: 128_000, holdForReplay: true });
+  h.build.onSettled("bot", "t");
+  await h.build.idle();
+  expect(generateText).toHaveBeenCalled();
+  expect(h.appended).toHaveLength(0);
+  generateText.mockClear();
+  h.build.allowAppend("t");
+  Object.assign(h.state, gate, { holdForReplay: false, nativePrompt: { last: 33_741, growth: 1_000 } });
+  rows.push(message("switch", "keep TIDE-32"), report("later", 5), message("large", harbor(65_000), { role: "bot" }), ...nativeTurn("keep", "latest"));
+  h.build.onSettled("bot", "t");
+  await h.build.idle();
+  expect(h.build.inflight("t")).toBe(true);
+  expect(generateText).not.toHaveBeenCalled();
+  return { ...h, rows, generateText, prior };
 }
 
 describe("summary build after settle", () => {
@@ -237,6 +319,481 @@ describe("summary build after settle", () => {
     expect(appended).toEqual([]);
   });
 
+  it.each(["deleteTask", "removeSyncedTask", "deleteBot", "bot.deleted"] as const)("forgets summary work on %s", async (remove) => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { id, threadId } = store.createBot();
+    store.createTask(id);
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, state, build, appended } = setup(generateText, store);
+    Object.assign(state, gate, { nativePrompt: nearPrompt });
+    threads.set(threadId, nearThread());
+    build.onSettled(id, threadId);
+    await quiet();
+    await build.idle();
+    expect(build.nativeCycleBuilt(threadId, undefined, null)).toBe(true);
+
+    const rows = overBudgetThread("a");
+    threads.set(threadId, rows);
+    Object.assign(state, { nativeAt: null, holdForReplay: true });
+    build.onSettled(id, threadId);
+    await build.idle();
+    expect(generateText).toHaveBeenCalledTimes(2);
+    build.allowAppend(threadId);
+    rows.push(message("later", "another turn"));
+    state.busy = true;
+    build.repairResolved(id, threadId);
+
+    const queued = setup(async () => "SUMMARY\nqueued", store);
+    queued.threads.set("keep", overBudgetThread("k"));
+    queued.threads.set(threadId, rows);
+    queued.build.onSettled("other", "keep");
+    queued.build.onSettled(id, threadId);
+    expect(queued.build.inflight(threadId)).toBe(true);
+    if (remove === "bot.deleted") store.emit({ type: remove, botId: id });
+    else if (remove === "deleteBot") expect(store.deleteBot(id)).toBe(true);
+    else expect(store[remove](id, threadId)).toBeTruthy();
+
+    expect.soft(queued.build.inflight(threadId)).toBe(false);
+    expect.soft(build.nativeCycleBuilt(threadId, undefined, null)).toBe(false);
+    state.busy = false;
+    build.onSettled(id);
+    expect.soft(build.inflight(threadId)).toBe(false);
+    await build.idle();
+    const onWait = vi.fn();
+    await build.settle(threadId, claudeSend, 90_000, () => true, { onWait });
+    expect.soft(onWait).not.toHaveBeenCalled();
+    await queued.build.idle();
+    expect.soft(queued.appended.map((row) => row.threadId)).toEqual(["keep"]);
+
+    // A restored chat can have the same leaf, but no spent budget or append grace.
+    rows.pop();
+    state.holdForReplay = false;
+    build.onSettled(id, threadId);
+    rows.push(message("moved", "new turn"));
+    await build.idle();
+    expect(generateText).toHaveBeenCalledTimes(3);
+    expect(appended).toHaveLength(1);
+    build.dispose();
+    queued.build.dispose();
+  });
+
+  it("cancels a deleted chat's active build and scheduled work", async () => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { calls, generateText } = deferred();
+    const { threads, state, build, appended } = setup(generateText, store);
+    threads.set("t", overBudgetThread("a"));
+    threads.set("failed", overBudgetThread("b"));
+    threads.set("parked", nearThread());
+    build.onSettled("bot", "failed");
+    await tick();
+    calls[0]!.reject(new Error("unavailable"));
+    await build.idle();
+    Object.assign(state, gate, { nativePrompt: nearPrompt });
+    build.onSettled("bot", "parked");
+    await build.idle();
+    expect(build.inflight("parked")).toBe(true);
+    Object.assign(state, { nativeAt: null, holdForReplay: true });
+    build.onSettled("bot", "t");
+    await tick();
+    store.emit({ type: "bot.deleted", botId: "bot" });
+    expect(calls[1]!.signal?.aborted).toBe(true);
+    expect(build.inflight("t")).toBe(false);
+    calls[1]!.resolve("SUMMARY\nlate");
+    await build.idle();
+    expect(build.inflight("parked")).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    const onWait = vi.fn();
+    await build.settle("t", claudeSend, 90_000, () => true, { onWait });
+    expect(onWait).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+    build.dispose();
+  });
+
+  it.each(["running", "held", "given up"])("forgets a deleted chat's repair and fallback budget (%s)", async (when) => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { threads, state, calls, repair, build, appended } = await lastRepair(store);
+    state.busy = true;
+    if (when === "held") calls[2]!.resolve("SUMMARY\nheld");
+    if (when === "given up") calls[2]!.reject(new Error("unavailable"));
+    if (when !== "running") await repair.idle();
+    store.emit(when === "held" ? { type: "bot.deleted", botId: "bot" } : { type: "thread.deleted", threadId: "t" });
+    state.busy = false;
+    calls[2]!.resolve("SUMMARY\nlate");
+    await repair.idle();
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+    repair.onSettled("bot", "t");
+    await tick();
+    expect(appended).toHaveLength(0);
+    expect(calls).toHaveLength(4);
+    repair.dispose();
+    build.dispose();
+  });
+
+  it("removes a queued repair when its chat is deleted", async () => {
+    const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.5" }));
+    const { threads, calls, repair, build } = await lastRepair(store);
+    threads.set("other", threads.get("t")!.map((row) => row.id === "fallback" ? { ...row, id: "another" } : row));
+    repair.onSettled("other-bot", "other");
+    store.emit({ type: "thread.deleted", threadId: "other" });
+    calls[2]!.resolve("SUMMARY\nrepaired");
+    await tick();
+    expect(calls).toHaveLength(3);
+    repair.dispose();
+    build.dispose();
+  });
+
+  it.each(["before", "after"])("drops a replay build when the chat fits Claude 1M %s background preparation without logging a wait", async (when) => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, state, build, appended } = setup(generateText);
+    const rows = Array.from({ length: 4 }, (_, i) => nativeTurn(String(i), harbor(20_000))).flat();
+    threads.set("t", rows);
+    Object.assign(state, { window: 100_000, holdForReplay: true });
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(generateText).toHaveBeenCalled();
+    generateText.mockClear();
+    expect(appended).toHaveLength(0);
+
+    const nativeAt = 967_000;
+    Object.assign(state, { window: 1_000_000, nativeAt, holdForReplay: false });
+    rows.push(...nativeTurn("claude", "continue"));
+    if (when === "after") {
+      build.onSettled("bot", "t");
+      await build.idle();
+    }
+    const plan = planCompaction({ messages: rows, contextWindow: state.window, nativeAt });
+    expect(plan.needed).toBe(false);
+    const onWait = vi.fn();
+    const summarizes = vi.fn(() => false);
+    await build.settle("t", claudeSend, 90_000, summarizes, {
+      grace: { plan, grace: { ...grace, nativeAt, fresh: when === "before" }, taskRecordText: state.record }, onWait,
+    });
+    if (when === "after") expect(summarizes).not.toHaveBeenCalled();
+    await build.settle("t", claudeSend, 90_000, () => true, { onWait });
+    expect(onWait).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it.each(["inspection", "settle"])("skips a queued build while busy after %s discards a fitting replay", async (when) => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, state, build, sendInputs } = setup(generateText);
+    const rows = overBudgetThread("a", 58);
+    rows[1]!.text = harbor(70_000);
+    threads.set("t", rows);
+    Object.assign(state, { window: 128_000, holdForReplay: true });
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(generateText).toHaveBeenCalled();
+    build.allowAppend("t");
+    rows.push(...nativeTurn("switch", "switch"));
+    Object.assign(state, { window: WINDOW, holdForReplay: false });
+    if (when === "inspection") {
+      build.onSettled("bot", "t");
+      await build.idle();
+    }
+    await build.settle("t", claudeSend, 90_000, () => false);
+    rows.push(...nativeTurn("60", "continue"), ...nativeTurn("61", "continue"));
+    threads.set("other", overBudgetThread("b"));
+    generateText.mockClear();
+    sendInputs.mockClear();
+    build.onSettled("bot", "other");
+    build.onSettled("bot", "t");
+    expect(build.inflight("t")).toBe(true);
+    state.busy = true;
+    await build.idle();
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(sendInputs.mock.calls.map(([, threadId]) => threadId)).toEqual(["other"]);
+  });
+
+  it.each(["idle", "deleted", "rewound", "edited"])("checks the held replay again when turn 61 goes quiet (%s)", async (change) => {
+    const generateText = vi.fn(async () => "SUMMARY\nheld");
+    const { threads, state, build, appended } = setup(generateText);
+    const rows = overBudgetThread("a", 59);
+    rows[1]!.text = harbor(70_000);
+    threads.set("t", rows);
+    Object.assign(state, { window: 128_000, holdForReplay: true });
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(generateText).toHaveBeenCalled();
+    generateText.mockClear();
+
+    build.allowAppend("t");
+    Object.assign(state, gate, { holdForReplay: false, nativePrompt: { last: 33_741, growth: 1_000 } });
+    rows.push(...nativeTurn("switch", "switch"));
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(build.inflight("t")).toBe(false);
+    rows.push(...nativeTurn("61", "continue"));
+    build.onSettled("bot", "t");
+    await build.idle();
+    state.busy = true;
+    await quiet();
+    expect(build.inflight("t")).toBe(true);
+    expect(appended).toHaveLength(0);
+    expect(generateText).not.toHaveBeenCalled();
+
+    if (change === "deleted") build.forgetThread("t");
+    if (change === "rewound") rows.pop();
+    if (change === "edited") rows[0]!.text = "corrected request";
+    state.busy = false;
+    await quiet();
+    await build.idle();
+    expect(build.inflight("t")).toBe(false);
+    expect(build.nativeCycleBuilt("t", state.nativePrompt, gate.nativeAt)).toBe(change === "idle");
+    expect(appended).toHaveLength(change === "idle" ? 1 : 0);
+    expect(generateText).not.toHaveBeenCalled();
+    const onWait = vi.fn();
+    await build.settle("t", claudeSend, 90_000, () => true, { onWait });
+    expect(onWait).not.toHaveBeenCalled();
+    build.dispose();
+  });
+
+  it.each([true, false])("matches sequential prefix and replay tail work with a saved row (%s)", async (saved) => {
+    const goals = vi.spyOn(workspace, "goalsOf").mockReturnValue([{ name: "Plan", goal: "finish the first draft" }]);
+    const sequential = await parkedReplay(saved);
+    const background = await parkedReplay(saved);
+    goals.mockReturnValue([{ name: "Plan", goal: "retain the original scope" }]);
+    const { build, rows, appended, state, generateText } = sequential;
+    expect(await build.settle("t", claudeSend, 90_000, () => true)).toBe(0);
+    const prefix = appended[0]!;
+    expect(prefix.compaction.previousCompactionId).toBe(saved ? "saved" : undefined);
+    expect(prefix.compaction.deferredMail).toEqual([{ id: "earlier", upto: 0 }]);
+    const input = { contextWindow: state.window, nativeAt: state.nativeAt, taskRecordText: state.record };
+    const expected = await prepareModelContext({ ...input, messages: rows, summarize: generateText, goals: () => goals("bot") });
+    if (expected.status !== "ready" || !expected.compaction) throw new Error("missing replay tail");
+    const { previousCompactionId, ...record } = expected.compaction;
+    expect(previousCompactionId).toBe(prefix.id);
+    expect(record).toMatchObject({
+      coveredThroughId: "large", firstKeptId: "keep-u",
+      deferredMail: [{ id: "earlier", upto: 0 }, { id: "later", upto: 5 }],
+    });
+    expect(record.sourceMessageCount).toBeGreaterThan(prefix.compaction.sourceMessageCount);
+    expect(record.summary).toContain("retain the original scope");
+    expect(record.summary).not.toContain("finish the first draft");
+    expect(record.summary).toContain("HARBOR-71");
+    expect(record.summary).toContain("TIDE-32");
+    expect(generateText.mock.calls[0]![0]).toContain("TIDE-32");
+    expect(generateText.mock.calls[0]![0]).not.toMatch(/remaining report|HARBOR-71|finish the first draft/);
+
+    await quiet();
+    await background.build.idle();
+    const calls = generateText.mock.calls;
+    expect(calls.length).toBeGreaterThan(1);
+    expect(background.generateText).toHaveBeenCalledTimes(calls.length);
+    for (const [index, [prompt]] of calls.entries()) {
+      expect(background.generateText).toHaveBeenNthCalledWith(index + 1, prompt, { signal: expect.any(AbortSignal), timeoutMs: 240_000 });
+    }
+    expect(background.appended).toHaveLength(1);
+    expect(background.appended[0]!.compaction).toStrictEqual(saved ? { ...record, previousCompactionId: "saved" } : record);
+    const replay = await prepareModelContext({ ...input, messages: background.rows, summarize: background.generateText });
+    expect(replay).toMatchObject({ status: "ready", transcript: expected.transcript, estimatedTokens: expected.estimatedTokens });
+    expect(background.generateText).toHaveBeenCalledTimes(calls.length);
+  });
+
+  it.each(["sibling", "prefix", "tail", "prior value", "repair", "missing task", "typed refresh"])("revalidates a parked replay after a change to %s", async (change) => {
+    const { build, rows, appended, generateText, store, state, prior } = await parkedReplay();
+    state.busy = true;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(build.inflight("t")).toBe(true);
+    expect(generateText).not.toHaveBeenCalled();
+    state.busy = false;
+    const trigger = rows.at(-1)!;
+    if (change === "sibling") rows[rows.length - 1] = message("other", "sibling");
+    if (change === "prefix") rows[2]!.text = "changed plan";
+    if (change === "tail") rows.find((row) => row.id === "large")!.text = "edited reply";
+    if (change === "prior value") prior.summary = "new decisions";
+    if (change === "repair") rows.push({ ...rows[1]!, id: "repair" });
+    if (change === "missing task") store.taskByThread = () => undefined;
+    if (change === "typed refresh") prior.summary += `\n\n${valuesBlock(["refreshed 123"])}`;
+    await quiet();
+    await build.idle();
+    expect(build.inflight("t")).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    if (change === "typed refresh") {
+      expect(generateText).toHaveBeenCalled();
+      expect(appended).toHaveLength(1);
+      expect(appended[0]!.compaction.summary).not.toContain("refreshed 123");
+      return;
+    }
+    expect(generateText).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(0);
+    expect(await build.settle("t", claudeSend, 90_000, () => true)).toBe(0);
+    if (change === "sibling") {
+      rows[rows.length - 1] = trigger;
+      await build.settle("t", claudeSend, 90_000, () => true);
+    }
+    expect(appended).toHaveLength(change === "tail" ? 1 : 0);
+  });
+
+  it.each(["sibling", "prefix", "tail", "repair"])("stops between replay batches after a change to %s", async (change) => {
+    const { build, rows, state, appended } = await parkedReplay();
+    const { calls, generateText } = deferred();
+    state.generateText = generateText;
+    await quiet();
+    expect(calls).toHaveLength(1);
+    const trigger = rows.at(-1)!;
+    if (change === "sibling") rows[rows.length - 1] = message("other", "sibling");
+    if (change === "prefix") rows[2]!.text = "changed plan";
+    if (change === "tail") rows.find((row) => row.id === "large")!.text = "changed reply";
+    if (change === "repair") rows.push({ ...rows[1]!, id: "repair" });
+    calls[0]!.resolve(digest("partial"));
+    await build.idle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.signal?.aborted).toBe(true);
+    expect(appended).toHaveLength(0);
+    if (change === "sibling") rows[rows.length - 1] = trigger;
+    expect(await build.settle("t", claudeSend, 90_000, () => true)).toBe(0);
+    expect(appended).toHaveLength(change === "tail" || change === "sibling" ? 1 : 0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["task", "owner", "replacement", "budget", "exclusions"])("stops an idle replay after a change to %s during a call", async (change) => {
+    const { build, state, appended, sendInputs } = await parkedReplay();
+    const { calls, generateText } = deferred();
+    const provider = vi.fn(async (text: string) => digest(text)).mockImplementationOnce(generateText);
+    state.generateText = provider;
+    await quiet();
+    expect(calls).toHaveLength(1);
+    const inputs = await sendInputs.mock.results.at(-1)!.value;
+    const revised = {
+      ...inputs,
+      ...(change === "task" && { taskRecordText: "Revised task" }),
+      ...(change === "owner" && { instanceId: "another" }),
+      ...(change === "replacement" && { generation: 2 }),
+      ...(change === "budget" && { reserveTokens: 1 }),
+      ...(change === "exclusions" && { excludeIds: new Set(["large"]) }),
+    };
+    sendInputs.mockResolvedValue(revised);
+    calls[0]!.resolve(digest("obsolete result"));
+    await build.idle();
+    expect(calls[0]!.signal?.aborted).toBe(true);
+    expect(provider).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(0);
+    expect(await build.settle("t", claudeSend, 90_000, () => true)).toBe(0);
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.compaction.coveredThroughId).not.toBe("large");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["forgetThread", "forgetBot", "dispose"])("revokes a running replay on %s even across ID reuse", async (remove) => {
+    const { build, threads, state, appended } = await parkedReplay();
+    const { calls, generateText } = deferred();
+    state.generateText = generateText;
+    await quiet();
+    expect(calls).toHaveLength(1);
+    if (remove === "forgetThread") build.forgetThread("t");
+    if (remove === "forgetBot") build.forgetBot("bot");
+    if (remove === "dispose") build.dispose();
+    expect(calls[0]!.signal?.aborted).toBe(true);
+    threads.set("t", overBudgetThread("new"));
+    Object.assign(state, { generateText: async () => "SUMMARY\nnew summary", holdForReplay: true, nativePrompt: undefined, nativeAt: null });
+    build.onSettled("bot", "t");
+    calls[0]!.resolve(digest("late batch"));
+    await build.idle();
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    await build.settle("t", claudeSend, 90_000, () => true);
+    expect(calls).toHaveLength(1);
+    expect(appended).toHaveLength(remove === "dispose" ? 0 : 1);
+    if (remove !== "dispose") expect(appended[0]!.compaction.summary).toContain("new summary");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["provider", "append", "cap"])("still places a valid prefix when a joined replay fails at %s", async (failure) => {
+    const { state, build, store, appended } = await parkedReplay();
+    const { calls, generateText } = deferred();
+    state.generateText = vi.fn(async (text: string) => digest(text)).mockImplementationOnce(generateText);
+    if (failure === "append") vi.spyOn(store, "appendCompaction").mockImplementationOnce(() => { throw new Error("write failed"); });
+    await quiet();
+    expect(calls).toHaveLength(1);
+    const waiting = build.settle("t", { ...claudeSend, generateText: state.generateText }, 90_000, () => true);
+    const elapsed = failure === "cap" ? 90_000 : 500;
+    await vi.advanceTimersByTimeAsync(elapsed);
+    if (failure === "provider") calls[0]!.reject(new Error("unavailable"));
+    else calls[0]!.resolve(digest("batch"));
+    expect(await waiting).toBe(elapsed);
+    expect(calls[0]!.signal?.aborted).toBe(failure === "cap");
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.compaction.previousCompactionId).toBe("saved");
+    expect(appended[0]!.compaction.coveredThroughId).not.toBe("large");
+    await build.settle("t", claudeSend, 90_000, () => true);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(appended).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("uses the prefix immediately if a fresh send interrupts replay planning", async () => {
+    const { build, appended, sendInputs, generateText } = await parkedReplay();
+    const inputs = await sendInputs.mock.results.at(-1)!.value;
+    let release!: () => void;
+    sendInputs.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return inputs;
+    });
+    await quiet();
+    const sending = build.settle("t", claudeSend, 90_000, () => true);
+    await tick();
+    expect(appended).toHaveLength(1);
+    expect(await sending).toBe(0);
+    await build.idle();
+    expect(build.inflight("t")).toBe(false);
+    release();
+    expect(generateText).not.toHaveBeenCalled();
+    expect(appended).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["budget", "tail", "branch"])("does not join an obsolete replay after a change to the %s", async (change) => {
+    const { build, rows, appended, state } = await parkedReplay();
+    const { calls, generateText } = deferred();
+    state.generateText = generateText;
+    await quiet();
+    expect(calls).toHaveLength(1);
+    if (change === "branch") rows[rows.length - 1] = message("other", "other path");
+    if (change === "tail") rows.find((row) => row.id === "large")!.text = "replacement";
+    const plan = planCompaction({ messages: rows, contextWindow: gate.window, nativeAt: gate.nativeAt, reserveTokens: change === "budget" ? 10 : 0 });
+    const sending = build.settle("t", claudeSend, 90_000, () => true, {
+      grace: { plan, taskRecordText: state.record, grace: { ...grace, nativeAt: gate.nativeAt, recycle: true } },
+    });
+    expect(calls[0]!.signal?.aborted).toBe(true);
+    calls[0]!.resolve(digest("late"));
+    expect(await sending).toBe(0);
+    await build.idle();
+    expect(calls).toHaveLength(1);
+    expect(appended).toHaveLength(change === "branch" ? 0 : 1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps append grace while inspecting a held build until its replacement lands", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, state, build, appended } = setup(generateText);
+    const rows = overBudgetThread("a");
+    threads.set("t", rows);
+    state.holdForReplay = true;
+    build.onSettled("bot", "t");
+    await tick();
+    calls[0]!.resolve("SUMMARY\nheld");
+    await build.idle();
+    build.allowAppend("t");
+    state.holdForReplay = false;
+    rows.push(...overBudgetThread("b"));
+    build.onSettled("bot", "t");
+    await tick();
+    rows.push(message("later", "delivered during handoff"));
+    calls[1]!.resolve("SUMMARY\nreplacement");
+    await build.idle();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.compaction.summary).toContain("replacement");
+
+    rows.push(...overBudgetThread("c"));
+    build.onSettled("bot", "t");
+    await tick();
+    rows.push(message("moved", "no handoff"));
+    calls[2]!.resolve("SUMMARY\nstale");
+    await build.idle();
+    expect(appended).toHaveLength(1);
+  });
+
   it("leaves a fallback chain to the repair", async () => {
     const generateText = vi.fn(async () => "SUMMARY\nbuilt");
     const { threads, appended, build, sendPrepares } = setup(generateText);
@@ -257,6 +814,181 @@ describe("summary build after settle", () => {
     expect(appended).toEqual([]);
   });
 
+  it("builds on from a fallback its repair gave up on, so the next send makes no call", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, appended, state, build, sendPrepares } = setup(generateText);
+    threads.set("t", overBudgetThread("a"));
+    threads.get("t")!.push(message("send", "next question"));
+    const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
+    if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+    threads.get("t")!.push(
+      { id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! },
+      ...overBudgetThread("b"),
+    );
+    state.repairGaveUp = true;
+
+    build.onSettled("bot", "t");
+    await build.idle();
+
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.compaction.previousCompactionId).toBe("fallback");
+    expect(isFallbackSummary(appended[0]!.compaction.summary)).toBe(false);
+    threads.get("t")!.push(message("next", "next question"));
+    const { summarize } = await sendPrepares("t", "next");
+    expect(summarize).not.toHaveBeenCalled();
+  });
+
+  it("keeps building after a model summary chains from a fallback that exhausted its repairs", async () => {
+    const { threads, appended, calls, build, repair, settle } = await lastRepair();
+    calls[2]!.reject(new Error("unavailable"));
+    await repair.idle();
+    await build.idle();
+    expect(appended[0]!.compaction.previousCompactionId).toBe("fallback");
+
+    threads.get("t")!.push(...overBudgetThread("c"));
+    settle("t");
+    await build.idle();
+    expect(calls).toHaveLength(3);
+    expect(appended).toHaveLength(2);
+    expect(appended[1]!.compaction.previousCompactionId).toBe(appended[0]!.id);
+  });
+
+  it.each(["running", "held", "queued"] as const)("builds in the settle that lands a late repair (%s)", async (when) => {
+    const { threads, appended, state, calls, build, repair, settle, sendPrepares } = await lastRepair();
+    state.busy = when !== "running";
+    calls[2]!.resolve("SUMMARY\nrepaired");
+    await repair.idle();
+    if (state.busy) {
+      expect(appended).toHaveLength(0);
+      state.busy = false;
+      if (when === "queued") {
+        threads.set("other", overBudgetThread("other"));
+        build.onSettled("another", "other");
+      }
+      settle("t");
+    }
+    await build.idle();
+
+    const rows = appended.filter((row) => row.threadId === "t");
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.compaction.previousCompactionId).toBe(rows[0]!.id);
+    threads.get("t")!.push(message("next", "next question"));
+    expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
+  });
+
+  it.each(["chat", "room", "queued chat"])("builds once after a repair gives up during another %s's turn", async (turn) => {
+    const { threads, appended, state, calls, summarize, build, repair, settle, sendPrepares } = await lastRepair();
+    threads.set("other", [message("u", "next question")]);
+    state.busy = true;
+    calls[2]!.reject(new Error("unavailable"));
+    await repair.idle();
+    await build.idle();
+    expect(summarize).not.toHaveBeenCalled();
+
+    state.busy = false;
+    build.onSettled("another", "other");
+    await build.idle();
+    expect(summarize).not.toHaveBeenCalled();
+    if (turn === "queued chat") {
+      build.onSettled("another", "other");
+      settle("other");
+      state.busy = true;
+      await build.idle();
+      expect(summarize).not.toHaveBeenCalled();
+      state.busy = false;
+    }
+    if (turn === "room") build.onSettled("bot");
+    else settle("other");
+    await build.idle();
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(appended[0]).toMatchObject({ threadId: "t", compaction: { previousCompactionId: "fallback" } });
+    threads.get("t")!.push(message("next", "next question"));
+    expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
+  });
+
+  it("builds in the same settle that finds the fallback too large to repair", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const threads = new Map<string, Message[]>();
+    const appended: ContextCompactionV1[] = [];
+    const store = {
+      taskByThread: () => ({}) as never,
+      activePath: (threadId: string) => [...(threads.get(threadId) ?? [])],
+      activeLeaf: (threadId: string) => threads.get(threadId)?.at(-1)?.id ?? null,
+      messagesFor: (threadId: string) => threads.get(threadId) ?? [],
+      appendCompaction: (threadId: string, value: ContextCompactionV1) => {
+        const added: Message = { id: `row-${appended.length}`, at: 10_000, role: "bot", kind: "compaction", compaction: value };
+        threads.get(threadId)!.push(added);
+        appended.push(value);
+        return added;
+      },
+    };
+    const instance = { driverKind: "codex", generateText, textModel: "gpt-6.3-astra", textTimeoutMs: 90_000 };
+    const repair = createSummaryRepair({
+      store,
+      instanceFor: async () => instance,
+      busy: () => false,
+      taskRecordText: () => "Goal: build",
+      onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
+      userName: () => "User",
+    });
+    const build = createSummaryBuild({
+      store,
+      sendInputs: async () => ({ instance, contextWindow: WINDOW, taskRecordText: "Goal: build" }),
+      busy: () => false,
+      repair,
+      userName: () => "User",
+    });
+    const long = overBudgetThread("a").map((row) => ({ ...row, text: `${row.text} ${"x".repeat(7_000)}` }));
+    const prepared = await prepareModelContext({
+      messages: [...long, message("send", "next question")],
+      contextWindow: WINDOW,
+      taskRecordText: "Goal: build",
+      excludeIds: new Set(["send"]),
+      summarize: undefined,
+    });
+    if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+    threads.set("t", [
+      ...long,
+      message("send", "next question"),
+      { id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! },
+      ...overBudgetThread("b"),
+    ]);
+
+    build.onSettled("bot", "t");
+    repair.onSettled("bot", "t");
+    await repair.idle();
+    await build.idle();
+
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.previousCompactionId).toBe("fallback");
+    expect(isFallbackSummary(appended[0]!.summary)).toBe(false);
+    build.dispose();
+    repair.dispose();
+  });
+
+  it("builds after its own run ends when the repair gives up while that run is still ending", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
+    const { threads, appended, state, build, sendPrepares } = setup(generateText);
+    threads.set("t", overBudgetThread("a"));
+    threads.get("t")!.push(message("send", "next question"));
+    const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
+    if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
+    threads.get("t")!.push(
+      { id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! },
+      ...overBudgetThread("b"),
+    );
+
+    build.onSettled("bot", "t");
+    state.repairGaveUp = true;
+    build.repairResolved("bot", "t");
+    await build.idle();
+
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+  });
+
   it("repairs a fallback over @ words in one pass, then builds, so the send makes no call", async () => {
     const words = ["@tsv", "@Marketing", "@($t", "@notes/plan.md"];
     // the Claude CLI answers its file-mention notice instead of summarizing when a bare @ reaches it
@@ -268,6 +1000,7 @@ describe("summary build after settle", () => {
       instanceFor: async () => ({ driverKind: "claude", generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 }),
       busy: () => false,
       taskRecordText: () => "Goal: build",
+      onResolved: (botId, threadId) => build.repairResolved(botId, threadId),
       userName: () => "User",
     });
     threads.set("t", [
@@ -279,19 +1012,14 @@ describe("summary build after settle", () => {
     const { prepared } = await sendPrepares("t", "send", { summarize: undefined });
     if (prepared.status !== "ready" || !isFallbackSummary(prepared.compaction!.summary)) throw new Error("the fixture did not land a fallback");
     threads.get("t")!.push({ id: "fallback", at: 2_000, role: "bot", kind: "compaction", compaction: prepared.compaction! }, ...overBudgetThread("b"));
-    const onSettled = async () => {
-      build.onSettled("bot", "t");
-      repair.onSettled("bot", "t");
-      await Promise.all([build.idle(), repair.idle()]);
-    };
+    build.onSettled("bot", "t");
+    repair.onSettled("bot", "t");
+    await repair.idle();
+    await build.idle();
 
-    await onSettled();
-    expect(generateText).toHaveBeenCalledOnce();
-    expect(appended).toHaveLength(1);
     expect(appended[0]!.compaction.coveredThroughId).toBe(prepared.compaction!.coveredThroughId);
     for (const word of words) expect(appended[0]!.compaction.summary).toContain(word.replace("@", "@\u200B"));
 
-    await onSettled();
     expect(generateText).toHaveBeenCalledTimes(2);
     expect(appended).toHaveLength(2);
     expect(appended[1]!.compaction.previousCompactionId).toBe(appended[0]!.id);
@@ -868,7 +1596,7 @@ describe("summary build after settle", () => {
     build.onSettled("bot", "t");
     await tick();
     threads.delete("t");
-    store.taskByThread = () => undefined as never;
+    store.taskByThread = () => undefined;
     await quiet();
     expect(calls).toHaveLength(0);
     expect(build.inflight("t")).toBe(false);
@@ -1254,6 +1982,19 @@ describe("inline summarizer after a build wait", () => {
     expect(inlineSummarizer({ generateText: undefined, textTimeoutMs: 90_000 }, 0)).toBeUndefined();
   });
 
+  it.each([0, 30_000])("checks the send before and after an inline call with a %s ms wait", async (waited) => {
+    const { calls, generateText } = deferred();
+    let current = true;
+    const summarize = inlineSummarizer({ generateText, textTimeoutMs: 90_000 }, waited, () => current)!;
+    const pending = summarize("first");
+    expect(calls).toHaveLength(1);
+    current = false;
+    calls[0]!.resolve("SUMMARY\nlate");
+    await expect(pending).rejects.toThrow(/aborted/);
+    await expect(summarize("next")).rejects.toThrow(/aborted/);
+    expect(calls).toHaveLength(1);
+  });
+
   it("an undeclared deadline leaves nothing to debit after a wait", async () => {
     const instance = { generateText: vi.fn(async () => "SUMMARY\nsecond"), textTimeoutMs: undefined };
     expect(inlineSummarizer(instance, 50_000)).toBeUndefined();
@@ -1269,7 +2010,7 @@ describe("summary build wiring", () => {
     expect(index).toMatch(/summaryBuild\.onSettled\(bot\.id, event\.threadId\);\s*summaryRepair\.onSettled\(bot\.id, event\.threadId\);/);
     expect(index).toContain("const sessionResumes = planSummaryGrace(graceInputs).safe;");
     expect(index).toContain("plan: grace ? planBeforeSummary : undefined,");
-    expect(index).toContain("const summarySkipped = sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
+    expect(index).toContain("const summarySkipped = !codexHistory && sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
     expect(index).toContain("grace: graceInputs, onWait: onSummaryWait");
     expect(index.split("90_000, () => summarizesOnEstimate(planBeforeSummary), {")).toHaveLength(3);
     const settle = index.indexOf("const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(");
@@ -1283,14 +2024,14 @@ describe("summary build wiring", () => {
   });
 
   it("the 1:1 send's inline call runs on the deadline left after the wait; the room path is unchanged", () => {
-    const sends = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs),");
+    const sends = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs, ownsSend),");
     expect(sends).toHaveLength(2);
     expect(sends[0]!.lastIndexOf("const summaryWaitMs = deferSummary || codexHistory ? 0 : await summaryBuild.settle(")).toBeGreaterThan(sends[0]!.lastIndexOf("async function startClaimedTurn("));
     expect(index).toContain("summarize: instance.generateText ? (prompt) => instance.generateText!(prompt) : undefined,");
   });
 
   it("the 1:1 compact log reports the deadline the inline call gets", () => {
-    const send = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs),")[1]!;
+    const send = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs, ownsSend),")[1]!;
     expect(send.slice(0, send.indexOf("}, record),"))).toContain("deadlineMs: inlineDeadlineMs(instance, waitedMs),");
     expect(inlineDeadlineMs({ textTimeoutMs: 90_000 }, 30_000)).toBe(60_000);
     expect(inlineDeadlineMs({ textTimeoutMs: 90_000 }, 0)).toBe(90_000);

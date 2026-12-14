@@ -261,9 +261,12 @@ describe("worker notes while a bot answers a bot", () => {
   }
 
   it("pins the copied wiring to index.ts", () => {
-    const fold = index.indexOf("bus.subscribe((event: RuntimeEvent) => {\n  peerReplies.observe(event);");
+    const fold = index.indexOf("bus.subscribe((event: RuntimeEvent) => {\n  if (replacedCompletions.has(event) && event.turnId) {");
     expect(fold).toBeGreaterThan(-1);
-    expect(index.indexOf("finalizeDelegationWatch(event.threadId, event.ok, delegationWatch.get(event.threadId)?.reply.text() ?? \"\");")).toBeGreaterThan(fold);
+    const observe = index.indexOf("  peerReplies.observe(event);");
+    expect(observe).toBeGreaterThan(fold);
+    expect(index.slice(fold, observe)).toMatch(/\n    return;\n  }\n$/);
+    expect(index.indexOf("finalizeDelegationWatch(event.threadId, event.ok, delegationWatch.get(event.threadId)?.reply.text() ?? \"\");")).toBeGreaterThan(observe);
     for (const line of [
       "  holds: hasPeerWatch,",
       "    return steerUntilTaken(adapter, threadId, text, () => peerInputJoined(threadId));",

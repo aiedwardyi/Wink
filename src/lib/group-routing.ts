@@ -1,8 +1,8 @@
 import type { Bot, Group, GroupDefaultResponder, Message, TeamBot } from "@/state/store-types";
-import { groupLineResponders, HOST_LABELS, roomResponders } from "../../shared/room-routing";
+import { groupLineResponders, HOST_LABELS, roomResponders, type RoomPersonTag } from "../../shared/room-routing";
 
 import { t, type Translate } from "./i18n";
-import { openQuestion } from "./open-question";
+import { openQuestion, type OpenedChat } from "./open-question";
 import type { AcceptedSend } from "./send-accept";
 import { roomHost, roomPeople, roomTeamBots } from "./team-rooms";
 
@@ -59,7 +59,7 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   group: Pick<Group, "defaultResponder">,
   replyTo?: Pick<Message, "from" | "author"> | null,
   picked?: readonly string[],
-  people?: readonly string[],
+  people?: readonly RoomPersonTag[],
   teamBots: readonly TeamBot[] = [],
 ): T[] {
   const rule = effectiveDefaultResponder(group, members.filter((member) => !member.hidden));
@@ -68,6 +68,16 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
 
 type GroupPresenceMember = { id: string; name: string; hidden?: boolean; busy?: boolean; workingThreadId?: string | null };
 type GroupPresenceSend = Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds" | "waitForRoomSpeaker">;
+
+export function groupQuestionAsker<T extends { id: string; hidden?: boolean }>(chat: OpenedChat, members: readonly T[]): T | undefined {
+  const askerId = openQuestion(chat)?.from?.botId;
+  return members.find((member) => !member.hidden && member.id === askerId);
+}
+
+export function groupRoutingPeople(group: Group) {
+  const hosts = group.hosted ? [roomHost(group) ?? "The host", ...HOST_LABELS].map((name) => ({ id: "host", name })) : [];
+  return [...hosts, ...roomPeople(group)];
+}
 
 export function groupPresenceResponder<T extends GroupPresenceMember>(send: GroupPresenceSend | undefined, group: Group, members: T[]) {
   return groupPresencePrediction(send, group, members).responder;
@@ -80,8 +90,11 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
 ): { responder?: T | TeamBot; waitForRoomSpeaker?: true } {
   if (!send?.text) return {};
   if (send.waitForRoomSpeaker) return { waitForRoomSpeaker: true };
-  const hosts = group.hosted ? [roomHost(group) ?? "The host", ...HOST_LABELS].map((name) => ({ id: "host", name })) : [];
-  const people = [...hosts, ...roomPeople(group)];
+  if (send.answersCard) {
+    const askerId = group.messages.find((row) => row.id === send.answersCard)?.from?.botId;
+    return { responder: members.find((member) => member.id === askerId && !member.hidden) };
+  }
+  const people = groupRoutingPeople(group);
   const teamBots = roomTeamBots(group);
   if (group.dm) return { responder: groupLineResponders(send.text, members, teamBots, people, { kind: "mentions" }, null, send.mentionIds)[0] };
 
@@ -89,8 +102,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   const landed = group.messages.findIndex((row) => row.sendId === send.sendId);
   const beforeSend = landed < 0 ? group.messages : group.messages.slice(0, landed);
   const replyTo = send.replyToId ? beforeSend.find((row) => row.id === send.replyToId) : undefined;
-  const question = send.answersCard ? beforeSend.find((row) => row.id === send.answersCard && row.card?.askUser) : openQuestion({ messages: beforeSend });
-  const asker = members.find((member) => !member.hidden && member.id === question?.from?.botId);
+  const asker = groupQuestionAsker({ messages: beforeSend }, members);
   // a reply outside the loaded page routes to its author on the server: only a tag can name the responder here
   const unresolved = Boolean(send.replyToId) && !replyTo;
   const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);

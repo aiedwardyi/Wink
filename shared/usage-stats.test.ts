@@ -86,6 +86,11 @@ describe("events", () => {
     expect(Object.keys(SAMPLES)).toEqual([...EVENT_NAMES]);
   });
 
+  it.each(["skin", "pickerLook"])("accepts Astra Dark for %s in state and setting events", (key) => {
+    expect(statsEventSchema.safeParse(patched(SAMPLES.state, ["ui", key], "astra-dark")).success).toBe(true);
+    expect(statsEventSchema.safeParse({ ...SAMPLES.setting, key, to: "astra-dark" }).success).toBe(true);
+  });
+
   it.each(EVENT_NAMES)("accepts %s", (name) => {
     expect(statsEventSchema.safeParse(SAMPLES[name]).error?.issues).toBeUndefined();
   });

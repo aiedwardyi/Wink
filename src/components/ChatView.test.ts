@@ -485,7 +485,7 @@ describe("ChatView worker rows", () => {
     ] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(rows(host).map((b) => b.textContent)).toEqual(["OPUSOpus 5.5 · HighWorking"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["OPUSOpus 5.5 · HighDone"]);
       expect(host.querySelector("[data-orbit-worker]")).toBeNull();
       await act(async () => { rows(host)[0]!.click(); });
       const shown = host.querySelector("[data-orbit-worker]")?.textContent ?? "";

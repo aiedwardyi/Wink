@@ -502,7 +502,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
             : api(`/api/bots/${encodeURIComponent(bot.id)}/terminal`);
           void roster?.then((snapshot) => {
             if (request !== paneRequest.current || latestState.current.selectedId !== bot.id) return;
-            const sessionId = workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot)))[n - 1];
+            const sessionId = workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot), bot.workerPermissions))[n - 1];
             if (sessionId) openTerminalPane(sessionId);
           }).catch(() => {});
           return;

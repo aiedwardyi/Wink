@@ -143,9 +143,10 @@ describe("TurnWatchdog", () => {
 
   it("re-watching a thread replaces the previous turn", () => {
     const { dog, stalls, tick } = rig();
-    dog.watch("t1", "bot1");
+    const first = dog.watch("t1", "bot1");
     tick(STALL - 1);
     dog.watch("t1", "bot2");
+    dog.settle("t1", first);
     tick(2);
     dog.sweep();
     expect(stalls).toHaveLength(0);

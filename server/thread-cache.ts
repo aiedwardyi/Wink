@@ -15,6 +15,28 @@ export interface ThreadState {
   path?: { leafId: string | null; rows: Message[] };
 }
 
+/** Launch and permission rows in branch order, shared by plans on the same path. */
+export const workerEventsByPath = new WeakMap<readonly Message[], readonly Message[]>();
+
+/** A detached array can change without a store write. Drop its index on the first edit. */
+export function mutableWorkerPath(rows: Message[], source: readonly Message[] = rows) {
+  const events = workerEventsByPath.get(source);
+  if (!events) return rows;
+  const path: Message[] = new Proxy(rows, {
+    defineProperty(target, key, descriptor) {
+      workerEventsByPath.delete(path);
+      return Reflect.defineProperty(target, key, descriptor);
+    },
+    deleteProperty(target, key) {
+      workerEventsByPath.delete(path);
+      return Reflect.deleteProperty(target, key);
+    },
+  });
+  if (source === rows) workerEventsByPath.delete(rows);
+  workerEventsByPath.set(path, events);
+  return path;
+}
+
 type Entry = { state: ThreadState; chars: number };
 
 /** Rows change only through push/put/reset here, so every write is weighed. */

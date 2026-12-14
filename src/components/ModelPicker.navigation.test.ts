@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
+import * as usage from "@/lib/usage-board-client";
+import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { Bot, InstanceInfo, ModelSelection } from "@/state/store";
 
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
@@ -75,6 +77,129 @@ afterEach(async () => {
 });
 
 describe("ModelPicker cross navigation", () => {
+  it.each(["loading", "error"] as const)("keeps Gemini Ready after a v1 cache upgrade while the board is %s", async (status) => {
+    const model = "gemini-4-hydrogen-low";
+    const gemini = engine("antigravity", "antigravityAgent", [model]);
+    const now = Date.now();
+    const week = { id: "seven_day", usedPercent: 100, resetsAt: now + 86_400_000, windowMinutes: 10080 };
+    gemini.rateLimits = { observedAt: new Date(now).toISOString(), windows: [{ ...week, otherPoolLeft: true }] };
+    mock.instances = [gemini];
+    // The old board saved the same report without the pool flag.
+    const board = structuredClone(usageBoardFixture);
+    const row = board.engines.find((engine) => engine.engine === "gemini")!;
+    row.base = row.mainId = row.accounts[0]!.id = gemini.instanceId;
+    row.accounts[0]!.observedAt = now;
+    row.accounts[0]!.windows = [{ ...week, kind: "week" }];
+    vi.stubGlobal("localStorage", window.localStorage);
+    localStorage.setItem("omb-usage-board-v1", JSON.stringify(board));
+    vi.resetModules();
+    const client = await import("@/lib/usage-board-client");
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockImplementation(client.usageBoardState);
+    let fail!: () => void;
+    client.connectUsageBoard(() => new Promise((_, reject) => { fail = () => reject(new Error("offline")); }));
+    const stop = client.subscribeUsageBoard(() => {});
+    try {
+      if (status === "error") await act(async () => fail());
+      expect(client.usageBoardState().status).toBe(status);
+      await mount({ instanceId: gemini.instanceId, model });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      fail();
+      stop();
+      snapshot.mockRestore();
+      localStorage.removeItem("omb-usage-board-v1");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["board", "instance"])("keeps Gemini Ready when only the other pool is spent on the %s", async (source) => {
+    const model = "gemini-4-hydrogen-low";
+    const gemini = engine("gemini", "antigravityAgent", [model]);
+    const week = { id: "seven_day", usedPercent: 100, resetsAt: Date.now() + 86_400_000, windowMinutes: 10080, otherPoolLeft: true };
+    const board = structuredClone(usageBoardFixture);
+    board.engines.find((row) => row.base === "gemini")!.accounts[0]!.windows = [{ ...week, kind: "week" }];
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board: source === "board" ? board : null });
+    try {
+      if (source === "instance") gemini.rateLimits = { observedAt: new Date().toISOString(), windows: [week] };
+      mock.instances = [gemini];
+      await mount({ instanceId: "gemini", model });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+
+  it("keeps Astra Ready when only the Spark bucket is spent before the board arrives", async () => {
+    const codex = engine("codex", "codex", ["gpt-6.3-astra"]);
+    const resetsAt = Date.now() + 86_400_000;
+    codex.rateLimits = { observedAt: new Date().toISOString(), windows: [
+      { id: "five_hour", usedPercent: 12, resetsAt }, { id: "seven_day", usedPercent: 30, resetsAt },
+      { id: "spark:five_hour", usedPercent: 100, resetsAt },
+    ] };
+    mock.instances = [codex];
+    await mount({ instanceId: "codex", model: codex.models.default });
+    expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+  });
+
+  it.each([25, undefined])("ignores a cached former Main while the current Main reports %s", async (usedPercent) => {
+    const board = structuredClone(usageBoardFixture);
+    const claude = board.engines.find((row) => row.base === "claude")!;
+    const resetsAt = Date.now() + 86_400_000;
+    claude.accounts[0]!.windows = [{ id: "seven_day", kind: "week", usedPercent: 100, resetsAt, windowMinutes: 10080 }];
+    const base = engine("claude", "claudeAgent", ["claude-opus-5-5"]);
+    mock.instances = [base, { ...base, instanceId: claude.accounts[1]!.id, accountOf: "claude", accountMain: true,
+      rateLimits: usedPercent === undefined ? undefined : { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt }] } }];
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "loading" });
+    try {
+      await mount({ instanceId: "claude", model: base.models.default });
+      expect(document.querySelector(".model-cross-options .rounded-full")?.textContent).toBe("Ready");
+    } finally {
+      snapshot.mockRestore();
+    }
+  });
+
+  it.each(["en", "ko"] as const)("shows the highlighted engine's Main limit in %s until reset", async (locale) => {
+    vi.stubGlobal("localStorage", window.localStorage);
+    persistPreference(locale);
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 12) });
+    const board = structuredClone(usageBoardFixture);
+    const claude = board.engines.find((row) => row.base === "claude")!;
+    const spent = claude.accounts[1]!;
+    claude.mainId = spent.id;
+    spent.windows[0]!.resetsAt = Date.now() + 60_000;
+    const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "ready" });
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"]), engine("codex", "codex", ["gpt-6.3-astra"])];
+    const status = () => document.querySelector(".model-cross-options .rounded-full");
+    const ready = locale === "en" ? "Ready" : "준비됨";
+    try {
+      await mount({ instanceId: "codex", model: "gpt-6.3-astra" });
+      expect(status()?.textContent).toBe(ready);
+      await key("ArrowUp");
+      expect(status()?.textContent).toBe(locale === "en" ? "Limit reached" : "한도 도달");
+      expect(status()?.classList.contains("text-danger")).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(status()?.textContent).toBe(ready);
+    } finally {
+      snapshot.mockRestore();
+      vi.useRealTimers();
+      persistPreference("en");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("checks only the highlighted model's limits on the Main instance before the board arrives", async () => {
+    const base = engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    mock.instances = [base, { ...base, instanceId: "second", accountOf: "claude", accountMain: true,
+      rateLimits: { observedAt: new Date().toISOString(), windows: [
+        { id: "seven_day", usedPercent: 99.9, resetsAt: null },
+        { id: "seven_day_opus", usedPercent: 100, resetsAt: null },
+      ] } }];
+    await mount({ instanceId: "claude", model: "claude-opus-5-5" });
+    expect(document.querySelector(".model-cross-options .text-danger")?.textContent).toBe("Limit reached");
+    await key("ArrowDown");
+    expect(document.querySelector(".model-cross-options .text-success")?.textContent).toBe("Ready");
+  });
+
   it.each([["mono-hud", false], ["mono-hud", true], ["servo-gray", false], ["servo-gray", true]] as const)("keeps %s's open selector in Precision (contained %s)", async (skin, contained) => {
     mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"])];
     try {

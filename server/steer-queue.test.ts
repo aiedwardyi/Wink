@@ -521,6 +521,14 @@ describe("steer-queue module", () => {
     expect(store.messages.map((message) => message.text)).toEqual(["keep"]);
   });
 
+  it("keeps both identities of a running drained send", () => {
+    markSendRunning("bot", "send_running00000001", "queued");
+    for (const id of ["send_running00000001", "queued"]) {
+      expect(cancelSteeredMessage("bot", id)).toEqual({ cancelled: false, running: true });
+    }
+    clearSendRunning("bot");
+  });
+
   it("reports running instead of cancelled when that sendId already started", () => {
     const bot = fakeBot("bot-running-cancel", "thread-running-cancel", true);
     markSendRunning(bot.id, "send_running00000001");

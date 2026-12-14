@@ -220,6 +220,24 @@ svg.chart-tier { color: var(--ink-3); }
   .model-chart *, .model-chart *::before { transition: none !important; animation: none !important; }
 }
 
+@scope (.model-cross-backdrop[data-look="astra-dark"]) {
+  .model-chart {
+    --bg: var(--color-app);
+    --raise: var(--color-panel);
+    --line: #26324a;
+    --line-2: #43516f;
+    --ink: var(--color-ink);
+    --ink-2: var(--color-ink-secondary);
+    --ink-3: #acbad5;
+    --ink-4: #687a9d;
+    --mdl: #35415b;
+    --mdl-dot: #526181;
+    --mdl-lab: #687a9d;
+    --mdl-lab-dot: #acbad5;
+    --tip: var(--color-card);
+  }
+}
+
 /* Light and Atelier looks: the same chart in the borrowed skin's tokens. */
 @scope (.model-cross-backdrop[data-light]) {
   :scope:has(.model-chart) { background: var(--color-app); }

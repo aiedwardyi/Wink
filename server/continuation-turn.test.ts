@@ -276,8 +276,10 @@ describe("joinRunningTurn", () => {
 
   // Exercise the dispatch branch that adopts a successful steer without booting the server.
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const start = source.indexOf("const deliveryIds = holdNotes");
-  const dispatch = source.slice(start, source.indexOf("trace?.input(currentPrompt", start));
+  const start = source.indexOf("const preparedInput = prepareInput();");
+  const end = source.indexOf("trace?.input(currentPrompt", start);
+  if (start < 0 || end <= start) throw new Error("Missing join dispatch");
+  const dispatch = source.slice(start, end);
   const runJoin = new Function("scope", ts.transpile(`with (scope) { return (async () => { ${dispatch} })(); }`, {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
   }));
@@ -286,10 +288,13 @@ describe("joinRunningTurn", () => {
     const workerTurns = createWorkerTurns();
     const scope = {
       bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, joinRunningTurn, turnStartedByUser,
+      folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
       epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],
-      store: { bot: () => scope.bot, markPaneNotesDelivered: vi.fn() },
+      ownsSend: (): boolean => scope.currentTurnEpoch() === scope.epoch && !scope.isSendCancelled(),
+      prepareInput: (): { input: typeof turn; leaf: string } => ({ input: scope.input, leaf: "current" }),
+      store: { bot: () => scope.bot, activeLeaf: () => "current", markPaneNotesDelivered: vi.fn() },
       runningTurnIdByThread: new Map([[threadId, turnId]]), disownedTurnIds: new Set([turnId]), interruptedTurnIds: new Set<string>(),
       turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() },
     };

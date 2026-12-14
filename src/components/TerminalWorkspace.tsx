@@ -67,7 +67,7 @@ export function TerminalWorkspace({
   onPaneOrder,
   webBridge,
 }: {
-  bot: Pick<Bot, "id" | "name" | "busy" | "cwd"> & Partial<Pick<Bot, "messages" | "activeLeafId" | "hasMore">>;
+  bot: Pick<Bot, "id" | "name" | "busy" | "cwd"> & Partial<Pick<Bot, "messages" | "activeLeafId" | "hasMore" | "workerPermissions">>;
   onClose: () => void;
   focusBlocked: boolean;
   visible: boolean;
@@ -96,8 +96,8 @@ export function TerminalWorkspace({
   const composingRef = useRef(false);
   const lineInputsRef = useRef(new Map<string, ReturnType<typeof createTerminalLineTracker>>());
   const workers = useMemo(
-    () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore })),
-    [bot.messages, bot.activeLeafId, bot.hasMore],
+    () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore }), bot.workerPermissions),
+    [bot.messages, bot.activeLeafId, bot.hasMore, bot.workerPermissions],
   );
   const workersRef = useRef(workers);
   useLayoutEffect(() => {

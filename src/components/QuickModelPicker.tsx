@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Check, Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
-import { defaultModelEffort } from "../../shared/model-effort.ts";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 import { pickerColumn, pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerCell, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
 import { chipEffortLabel, chipEffortShortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { dialPrice, dialScore, dialTier } from "@/lib/model-dial";
 import { effortHeat } from "@/lib/effort-heat";
 import { pickerPrice } from "@/lib/model-index";
-import { pickerLookSkin, type PickerLook } from "@/lib/picker-look";
+import { isLightPickerLook, pickerLookSkin, type PickerLook } from "@/lib/picker-look";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
@@ -160,14 +159,6 @@ function nextSelectionForCell(row: PickerRow, cell: PickerCell, current: ModelSe
   return selectPickerModel(row.instance, cell.options[0]!.id, carried);
 }
 
-function rowIntelScore(row: PickerRow, modelId: string, preferredEffort?: string): number | undefined {
-  const levels = row.instance.capabilities?.effortLevels;
-  const fallback = defaultModelEffort(row.instance.driverKind, modelId, levels) ?? "high";
-  return dialScore(modelId, preferredEffort, "intelligence")
-    ?? dialScore(modelId, fallback, "intelligence")
-    ?? dialScore(modelId, "high", "intelligence");
-}
-
 /** Unmounts when it ends, so the closed button runs no animation at rest. */
 export function QuickMaxFlourish({ onDone }: { onDone: () => void }) {
   const rimRef = useRef<HTMLSpanElement>(null);
@@ -255,7 +246,7 @@ export function QuickModelPicker({
   const activeAnimsRef = useRef<Animation[]>([]);
   const [spot, setSpot] = useState<Spot>(() => placeQuickPopover(triggerRef.current));
 
-  const light = look !== "dark";
+  const light = isLightPickerLook(look);
   const borrowedSkin = pickerLookSkin(skin, look);
   const selectedRowIndex = Math.max(0, rows.findIndex((row) => row.instance.instanceId === selection.instanceId));
   const selectedRow = rows[selectedRowIndex];
@@ -299,14 +290,10 @@ export function QuickModelPicker({
 
   const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
 
-  const previewCell = hoverIdx !== null && viewedRow?.cells[hoverIdx] ? viewedRow.cells[hoverIdx] : selectedCell;
-  const previewRow = hoverIdx !== null && viewedRow?.cells[hoverIdx] ? viewedRow : selectedRow;
-  const previewModelId = previewCell
-    ? (previewRow === selectedRow && previewCell === selectedCell ? selection.model : previewCell.options[0]!.id)
-    : selection.model;
-  const preferredEffort = activeEffort?.effort ?? activeEffort?.label;
-  const previewIntel = previewRow ? rowIntelScore(previewRow, previewModelId, preferredEffort) : undefined;
-  const previewPrice = pickerPrice(previewModelId);
+  const hovered = hoverIdx !== null ? viewedRow?.cells[hoverIdx] : undefined;
+  const preview = viewedRow && hovered ? nextSelectionForCell(viewedRow, hovered, selection, selectedRow) : selection;
+  const previewIntel = dialScore(preview.model, preview.effort, "intelligence");
+  const previewPrice = pickerPrice(preview.model);
   const previewPriceCompact = previewPrice ? previewPrice.replace(/\s*\/\s*/g, "/") : undefined;
 
   const cancelBursts = useCallback(() => {
@@ -504,6 +491,7 @@ export function QuickModelPicker({
       tabIndex={-1}
       data-model-picker-content={!closing || undefined}
       data-quick-model-picker=""
+      data-look={look}
       data-skin={borrowedSkin}
       data-light={light || undefined}
       data-flow={flowTier !== "none" ? flowTier : undefined}
@@ -602,10 +590,10 @@ export function QuickModelPicker({
             <div aria-hidden="true" className="quick-hover-pill" data-on={hoverIdx !== null || undefined} style={cssVars({ "--hover-idx": hoverIdx ?? 0 })} />
             {viewedRow.cells.map((cell, idx) => {
               const selected = viewedRow.instance.instanceId === selection.instanceId && cell.options.some((opt) => opt.id === selection.model);
-              const idForStats = selected ? selection.model : cell.options[0]!.id;
+              const stats = selected ? selection : nextSelectionForCell(viewedRow, cell, selection, selectedRow);
               const { name, contrib, full } = cellDisplayName(cell);
-              const score = rowIntelScore(viewedRow, idForStats, preferredEffort);
-              const price = dialPrice(idForStats);
+              const score = dialScore(stats.model, stats.effort, "intelligence");
+              const price = dialPrice(stats.model);
               return (
                 <button
                   key={`${viewedRow.instance.instanceId}:${cell.options[0]!.id}`}

@@ -427,12 +427,14 @@ describe("turn completion disposition after stop", () => {
 
   it("stages the send's record before dispatch and settles it when the dispatch ends", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
-    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true });", claimed);
+    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true });", claimed);
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
-    const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId);");
+    const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId, stagedPacket);");
     expect(staged).toBeGreaterThan(claimed);
     expect(staged).toBeLessThan(dispatch);
-    expect(settle).toBeGreaterThan(indexSource.indexOf("return live.adapter.sendTurn({", dispatch));
+    const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
+    expect(send).toBeGreaterThan(dispatch);
+    expect(settle).toBeGreaterThan(send);
     expect(indexSource.split("{ staged: true }")).toHaveLength(2);
   });
 

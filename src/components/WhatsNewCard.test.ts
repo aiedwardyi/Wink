@@ -54,6 +54,9 @@ vi.stubGlobal(
     }
     observe(node: Element) {
       this.node = node;
+      if (node.matches("[data-mini-thread]")) {
+        this.see([{ target: node, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
     }
     disconnect() {}
   },
@@ -242,6 +245,7 @@ describe("whats new card", () => {
   it.each([
     ["1.0.263", "Gemini 4 Carbon + Hydrogen are here"],
     ["1.0.331", "GPT-6.3 Astra"],
+    ["1.0.332", "Model picker"],
   ])("opens the model picker from Show me in %s", (release, title) => {
     const opened = vi.fn();
     window.addEventListener("orbit:open-model-picker", opened);
@@ -411,11 +415,11 @@ describe("whats new card", () => {
     }
   });
 
-  it("matches the 1.0.324 preview width and timing in both modes for 1.0.331", () => {
+  it.each(["1.0.331", "1.0.332"])("matches the 1.0.324 preview width and timing in both modes for %s", (release) => {
     const reference = WHATS_NEW["1.0.324"].tiles[0];
     for (const mode of ["clip", "lightClip"] as const) {
       const expected = clipFacts(join(".", reference[mode]!));
-      for (const tile of WHATS_NEW["1.0.331"].tiles) {
+      for (const tile of WHATS_NEW[release].tiles) {
         expect(tile[mode]).toMatch(/\.mp4$/);
         expect(clipFacts(join(".", tile[mode]!))).toEqual(expected);
       }
@@ -425,6 +429,28 @@ describe("whats new card", () => {
   it("opens Settings > Themes at Glass Waves from its Show me", () => {
     const { tile, text } = showMe("1.0.331", "Glass Waves");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["glass-waves"] });
+    expect(tile.textContent).toBe(text);
+  });
+
+  it.each([
+    ["en", "Astra theme", "Model picker"],
+    ["ko", "Astra 테마", "모델 선택"],
+  ] as const)("shows the 1.0.332 tiles in %s with their own dark and light clips", (locale, themes, models) => {
+    applyLocale(locale);
+    render("1.0.332");
+    const cards = [...host.querySelectorAll(".whats-new-tile")];
+    expect(cards.map((card) => card.querySelector(".whats-new-tile-title")?.textContent)).toEqual([themes, models]);
+    for (const [index, tile] of WHATS_NEW["1.0.332"].tiles.entries()) {
+      expect(cards[index].querySelector(".whats-new-line")?.textContent).toBe(tile.line[locale]);
+      const name = index === 0 ? "themes" : "models";
+      expect(tile.clip).toMatch(`1.0.332-${name}.mp4`);
+      expect(tile.lightClip).toMatch(`1.0.332-${name}-light.mp4`);
+    }
+  });
+
+  it("opens Settings > Themes at Astra from the 1.0.332 Astra theme tile", () => {
+    const { tile, text } = showMe("1.0.332", "Astra theme");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["astra"] });
     expect(tile.textContent).toBe(text);
   });
 
@@ -755,10 +781,12 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps the previews under 11 MiB including both 1.0.331 tiles in dark and light", () => {
+  it("keeps previews through 1.0.331 under 11 MiB and the full set under 13 MiB", () => {
     const dir = "src/assets/whats-new";
-    const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
-    expect(bytes).toBeLessThan(11 * 1024 * 1024);
+    const files = readdirSync(dir);
+    const bytes = (names: string[]) => names.reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
+    expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.331")))).toBeLessThan(11 * 1024 * 1024);
+    expect(bytes(files)).toBeLessThan(13 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

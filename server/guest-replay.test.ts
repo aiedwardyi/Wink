@@ -52,8 +52,10 @@ const preparation = section("  const hasPriorUserTurn =", "\n  const persona = [
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(opts?.sendId);
   ${messaging}
   ${preparation}
+  ${section("    const checkPreparation =", "\n    try {")}
   const started = await (async () => { ${dispatch} })();
   return { started, recycled, resume };
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;

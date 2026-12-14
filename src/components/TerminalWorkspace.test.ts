@@ -130,7 +130,7 @@ import { lastViewedPanes } from "@/lib/terminal-panes";
 import { TerminalWorkspace, folderBasename, pickInitialPane } from "./TerminalWorkspace";
 import { ProviderMark } from "./ProviderIcons";
 import { applyTerminalMatch } from "@/lib/terminal-appearance";
-import { api, type Message } from "@/state/store";
+import { api, initialState, reducer, type Bot as BotState, type Message } from "@/state/store";
 
 let root: ReturnType<typeof createRoot>;
 let host: HTMLElement;
@@ -1992,6 +1992,64 @@ it("keeps a partial worker line separate across pane switches", async () => {
   expect(api).toHaveBeenCalledExactlyOnceWith("/api/bots/bot-1/terminal/resume", {
     method: "POST", body: resumeBody("pane-one"),
   });
+});
+
+it.each([undefined, null])("lists an ambiguous permission without a pane action (%s)", async workerSessionId => {
+  const f = paneFixture();
+  const first = "abc00001-first", second = "abc00001-second";
+  Object.assign(f.snapshot.panes[0], { sessionId: first, label: "Check" });
+  Object.assign(f.snapshot.panes[1], { sessionId: second, label: "Build" });
+  const messages: Message[] = [
+    { id: "first", at: 0, role: "bot", kind: "launch", text: "Launched Check\nSession: " + first },
+    { id: "second", at: 1, role: "bot", kind: "launch", text: "Launched Build\nSession: " + second },
+    { id: "ask", at: 2, role: "bot", kind: "note", workerSessionId, workerPermission: "open", text: "[pane abc00001] PERMISSION: Review" },
+    { id: "resume", at: 8, role: "bot", kind: "launch", text: `Resumed Build\nSession: ${second}\nSubmitted: 4` },
+  ];
+  const bot = { ...f.props.bot, messages };
+  await act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, bot, paneFocus: { sessionId: second } })));
+  expect(host.querySelector('header [role="status"]')).toBeNull();
+  expect(chip().getAttribute("aria-label")).toContain("1 waiting");
+  expect(chip().querySelector("[data-worker-chip-desktop]")?.textContent).toBe("2 workers");
+  expect(chip().querySelector("[data-worker-chip-phone]")?.textContent).toBe("2");
+  const list = await openList();
+  const waiting = list.querySelectorAll('[data-worker-state="waiting"]');
+  expect(waiting).toHaveLength(1);
+  expect(waiting[0]!.closest("button")).toBeNull();
+  expect(list.querySelectorAll('li button [data-worker-state="working"]')).toHaveLength(2);
+  expect(f.write).not.toHaveBeenCalled();
+});
+
+it("clears the selected pane's off-page wait when its labelled resume arrives", async () => {
+  const f = paneFixture();
+  const sessionId = "0f3c9a1e-full";
+  const label = "Check | Codex | high";
+  Object.assign(f.snapshot.panes[0], { sessionId, label });
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "note", workerPermission: "open", text: "[pane 0f3c9a1e] PERMISSION: Review" };
+  const bot: BotState = {
+    ...f.props.bot, threadId: "thread", title: "", description: "", notifications: true, color: "blue", unread: false,
+    modelSelection: { instanceId: "test", model: "test" }, workerPermissions: [ask], hasMore: true, activeLeafId: "tail",
+    messages: [{ id: "tail", at: 2, role: "bot", kind: "text", parentId: "older" }],
+  };
+  const paneFocus = { sessionId };
+  const render = (bot: BotState) => act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, bot, paneFocus })));
+  const status = () => host.querySelector('header [role="status"]')?.textContent;
+  await render(bot);
+  expect(status()).toBe("Waiting");
+  await act(async () => { terminal.__emitData("follow up\r"); });
+  expect(f.write).toHaveBeenCalledExactlyOnceWith(sessionId, "follow up\r");
+  expect(api).toHaveBeenCalledExactlyOnceWith("/api/bots/bot-1/terminal/resume", {
+    method: "POST", body: resumeBody(sessionId, ask.id),
+  });
+  expect(status()).toBe("Waiting");
+  const message: Message = {
+    id: "resume", at: 4, role: "bot", kind: "launch", parentId: "tail",
+    text: `Resumed ${label}\nLabel: ${label}\nSession: ${sessionId}\nSubmitted: 3`,
+  };
+  const next = reducer({ ...initialState, bots: [bot] }, { type: "messageAdded", threadId: bot.threadId, message });
+  await render(next.bots[0]!);
+  expect(shownPane()).toBe("Check");
+  expect(status()).toBeUndefined();
+  expect(await paneRows()).toContainEqual(expect.objectContaining({ nick: "Check", state: "working" }));
 });
 
 it("binds the desktop notification to the worker row before the write settles", async () => {

@@ -17,7 +17,7 @@ import { PANE_FLOOR, PANE_MIN, paneRoom } from "@/lib/pane-width";
 import { PHONE_HEADER_MENU_GAP, PHONE_MENU_BUTTON_PX } from "@/lib/phone-header";
 import { closeShow } from "@/lib/show-pane";
 import { CHAT_MIN_WIDTH } from "@/lib/sidebar-preferences";
-import { LIGHT_SKIN_IDS, SKINS, SKIN_IDS, nextSkin, type SkinId } from "@/lib/skins";
+import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKIN_IDS, nextSkin, type SkinId } from "@/lib/skins";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
@@ -457,8 +457,8 @@ describe("theme cycle shortcut", () => {
   const handler = () =>
     app.slice(app.indexOf("const onKey = (e: KeyboardEvent)"), app.indexOf("window.addEventListener(\"keydown\", onKey)"));
 
-  const dark = SKINS.filter((s) => !LIGHT_SKIN_IDS.has(s.id)).map((s) => s.id);
-  const light = SKINS.filter((s) => LIGHT_SKIN_IDS.has(s.id)).map((s) => s.id);
+  const dark = OFFERED_SKINS.filter((s) => !LIGHT_SKIN_IDS.has(s.id)).map((s) => s.id);
+  const light = OFFERED_SKINS.filter((s) => LIGHT_SKIN_IDS.has(s.id)).map((s) => s.id);
 
   const order = [...dark, ...light];
 
@@ -760,7 +760,7 @@ describe("terminal pane shortcuts", () => {
     const pane = handler().slice(handler().indexOf("if (n !== null && e.altKey)"), handler().indexOf("sidebarBotIds()"));
     expect(pane).toContain("e.preventDefault()");
     expect(pane).toContain("e.stopPropagation()");
-    expect(pane).toContain("workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot)))[n - 1]");
+    expect(pane).toContain("workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot), bot.workerPermissions))[n - 1]");
     expect(pane).toContain("return;");
     expect(app).toContain("paneFocus={botPaneFocus}");
     expect(pane).toContain("openTerminalPane(sessionId)");

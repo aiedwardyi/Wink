@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import { isDialogActive } from "@/lib/focus-composer";
 import { I18nProvider } from "@/lib/i18n";
 import { modelFamilyAccent } from "@/lib/model-chip";
+import { dialScore } from "@/lib/model-dial";
 import { saveModelPickerView, type ModelPickerView } from "@/lib/model-picker-view";
+import { contrast } from "@/lib/terminal-appearance";
 import type { Action, Bot, InstanceInfo, ModelSelection } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 import { effortFlowTier } from "./QuickModelPicker";
@@ -136,6 +138,29 @@ afterEach(async () => {
 });
 
 describe("Quick picker style", () => {
+  it.each([
+    ["atelier", "#1a1a18", "#004db2", "#b1ceef", "#96c1ee"],
+    ["astra-dark", "#f4f6ff", "#6eb2ff", "#355a8a", "#385d8d"],
+  ])("keeps both %s effort labels readable at peak glow", async (look, ink, accentInk, noteBg, readoutBg) => {
+    await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "max" }, [codex]);
+    await act(async () => triggerBtn().click());
+    const style = document.createElement("style");
+    style.textContent = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    document.body.append(style);
+    const card = quickCard()!;
+    card.dataset.look = look;
+    card.toggleAttribute("data-light", look === "atelier");
+    card.style.setProperty("--color-ink", ink);
+    card.style.setProperty("--quick-accent-ink", accentInk);
+    // Blue Max backgrounds sampled under the note and readout at their respective peaks.
+    for (const [label, background] of [["note", noteBg], ["readout", readoutBg]]) {
+      const text = card.querySelector(`[data-quick-effort-${label}]`)!;
+      const color = getComputedStyle(text).color;
+      expect.soft(contrast(color, background), label).toBeGreaterThanOrEqual(4.5);
+      expect.soft(color, label).toBe(ink);
+    }
+  });
+
   it("shows exactly five Astra efforts and opens a saved Persistent pick on Max", async () => {
     await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "persistent" }, [codex]);
     await act(async () => triggerBtn().click());
@@ -332,6 +357,39 @@ describe("Quick picker style", () => {
 
     await clickThenPress('[data-quick-effort="low"]', "ArrowRight");
     expect(effort()).toBe("medium");
+  });
+
+  it("leaves unmeasured efforts blank instead of borrowing a different score", async () => {
+    const grok = makeInstance("grok", "grokAgent", [{ id: "grok-4.7", label: "Grok 4.7" }], ["low", "medium", "high", "xhigh"]);
+    await mountPicker({ instanceId: "grok", model: "grok-4.7", effort: "high", mode: "pinned" }, [grok]);
+    await act(async () => triggerBtn().click());
+    const score = () => quickCard()?.querySelector(".quick-model-row .quick-model-score")?.textContent;
+    const high = dialScore("grok-4.7", "high", "intelligence")?.toFixed(1);
+    const medium = dialScore("grok-4.7", "medium", "intelligence")?.toFixed(1);
+    expect(score()).toBe(high);
+    await click('[data-quick-effort="medium"]');
+    expect(score()).toBe(medium ?? "-");
+    if (!medium) expect(quickCard()?.querySelector(".quick-head-stat")?.textContent).not.toContain(high);
+    await click('[data-quick-effort="low"]');
+    expect(score()).toBe(dialScore("grok-4.7", "low", "intelligence")?.toFixed(1));
+  });
+
+  it("previews the same encoded effort that clicking a model selects", async () => {
+    const gemini = makeInstance("antigravity", "antigravityAgent", [
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+      { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+    ]);
+    await mountPicker({ ...atHigh, effort: "low" }, [claude, gemini]);
+    await act(async () => triggerBtn().click());
+    await click('[data-quick-lab="antigravity"]');
+    const row = '[data-quick-model^="gemini-4-neon"]';
+    const score = () => quickCard()?.querySelector(row + " .quick-model-score")?.textContent;
+    const low = dialScore("gemini-4-neon-low", undefined, "intelligence")?.toFixed(1);
+    expect(score()).toBe(low);
+    await act(async () => quickCard()?.querySelector<HTMLButtonElement>(row)?.focus());
+    expect(quickCard()?.querySelector(".quick-head-stat")?.textContent).toContain(low);
+    await click(row);
+    expect(score()).toBe(low);
   });
 
   it("names the score column and its source on hover and on a long press", async () => {

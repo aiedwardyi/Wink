@@ -249,6 +249,40 @@ button.model-cross-binding:disabled { opacity: 0.4; }
   .model-cross-effort-chrome { transition: none; }
 }
 
+@scope (.model-cross-backdrop[data-look="astra-dark"]) {
+  :scope {
+    --ink-2: var(--color-ink-secondary);
+    background: var(--color-app);
+    backdrop-filter: none;
+  }
+  .model-cross-dialog { color: var(--color-ink); }
+  .model-cross-header, .model-cross-footer, .model-cross-chevron { color: var(--color-ink-secondary); }
+  .model-cross-stage {
+    background: radial-gradient(ellipse at center, color-mix(in srgb, var(--picker-accent) 13%, transparent), transparent 70%), var(--color-panel);
+  }
+  .model-cross-cell {
+    color: #dae4f9;
+    background: linear-gradient(165deg, #232d45, #161d30);
+    border-color: #687a9d;
+    opacity: .9;
+  }
+  .model-cross-cell > svg, .model-cross-engine, .model-cross-note { color: #c6d4f0; }
+  @media (hover: hover) { .model-cross-cell:hover { opacity: 1; border-color: var(--picker-accent); } }
+  .model-cross-cell[aria-pressed="true"] {
+    opacity: 1;
+    color: var(--color-ink);
+    background: color-mix(in srgb, var(--picker-accent) 11%, #101628);
+    border-color: var(--picker-accent);
+  }
+  @media (min-width: 601px) {
+    .model-cross-left, .model-cross-right {
+      background: var(--color-panel);
+      box-shadow: 0 0 0 1px #687a9d;
+    }
+  }
+  .model-cross-binding kbd { background: var(--color-raised); border-color: #536381; }
+}
+
 /* Light skins: the Memory page's light tint, as opaque stops on the surface (alpha stops band). */
 @scope (.model-cross-backdrop[data-light]) {
   :scope {

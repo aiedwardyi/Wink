@@ -75,10 +75,14 @@ it("preserves distinct authored dates in 1:1 inputs", () => {
   expect(first).not.toEqual(second);
 });
 
-it("changes only the Astra audit recommendation in the recorded model picks", () => {
+it("keeps the recorded fast and mechanical picks with the new Astra defaults", () => {
   const recorded = modelPicksPrompt(loadHarnessPlaybook(RECORDED_PICKS));
   expect(recorded).toContain("Code and security audits: GPT-6.2 Astra");
-  expect(modelPicksPrompt()).toBe(recorded.replace("GPT-6.2 Astra", "GPT-6.3 Astra"));
+  const start = "Fast work (quick answers";
+  expect(modelPicksPrompt()).toContain("Builds and bug fixes use GPT-6.3 Astra at high effort.");
+  expect(modelPicksPrompt()).toContain("Code and security audits use GPT-6.3 Astra at max effort.");
+  expect(modelPicksPrompt()).toContain("Design and UI use GPT-6.3 Astra at max effort.");
+  expect(modelPicksPrompt().endsWith(recorded.slice(recorded.indexOf(start)))).toBe(true);
 });
 
 const WORLDS = ["no team room", "a plain room", "an active team room"] as const;

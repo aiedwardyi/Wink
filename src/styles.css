@@ -877,6 +877,14 @@ html:lang(ko) {
   --radius-xl: 14px;
 }
 
+@scope ([data-skin="glass-waves"]) to ([data-skin]) {
+  :is([data-tab="workers"], [data-worker-list], [data-worker-state], [data-worker-strip], .usage-cells) {
+    --color-accent: #929fff;
+    --color-accent-text: #b5bdff;
+    --color-accent-ink: #121316;
+  }
+}
+
 [data-skin="glass-waves"] aside[data-phone-drawer] {
   background-image:
     radial-gradient(120% 45% at 0% 0%, rgb(155 92 224 / 0.12), transparent 70%),
@@ -3013,6 +3021,7 @@ html:lang(ko) {
    Apple Messages-inspired bubbles on a pale chrome. The blue outgoing
    surface carries white ink and incoming turns keep a neutral paper tone.
    ───────────────────────────────────────────────────────────────────────── */
+[data-skin="astra"],
 [data-skin="messenger"] {
   color-scheme: light;
   --color-app: #f8f9fb;
@@ -3055,7 +3064,41 @@ html:lang(ko) {
   --radius-xl: 18px;
 }
 
+[data-skin="astra-dark"] {
+  color-scheme: dark;
+  --color-app: #0b0e19;
+  --color-panel: #161c2c;
+  --color-raised: #222b40;
+  --color-raised-hover: #303e5d;
+  --color-card: #20283c;
+  --color-inset: #101628;
+  --color-control: #252f47;
+  --color-hairline: #35415b;
+
+  --color-ink: #f4f6ff;
+  --color-ink-secondary: #c6cfe4;
+
+  --color-accent: #78b4ff;
+  --color-accent-border: #83a7ff;
+  --color-accent-text: #9dbbff;
+  --color-focus: #9dbbff;
+  --color-accent-ink: #0b0e19;
+  --color-bubble-user: #29416d;
+
+  --color-success: #68dfa4;
+  --color-danger: #ff8e89;
+  --color-danger-ink: #0b0e19;
+  --color-warning: #ffcb83;
+  --color-scrollbar: #526181;
+  --color-maus-line: #c6cfe4;
+
+  --radius-lg: 12px;
+  --radius-xl: 18px;
+}
+
 [data-skin="messenger"],
+[data-skin="astra"],
+[data-skin="astra-dark"],
 [data-skin="precision-arcade-light"]:not(:lang(ko)) {
   --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system,
     BlinkMacSystemFont, "Malgun Gothic", system-ui, sans-serif;
@@ -3067,25 +3110,119 @@ html:lang(ko) {
     "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
 }
 
-[data-skin="messenger"] [data-orbit-message] [data-orbit-message-content] {
+:is([data-skin="messenger"], [data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message] [data-orbit-message-content] {
   line-height: 1.55;
   padding: 10px 14px;
 }
 
-[data-skin="messenger"] [data-orbit-message="bot"] [data-orbit-message-content] {
+:is([data-skin="messenger"], [data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message="bot"] [data-orbit-message-content] {
   background: var(--color-panel);
   border: 1px solid var(--color-hairline);
   border-radius: 18px 18px 18px 4px;
 }
 
-[data-skin="messenger"] [data-orbit-message="user"] [data-orbit-message-content] {
+:is([data-skin="messenger"], [data-skin="astra"]) [data-orbit-message="user"] [data-orbit-message-content] {
   background: var(--color-accent);
   border-radius: 18px 18px 4px 18px;
   color: var(--color-accent-ink);
 }
 
-[data-skin="messenger"] .chat-md :is(code, pre) {
+:is([data-skin="messenger"], [data-skin="astra"], [data-skin="astra-dark"]) .chat-md :is(code, pre) {
   font-family: "Consolas", "Cascadia Mono", "Malgun Gothic", monospace;
+}
+
+/* The hero's filter belongs to the silk alone, behind the scrolling messages and controls. */
+[data-skin="astra-dark"] [data-orbit-transcript]::before,
+[data-skin="astra-dark"] > [data-mini-thread]::before,
+.model-dial[data-clear-face="astra-dark"]::before,
+:is([data-picker-style="dial"], [data-picker-look]) .pss-mini[data-look="astra-dark"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url("./assets/dial-silk.jpg") center / 100% 100% no-repeat;
+  filter: invert(1) hue-rotate(180deg) brightness(1.5);
+  mix-blend-mode: screen;
+  mask-image: linear-gradient(transparent, #000 28%, #000 63%, transparent 92%);
+}
+
+[data-skin="astra-dark"] [data-orbit-transcript] {
+  background-color: var(--color-app);
+}
+
+[data-skin="astra-dark"] [data-orbit-transcript]::before {
+  opacity: .68;
+}
+
+[data-skin="astra-dark"] [data-orbit-message="user"] [data-orbit-message-content] {
+  background: var(--color-bubble-user);
+  border: 1px solid #526c9f;
+  border-radius: 18px 18px 4px 18px;
+  color: var(--color-ink);
+}
+
+/* Keep both silk edges in view on narrow threads. */
+[data-skin="astra"] [data-orbit-transcript],
+[data-skin="astra"] > [data-mini-thread] {
+  background: var(--color-app) url("./assets/dial-silk.jpg") center / 100% 100% no-repeat;
+}
+
+[data-skin="astra"] > [data-mini-thread] > .bg-bubble-user {
+  background: var(--color-accent);
+}
+
+:is([data-skin="astra"], [data-skin="astra-dark"]) > [data-mini-thread] > .bg-card {
+  background: var(--color-panel);
+}
+
+/* These labels sit outside the solid bubbles. */
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
+  [data-orbit-note], [data-room-speaker], [data-image-caption],
+  [data-day-separator], button[aria-expanded].bg-inset\/25,
+  [data-run] div.px-3.text-ink-secondary
+) {
+  background-color: var(--color-app);
+}
+
+@media (hover: hover) {
+  :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:hover, button:focus-visible) {
+    background-color: var(--color-app);
+  }
+}
+
+@media (hover: none) {
+  :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:focus-visible) {
+    background-color: var(--color-app);
+  }
+}
+
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-day-separator] {
+  width: fit-content;
+  margin-inline: auto;
+  background-clip: content-box;
+}
+
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message] button.cursor-default.tabular-nums {
+  color: var(--color-ink-secondary);
+}
+
+[data-skin="astra"] [data-orbit-transcript] :is([data-worker-run], [data-message-hover-actions]),
+[data-skin="astra"] [data-orbit-message] button.cursor-default.tabular-nums {
+  background-color: var(--color-app);
+}
+
+/* Keep the small text and icons legible where the silk turns bright. */
+[data-skin="astra-dark"] [data-orbit-transcript] :is(
+  [data-worker-run] button, [data-orbit-worker], [data-orbit-message] button.cursor-default.tabular-nums
+) {
+  text-shadow: 0 0 1px var(--color-app), 0 0 2px var(--color-app), 0 0 4px var(--color-app);
+}
+
+[data-skin="astra-dark"] [data-orbit-transcript] :is(
+  [data-worker-mark], [data-worker-run] svg.text-ink-secondary, [data-message-hover-actions] svg
+) {
+  filter: drop-shadow(0 0 1px var(--color-app)) drop-shadow(0 0 1px var(--color-app)) drop-shadow(0 0 2px var(--color-app));
 }
 
 /* ── Code Review ───────────────────────────────────────────────────────────
@@ -4427,7 +4564,27 @@ html:lang(ko) {
   }
 }
 
+/* A picker-only palette, including the live miniature in the Look row. */
+[data-skin="atelier"][data-look="sage"] {
+  --color-app: #dfe9e5;
+  --color-panel: #edf4f1;
+  --color-card: #fbfffd;
+  --color-inset: #e1ebe8;
+  --color-raised-hover: #d3e2dc;
+  --color-control: #cadad4;
+  --color-hairline: #9db4aa;
+  --color-ink: #152a25;
+  --color-ink-secondary: #3e584d;
+  --color-accent: #306250;
+  --color-accent-text: #285745;
+  --color-edge: #718e81;
+}
+
 @scope ([data-skin="atelier"]) to ([data-skin]) {
+  .model-cross-stage, .chart-plot { background-image: none; }
+  .quick-atmo, .quick-head-glow { display: none; }
+  :scope[data-look="sage"] :is(.quick-deck-glow, .quick-deck-aurora) { display: none; }
+
   [data-orbit-composer-frame] {
     border: 1px solid var(--color-edge);
   }
@@ -4467,6 +4624,8 @@ html:lang(ko) {
   [data-skin="servo-gray"],
   [data-skin="notebook"],
   [data-skin="messenger"],
+  [data-skin="astra"],
+  [data-skin="astra-dark"],
   [data-skin="community"],
   [data-skin="community-light"],
   [data-skin="code-review"],
@@ -4611,7 +4770,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
 }
 
 /* Deep hues so the ring clears 3:1 on a light ground. */
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) [data-orbit-rainbow]:not([data-orbit-rainbow="theme"]) > span {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) [data-orbit-rainbow]:not([data-orbit-rainbow="theme"]) > span {
   background: conic-gradient(in oklch, oklch(0.55 0.2 27), oklch(0.55 0.2 330), oklch(0.5 0.19 265), oklch(0.55 0.1 215), oklch(0.55 0.16 145), oklch(0.55 0.115 95), oklch(0.55 0.2 27));
 }
 
@@ -4807,7 +4966,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
   opacity: 0.75;
 }
 /* A stronger halo reads as a smudge on light grounds. */
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) .orbit-ring-halo {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) .orbit-ring-halo {
   opacity: 0.55;
 }
 .orbit-ring-host > :not(.orbit-ring) {
@@ -5489,21 +5648,21 @@ button:disabled.bg-danger {
 
 /* The paper skins use the same Shiki source palette with their own
    readable foreground tokens. */
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki {
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki {
   color: var(--color-syntax-fg) !important;
 }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#8b949e" i] { color: var(--color-syntax-comment) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#ff7b72" i] { color: var(--color-syntax-keyword) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#a5d6ff" i] { color: var(--color-syntax-string) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#d2a8ff" i] { color: var(--color-syntax-function) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#79c0ff" i] { color: var(--color-syntax-constant) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#ffa657" i],
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#f2cc60" i] { color: var(--color-syntax-variable) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#7ee787" i] { color: var(--color-syntax-tag) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#ffa198" i] { color: var(--color-syntax-invalid) !important; }
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#e6edf3" i],
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#f0f6fc" i],
-:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#161b22" i] { color: var(--color-syntax-fg) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#8b949e" i] { color: var(--color-syntax-comment) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#ff7b72" i] { color: var(--color-syntax-keyword) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#a5d6ff" i] { color: var(--color-syntax-string) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#d2a8ff" i] { color: var(--color-syntax-function) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#79c0ff" i] { color: var(--color-syntax-constant) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#ffa657" i],
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#f2cc60" i] { color: var(--color-syntax-variable) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#7ee787" i] { color: var(--color-syntax-tag) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#ffa198" i] { color: var(--color-syntax-invalid) !important; }
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#e6edf3" i],
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#f0f6fc" i],
+:is([data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="community-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"]) .shiki span[style*="#161b22" i] { color: var(--color-syntax-fg) !important; }
 
 /* A sidebar row (or the control hiding it) whose chat is waiting on the
    person: the theme accent as a thin ring plus a soft outer glow that
@@ -5586,7 +5745,7 @@ button:disabled.bg-danger {
 :is([data-skin="terminal"], [data-skin="terminal-dracula"], [data-skin="terminal-ice"], [data-skin="paper-tape"], [data-skin="logfile"], [data-skin="multiplexer"], [data-skin="modal"]) .turn-rail-host {
   --turn-shade: rgb(0 0 0 / 0.7);
 }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) .turn-rail-host {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) .turn-rail-host {
   --turn-shade: color-mix(in srgb, var(--color-ink) 42%, transparent);
 }
 .turn-rail-host[hidden] {

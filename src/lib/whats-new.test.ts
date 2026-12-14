@@ -51,6 +51,19 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.331", "1.0.324")).toBe("1.0.331");
     expect(unseenRelease("1.0.331", "1.0.330")).toBe("1.0.331");
   });
+
+  it("shows the 1.0.332 card once, even when skipping 1.0.331", () => {
+    expect(unseenRelease("1.0.332", "1.0.331")).toBe("1.0.332");
+    expect(unseenRelease("1.0.332", "1.0.323")).toBe("1.0.332");
+    expect(unseenRelease("1.0.332", "1.0.332")).toBeNull();
+    expect(unseenRelease("1.0.331", "1.0.331")).toBeNull();
+  });
+
+  it("shows 1.0.333 once whether 1.0.332 was seen or skipped", () => {
+    expect(unseenRelease("1.0.333", "1.0.332")).toBe("1.0.333");
+    expect(unseenRelease("1.0.333", "1.0.331")).toBe("1.0.333");
+    expect(unseenRelease("1.0.333", "1.0.333")).toBeNull();
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {
@@ -81,6 +94,19 @@ function stale(entries: Record<string, WhatsNewEntry>): string[] {
 }
 
 describe("what's new tiles", () => {
+  it("carries the 1.0.332 tiles into 1.0.333 with only the heading changed", () => {
+    expect(WHATS_NEW["1.0.333"]).toEqual({
+      ...WHATS_NEW["1.0.332"],
+      title: { en: "New in Wink 1.0.333", ko: "Wink 1.0.333 새 기능" },
+    });
+  });
+
+  it("describes the new dial design and picker colors in 1.0.332", () => {
+    const picker = WHATS_NEW["1.0.332"].tiles[1]!;
+    expect(picker.title).toEqual({ en: "Model picker", ko: "모델 선택" });
+    expect(picker.line).toEqual({ en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." });
+  });
+
   it("ships every tile after 1.0.278 as a moving clip with a Show me that opens the feature", () => {
     expect(stale(WHATS_NEW)).toEqual([]);
   });
