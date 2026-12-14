@@ -1,27 +1,33 @@
-// Only the synthetic text draft survives a reload, scoped to this tab and trial origin.
+// Keep the first returned text and the other unsent rows in this trial tab across reload.
 // All conversation history must still come from the bridge snapshot.
 const tab = window.sessionStorage;
-const draftKey = "omb-drafts";
-const tabKey = "wink-t3-lab-drafts";
+const draftKeys = new Map([
+  ["omb-drafts", "wink-t3-lab-drafts"],
+  ["omb-failed-sends", "wink-t3-lab-unsent"],
+]);
 for (const name of ["localStorage", "sessionStorage"]) {
   const values = new Map<string, string>();
-  const drafts = name === "localStorage";
-  const saved = drafts ? tab.getItem(tabKey) : null;
-  if (saved !== null) values.set(draftKey, saved);
+  const retained = name === "localStorage" ? draftKeys : new Map<string, string>();
+  for (const [key, tabKey] of retained) {
+    const saved = tab.getItem(tabKey);
+    if (saved !== null) values.set(key, saved);
+  }
   const storage: Storage = {
     get length() { return values.size; },
     key: (index) => [...values.keys()][index] ?? null,
     clear: () => {
-      if (drafts) tab.removeItem(tabKey);
+      for (const tabKey of retained.values()) tab.removeItem(tabKey);
       values.clear();
     },
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => {
-      if (drafts && key === draftKey) tab.setItem(tabKey, String(value));
+      const tabKey = retained.get(key);
+      if (tabKey) tab.setItem(tabKey, String(value));
       values.set(key, String(value));
     },
     removeItem: (key) => {
-      if (drafts && key === draftKey) tab.removeItem(tabKey);
+      const tabKey = retained.get(key);
+      if (tabKey) tab.removeItem(tabKey);
       values.delete(key);
     },
   };

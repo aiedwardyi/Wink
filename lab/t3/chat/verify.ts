@@ -49,14 +49,18 @@ try {
     runtime: ["lab/t3/runtime/*.test.mjs"],
     contracts: ["lab/t3/compare/contracts.test.ts"],
     stop: ["lab/t3/runtime/control.test.mjs", "lab/t3/runtime/projection.test.mjs", "lab/t3/chat/bridge.test.ts"],
-    compare: ["lab/t3/compare/browser.test.ts"],
+    compare: ["lab/t3/compare/browser.test.ts", "lab/t3/compare/queue.test.ts"],
+    queue: ["lab/t3/compare/queue.test.ts"],
     shared: ["lab/t3/compare/shared.test.ts"],
+    baseline: ["node_modules/vitest/vitest.mjs", "run", "--maxWorkers=1", "--reporter=verbose",
+      "server/steer-queue-stop.test.ts", "src/lib/drafts.test.ts", "server/model-churn.e2e.test.ts",
+      "-t", "user stop on queued sends|Stop puts a send back|Stop returns the queue|reruns a live switch|drops a delayed switch"],
   };
   for (const name of process.argv.length > 3 ? process.argv.slice(3) : ["types", "chat"]) {
     if (!Object.hasOwn(suites, name)) throw new Error("Unknown trial suite");
     checkMemory();
     const args = suites[name as keyof typeof suites];
-    if (name === "types") run(...args);
+    if (name === "types" || name === "baseline") run(...args);
     else run("--test", "--test-concurrency=1", "--test-isolation=none", ...args);
   }
 } finally {
