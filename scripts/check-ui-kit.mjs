@@ -21,7 +21,7 @@ const fix = {
   keys: "take the keys from shortcutKeys() or shortcutLabel() in src/lib/shortcuts.ts, which name them Option and Cmd on a Mac",
   press: "buttons get the shared press and hover fade from src/motion.css; drop the button's own transition-* (bare transition if it also moves) and active: classes, and make a clickable element a <button> (docs/ui-kit.md#hover-and-press)",
   dispatch: "use useStoreDispatch() from src/state/store.tsx; useStore() re-renders the component on every store change",
-  has: "style the :has() element itself or name the styled child by class, attribute or tag (a custom property set on the :has() element can reach the rest); in Tailwind use has-[...]: on the element or in-[<ancestor>:has(...)]: instead of group-has- or peer-has-. A * subject after :has() makes Chrome restyle everything under it, the whole side pane, on every node added or removed",
+  has: "style the :has() element itself or give the styled child a class or attribute and name it (a custom property set on the :has() element can reach the rest); in Tailwind use has-[...]: on the element or in-[<ancestor>:has(...)]: instead of group-has- or peer-has-. A * or bare tag subject (div, svg) after :has() makes Chrome restyle every such element under it, the whole side pane, on every node added or removed",
 };
 
 const time = /(?<![\w.-])(\d*\.?\d+)(m?s)\b/g;
@@ -103,14 +103,13 @@ function topLevel(text, cut) {
   return out;
 }
 
-// The subject names no class, id, attribute or tag: * or bare pseudo-classes match every element below, and so do :is() lists that do.
+// The subject names no class, id or attribute: *, a bare tag or bare pseudo-classes match every such element below, and so do :is() lists that do.
 function anyElement(compound) {
-  let rest = compound.replace(/::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?/g, (pseudo) => {
+  const rest = compound.replace(/::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?/g, (pseudo) => {
     const inner = /^:(?:is|where)\((.*)\)$/s.exec(pseudo);
-    return inner && topLevel(inner[1], (char) => char === ",").every((each) => !anyElement(subjectOf(each).subject)) ? " x " : " ";
+    return inner && topLevel(inner[1], (char) => char === ",").every((each) => !anyElement(subjectOf(each).subject)) ? " .x " : " ";
   });
-  rest = rest.replace(/[*|\s]/g, "");
-  return !rest;
+  return !/[.#[]/.test(rest);
 }
 
 function subjectOf(selector) {
@@ -119,7 +118,7 @@ function subjectOf(selector) {
   return { subject, before: selector.trim().slice(0, selector.trim().length - subject.length) };
 }
 
-// A * subject after :has(), also inside the subject's :is() or :where(), as Tailwind's group-has- compiles to.
+// A * or bare tag subject after :has(), also inside the subject's :is() or :where(), as Tailwind's group-has- compiles to.
 export function wideHas(selector) {
   const { subject, before } = subjectOf(selector);
   if (before.includes(":has(") && anyElement(subject)) return true;
@@ -135,9 +134,11 @@ function cssHits(file, text) {
   for (const match of plain.matchAll(/([^{};]+)\{/g)) {
     const prelude = match[1].trim();
     if (prelude.startsWith("@") || !prelude.includes(":has(")) continue;
-    const at = match.index + match[1].indexOf(prelude);
+    let at = match.index + match[1].indexOf(prelude);
     for (const selector of topLevel(prelude, (char) => char === ",")) {
-      if (wideHas(selector)) hits.push({ rule: "has", line: plain.slice(0, at).split("\n").length, what: `:has() rule with an any-element subject: ${selector.trim().replace(/\s+/g, " ")}`, fix: fix.has });
+      const start = at + selector.length - selector.trimStart().length;
+      at += selector.length + 1;
+      if (wideHas(selector)) hits.push({ rule: "has", line: plain.slice(0, start).split("\n").length, what: `:has() rule whose subject names no class or attribute: ${selector.trim().replace(/\s+/g, " ")}`, fix: fix.has });
     }
   }
   for (const match of plain.matchAll(/(?<![\w-])(--[\w-]+|(?:transition|animation)(?:-duration|-delay|-timing-function)?)\s*:([^;{}]*)/g)) {

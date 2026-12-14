@@ -41,6 +41,8 @@ describe("ui kit gate", () => {
     ["dispatch", "export const A = () => <button onClick={() => useStore().dispatch({ type: \"x\" })} />;", tsx],
     ["has", '.pane .tab:not(:has(.close:focus-visible)) > [role="tab"] > * { translate: none; }', css],
     ["has", ".pane:has(.tab[data-open]) :not(.x)::after { opacity: 0; }", css],
+    ["has", ".step:has(> details[open]) .step-out > div { white-space: pre-wrap; }", css],
+    ["has", "[data-menu]:is(:has(~ main[data-scene])) > svg:not(:hover) { filter: none; }", css],
     // Split so Tailwind, which scans the whole repo, never compiles these into the app's CSS: one such rule restyles the whole side pane.
     ["has", `export const A = () => <p className="${"group-has"}-[[data-open]]/card:hidden" />;`, tsx],
     ["has", `export const A = () => <p className="${"peer-has"}-checked:block" />;`, tsx],
@@ -82,6 +84,8 @@ describe("ui kit gate", () => {
     ['.pane:has(.tab[data-open]:first-child) > .frame { border-top-left-radius: 12px; }', css],
     ['.pane .tab:not(:has(.close:focus-visible)) > [role="tab"] { --label-translate: none; }', css],
     [":scope:has(.chart) { background: var(--color-app); }", css],
+    [".step:has(> details[open]) .step-out > .step-line { white-space: pre-wrap; }", css],
+    ["[data-menu]:is(:has(~ main[data-scene])) > svg.lucide { filter: none; }", css],
     ['export const A = () => <p className="in-[[data-card]:has([data-open])]:hidden has-[[data-open]]:flex-wrap" />;', tsx],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
