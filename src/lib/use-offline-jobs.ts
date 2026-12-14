@@ -1,0 +1,61 @@
+import { useLayoutEffect, useMemo, useRef } from "react";
+import type { Group } from "@/state/store-types";
+import type { JoinedRoomDetail } from "./joined-rooms";
+import type { OfflineJob } from "./group-jobs";
+
+type Room = Group | JoinedRoomDetail;
+type Pending = { roomId: string; threadId?: string; seat?: string; host?: boolean; jobs: OfflineJob[] };
+
+function pendingJobs(view: Room | null | undefined, last?: Pending) {
+  if (!view) return;
+  const joined = "roomId" in view ? view : undefined;
+  const group = "roomId" in view ? undefined : view;
+  const room = group?.room && "people" in group.room ? group.room : undefined;
+  const roomId = joined?.roomId ?? group?.hosted?.roomId;
+  const roster = joined?.state ?? room;
+  if (!roomId || !roster || group?.dm) return;
+  const working = joined?.working ?? room?.working ?? [];
+  const waiting = joined?.waiting ?? [];
+  if (!last && !working.length && !waiting.length) return;
+  const threadId = group?.threadId;
+  const seat = joined?.me.id;
+  const host = joined?.me.host;
+  const people = new Set(roster.people.map(person => person.id));
+  if (joined && (joined.status !== "joined" || (!host && !people.has(joined.me.id)))) return;
+
+  const online = new Set(joined?.online ?? room?.online);
+  // The door registers the reader before it sends status. A link alone has no presence list.
+  const confirmed = !joined || (joined.link === "live" && (online.size > 0 || working.length > 0 || waiting.length > 0));
+  const owners = new Map(roster.teamBots?.map(bot => [bot.id, bot.owner]));
+  const bots = new Set(joined?.state?.bots?.map(bot => bot.id));
+  const eligible = (id: string, owner: string | undefined) => owner
+    ? owner !== seat && people.has(owner) && owners.get(id) === owner
+    : bots.has(id);
+  const offline: OfflineJob[] = [];
+  if (last && last.roomId === roomId && last.threadId === threadId && last.seat === seat && last.host === host) {
+    for (const job of last.jobs) {
+      if (!eligible(job.id, job.owner)) continue;
+      if (!confirmed || (job.owner && !online.has(job.owner))) offline.push(job);
+    }
+  }
+  const jobs = new Map(offline.map(job => [job.id, job]));
+  if (confirmed) {
+    const through = (joined?.entries ?? group?.messages)?.at(-1)?.id;
+    for (const id of waiting) {
+      if (bots.has(id) && through) jobs.set(id, { id, through, question: true });
+    }
+    for (const { id, since } of working) {
+      const owner = owners.get(id);
+      if (eligible(id, owner)) jobs.set(id, { id, owner, since, through });
+    }
+  }
+  if (jobs.size) return { pending: { roomId, threadId, seat, host, jobs: [...jobs.values()] }, offline };
+}
+
+/** Remember only remote work seen in this room, independent of whether Workers is open. */
+export function useOfflineJobs(view: Room | null | undefined) {
+  const last = useRef<Pending | undefined>(undefined);
+  const next = useMemo(() => pendingJobs(view, last.current), [view]);
+  useLayoutEffect(() => { last.current = next?.pending; }, [next]);
+  return next?.offline;
+}

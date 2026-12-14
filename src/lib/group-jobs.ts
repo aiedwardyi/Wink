@@ -27,7 +27,17 @@ export interface JobBot { id: string; name: string; owner?: string; hidden?: boo
 /** A bot the frame lists as answering now; a newer host says whose ask ("host" or "person:<id>") and its step. */
 export interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
 
+export interface OfflineJob {
+  id: string;
+  owner?: string;
+  since?: number;
+  question?: boolean;
+  /** The last line known when the bot was present. */
+  through?: string;
+}
+
 export interface GroupJobsInput {
+  offline?: readonly OfflineJob[];
   helpers?: readonly HelperStatus[];
   lines: readonly JobLine[];
   bots: readonly JobBot[];
@@ -122,8 +132,10 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const ask = lines[at]!;
     return { id: `${ask.id}:${bot.id}`, askId: ask.id, botId: bot.id, bot: bot.name, asker: askerOf(ask), pc: roomBotPc(bot, input), state, since: ask.at, line: at };
   };
+  const lastReply = input.offline?.length ? new Map<string, number>() : undefined;
   lines.forEach((row, at) => {
     const bot = row.author.kind === "bot" ? botOf.get(row.author.id) : undefined;
+    if (lastReply && bot && !row.progress && (row.end || row.tie)) lastReply.set(bot.id, at);
     const asked = row.tie === undefined ? undefined : index.get(row.tie);
     if (!bot || asked === undefined || asked >= at || row.progress) return;
     const made = jobs.get(`${row.tie}:${bot.id}`) ?? job(asked, bot, "done");
@@ -137,12 +149,12 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     else Object.assign(made, ended, { state: "done", answerId: row.id, took: Math.max(0, row.at - made.since) });
   });
   const now: GroupJob[] = [];
-  const add = (entry: LiveBot, state: "working" | "queued") => {
+  const add = (entry: LiveBot, state: "working" | "queued" | "unreachable") => {
     const bot = botOf.get(entry.id);
     if (!bot || now.some((each) => each.botId === bot.id)) return;
     const asker = entry.asker === undefined ? undefined : roomByName(entry.asker, { me, host, people });
     const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: roomBotPc(bot, input), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
-    if (needs?.has(bot.id)) made.state = "waiting";
+    if (state !== "unreachable" && needs?.has(bot.id)) made.state = "waiting";
     now.push(made);
   };
   for (const entry of working) add(entry, "working");
@@ -152,12 +164,29 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const last = newest.get(botId);
     if (last?.state === "done" && !now.some((each) => each.botId === botId)) last.state = "waiting";
   }
+  for (const lost of input.offline ?? []) {
+    const bot = botOf.get(lost.id);
+    if (!bot || bot.hidden || bot.owner !== lost.owner || roomBotHere(bot, input)) continue;
+    const through = lost.through ? index.get(lost.through) : -1;
+    if (!lost.question) {
+      const reply = lastReply?.get(bot.id);
+      if (reply !== undefined && (through === undefined || reply > through)) continue;
+      add(lost, "unreachable");
+      continue;
+    }
+    // A later answer or cancellation cannot inherit the old question.
+    const last = newest.get(bot.id);
+    if (last?.state !== "done" || !last.answerId || through === undefined || index.get(last.answerId)! > through) continue;
+    const author = lines[last.line]!.author;
+    if (author.kind === "person" && author.id !== me.id && !people.some(person => person.id === author.id)) continue;
+    if (!now.some(each => each.botId === bot.id)) last.state = "unreachable";
+  }
   // newest ask first; of one ask's jobs, the one that started last
   const all = [...jobs.values()].reverse().sort((a, b) => b.line - a.line);
   const active = all.filter((each) => !ENDED.has(each.state));
   for (const current of [...now, ...active]) {
     const bot = botOf.get(current.botId);
-    if (bot && !roomBotReachable(bot, input)) {
+    if (bot && (current.state === "unreachable" || !roomBotReachable(bot, input))) {
       current.state = "unreachable";
       current.since = Math.max(current.since, heard ?? 0);
     }

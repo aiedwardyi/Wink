@@ -458,7 +458,17 @@ function sameRows<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, s
   return a.length === b.length && a.every((row, index) => same(row, b[index]!));
 }
 
-const sameOnline = (a: RosterRoom["online"], b: RosterRoom["online"]) => a === b || Boolean(a && b && a.length === b.length && a.every((id, i) => id === b[i] || b.includes(id)));
+function sameOnline(a: RosterRoom["online"], b: RosterRoom["online"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length === b.length && a.every((id, i) => id === b[i])) return true;
+  // Presence and status depend on membership, regardless of order or repeated IDs.
+  const left = new Set(a);
+  const right = new Set(b);
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
 
 const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && Boolean(a.hidden) === Boolean(b.hidden));
 

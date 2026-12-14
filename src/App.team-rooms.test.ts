@@ -2,11 +2,20 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { showPane, showWorkers } from "@/lib/show-pane";
+import * as questions from "../shared/open-question";
 import * as groupJobs from "@/lib/group-jobs";
 import * as paneTabs from "./components/PaneTabs";
 import * as workerRows from "./components/WorkerRows";
 import type { useStore } from "@/state/store";
 import type { Group, Message } from "@/state/store-types";
+import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
+import { onTestFinished } from "vitest";
+import { configureRoomDoor, type RoomDoorDeps } from "../server/rooms/door.ts";
+import { onDoorStreamsChanged, onlinePeople, openDoorStream, setTeamBotsWorking, teamBotsWorking } from "../server/rooms/door-streams.ts";
+import { GuestClient } from "../server/rooms/guest-client.ts";
+import { saveJoined } from "../server/rooms/joined.ts";
 import { expectBehavior, fragile } from "../server/testing/fragile.ts";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "", groups: [] as Group[] }));
@@ -202,6 +211,107 @@ fragile("G3 a group lists a live helper launched in a member's chat", async () =
   expectBehavior("G3", [...groupList.querySelectorAll("li")].filter((item) => item.textContent?.includes("REVIEW")).length, 1, 0);
 });
 
+async function mountHost(messages: Message[] = [], hasMore = false) {
+  const groups = [{ ...teamRoom([], messages), memberIds: [nova.id], setupCompletedAt: 1, hasMore }];
+  await boot({ groups, route: (call) => call.path === "/api/bots?messages=200" ? reply({ bots: [nova], groups }) : undefined });
+  await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+  await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+  return groups[0].threadId;
+}
+
+it.each([160, 5000])("defers host approval scans until a pane reads the %i messages", async (size) => {
+  const threadId = await mountHost();
+
+  const author = { kind: "host", id: "host", name: "Host" } as const;
+  const rest = Array.from({ length: size - 1 }, (_, i) => line(`msg-${i}`, author, "Check"));
+  const from = { botId: nova.id, name: nova.name, color: "blue" } as const;
+  const card = { requestId: "req", tool: "Read", title: "Approval", subtitle: "Review", options: ["Allow", "Deny"] };
+  const approval: Message = { id: "approval", role: "bot", kind: "options", at: rest[0].at, from, card };
+  const pending = [approval, ...rest];
+  const answered = [{ ...approval, card: { ...card, answered: "Allow" } }, ...rest];
+  const patch = (messages: Message[]) => sendFrame({ kind: "group", group: { id: "g1", busyBotId: nova.id, working: true, messages } });
+  const history = vi.spyOn(groupJobs, "hostJobLines");
+  const checks = vi.spyOn(questions, "isOpenRequest");
+  const pastFirst = () => checks.mock.calls.filter(([row]) => row.id !== approval.id).length;
+  await patch([{ ...approval, from: undefined }, ...rest]);
+  expect($(`[data-mid=msg-${size - 2}]`)).not.toBeNull();
+  expect(store.groups.find(group => group.id === "g1")?.messages).toHaveLength(size);
+  expect($("[data-worker-list], [data-people-list]")).toBeNull();
+  expect(pastFirst()).toBe(0);
+  await patch(answered);
+  checks.mockClear();
+  await patch(pending);
+  expect(pastFirst()).toBe(0);
+  expect(history).not.toHaveBeenCalled();
+
+  await act(async () => showWorkers(threadId));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const jobs = () => [...document.querySelectorAll("[data-worker-list] [data-group-job]")].map(row => row.getAttribute("data-job-state"));
+  expect(jobs()).toEqual(["waiting"]);
+  expect(pastFirst()).toBe(size - 1);
+  await click($("[data-pane-people] > [role=tab]"));
+  const list = $("[data-people-list]")!;
+  const status = () => list.querySelector("[data-member=bot] [data-worker-state]")?.getAttribute("data-worker-state");
+  expect(status()).toBe("waiting");
+  expect(pastFirst()).toBe(size - 1);
+  await patch(answered);
+  expect(status()).toBe("working");
+  expect(jobs()).toEqual(["working"]);
+  await patch(pending);
+  await patch(pending);
+  checks.mockClear();
+  await sendFrame({ kind: "group", group: { id: "g1", busyBotId: nova.id, working: true } });
+  expect(pastFirst()).toBe(0);
+  expect(status()).toBe("waiting");
+  expect(jobs()).toEqual(["waiting"]);
+  expect($("[data-people-list]")).toBe(list);
+});
+
+it("keeps the current host question through a late cancellation, stale page and duplicate frames", async () => {
+  const author = { kind: "host", id: "host", name: "Host" } as const;
+  const old = line("old", author, "Earlier task");
+  const ask = line("current", author, "Current task");
+  const from = { botId: nova.id, name: nova.name, color: "blue" } as const;
+  const answer: Message = { id: "reply", role: "bot", kind: "text", at: ask.at + 1, from, text: "Confirm?", turnLineId: ask.id, roomEntryId: "e-reply" };
+  const card = { askUser: true as const, title: "Question", subtitle: "Confirm?", options: ["Yes", "No"] };
+  const question: Message = { id: "question", role: "bot", kind: "options", at: ask.at + 2, from, card };
+  const cancel: Message = { ...answer, id: "stop", at: ask.at + 3, roomEntryId: "e-stop", turnLineId: old.id, askEnd: "cancelled", text: "Stopped" };
+  const threadId = await mountHost([ask, answer, question], true);
+  await sendFrame({ kind: "message", threadId, message: cancel });
+  const page = (message: Message) => act(async () => store.dispatch!({ type: "olderMessages", threadId, before: ask.id, messages: [message], hasMore: false }));
+  const ids = () => store.groups.find(group => group.threadId === threadId)?.messages.map(message => message.id);
+  await page(old);
+  expect(ids()).toEqual(["old", "current", "reply", "question", "stop"]);
+  await act(async () => showPane(threadId));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await click($("[data-pane-people] > [role=tab]"));
+  expect($("[data-worker-list]")).toBeNull();
+  const list = $("[data-people-list]")!;
+  const waiting = () => list.querySelector("[data-worker-state=waiting]");
+  expect(waiting()).not.toBeNull();
+  const update = (dismissed: boolean) => sendFrame({ kind: "message.patch", threadId, message: { ...question, card: { ...card, dismissed } } });
+  await update(true);
+  expect(waiting()).toBeNull();
+  await update(false);
+  expect(waiting()).not.toBeNull();
+  expect($("[data-people-list]")).toBe(list);
+
+  await act(async () => showWorkers(threadId));
+  const rows = () => [...document.querySelectorAll<HTMLElement>("[data-worker-list] [data-group-job]")].map(row => [row.dataset.groupJob, row.dataset.jobState]);
+  const current = [`current:${nova.id}`, "waiting"];
+  expect(rows()).toEqual([current]);
+  await page(line("stale", author, "Late page"));
+  expect(ids()).toEqual(["old", "current", "reply", "question", "stop"]);
+  const stale = { id: "task", botId: nova.id, pc: "Home", state: "working", at: 10 };
+  const done = { ...stale, state: "done", at: 20 };
+  const frame = { kind: "group", group: { id: "g1", helpers: [done, stale, done] } };
+  await sendFrame(frame);
+  await sendFrame(frame);
+  expect(rows()).toEqual([current, ["helper:task", "done"]]);
+  await update(true);
+  expect(rows()).toEqual([["helper:task", "done"]]);
+});
+
 describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
   it.each(["Workers", "People"])("reads history on the Workers schedule with %s visible", async (tab) => {
     const history = vi.spyOn(groupJobs, side === "group" ? "hostJobLines" : "joinedJobLines");
@@ -271,6 +381,55 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
 });
 
 const peopleBots = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => [row.querySelector(".font-medium")?.textContent, Boolean(row.textContent?.includes("Lead"))]);
+
+it.each(["host", "joined"])("keeps open %s People in sync with Workers across duplicate status IDs", async side => {
+  const owner = { id: "owner", name: "Member" };
+  const teamBots = ["one", "two"].map(id => ({ id, name: id, color: "blue", owner: owner.id }));
+  const room = { name: "Group", people: [owner], joins: [], teamBots, online: [owner.id] };
+  const groups = [{ ...teamRoom(), memberIds: [nova.id], room }];
+  const view = joinedView("joined", "live");
+  const state = { ...view.state, people: [...view.state.people, owner], bots: [nova], teamBots };
+  let working: { id: string; since: number }[] = [];
+  await boot({ groups, route: call => {
+    if (call.path === "/api/bots?messages=200") return reply({ bots: [nova], groups });
+    if (call.path === "/api/joined/rooms") return reply({ rooms: [{ ...view, state }] });
+    if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, state, online: room.online, working, entries: [] } });
+    return undefined;
+  } });
+  await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+  await act(async () => store.dispatch!({ type: "select", id: side === "host" ? "g1" : "joined:r9" }));
+  await import("./components/ShowPane");
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })));
+  await click($("[data-pane-people] > [role=tab]"));
+  const people = $("[data-people-list]")!;
+  const workers = $("[data-worker-list]")!;
+
+  async function frame(ids: string[], changed: boolean) {
+    renderPeople.mockClear();
+    working = ids.map(id => ({ id, since: 1 }));
+    if (side === "host") await sendFrame({ kind: "group", group: { id: "g1", room: { ...room, working } } });
+    else await joinedFrame("r9");
+
+    expect($("[data-people-list]")).toBe(people);
+    expect($("[data-worker-list]")).toBe(workers);
+    const live = [...workers.querySelectorAll("[data-group-job]")].map(row => [row.getAttribute("data-group-job"), row.getAttribute("data-job-state")]);
+    expect(live).toEqual([...new Set(ids)].map(id => [`live:${id}`, "working"]));
+    const labels = [...people.querySelectorAll("[data-member=bot]")].map(row => [
+      row.querySelector(".font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent,
+    ]);
+    expect(labels).toEqual([nova, ...teamBots].map(bot => [bot.name, ids.includes(bot.id) ? "Working" : "Idle"]));
+    if (!changed) expect(renderPeople).not.toHaveBeenCalled();
+  }
+
+  await frame(["one", "one"], true);
+  await frame(["one", "two"], true);
+  await frame(["one", "two"], false);
+  await frame(["two", "one"], false);
+  await frame(["one", "two", "one"], false);
+  await frame(["two", "two"], true);
+  await frame(["two"], false);
+  await frame([], true);
+});
 
 it("updates local People in place as members and the Lead change", async () => {
   const scout = { ...nova, id: "scout", threadId: "scout-thread", name: "Scout" };
@@ -1103,6 +1262,226 @@ describe("Group Workers tab", () => {
     await vi.waitFor(() => expect($("[data-group-jobs] [data-group-job]")).not.toBeNull(), { timeout: 5_000 });
     return [...$("[data-group-jobs]")!.querySelectorAll<HTMLElement>("[data-group-job]")];
   }
+
+  const jobStates = () => [...document.querySelectorAll<HTMLElement>("[data-worker-list] [data-group-job]")].map(row =>
+    [row.dataset.groupJob, row.dataset.jobState, row.dataset.jobTarget]);
+
+  async function joinedWorkers() {
+    const id = "joined-offline";
+    const me = { id: "seat", name: "Member" };
+    const bot = { id: "review", name: "Review", color: "blue" };
+    const state = { version: 1, roomName: "Group", instructions: "", host: "Host", people: [me], me, bots: [bot], teamBots: [] };
+    const client = new GuestClient({ bases: () => [], joiner: () => ({ name: me.name, device: "test" }) });
+    const follow = (person = me) => {
+      saveJoined(id, "test.invalid", person, "test");
+      const sync = { link: "live" as const, stopped: false, req: null, timer: null, tries: 0, needsSnapshot: false, snapshotting: null, reacts: false, undropped: false };
+      client["syncs"].set(id, sync);
+      return sync;
+    };
+    let sync = follow();
+    const frame = (value: unknown) => client["frame"](id, sync, "test", JSON.stringify(value));
+    const status = (delta: Record<string, unknown> = {}) => frame({ kind: "status", working: [], online: [me.id], ...delta });
+    const link = async (next: "live" | "offline") => {
+      client["setLink"](id, sync, next);
+      await joinedFrame(id);
+      expect(client.room(id)).toMatchObject({ link: next, working: [], waiting: [] });
+    };
+    const ask = { seq: 1, id: "ask", at: minute, author: { kind: "host", id: "host", name: "Host" }, text: "Check" };
+    const answer = { seq: 2, id: "answer", at: minute + 1, author: { kind: "bot", ...bot }, text: "Ready?", turnRootId: ask.id };
+    await frame({ kind: "state", state });
+    await frame({ kind: "entry", entry: ask });
+    await frame({ kind: "entry", entry: answer });
+    await status({ waiting: [bot.id] });
+    await boot({ route: call => {
+      if (call.path === "/api/joined/rooms") return reply({ rooms: client.rooms() });
+      if (call.path === `/api/joined/rooms/${id}`) return reply({ room: client.room(id) });
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: `joined:${id}` }));
+    await found(() => $("[data-mid=answer]"));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect($("[data-worker-list]")).toBeTruthy();
+    return { id, me, bot, state, client, frame, status, link, ask, answer, rejoin: (person = me) => { sync = follow(person); } };
+  }
+
+  it("keeps disconnected group questions unreachable until a complete status arrives", async () => {
+    const { id, bot, status, link, frame, answer, client } = await joinedWorkers();
+    const waiting = [["ask:review", "waiting", "ask"]];
+    const lost = [["ask:review", "unreachable", "ask"]];
+    expect(jobStates()).toEqual(waiting);
+    await link("offline");
+    expect(jobStates()).toEqual(lost);
+    await link("live");
+    expect(jobStates()).toEqual(lost);
+    await status({ working: "invalid" });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual(lost);
+    await status({ offset: 0, more: true, helpers: [{ id: "part", botId: bot.id, pc: "Home", state: "working", at: minute }] });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual(lost);
+    await status({ waiting: [bot.id] });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual(waiting);
+    await link("offline");
+    await link("live");
+    await frame({ kind: "entry", entry: { ...answer, seq: 3, id: "stop", askEnd: "cancelled", text: "Stopped" } });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    await status({ working: [{ id: bot.id, since: minute + 5 }] });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([["live:review", "working", undefined]]);
+    await link("offline");
+    await link("live");
+    expect(jobStates()).toEqual([["live:review", "unreachable", undefined]]);
+    await status();
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    client.stop();
+  });
+
+  it("does not move a disconnected group question to a new answer while catching up", async () => {
+    const { id, bot, status, link, frame, ask, answer, client } = await joinedWorkers();
+    await link("offline");
+    await link("live");
+    expect(jobStates()).toEqual([["ask:review", "unreachable", "ask"]]);
+    await frame({ kind: "entry", entry: { ...ask, seq: 3, id: "more" } });
+    await frame({ kind: "entry", entry: { ...answer, seq: 4, id: "done", turnRootId: "more" } });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    await status({ working: [{ id: bot.id, since: minute + 4 }] });
+    await joinedFrame(id);
+    await link("offline");
+    await link("live");
+    expect(jobStates()).toEqual([["live:review", "unreachable", undefined]]);
+    await frame({ kind: "entry", entry: { ...answer, seq: 5, id: "failed", turnRootId: "more", askEnd: "failed" } });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    client.stop();
+  });
+
+  it("forgets disconnected group work on removal, rejoin, bot transfer and seat replacement", async () => {
+    const { id, bot, me, status, link, frame, client, state, rejoin } = await joinedWorkers();
+    await status({ working: [{ id: bot.id, since: minute + 6 }] });
+    await joinedFrame(id);
+    await link("offline");
+    expect(jobStates()).toHaveLength(1);
+    await frame({ kind: "ended" });
+    await joinedFrame(id);
+    expect(client.room(id)?.status).toBe("removed");
+    expect(jobStates()).toEqual([]);
+    rejoin();
+    await frame({ kind: "state", state });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    const peer = { id: "peer", name: "Guest" };
+    const remote = { ...bot, owner: peer.id };
+    const roster = { ...state, version: 2, people: [me, peer], bots: [], teamBots: [remote] };
+    await frame({ kind: "state", state: roster });
+    await status({ online: [me.id, peer.id], working: [{ id: bot.id, since: minute }] });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([["live:review", "working", undefined]]);
+    await status();
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([["live:review", "unreachable", undefined]]);
+    await frame({ kind: "state", state: { ...roster, version: 3, teamBots: [{ ...remote, owner: me.id }] } });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    await frame({ kind: "state", state: { ...roster, version: 4 } });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    await status({ online: [me.id, peer.id], working: [{ id: bot.id, since: minute }] });
+    await joinedFrame(id);
+    await link("offline");
+    expect(jobStates()).toHaveLength(1);
+    client.stop();
+    const other = { ...me, id: "new-seat" };
+    rejoin(other);
+    const replaced = { ...roster, me: other, people: [other, peer] };
+    await frame({ kind: "state", state: replaced });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    await status({ online: [other.id, peer.id], working: [{ id: bot.id, since: minute }] });
+    await joinedFrame(id);
+    await link("offline");
+    expect(jobStates()).toHaveLength(1);
+    client["end"](id, "test", "left");
+    await joinedFrame(id);
+    expect(client.room(id)?.status).toBe("left");
+    expect(jobStates()).toEqual([]);
+    rejoin(other);
+    await frame({ kind: "state", state: replaced });
+    await joinedFrame(id);
+    expect(jobStates()).toEqual([]);
+    client.stop();
+  });
+
+  it.each([true, false])("keeps disconnected group peers unreachable with local bots %s", async withLocal => {
+    const peer = { id: "person", name: "Member" };
+    const bot = { id: "peer", owner: peer.id, name: "Review", color: "blue" };
+    const roomId = "r1";
+    let stream: EventEmitter | undefined;
+    configureRoomDoor({
+      hostName: () => "Host",
+      store: { groups: [], onChange: () => () => {} } as unknown as RoomDoorDeps["store"],
+    });
+    onTestFinished(() => {
+      stream?.emit("close");
+      configureRoomDoor(null);
+      onDoorStreamsChanged(null);
+    });
+    const presence = (ids?: string[]) => {
+      if (ids) {
+        if (!stream) {
+          stream = new EventEmitter();
+          openDoorStream(roomId, peer.id, stream as ServerResponse);
+        }
+        setTeamBotsWorking(roomId, peer.id, ids);
+      } else {
+        stream?.emit("close");
+        stream = undefined;
+      }
+      return { name: "Group", people: [peer], joins: [], teamBots: [bot], online: onlinePeople(roomId), working: teamBotsWorking(roomId) };
+    };
+    const group = { ...teamRoom(), memberIds: withLocal ? [nova.id] : [], setupCompletedAt: 1, room: presence([bot.id]) };
+    const patch = (room: typeof group.room) => sendFrame({ kind: "group", group: { id: group.id, room } });
+    await boot({ groups: [group], route: call => call.path === "/api/bots?messages=200" ? reply({ bots: [nova], groups: [group] }) : undefined });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: group.id }));
+    await openWorkers();
+    const active = [["live:peer", "working", undefined]];
+    const lost = [["live:peer", "unreachable", undefined]];
+    expect(jobStates()).toEqual(active);
+    await patch(presence());
+    expect(store.groups.find(item => item.id === group.id)?.room).toMatchObject({ working: [], online: [] });
+    expect(jobStates()).toEqual(lost);
+    await patch(presence());
+    expect(jobStates()).toEqual(lost);
+    await patch(presence([]));
+    expect(jobStates()).toEqual([]);
+    await patch(presence([bot.id]));
+    expect(jobStates()).toEqual(active);
+    await patch(presence([]));
+    expect(jobStates()).toEqual([]);
+    await patch(presence());
+    expect(jobStates()).toEqual([]);
+    await patch(presence([bot.id]));
+    await patch(presence());
+    expect(jobStates()).toEqual(lost);
+    await patch({ ...presence(), people: [] });
+    expect(jobStates()).toEqual([]);
+    await patch(presence());
+    expect(jobStates()).toEqual([]);
+    await patch(presence([bot.id]));
+    await patch(presence());
+    expect(jobStates()).toEqual(lost);
+    await sendFrame({ kind: "group", group: { id: group.id, hosted: { roomId: "other" }, room: presence() } });
+    expect(jobStates()).toEqual([]);
+    await patch(presence([bot.id]));
+    await patch(presence());
+    expect(jobStates()).toEqual(lost);
+    await sendFrame({ kind: "group", group: { id: group.id, dm: true, room: presence() } });
+    expect(jobStates()).toEqual([]);
+  });
 
   const shown = (rows: HTMLElement[]) => rows.map((row) => [row.querySelector("span span")!.textContent, row.querySelector("[data-job-meta]")!.textContent!.replace(/ · \d+(m \d+)?s$/, ""), row.querySelector("[data-worker-state]")!.textContent]);
 
