@@ -248,11 +248,39 @@ describe("Bots", () => {
     await act(async () => host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!.click());
     const picks = [...section("bots").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
     expect(picks.map((each) => [each.textContent, each.getAttribute("aria-checked")])).toEqual([["Wink", "true"], ["research Desk v2 / Seoul HQ", "false"], ["Ada", "true"]]);
+    expect(picks[0]!.disabled).toBe(true);
     await act(async () => picks[1]!.click());
-    expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b3", "b2"] } });
+    expect(picks[1]!.getAttribute("aria-checked")).toBe("true");
+    expect(mock.dispatched.filter((action) => action.type === "patchGroup")).toEqual([]);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-confirm-add-bots]")!.click());
+    expect(mock.dispatched.filter((action) => action.type === "patchGroup")).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b3", "b2"] } }]);
+    expect(section("bots").querySelector('[role="checkbox"]')).toBeNull();
     await act(async () => removeButtons()[1]!.click());
     await confirm("Remove");
     expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } });
+  });
+
+  it("adds nothing on Cancel and nothing twice on a double tap of Add", async () => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada"), bot("b3", "Mira")];
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    const addBot = () => act(async () => host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!.click());
+    const pick = (name: string) => act(async () => [...section("bots").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
+    const confirmAdd = () => host.querySelector<HTMLButtonElement>("[data-confirm-add-bots]")!;
+    await addBot();
+    expect(confirmAdd().disabled).toBe(true);
+    await pick("Ada");
+    await act(async () => button("Cancel").click());
+    expect(section("bots").querySelector('[role="checkbox"]')).toBeNull();
+    await addBot();
+    expect([...section("bots").querySelectorAll('[role="checkbox"]')].map((each) => each.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+    await pick("Ada");
+    await pick("Mira");
+    await act(async () => {
+      const add = confirmAdd();
+      add.click();
+      add.click();
+    });
+    expect(mock.dispatched.filter((action) => action.type === "patchGroup")).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b2", "b3"] } }]);
   });
 
   it("asks before taking a bot out, and Cancel keeps it", async () => {
@@ -914,7 +942,46 @@ describe("a joined room", () => {
     expect(scrolled[0]!.contains(host.querySelector("[data-add-my-bot]"))).toBe(false);
     expect(picks.map((each) => each.textContent)).toEqual(["Ada"]);
     await act(async () => picks[0]!.click());
-    expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/bots" });
+    expect(calls).not.toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/bots" });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-confirm-add-bots]")!.click());
+    await settle();
+    expect(calls.filter((call) => call.method === "POST" && call.path === "/api/joined/rooms/j1/bots")).toHaveLength(1);
+    expect(section("people").querySelector('[role="checkbox"]')).toBeNull();
+  });
+
+  it("sends each picked bot once and keeps only a failed one picked to try again", async () => {
+    mock.state.bots = [bot("b1", "Mina"), bot("b2", "Ada")];
+    mock.joined = [{ ...joined, state: { ...joined.state!, teamBots: [] } }];
+    await open({ joinedId: "j1" });
+    const sent: string[] = [];
+    let finish!: (value: Response) => void;
+    const first = new Promise<Response>((resolve) => { finish = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      if (path !== "/api/joined/rooms/j1/bots" || init?.method !== "POST") return json({});
+      sent.push(JSON.parse(String(init.body)).botId);
+      if (sent.length === 1) return first;
+      if (sent.length === 2) return json({ error: "relay down" }, 502);
+      return json({ bot: { id: "tb-B" } });
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    for (const name of ["Mina", "Ada"]) await act(async () => [...section("people").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
+    const confirmAdd = () => host.querySelector<HTMLButtonElement>("[data-confirm-add-bots]");
+    await act(async () => {
+      confirmAdd()!.click();
+      confirmAdd()!.click();
+    });
+    expect(confirmAdd()!.disabled).toBe(true);
+    expect(sent).toEqual(["b1"]);
+    await act(async () => finish(json({ bot: { id: "tb-A" } })));
+    await settle();
+    expect(sent).toEqual(["b1", "b2"]);
+    expect(section("people").querySelector('[role="alert"]')).not.toBeNull();
+    expect([...section("people").querySelectorAll('[role="checkbox"][aria-checked="true"]')].map((each) => each.textContent)).toEqual(["Ada"]);
+    await act(async () => confirmAdd()!.click());
+    await settle();
+    expect(sent).toEqual(["b1", "b2", "b2"]);
+    expect(confirmAdd()).toBeNull();
+    expect(section("people").querySelector('[role="alert"]')).toBeNull();
   });
 
   it.each(["en", "ko"] as const)("gives the host and each teammate a Can make bots work switch for this PC's bots (%s)", async (locale) => {
@@ -961,13 +1028,15 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
       : json({}), locale);
     const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
     const pickBot = (name: string) => act(async () => [...section("people").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
+    const confirmAdd = () => act(async () => host.querySelector<HTMLButtonElement>("[data-confirm-add-bots]")!.click());
     await add();
     await pickBot("Mina");
+    await confirmAdd();
     await settle();
     expect(section("people").querySelector('[role="alert"]')!.textContent).toBe(taken);
     refuse = false;
-    await add();
     await pickBot("Ada");
+    await confirmAdd();
     await settle();
     expect(section("people").querySelector('[role="alert"]')).toBeNull();
   });
