@@ -10,7 +10,7 @@ import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, recentRoomEntries, roomEntry, roomPeople, RoomError, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, recentRoomEntries, roomEntry, roomPeople, RoomError, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
 import { chainWorks } from "./member-access.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
@@ -301,14 +301,23 @@ export function teammateAskTurn(roomId: string, threadId: string, botId: string)
 /** A teammate's bot asks as its owner and as everyone its request chain serves. */
 function chainWorksHere(ask: RoomAsk, people: readonly RoomPerson[]): boolean {
   const entry = roomEntry(ask.roomId, ask.entryId);
-  if (entry?.author.kind !== "bot" || !entry.author.owner) return true;
-  const roster = teamBots(ask.roomId);
+  return entry?.author.kind !== "bot" || !entry.author.owner || lineWorksHere(ask.roomId, entry, people);
+}
+
+/** A chained hop asks as every request its chain's ask took along, as the answer it follows names them; with no answer it can't tell. */
+export function hopWorks(ask: RoomAsk, follows: string | undefined): boolean {
+  const answer = follows ? roomEntry(ask.roomId, follows) : null;
+  return Boolean(answer) && lineWorksHere(ask.roomId, answer!, roomPeople(ask.roomId, true));
+}
+
+function lineWorksHere(roomId: string, entry: RoomEntry, people: readonly RoomPerson[]): boolean {
+  const roster = teamBots(roomId);
   const as = (id: string) => {
     const person = people.find((candidate) => candidate.id === id);
     return person?.host ? "host" : person ? id : null;
   };
   return chainWorks(entry, {
-    line: (id) => roomEntry(ask.roomId, id),
+    line: (id) => roomEntry(roomId, id),
     person: ({ author }) => (author.kind === "host" ? "host" : as(author.id)),
     owner: ({ author }) => {
       const team = roster.find((bot) => bot.id === author.id);
@@ -317,7 +326,7 @@ function chainWorksHere(ask: RoomAsk, people: readonly RoomPerson[]): boolean {
     may: (id) => id === "host" || Boolean(people.find((person) => person.id === id)?.works),
     hosted: ({ author }) => !author.owner,
     hostOff: () => false,
-    between: (after, before) => recentRoomEntries(ask.roomId, before.seq - after.seq - 1, before.seq).filter((line) => line.seq > after.seq),
+    between: (after, before) => recentRoomEntries(roomId, before.seq - after.seq - 1, before.seq).filter((line) => line.seq > after.seq),
   });
 }
 

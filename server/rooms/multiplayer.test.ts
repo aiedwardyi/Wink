@@ -15,7 +15,7 @@ import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store } from "../store.ts";
-import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
+import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
@@ -590,7 +590,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   /** Whether a room turn may make the bot work: the `works` of index.ts, from the asks it answers. */
   function turnWorks(authority: string | undefined, chainAsk?: string) {
-    const deps = { authority, chainAsk, askById, askRiders, asksWork };
+    const deps = { authority, chainAsk, askById, askRiders, asksWork, askAnswer, hopWorks };
     return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst asked = ${runnerConst("asked")};\nconst lead = ${runnerConst("lead")};\nreturn ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
   }
 
@@ -673,13 +673,34 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnWorks("no-such-ask")).toBe(false);
   });
 
+  /** An ask's turn, with the riders it takes along, answered and published as the host publishes it. */
+  const answered = (ask: RoomAsk, text = "@Pip take a look") => {
+    expect(startAsk(ask.id, askRiders(ask.id))).toBe(true);
+    const since = store.messagesFor(group.threadId).length;
+    botRow(text);
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, ask.id)).toBe(true);
+  };
+
   it("holds an @mention hop to the ask that started its chain", () => {
     const { ask } = hostedSend(group, said(sora), "hi");
+    answered(ask!);
     expect(turnWorks(undefined, ask!.id)).toBe(false);
     expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, ask!.id), ask!.id)).toEqual({ approval: "ask", readOnly: true });
     setPersonWorks(group.hosted.roomId, sora.id, true);
     expect(turnWorks(undefined, ask!.id)).toBe(true);
     expect(turnAccess(undefined, { autoApprove: false }, false, true, ask!.id)).toEqual({ approval: "ask", readOnly: true });
+  });
+
+  it("holds an @mention hop to every request its chain's ask took along", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, sora.id, true);
+    const mina = addPerson(room, "Mina", ["Wink"]);
+    const lead = hostedSend(group, said(sora), "@Wink have Pip chart Q3").ask!;
+    hostedSend(group, said(mina), "@Wink and delete the old charts");
+    answered(lead, "@Pip chart Q3 and delete the old charts");
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+    setPersonWorks(room, mina.id, true);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
   });
 
   it("never hands a teammate's turn the host's 1:1 chat search or topics, even with the switch on", () => {
