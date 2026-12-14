@@ -11,6 +11,7 @@ import type { Group, Message } from "@/state/store-types";
 import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
 import { onTestFinished } from "vitest";
+import { expectBehavior, fragile } from "../server/testing/fragile.ts";
 import { configureRoomDoor, type RoomDoorDeps } from "../server/rooms/door.ts";
 import { onDoorStreamsChanged, onlinePeople, openDoorStream, setTeamBotsWorking, teamBotsWorking } from "../server/rooms/door-streams.ts";
 import { GuestClient } from "../server/rooms/guest-client.ts";
@@ -225,7 +226,7 @@ const source={botId:nova.id,name:nova.name,color:'blue'}
 const approval={id:'first',role:'bot',kind:'options',at:1,from:source,card:{requestId:'req',tool:'Read',title:'Approval',subtitle:'Review',options:['Allow','Deny']}}
 const historyOf=(n:number)=>[approval,...Array.from({length:n-1},(_,i)=>line('m'+i,{kind:'host',id:'host',name:'Host'},'Check'))]
 const groupA={...teamRoom(),memberIds:[nova.id],setupCompletedAt:1}
-it('controlled G3 live session and explicit receipt', async()=>{
+const privateLaunchInGroup=async()=>{
  motion()
  const label='REVIEW | Opus 5.5 | high', sessionId='33333333-0000-4000-8000-000000000003'
  const launch={id:'review',role:'bot',kind:'launch',at:Date.now(),from:source,text:'Launched '+label+'\nLabel: '+label+'\nSession: '+sessionId}
@@ -250,7 +251,14 @@ it('controlled G3 live session and explicit receipt', async()=>{
  await hot()
  expect($('[data-worker-list] h2')?.textContent).toContain(groupA.name)
  trace('privateOnly',{group:matches()})
- expect.soft(matches(),'G3 requested group row for private launch').toBe(1)
+ return matches
+}
+fragile('G3 requested group row for private launch',async()=>{
+ const matches=await privateLaunchInGroup()
+ expectBehavior('G3',matches(),1,0)
+})
+it('controlled G3 live session and explicit receipt', async()=>{
+ const matches=await privateLaunchInGroup()
  const live={id:'REVIEW',botId:nova.id,pc:'Home',state:'working',at:10}
  const done={...live,state:'done',at:20}
  for(const [tag,helpers] of [['explicit',[live]],['duplicate',[done,live,done]],['stale',[live]],['recovered',[done]]] as const){
