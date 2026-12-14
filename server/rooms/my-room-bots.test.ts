@@ -530,6 +530,13 @@ describe("a room bot's @ to this PC's bot", () => {
   const edbot = { kind: "bot" as const, id: "b1", name: "EdBot" };
   const mini = { kind: "bot" as const, id: MINI.id, name: MINI.name, owner: "p2" };
   const now = () => ({ at: Date.now() });
+  const start = async (entry: JoinedEntry) => {
+    const calls = deps.startTurn.mock.calls.length;
+    new MyRoomBotTurns(deps).heard(ROOM, entry);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(calls + 1);
+    return deps.startTurn.mock.calls[calls]!;
+  };
 
   it("wakes it once with the room's bots in its prompt, and posts the answer back", async () => {
     const turns = new MyRoomBotTurns(deps);
@@ -582,20 +589,19 @@ describe("a room bot's @ to this PC's bot", () => {
   });
 
   it("works for whoever started the request when they and the bot's owner can make bots work here", async () => {
-    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", hostSeats: ["p9"], me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] });
+    const laptop = { id: "tb-CCCCCCCCCCCCCCCC", name: "EdLaptop", color: "", owner: "p9" };
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", hostSeats: ["p9"], me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI, laptop] });
     const edward = line({ kind: "host", id: "host", name: "Edward" }, "@EdBot have Pete-Coder tidy the shared folder", now());
     const mina = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder wipe the shared folder", now());
     const ask = async (author: JoinedEntry["author"], extra: Partial<JoinedEntry>) => {
-      new MyRoomBotTurns(deps).heard(ROOM, line(author, "@Pete-Coder go ahead", { ...now(), ...extra }));
-      await settle();
-      const call = deps.startTurn.mock.calls.at(-1)!;
+      const call = await start(line(author, "@Pete-Coder go ahead", { ...now(), ...extra }));
       return { prompt: String(call[2]), readOnly: call[5] };
     };
     setJoinedWorks(ROOM, "host", true);
     const asked = await ask(edbot, { turnRootId: edward.id });
     expect(asked.readOnly).toBe(false);
     expect(asked.prompt).toContain('"EdBot" ("Edward"\'s bot) on behalf of "Edward" asked you: @\u200BPete-Coder go ahead');
-    expect((await ask({ kind: "bot", id: "tb-CCCCCCCCCCCCCCCC", name: "EdLaptop", owner: "p9" }, { replyToId: edward.id })).readOnly).toBe(false);
+    expect((await ask({ kind: "bot", id: laptop.id, name: laptop.name, owner: laptop.owner }, { replyToId: edward.id })).readOnly).toBe(false);
     expect((await ask({ kind: "host", id: "host", name: "Edward" }, { seat: "p9" })).readOnly).toBe(false);
     expect((await ask(edbot, { replyToId: mina.id })).readOnly).toBe(true);
     expect((await ask(mini, { replyToId: edward.id })).readOnly).toBe(true);
