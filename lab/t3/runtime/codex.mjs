@@ -16,6 +16,7 @@ const time = () => Math.floor(Date.now() / 1000);
 const cwd = process.cwd();
 const turns = new Map();
 const approvals = new Map();
+const sessionChecks = new Set();
 const retried = new Set();
 const racing = new Set();
 const models = ["gpt-5.4", "gpt-5.5"].map((model, index) => ({
@@ -103,7 +104,9 @@ function resolveApproval(turnId, result, error) {
     const reply = error === undefined ? result?.answers?.choice?.answers : undefined;
     return answer(threadId, Array.isArray(reply) ? `Answered ${reply.join(", ")}.` : "Declined.", true);
   }
-  const approved = error === undefined && result?.decision === "accept";
+  const decision = error === undefined ? result?.decision : undefined;
+  const approved = decision === "accept" || decision === "acceptForSession";
+  if (decision === "acceptForSession") sessionChecks.add(threadId);
   item.status = approved ? "completed" : "declined";
   notify("item/completed", { threadId, turnId, item, completedAtMs: Date.now() });
   answer(threadId, approved ? "Approved." : "Declined.", true);
@@ -111,7 +114,9 @@ function resolveApproval(turnId, result, error) {
 
 function answer(threadId, text, exact = false) {
   const turnId = turns.get(threadId).id;
-  if (text === "Check approval.") return requestApproval(threadId, turnId);
+  if (text === "Check approval.") {
+    return sessionChecks.has(threadId) ? answer(threadId, "Approved.", true) : requestApproval(threadId, turnId);
+  }
   const item = { id: randomUUID(), type: "agentMessage", text: "", phase: "final_answer" };
   const base = { threadId, turnId };
   notify("item/started", { ...base, item, startedAtMs: Date.now() });

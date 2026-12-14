@@ -7,7 +7,7 @@ const valid = (value: unknown): value is string =>
 const sequence = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const transportId = (id: unknown): id is number | string => valid(id) || sequence(id);
 const kinds = new Set(["command", "file-read", "file-change", "mcp-elicitation", "permission", "user_input"]);
-const decisions = new Set(["accept", "decline", "cancel"]);
+const decisions = new Set(["accept", "acceptForSession", "decline", "cancel"]);
 const commandId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function button(data: string | Buffer, threadId: string) {

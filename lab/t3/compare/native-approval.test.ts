@@ -244,3 +244,13 @@ test("one exact answer passes for the pending question on this thread", () => {
     .permits(reply({ choice: "Yes" })), false);
 });
 
+test("a session approval passes once where T3 offers it", () => {
+  const offered = [{ decision: "accept", label: "Approve" }, { decision: "acceptForSession", label: "Always allow this session" }];
+  for (const guard of [observed(snapshot()), observed(snapshot({ turnItems: [{ ...item, options: offered }] }))]) {
+    for (const fields of [{ decision: "acceptAlways" }, { decision: "acceptForSession", threadId: "foreign" }]) {
+      assert.equal(guard.permits(answer(fields)), false);
+    }
+    assert.equal(guard.permits(answer({ decision: "acceptForSession" })), true);
+    assert.equal(guard.permits(answer({ decision: "acceptForSession" })), false);
+  }
+});
