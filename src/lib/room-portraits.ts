@@ -6,7 +6,7 @@ import { request } from "./api-request";
 import { joinedRoomBase, type JoinedView } from "./team-rooms";
 
 // The original attachment and its metadata stay on the bot's own PC.
-export async function roomPortrait(url: string): Promise<string> {
+async function roomPortrait(url: string): Promise<string> {
   if (!botAvatarUrlSchema.safeParse(url).success) throw new Error("Invalid avatar");
   const image = new Image();
   image.src = url;
