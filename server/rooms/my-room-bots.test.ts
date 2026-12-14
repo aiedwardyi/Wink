@@ -705,18 +705,23 @@ describe("a room bot's @ to this PC's bot", () => {
     expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([true]);
   });
 
-  it("checks the room as it is once a turn's files are in", async () => {
+  it.each([
+    { roster: "stays the same", readOnly: false },
+    { roster: "loses the requester", readOnly: true },
+  ])("checks access when the roster $roster during a file download", async ({ roster, readOnly }) => {
     setJoinedWorks(ROOM, "host", true);
     setJoinedWorks(ROOM, "p2", true);
     let fetched!: (value: unknown) => void;
     deps.client.file.mockImplementation(() => new Promise((resolve) => (fetched = resolve)));
     const request = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder read this", { ...now(), files: [FILE] });
-    new MyRoomBotTurns(deps).heard(ROOM, line(edbot, "@Pete-Coder read this", { ...now(), replyToId: request.id }));
+    new MyRoomBotTurns(deps).heard(ROOM, line(edbot, "@Pete-Coder read this", { ...now(), replyToId: request.id, requestIds: [request.id] }));
     await settle();
-    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE] });
+    if (roster === "loses the requester") {
+      setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE] });
+    }
     fetched({ ok: true, value: { path: "C:\\cache\\q3.pdf" } });
     await settle();
-    expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([true]);
+    expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([readOnly]);
   });
 
   it("starts read-only from a line whose owner, seat or links the room can't vouch for", async () => {

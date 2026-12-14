@@ -68,11 +68,11 @@ export function teammatesLine(group: { hosted?: { roomId: string } }): string {
 const shown = (message: Message, botId: string) =>
   message.role === "bot" && message.kind === "text" && message.from?.botId === botId && !message.summarized && !message.queued && !message.quick && !message.comm && !message.roomEntryId && Boolean(message.text?.trim());
 
-/** The line an ask's turn was answered with, which each later hop of its chain follows. */
+/** Pictures share the ask ID. Only the answer or a silent turn's end line names the requests to follow. */
 export function askAnswer(askId: string): string | undefined {
   const ask = askById(askId);
   const asked = ask && roomEntry(ask.roomId, ask.entryId);
-  return asked ? roomBotReplies(ask.roomId, ask.botId, asked.seq).find((reply) => reply.askId === askId)?.id : undefined;
+  return asked ? roomBotReplies(ask.roomId, ask.botId, asked.seq).find((reply) => reply.askId === askId && reply.requestIds?.length)?.id : undefined;
 }
 
 /** A settled turn's shown words as one bot entry. Its thread row is linked by `roomEntryId`, never copied. A chained hop without `follows` names no request. */

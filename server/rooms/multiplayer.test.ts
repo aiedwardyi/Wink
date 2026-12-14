@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
 import { askAnswer, askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
-import { hostedSend, hostSend } from "./send.ts";
+import { captureHostBotPicture, hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
@@ -689,6 +689,27 @@ describe("a teammate's request under the host's setting for the bot", () => {
     setPersonWorks(group.hosted.roomId, sora.id, true);
     expect(turnWorks(undefined, ask!.id)).toBe(true);
     expect(turnAccess(undefined, { autoApprove: false }, false, true, ask!.id)).toEqual({ approval: "ask", readOnly: true });
+  });
+
+  it.each([1, 2])("keeps an Auto hand-off linked to the answer after %i picture(s)", async (count) => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const ask = running("@Wink make a chart and ask Relay to review it");
+    const bot = store.bot(wink)!;
+    const since = store.messagesFor(group.threadId).length;
+    const path = join(DATA_DIR, "chart.png");
+    writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(64, 1)]));
+    const capture = captureHostBotPicture(store, bot, group.threadId, () => false, ask.entryId)!;
+    for (let i = 0; i < count; i++) {
+      const { roomEntryId, roomFiles, replyToId } = await capture(path, "chart.png", "Chart");
+      botRow("Chart", { kind: "screen", roomEntryId, roomFiles, replyToId });
+    }
+    expect.soft(askAnswer(ask.id)).toBeUndefined();
+    botRow("@Relay save the review");
+    expect(publishTurnAnswer(store, group, group.threadId, bot, since, ask.id)).toBe(true);
+    const answer = botEntries().at(-1)!;
+    expect(answer).toMatchObject({ text: "@Relay save the review", requestIds: [ask.entryId] });
+    expect.soft(askAnswer(ask.id)).toBe(answer.id);
+    expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, ask.id), ask.id)).toEqual({ approval: "auto" });
   });
 
   it("holds a silent lane hand-off to its ask and every request that ask took along", () => {
