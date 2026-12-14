@@ -98,14 +98,15 @@ function open(): DatabaseSync {
     );
   `);
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_worker_reports'").get()) {
-    // Old databases only backfilled branch jumps for threads with permission
-    // requests. Bring the report threads up to date once, with the new index.
+    // Include launch-only threads. A queued report may arrive for the first
+    // time after upgrade, after the user has already resumed that pane.
     db.exec(`
       BEGIN IMMEDIATE;
       CREATE INDEX IF NOT EXISTS messages_worker_reports ON messages(thread_id) WHERE ${workerReportFilter};
       INSERT OR IGNORE INTO worker_steps (thread_id, position)
         SELECT m.thread_id, m.rowid FROM messages AS m INDEXED BY messages_thread
-        WHERE m.thread_id IN (SELECT thread_id FROM messages INDEXED BY messages_worker_reports WHERE ${workerReportFilter})
+        WHERE m.thread_id IN (SELECT thread_id FROM messages INDEXED BY messages_worker_reports WHERE ${workerReportFilter}
+          UNION SELECT thread_id FROM messages WHERE kind = 'launch')
         AND (m.kind = 'launch' OR (json_type(m.json, '$.parentId') IS NOT NULL AND json_extract(m.json, '$.parentId') IS NOT
           (SELECT id FROM messages WHERE thread_id = m.thread_id AND rowid < m.rowid ORDER BY rowid DESC LIMIT 1)));
       COMMIT;

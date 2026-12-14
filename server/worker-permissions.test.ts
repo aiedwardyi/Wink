@@ -12,7 +12,7 @@ import { mailboxGrant, permissionGrant } from "./mailbox.ts";
 import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { Store, type Message } from "./store.ts";
-import { workerPermissions } from "./worker-permissions.ts";
+import { supersededReport, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
 
@@ -505,4 +505,42 @@ it("reads a long linear thread by key and skips its ordinary rows and progress n
   } finally {
     prepared.mockRestore();
   }
+});
+
+it("keeps another pane's completion and resume through repeated reports", () => {
+  const session = "abc00001-first";
+  const done: Message = { ...ask, id: "first", workerPermission: undefined, workerSessionId: session, text: "[pane abc00001] DONE Check branch=local sha=12345678 dirty=no", at: 8 };
+  const rows = [start, { ...resume, parentId: start.id }, { ...done, parentId: resume.id }];
+  for (let i = 0; i < 205; i++) rows.push({ ...done, id: "other" + i, parentId: rows.at(-1)!.id, at: 10 + i,
+    workerSessionId: "def00002-second", text: "[pane def00002] DONE Other branch=local sha=12345678 dirty=no" });
+  const leaf = rows.at(-1)!.id;
+  replaceThread("busy", rows, leaf);
+  expect.soft(read("busy").map(row => row.id)).toContain(done.id);
+  expect(supersededReport("busy", leaf, session, 3)).toBe(true);
+});
+
+it("settles only an earlier verified wait on a current completion", () => {
+  const workerSessionId = "abc00001-first";
+  const open = { ...ask, workerSessionId };
+  const done = { ...open, id: "done", at: 5, workerPermission: undefined, text: "[pane abc00001] DONE Check branch=local sha=12345678 dirty=no" };
+  expect(workerRuns([open, done]).some(run => run.permission)).toBe(false);
+  expect(workerRuns([open, done, { ...open, id: "again", at: 6 }]).some(run => run.permission)).toBe(true);
+  expect(workerRuns([open, { ...done, workerSessionId: "abc00001-other" }]).some(run => run.permission)).toBe(true);
+});
+
+it("does not attach a projected request to another session's legacy close", () => {
+  const projected = { ...check, workerSessionId: "abc00001-first" };
+  const rows = [{ ...second, at: 3 }, { ...back, at: 4 }];
+  expect(workerRuns(rows, [projected]).filter(run => run.permission).map(run => run.sessionId)).toEqual([projected.workerSessionId]);
+});
+
+it("backfills a resume on upgrade even before the first scoped report", () => {
+  const leaf = { ...resume, parentId: start.id };
+  replaceThread("upgrading", [start, leaf], leaf.id);
+  const db = messageDatabase();
+  db.prepare("DELETE FROM worker_steps WHERE thread_id = ?").run("upgrading");
+  db.exec("DROP INDEX messages_worker_reports");
+  closeMessageDb();
+  expect(supersededReport("upgrading", leaf.id, "abc00001-first", 3)).toBe(true);
+  expect(supersededReport("upgrading", leaf.id, "abc00001-first", 5)).toBe(false);
 });

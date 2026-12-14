@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -422,4 +422,14 @@ describe("retired app-servers", () => {
     await awaitDyingAppServers();
     expect(Date.now() - started).toBeLessThan(50);
   });
+});
+
+it("ignores a catalog home linked into a separate account", async () => {
+  const account = { id: "second", of: "codex", home: join(scratchHome({
+    "models_cache.json": JSON.stringify({ models: [{ slug: "gpt-6.3-astra", context_window: 123456 }] }),
+  }), ".codex"), generation: 1 };
+  const baseHome = join(scratchHome({}), "linked");
+  symlinkSync(account.home, baseHome, "junction");
+  const catalog = await readCodexModelCatalog({}, fetch, undefined, { account, baseHome });
+  expect(catalog.options.find(option => option.id === "gpt-6.3-astra")?.contextWindow).not.toBe(123456);
 });

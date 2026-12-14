@@ -715,7 +715,7 @@ describe("send path wiring", () => {
   });
 
   it("waits out a build a Dreaming move owes before the turn's recall, and nothing else", () => {
-    const wait = "  const recallBuild = memoryLookup.ready(bot.id);\n  if (recallBuild) await recallBuild;\n";
+    const wait = "  const recallBuild = memoryLookup.ready(bot.id);\n  if (recallBuild) {\n    await recallBuild;\n    if (!onSendPath()) {";
     expect(source.split(wait)).toHaveLength(2);
     expect(source.indexOf(wait)).toBeLessThan(source.indexOf("  const recallNotes ="));
     const between = source.slice(source.indexOf(wait) + wait.length, source.indexOf("  const recallNotes ="));
@@ -757,7 +757,11 @@ describe("send path wiring", () => {
     const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, bot.id, epoch);", "if (currentTurnEpoch(bot.id) !== epoch) return;");
     expect(failed).toContain("memoryLookup.release(bot.id, threadId)");
     const stopped = section("  // hang the HTTP request\n", "      // a rewound turn never resumes");
-    expect(stopped.match(/memoryLookup\.release\(bot\.id, threadId\)/g)).toHaveLength(5);
+    expect(stopped.match(/if \(!ownsSend\(\)\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/g)).toHaveLength(2);
+    expect(stopped).toMatch(/if \(currentTurnEpoch\(bot\.id\) !== epoch\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/);
+    expect(stopped).toContain('if (!ownsSend()) throw Object.assign(new Error("turn cancelled before dispatch")');
+    expect(failed).toContain("if (turnSeeds.get(threadId) !== seed) return;");
+    expect(failed.indexOf("turnSeeds.get(threadId)")).toBeLessThan(failed.indexOf("memoryLookup.release("));
   });
 
   it("marks rows shown only after the provider took the turn", () => {

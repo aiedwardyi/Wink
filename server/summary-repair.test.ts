@@ -59,7 +59,7 @@ const BLOCK = [TYPED_VALUES_HEADER, ...[10, 12, 14].map((index) => `- ${day} wor
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText, pending: new Set<string>() };
+  const state = { busy: false, generateText, pending: new Set<string>(), selection: undefined as Promise<void> | undefined };
   const store = {
     activePath: (threadId: string) => threads.get(threadId) ?? [],
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
@@ -72,7 +72,10 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
   };
   const repair = createSummaryRepair({
     store,
-    instanceFor: async () => ({ driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 }),
+    instanceFor: async () => {
+      if (state.selection) await state.selection;
+      return { driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 };
+    },
     busy: () => state.busy,
     excludeIds: () => state.pending,
     taskRecordText: () => "Goal: repair",
@@ -121,6 +124,37 @@ describe("summary repair queue", () => {
     state.pending.clear();
     if (held) repair.onSettled("bot-a", "ta");
     expect(appended).toHaveLength(0);
+  });
+
+  it("releases the repair slot when forgotten during provider selection", async () => {
+    const { threads, appended, state, repair } = setup(async () => "SUMMARY\nrepaired");
+    threads.set("a", fallbackThread("a"));
+    threads.set("b", fallbackThread("b"));
+    let release!: () => void;
+    state.selection = new Promise<void>(resolve => { release = resolve; });
+    repair.onSettled("bot", "a");
+    state.selection = undefined;
+    repair.onSettled("bot", "b");
+    repair.forgetThread("a");
+    await settle();
+    expect.soft(appended.map(row => row.threadId)).toEqual(["b"]);
+    release();
+    await repair.idle();
+    expect(appended.map(row => row.threadId)).toEqual(["b"]);
+  });
+
+  it("keeps a sibling summary eligible after exhaustion on its shared fallback", async () => {
+    const { threads, repair } = setup(async () => "SUMMARY\nrepaired");
+    const shared = fallbackThread("a", "x".repeat(6_000));
+    const branch = (id: string) => [...shared, message(id + "21", "more work"),
+      compaction(id, row("a", { coveredThroughId: "am20", firstKeptId: id + "21", previousCompactionId: "acf" }))];
+    const original = branch("left");
+    threads.set("t", original);
+    repair.onSettled("bot", "t");
+    await repair.idle();
+    const next = branch("right");
+    expect(repair.gaveUp(original)).toBe(true);
+    expect(repair.gaveUp(next)).toBe(false);
   });
 
   it("runs one repair at a time across bots", async () => {

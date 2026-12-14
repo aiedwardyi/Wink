@@ -26,17 +26,20 @@ export async function launchNoteFor(
   if (resumed) {
     const { sessionId: actual, panes } = snapshot.body;
     // Older hosts omit the list. A malformed sibling must never hide the main terminal.
-    let listed = panes === undefined;
+    const prefix = typeof actual === "string" && actual !== sessionId && sessionId.length >= 8 && actual.startsWith(sessionId);
+    let matches = 0;
+    let listed = panes === undefined && actual === sessionId;
     if (Array.isArray(panes)) {
       for (const entry of panes) {
         const pane = paneIdentity.safeParse(entry);
         if (!pane.success) continue;
         const { sessionId: id, main } = pane.data;
         if (main && (id === sessionId || id === actual)) return { error: "main terminal" };
-        if (id === sessionId) listed = true;
+        if (prefix && id.startsWith(sessionId)) matches++;
+        if (id === actual) listed = true;
       }
     }
-    if (!listed || actual !== sessionId) return { error: "Unknown terminal" };
+    if (!listed || (actual !== sessionId && !(prefix && matches === 1))) return { error: "Unknown terminal" };
   }
   const label = line(String(snapshot.body.label ?? "")) || "pane";
   const text = [
@@ -77,11 +80,15 @@ export async function commitLaunchNote(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ error: "Unknown terminal" | "main terminal" } | { skipped: true } | { messageId: string }> {
   const submittedAt = Date.now() - (input.submittedAgo ?? 0);
-  const reads = () => latestPaneRun(workerRuns(input.activePath(input.threadId)), sessionId);
-  const settled = resumed ? reads() : undefined;
+  const before = resumed ? workerRuns(input.activePath(input.threadId)) : [];
   const note = await launchNoteFor(input.access, input.botId, sessionId, resumed, fetchImpl);
   if ("error" in note) return note;
-  if (resumed && (!samePaneRun(settled, reads()) || reportedSince(settled, submittedAt))) return { skipped: true };
+  if (resumed) {
+    const actual = note.text.split("\nSession: ").at(-1)!;
+    const settled = latestPaneRun(before, actual);
+    const current = latestPaneRun(workerRuns(input.activePath(input.threadId)), actual);
+    if (!samePaneRun(settled, current) || reportedSince(settled, submittedAt)) return { skipped: true };
+  }
   const message = input.appendMessage(input.threadId, resumed ? submittedResumeText(note.text, submittedAt) : note.text);
   return { messageId: message.id };
 }

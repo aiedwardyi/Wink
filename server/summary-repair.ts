@@ -92,15 +92,21 @@ export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<
 
 /** Rebuilds fallback summaries after a turn settles, one at a time app-wide. State is in memory only. */
 export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
+  // Exhausting the fallback itself lets normal summaries build on it.
+  // Failure on one longer branch must not exhaust its siblings.
+  const budgetKey = (found: NonNullable<ReturnType<typeof repairTarget>>) => {
+    const root = JSON.stringify([found.fallback.messageId, found.fallback.messageId]);
+    return budgets.get(root)?.givenUp ? root : JSON.stringify([found.fallback.messageId, found.target.messageId]);
+  };
   const budgets = new Map<string, { botId: string; threadId: string; runs: number; nextAt: number; givenUp?: boolean }>();
-  type Repair = { botId: string; targetId: string; fallbackId: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
+  type Repair = { botId: string; targetId: string; spanKey: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
   const held = new Map<string, Repair>();
   // A run in flight or held can still land, so only a finished last run or a too-large span ends a target.
-  const giveUp = (botId: string, threadId: string, fallbackId: string) => {
-    budgets.get(fallbackId)!.givenUp = true;
+  const giveUp = (botId: string, threadId: string, spanKey: string) => {
+    budgets.get(spanKey)!.givenUp = true;
     deps.onResolved?.(botId, threadId);
   };
-  const lastRun = (fallbackId: string) => (budgets.get(fallbackId)?.runs ?? 0) >= MAX_REPAIR_RUNS;
+  const lastRun = (spanKey: string) => (budgets.get(spanKey)?.runs ?? 0) >= MAX_REPAIR_RUNS;
   const queue: Array<{ botId: string; threadId: string }> = [];
   let active: ActiveRun | null = null;
   let timeouts = 0;
@@ -116,14 +122,14 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     if (active && matches(active.botId, active.threadId)) active.controller.abort();
   };
 
-  const eligible = (fallbackId: string) => {
+  const eligible = (spanKey: string) => {
     const now = Date.now();
-    const budget = budgets.get(fallbackId);
+    const budget = budgets.get(spanKey);
     return now >= pausedUntil && (!budget || (budget.runs < MAX_REPAIR_RUNS && now >= budget.nextAt));
   };
 
   const land = (threadId: string, repair: Repair): boolean => {
-    const { botId, targetId, fallbackId, compaction, excluded } = repair;
+    const { botId, targetId, spanKey, compaction, excluded } = repair;
     if (deps.busy(botId, threadId)) {
       held.set(threadId, repair);
       return true;
@@ -131,7 +137,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     held.delete(threadId);
     if (repairTarget(deps.store.activePath(threadId))?.target.messageId !== targetId) {
       // Off the active branch now; with no run left, coming back must not find it reserved forever.
-      if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
+      if (lastRun(spanKey)) giveUp(botId, threadId, spanKey);
       return false;
     }
     // A note accepted during generation would disappear behind the new boundary.
@@ -139,26 +145,26 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       const pending = deps.excludeIds?.(botId, threadId);
       for (const id of excluded) {
         if (pending?.has(id)) continue;
-        if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
+        if (lastRun(spanKey)) giveUp(botId, threadId, spanKey);
         return false;
       }
     }
     deps.store.appendCompaction(threadId, compaction);
-    budgets.delete(fallbackId);
+    budgets.delete(spanKey);
     deps.onResolved?.(botId, threadId);
     return true;
   };
 
   const run = async ({ botId, threadId, controller }: ActiveRun) => {
-    const instance = await deps.instanceFor(botId, threadId);
+    const instance = await abortable(deps.instanceFor(botId, threadId), controller.signal);
     if (controller.signal.aborted || !instance?.generateText) return;
     const messages = deps.store.activePath(threadId);
     const found = repairTarget(messages);
-    if (!found || !eligible(found.fallback.messageId)) return;
-    const fallbackId = found.fallback.messageId;
-    const runNumber = (budgets.get(fallbackId)?.runs ?? 0) + 1;
+    if (!found || !eligible(budgetKey(found))) return;
+    const spanKey = budgetKey(found);
+    const runNumber = (budgets.get(spanKey)?.runs ?? 0) + 1;
     const budget = { botId, threadId, runs: runNumber, nextAt: Number.POSITIVE_INFINITY };
-    budgets.set(fallbackId, budget);
+    budgets.set(spanKey, budget);
     let wallClock = false;
     const timer = setTimeout(() => {
       wallClock = true;
@@ -187,11 +193,11 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
         abortable(instance.generateText!(prompt, { timeoutMs: REPAIR_CALL_TIMEOUT_MS, signal: controller.signal }), controller.signal),
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
-    if (budgets.get(fallbackId) !== budget) return;
+    if (budgets.get(spanKey) !== budget) return;
     if (result.status === "too-large") {
       budget.runs = MAX_REPAIR_RUNS;
       console.warn(`[summary-repair] skipped too-large ${JSON.stringify({ botId, threadId, batches: result.batches })}`);
-      giveUp(botId, threadId, fallbackId);
+      giveUp(botId, threadId, spanKey);
       return;
     }
     const end = Date.now();
@@ -202,8 +208,8 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       timeouts = 0;
       pausedUntil = end + BREAKER_PAUSE_MS;
     }
-    if (result.status === "ready") land(threadId, { botId, targetId: found.target.messageId, fallbackId, compaction: result.compaction, excluded });
-    else if (lastRun(fallbackId)) giveUp(botId, threadId, fallbackId);
+    if (result.status === "ready") land(threadId, { botId, targetId: found.target.messageId, spanKey, compaction: result.compaction, excluded });
+    else if (lastRun(spanKey)) giveUp(botId, threadId, spanKey);
   };
 
   const pump = () => {
@@ -230,14 +236,14 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       const pending = held.get(threadId);
       if (pending && land(threadId, pending)) return;
       const found = repairTarget(deps.store.activePath(threadId));
-      if (!found || !eligible(found.fallback.messageId)) return;
+      if (!found || !eligible(budgetKey(found))) return;
       if (active?.threadId === threadId || queue.some((item) => item.threadId === threadId)) return;
       queue.push({ botId, threadId });
       pump();
     },
     gaveUp(messages) {
       const found = repairTarget(messages);
-      return found !== null && budgets.get(found.fallback.messageId)?.givenUp === true;
+      return found !== null && budgets.get(budgetKey(found))?.givenUp === true;
     },
     async idle() {
       while (active) await active.done;

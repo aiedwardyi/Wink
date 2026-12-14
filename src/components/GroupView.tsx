@@ -996,7 +996,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const compactWindow = preview || phone;
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
-  const group = useMemo(() => (archive ? { ...live, threadId: archive.threadId, messages: archive.messages, hasMore: false } : live), [archive, live]);
+  const group = useMemo(() => (archive ? { ...live, threadId: archive.threadId, messages: archive.messages, workerPermissions: undefined, hasMore: false } : live), [archive, live]);
   const { t } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";

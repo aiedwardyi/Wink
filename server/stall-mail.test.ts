@@ -41,7 +41,8 @@ it("releases a reply handed to a turn the watchdog stopped", async () => {
     finalizeDelegationWatch() {}, turnRegistry, importGate: { stop() {} }, turnUsage: new Map(), roomStallCompletions: { stall() {} }, providerReload: { settled() {} },
     settleMail, paneWake: { noteArrived, settled() {} }, groupSpeakers: new Map(), stopScreenPoller() {}, activeVpsThreads: new Map(),
     drainQueuedSends() {}, drainConnectorResumes() {}, drainSecretResumes() {},
-    workerTurns: { capture() {}, settled() {} },
+    turnDispatchedAt: new Map([[bot.threadId, 1]]), watchdog: { watching: () => false },
+    summaryBuild: { onSettled() {} }, workerTurns: { capture() {}, settled() {} },
     usageBoard: { turnSettled() {} }, roomLanes: { thread: () => undefined, settle() {} },
   };
   new Function(...Object.keys(deps), `${javascript}\nreturn onStall;`)(...Object.values(deps))({ botId: bot.id, threadId: bot.threadId });

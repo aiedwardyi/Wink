@@ -344,7 +344,7 @@ function resolvePermissions(events: WorkerRow[], projected: ReadonlySet<string>)
         continue;
       }
       if (open.name && name && open.name !== name) continue;
-      if (open.sessionId && id && open.sessionId !== id && !projected.has(open.message.id)) continue;
+      if (open.sessionId && id && open.sessionId !== id) continue;
       if (!open.sessionId && id && identify(open) !== id && (known.get("") !== id || name)) continue;
       // A resume without a submission timestamp cannot disambiguate later prefix reuse.
       if (launch && !launch.submitted && !open.sessionId && launches.get(open.name ?? "") === null) continue;
@@ -396,6 +396,7 @@ function resolvePermissions(events: WorkerRow[], projected: ReadonlySet<string>)
 export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 0, projected: ReadonlySet<string> = new Set()) {
   const rows: WorkerRow[] = [];
   const panes = new Map<string, WorkerRow[]>();
+  const completions = new Map<string, Map<string, number>>();
   const unique = new Map<string, string | null>();
   const byName = new Map<string, string | null>();
   const latest = new Map<string, Launch>();
@@ -421,6 +422,13 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
       if (events) events.push(row);
       else panes.set(pane, [row]);
     }
+    // Only an authenticated completion can retire a wait. Do not infer
+    // permission changes from a label, a prefix or a historical delivery.
+    if (note?.status === "done" && sessionId && !message.workerPermission && note.pane8 && sessionId.startsWith(note.pane8)) {
+      const times = completions.get(pane) ?? new Map<string, number>();
+      times.set(sessionId, Math.max(times.get(sessionId) ?? 0, message.queuedReport?.sentAt ?? message.at));
+      completions.set(pane, times);
+    }
     // A cached report can be the only full ID left for a following plain
     // note. The permission resolver above uses only launches and requests.
     if (sessionId && (launch || message.workerPermission || note?.status)) {
@@ -439,6 +447,9 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
   for (const events of panes.values()) resolvePermissions(events, projected);
   for (const row of rows) {
     const { message, pane } = row;
+    if (message.workerPermission === "open" && message.workerSessionId && (completions.get(pane)?.get(message.workerSessionId) ?? 0) > row.at) {
+      row.settled = "superseded";
+    }
     if (!message.workerPermission && row.sessionId === undefined) row.sessionId = unique.get(pane);
     if (row.sessionId) {
       row.pane = `${message.from?.botId ?? ""}:${row.sessionId}`;
@@ -540,7 +551,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       const { nick, model, effort } = parseWorkerLabel(label);
       const name = nick ?? pane8 ?? "pane";
       const key = pane8 ? `${pane}:${name.toLowerCase()}` : message.id;
-      const run = add(pane, key, { nick: name, model, effort, provider: workerProvider(model), at: message.at, pane8, sessionId, folder, botId }, index);
+      const run = add(pane, key, { nick: name, model, effort, provider: workerProvider(model), at: resumedAt ?? message.at, pane8, sessionId, folder, botId }, index);
       run.folder ??= folder;
       if (resumedAt !== undefined) {
         run.messageIds.push(message.id);

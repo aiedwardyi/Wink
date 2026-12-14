@@ -7103,7 +7103,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const memoryNotice = privateWorkspace && memoryNotesEnabled(cfg, bot) ? memoryHealthCheck.take(bot.id, threadId, resume ? task.resumeCursors[instanceId] : undefined) : "";
         const unlandedNotice = turnStartedByUser(opts) ? unlandedWork.take(threadId) : "";
         // an engine that takes no line mid-turn hears queue pressure only as a queued line starts its turn
-        const pressureNotice = turnStartedByUser(opts) && integrations.terminal && live.adapter.capabilities.queueing !== true ? await queuePressure.drained(bot.id, threadId, () => foldLate(true)) : "";
+        const pressureNotice = turnStartedByUser(opts) && integrations.terminal && live.adapter.capabilities.queueing !== true ? await queuePressure.drained(bot.id, threadId, () => ownsSend() ? foldLate(true) : 0) : "";
         checkPreparation();
         const withLate = (base: string) =>
           [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(pressureNotice ? [pressureNotice] : [])].join("\n\n");

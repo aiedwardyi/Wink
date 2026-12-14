@@ -365,3 +365,25 @@ describe("no reply switch acknowledgement", () => {
     expect(bot.modelSelection).toEqual(next);
   });
 });
+
+it("does not revive an unkeyed send after Stop and an edit", async () => {
+  store.setActivity(bot.id, "idle");
+  store.patchBot(bot.id, { pendingModelSelection: undefined });
+  const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "original" });
+  const entered = deferred<void>();
+  const resume = deferred<void>();
+  const pending = request("send", { text: "stale" }, "", {
+    threadSyncGate: { enabled: true }, sendSequencer: new SendSequencer(), markChatLatency: vi.fn(),
+    pullSyncedThread: () => { entered.resolve(); return resume.promise; },
+    noteTalked: vi.fn(), noteSendLocale: vi.fn(), syncHold: { until: () => undefined },
+  });
+  try {
+    await Promise.race([entered.promise, pending.then(() => { throw new Error("send missed sync"); })]);
+    expect((await request("interrupt", {})).status).toBe(200);
+    expect((await request("edit", { text: "replacement" }, source.id)).status).toBe(202);
+  } finally {
+    resume.resolve();
+  }
+  expect(await pending).toMatchObject({ status: 202, data: { cancelled: true } });
+  expect(startTurn.mock.calls.map(([, text]) => text)).toEqual(["replacement"]);
+});

@@ -102,7 +102,7 @@ type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: st
 // that same object onto the bot. A plain Stop revokes that pick even if
 // the switch interrupt is still in transit or waiting on the driver.
 interface StopGeneration {
-  selection: BotRecord["modelSelection"];
+  selection: BotRecord["modelSelection"] | null;
   threadId: string;
   settled: boolean;
 }
@@ -614,9 +614,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           error: `provider instance "${bot.modelSelection.instanceId}" is unavailable - pick another model in settings`,
         });
       }
-      latestStop.delete(bot);
       const message = store.branchMessage(bot.threadId, messageId, text);
       if (!message) return json(res, 404, { error: "no such message" });
+      // Invalidate both pre-Stop and post-Stop sends without restoring the initial generation.
+      latestStop.set(bot, { selection: null, threadId: bot.threadId, settled: false });
       store.patchBot(bot.id, { rewound: true });
       const replyTo = message.replyToId ? resolveReplyTarget(bot.threadId, message.replyToId) : undefined;
       await startTurn(bot.id, text, { userMessage: message, replyTo });

@@ -4,7 +4,7 @@
 // can hide it behind Custom. `codex app-server` thread/start takes
 // `model` + `modelProvider` separately; picker ids encode both.
 import type { ChildProcess } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { parse } from "smol-toml";
@@ -460,6 +460,16 @@ export async function readCodexModelCatalog(
     const directory = canonicalAccountHome(home) + sep;
     const privateHomes = [policy.account.home, join(DATA_DIR, "accounts"), join(DATA_DIR, CODEX_CREDIT_ID)];
     if (privateHomes.some((root) => directory.startsWith(canonicalAccountHome(root) + sep))) return catalog;
+    // Check the file too. Either the home or the cache can be a link.
+    try {
+      const cache = canonicalAccountHome(realpathSync(join(home, "models_cache.json")));
+      for (const root of privateHomes) {
+        let physical = root;
+        try { physical = realpathSync(root); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return catalog; }
+        if (cache.startsWith(canonicalAccountHome(physical) + sep)) return catalog;
+      }
+    } catch { return catalog; }
     return withCodexContextWindows(catalog, home);
   }
   const home = codexHome(env);

@@ -246,3 +246,12 @@ it("uses indexed lookups across ordinary and progress rows", () => {
     expect(db.prepare("SELECT count(*) AS n FROM worker_steps WHERE thread_id = ?").get(threadId)?.n).toBeLessThanOrEqual(3);
   } finally { prepared.mockRestore(); }
 });
+
+it("ranks an old job's late resume by submission time", () => {
+  const rows: Message[] = [
+    { ...history(0, true)[0]!, text: "Launched Old\nSession: " + sessionId },
+    { ...history(0, true)[1]!, at: 8 },
+    { id: "delay", role: "bot", kind: "launch", at: 10, text: "Resumed Old\nSession: " + sessionId + "\nSubmitted: 4" },
+  ];
+  expect(state(rows)).toBe("done");
+});
