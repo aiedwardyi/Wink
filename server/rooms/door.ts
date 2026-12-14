@@ -37,7 +37,7 @@ import {
 } from "./door-streams.ts";
 import { FILE_PATH, fileAction, fileIdsOf, fileRoute, reply as replyRoomFile, sameFiles } from "./file-routes.ts";
 import { deletedRoomFiles, discardUnpostedRoomFile, saveRoomFile } from "./files.ts";
-import { guestByKey, inviteRoomId, joinRoom, removeGuest, shortCodeTarget, type JoinResult } from "./invites.ts";
+import { barRoomPerson, guestByKey, inviteRoomId, joinRoom, removeGuest, roomCode, shortCodeTarget, shortRoomCode, type JoinResult } from "./invites.ts";
 import { OWNER_SEAT_PREFIX } from "./seat-key.ts";
 import { hostedSend, teamBotSend } from "./send.ts";
 import { recordRoomJoin } from "./share.ts";
@@ -54,8 +54,8 @@ const REPLAY_ENTRIES = 1_000;
 const MAX_STREAMS = 2;
 /** Under the 256 KB frame cap guests read. */
 const REACTION_FRAME_BYTES = 192 * 1024;
-const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|bots|bot-send|bot-picture|status|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove)$/;
-const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", status: "POST", "remove-bot": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
+const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|invites|bots|bot-send|bot-picture|status|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove)$/;
+const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SHORT = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/i;
 const JOIN_STATUS = {
@@ -75,6 +75,8 @@ export interface RoomDoorDeps {
   /** The bot answering on a thread now, and the line it answers. */
   turnLine?(threadId: string): { from: { botId: string }; turnLineId?: string } | undefined;
   onPeopleChanged?(group: HostedGroup): void;
+  /** A short code from the relay, null while it can't mint one. */
+  mintRoomCode?(): Promise<{ code: string; exp: number } | null>;
 }
 
 type Guest = { roomId: string; person: RoomPerson };
@@ -366,13 +368,43 @@ async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: st
   send(res, 200, { ok: true });
 }
 
+/** A teammate takes out their own bot; the owner, from any of their PCs, anyone's. */
 async function removeBot(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, botId: string): Promise<void> {
   const call = await guestFields(req, res, roomId, person);
   if (!call) return;
-  if (!removeTeamBot(roomId, botId, person.id)) return notFound(res);
+  if (!removeTeamBot(roomId, botId, person.host ? undefined : person.id)) return notFound(res);
   pushRoomState(roomId);
   tellHost(roomId);
   send(res, 200, { ok: true });
+}
+
+/** The host's Invite from any of the owner's PCs: the room's one code, and a short one when the relay mints it. */
+async function ownerInvite(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, relayHost: string): Promise<void> {
+  if (!person.host) return send(res, 403, { error: "forbidden" });
+  const call = await guestFields(req, res, roomId, person);
+  if (!call) return;
+  const stillOwner = () => {
+    const still = guestByKey(bearerOf(req) ?? "");
+    return still?.roomId === roomId && still.person.id === person.id && Boolean(still.person.host) && doorGroup(roomId) !== null;
+  };
+  // a seat removed during the mint must not leave a short code nobody was given
+  const { mintRoomCode } = door!.deps;
+  const short = mintRoomCode ? await shortRoomCode(roomId, mintRoomCode, stillOwner) : null;
+  if (!stillOwner()) return send(res, 403, { error: "removed" });
+  const { id, secret } = roomCode(roomId);
+  send(res, 200, { code: `wkr1:${relayHost}:${id}.${secret}`, ...(short ? { short } : {}) });
+}
+
+/** The host's Remove from any of the owner's PCs: that PC stays out and the code changes. */
+async function removePerson(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, personId: string): Promise<void> {
+  if (!person.host) return send(res, 403, { error: "forbidden" });
+  const call = await guestFields(req, res, roomId, person);
+  if (!call) return;
+  // roomPeople leaves out the owner's own seats
+  if (!roomPeople(roomId).some((each) => each.id === personId) || !removeRoomPerson(roomId, personId)) return notFound(res);
+  const barred = barRoomPerson(roomId, personId);
+  door!.deps.onPeopleChanged?.(call.group);
+  send(res, 200, { ok: true, ...(barred ? { barred } : {}) });
 }
 
 /** The host's Remove for any teammate's bot. */
@@ -676,7 +708,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (url.pathname === "/room/v1/join") return method === "POST" ? join(req, res, relay.host, relay.peer) : notFound(res);
   const file = url.pathname.startsWith("/room/v1/") ? FILE_PATH.exec(url.pathname.slice("/room/v1".length)) : null;
   const route = file ?? ROUTE.exec(url.pathname);
-  const action = file ? fileAction(file) : route?.[2]?.startsWith("asks/") ? "cancel" : route?.[3] ? "remove-bot" : route?.[2];
+  const action = file ? fileAction(file) : route?.[2]?.startsWith("asks/") ? "cancel" : route?.[3] ? "remove-bot" : route?.[4] ? "remove-person" : route?.[2];
   if (!route || !action || (method !== (METHODS[action] ?? "POST") && !(file && method === "DELETE"))) return notFound(res);
   const guest = guestFor(req, res, relay.peer);
   if (!guest) return;
@@ -697,6 +729,8 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (action === "notice") return pinNotice(req, res, guest.roomId, guest.person);
   if (action === "bots") return addBot(req, res, guest.roomId, guest.person);
   if (action === "remove-bot") return removeBot(req, res, guest.roomId, guest.person, route![3]!);
+  if (action === "invites") return ownerInvite(req, res, guest.roomId, guest.person, relay.host);
+  if (action === "remove-person") return removePerson(req, res, guest.roomId, guest.person, route![4]!);
   if (action === "bot-send" || action === "bot-picture") return botSend(req, res, guest.roomId, guest.person, action === "bot-picture");
   if (action === "status") return botsWorking(req, res, guest.roomId, guest.person);
   if (action === "cancel") return send(res, 404, { error: "no such ask" });

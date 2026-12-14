@@ -237,9 +237,10 @@ export type RoomInviteCode = { code: string; short?: string };
 
 const shortOf = (body: any) => (typeof body?.short === "string" ? { short: body.short } : {});
 
-export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Refused> {
+/** `joined`: from another of the owner's PCs, which asks the host PC. */
+export async function inviteToRoom(roomId: string, joined = false): Promise<RoomInviteCode | Refused> {
   try {
-    const res = await fetchResponse(`${hostRoomBase(roomId)}/invites`, { method: "POST" });
+    const res = await fetchResponse(`${(joined ? joinedRoomBase : hostRoomBase)(roomId)}/invites`, { method: "POST" });
     const body = await responseBody(res);
     return res.ok && typeof body?.code === "string" ? { code: body.code, ...shortOf(body) } : refused(res.status, body);
   } catch {
@@ -294,6 +295,10 @@ export function removeTeamBot(roomId: string, botId: string): Promise<{ ok: true
 
 export function addMyBot(roomId: string, botId: string): Promise<unknown> {
   return request(`${joinedRoomBase(roomId)}/bots`, { method: "POST", body: JSON.stringify({ botId }) });
+}
+
+export function removeJoinedPerson(roomId: string, personId: string): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/people/${personId}`, { method: "DELETE" });
 }
 
 export function setJoinedCanWork(roomId: string, personId: string, on: boolean): Promise<unknown> {

@@ -511,6 +511,32 @@ export class GuestClient {
     return { ok: true, value: bot.data.bot };
   }
 
+  /** The owner's Invite from this PC: the host hands back the room's code. */
+  async invite(roomId: string): Promise<GuestResult<{ code: string; short?: string }>> {
+    const creds = joinedKey(roomId);
+    if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/invites`, creds.key, "{}");
+    if (!reply.ok) {
+      if (reply.status === 401) this.end(roomId, creds.key);
+      return reply;
+    }
+    const code = z.object({ code: z.string().regex(CODE), short: z.string().regex(ROOM_CODE_RE).optional() }).safeParse(reply.value);
+    if (!code.success || CODE.exec(code.data.code)?.[1] !== creds.relayHost) return unavailable();
+    return { ok: true, value: code.data };
+  }
+
+  /** The owner's Remove from this PC. */
+  async removePerson(roomId: string, personId: string): Promise<GuestResult<boolean>> {
+    const creds = joinedKey(roomId);
+    if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/people/${personId}/remove`, creds.key, "{}");
+    if (!reply.ok) {
+      if (reply.status === 401) this.end(roomId, creds.key);
+      return reply;
+    }
+    return { ok: true, value: true };
+  }
+
   async removeBot(roomId: string, id: string): Promise<GuestResult<boolean>> {
     const creds = joinedKey(roomId);
     if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");

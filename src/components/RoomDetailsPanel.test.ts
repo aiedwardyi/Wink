@@ -929,6 +929,7 @@ describe("a joined room", () => {
     expect(listed("Edward's bots")).toEqual(["h1"]);
     expect(listed("Seo-yeon Park's bots")).toEqual(["tb-B"]);
     expect(section("people").querySelector('[data-room-team-bot="tb-B"]')!.textContent).toBe("Mini");
+    expect([button("Remove Mini"), button("Remove EdBot"), button("Remove Seo-yeon Park")]).toEqual([undefined, undefined, undefined]);
     await act(async () => button("Remove Scout").click());
     expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-A" });
     await confirm("Remove");
@@ -1039,6 +1040,36 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
     await confirmAdd();
     await settle();
     expect(section("people").querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("lets the owner on another of their PCs invite, remove a teammate and take out a teammate's bot", async () => {
+    mock.state.bots = [bot("b1", "Scout")];
+    mock.joined = [{ ...joined, me: { id: "me", name: "Edward", host: true }, state: { ...joined.state!, people: [{ id: "p2", name: "Seo-yeon Park" }], hostSeats: ["me"], bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }, { id: "tb-B", name: "Mini", color: "", owner: "p2" }] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    await open({ joinedId: "j1" }, (path) => (path.endsWith("/invites") ? json({ code: CODE }) : json({ removed: true })));
+    expect(button("Remove EdBot")).toBeUndefined();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/invites" });
+    expect(section("people").querySelector("[data-team-room-code]")!.textContent).toContain(CODE);
+    await act(async () => button("Remove Mini").click());
+    expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-B" });
+    await confirm("Remove");
+    expect(calls).toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-B" });
+    await act(async () => button("Remove Seo-yeon Park").click());
+    expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/people/p2" });
+    await confirm("Remove");
+    await settle();
+    expect(calls).toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/people/p2" });
+    expect(section("people").querySelector("[data-team-room-code]")).toBeNull();
+    expect(section("people").querySelector('[role="status"]')!.textContent).toBe("The group code changed. Send the new one to your team.");
+  });
+
+  it("gives the owner Invite on another of their PCs before anyone has joined", async () => {
+    mock.joined = [{ ...joined, me: { id: "me", name: "Edward", host: true }, state: { ...joined.state!, people: [], hostSeats: ["me"], teamBots: [] } }];
+    await open({ joinedId: "j1" }, () => json({ code: CODE }));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    expect(section("people").querySelector("[data-team-room-code]")!.textContent).toContain(CODE);
   });
 
   it("puts the host's bots and Add bot under the host row when this PC is one of the host's", async () => {

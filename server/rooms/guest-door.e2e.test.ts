@@ -34,6 +34,7 @@ import { publishTurnAnswer } from "./multiplayer.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { MyRoomBotTurns } from "./my-room-bots.ts";
 import { hostedSend, stopBotChain } from "./send.ts";
+import { addTeamBot, teamBots } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const BASE = "wink.test";
@@ -293,6 +294,58 @@ describe("teammate and the real door", () => {
     expect(store.messagesFor(group.threadId)[0]?.author).toEqual(snapshot.entries[0].author);
     expect(store.group(group.id)?.unread).toBe(false);
     expect(invites.joinRoom(publicCode.id, publicCode.secret, ["Edward"], { name: "Mina", device })).toMatchObject({ ok: false, error: "removed" });
+  });
+
+  it("lets the owner on a synced PC invite, take out a teammate's bot and remove the teammate", async () => {
+    const { roomId } = teamRoom().hosted;
+    const code = roomCode(roomId);
+    const guest = invites.joinRoom(code.id, code.secret, ["Edward"], { name: "Mina", device: "pc-other-0123456789abcdef" });
+    if (!guest.ok) throw new Error(guest.error);
+    const helper = addTeamBot(roomId, guest.person.id, "Helper", "teal", ["Edward"]);
+    ownName = "Edward";
+    const c = teammate();
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    expect(await c.invite(roomId)).toEqual({ ok: true, value: { code: `wkr1:${HOST}:${code.id}.${code.secret}` } });
+    expect(await c.removeBot(roomId, helper.id)).toMatchObject({ ok: true });
+    expect(teamBots(roomId)).toEqual([]);
+    expect(await c.removePerson(roomId, c.rooms()[0]!.me.id)).toMatchObject({ ok: false, status: 404 });
+    expect(await c.removePerson(roomId, guest.person.id)).toMatchObject({ ok: true });
+    expect(roomPeople(roomId)).toEqual([]);
+    await until(() => c.rooms()[0]?.state?.people.length === 0);
+    const next = roomCode(roomId);
+    expect(next.id).not.toBe(code.id);
+    expect(invites.joinRoom(next.id, next.secret, ["Edward"], { name: "Mina", device: "pc-other-0123456789abcdef" })).toMatchObject({ ok: false, error: "removed" });
+  });
+
+  it("keeps Invite and Remove to the owner's own PCs", async () => {
+    const { c, roomId } = await joinedTeam();
+    const code = roomCode(roomId);
+    const other = invites.joinRoom(code.id, code.secret, ["Edward"], { name: "Jun", device: "pc-jun-0123456789abcdef" });
+    if (!other.ok) throw new Error(other.error);
+    const scout = addTeamBot(roomId, other.person.id, "Scout", "teal", ["Edward"]);
+    expect(await c.invite(roomId)).toMatchObject({ ok: false, status: 403 });
+    expect(await c.removePerson(roomId, other.person.id)).toMatchObject({ ok: false, status: 403 });
+    await c.removeBot(roomId, scout.id);
+    expect(teamBots(roomId).map((bot) => bot.id)).toEqual([scout.id]);
+    expect(roomPeople(roomId).map((person) => person.name)).toEqual(["Mina", "Jun"]);
+  });
+
+  it("drops a short code minted while the owner's PC was cut off", async () => {
+    const { roomId } = teamRoom().hosted;
+    ownName = "Edward";
+    const c = teammate();
+    const short = "CDEF2345";
+    let revoked = false;
+    configureRoomDoor({ store, hostName: () => "Edward", mintRoomCode: async () => {
+      revoked = revokeGuestKeys(roomId, c.rooms()[0]!.me.id);
+      return { code: short, exp: Date.now() + 172_800_000 };
+    } });
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    expect((await c.invite(roomId)).ok).toBe(false);
+    expect(revoked).toBe(true);
+    expect(invites.shortCodeTarget(short)).toBeFalsy();
   });
 
   it("counts neither PC's own room lines as unread", async () => {

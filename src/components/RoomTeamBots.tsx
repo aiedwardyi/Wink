@@ -68,7 +68,9 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
     }
     return true;
   };
-  const removable = (bot: { id: string; name: string }) => (mine.some((own) => own.id === bot.id) ? ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(onProblem)) : undefined);
+  // the owner, on any of their PCs, takes out anyone's; the host PC's own bots stay its to change
+  const owner = room.status === "joined" && Boolean(room.me.host);
+  const removable = (bot: { id: string; name: string }) => (mine.some((own) => own.id === bot.id) || (owner && room.state?.teamBots?.some((each) => each.id === bot.id)) ? ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(onProblem)) : undefined);
   const addButton = room.status === "joined" && (
     <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent-text hover:brightness-110">
       + {t("groupWizard.addBot")}
