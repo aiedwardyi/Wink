@@ -69,7 +69,8 @@ export function hiddenStartHits(file, text) {
       name = direct.get(callee.arguments[0]?.getText(source));
     } else if (ts.isPropertyAccessExpression(callee) && starts.has(callee.name.text) &&
       ((ts.isIdentifier(callee.expression) && modules.has(callee.expression.text)) || isRequire(callee.expression))) name = callee.name.text;
-    if (!name || node.arguments.some((argument) => /\bwindowsHide:\s*true\b/.test(argument.getText(source)))) return;
+    if (!name || node.arguments.some((argument) =>
+      ts.isObjectLiteralExpression(argument) && /\bwindowsHide:\s*true\b/.test(argument.getText(source)))) return;
     hits.push({ file, line: location(source, node), name });
   });
   return hits;

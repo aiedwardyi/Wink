@@ -15,6 +15,7 @@ describe("hidden process start gate", () => {
     'const { execFileSync } = require("node:child_process"); execFileSync("git", ["status"], { encoding: "utf8" });',
     'require("node:child_process").spawn("git", [], options);',
     'import { spawn } from "node:child_process"; spawn("git", [], { windowsHide: false });',
+    'import { spawn } from "node:child_process"; spawn("node", ["-e", "spawn(cmd, [], { windowsHide: true })"]);',
   ])("rejects a start without the hidden flag: %s", (source) => {
     expect(check(source)).toHaveLength(1);
   });
