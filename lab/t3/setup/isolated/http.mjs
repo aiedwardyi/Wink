@@ -81,13 +81,13 @@ export async function serveSetup(setup, assets, createServer, openLink = openBro
       if (closing || new URL(req.url()).origin !== origin) return route.abort();
       return route.continue({ headers: { ...req.headers(), "x-trial": token } });
     });
-    // The host rules block every new tab. Only the exact sign-in link leaves, in the person's own browser.
-    await page.context().route("**/*", async route => {
+    // Only new tabs reach this route since the page's own route wins; their first request has no frame yet.
+    const tabs = page.context();
+    tabs.on("page", tab => tab.close());
+    await tabs.route("**/*", route => {
       const req = route.request();
-      const tab = req.frame().page();
-      if (!closing && tab !== page && req.isNavigationRequest() && req.url() === deviceUrl) openLink(deviceUrl);
-      await route.abort();
-      if (tab !== page) await tab.close();
+      if (!closing && req.isNavigationRequest() && req.url() === deviceUrl) openLink(deviceUrl);
+      return route.abort();
     });
     await page.goto(origin);
   }

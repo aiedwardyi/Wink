@@ -193,7 +193,7 @@ async function setupTrial(t, mode) {
   const origin = "http://" + host;
   let headers;
   await setup.open({
-    url: () => "about:blank", once() {}, routeWebSocket() {}, goto() {}, context: () => ({ route() {} }),
+    url: () => "about:blank", once() {}, routeWebSocket() {}, goto() {}, context: () => ({ route() {}, on() {} }),
     route: (pattern, handle) => handle({
       request: () => ({ url: () => origin, headers: () => ({}) }),
       continue: options => { headers = options.headers; },

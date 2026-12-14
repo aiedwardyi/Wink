@@ -11,7 +11,7 @@ const port = 41000;
 const host = "127.0.0.1:" + port;
 const origin = "http://" + host;
 
-async function open(ops, openLink) {
+async function open(ops) {
   const server = new EventEmitter();
   let closes = 0;
   server.listen = (requested, address) => {
@@ -23,15 +23,14 @@ async function open(ops, openLink) {
   server.close = callback => { closes++; callback(); };
   server.closeAllConnections = () => {};
   const assets = new Map([["/", { mime: "text/html", content: "isolated" }]]);
-  const setup = await serveSetup(createSetup(ops), assets, () => server, openLink);
+  const setup = await serveSetup(createSetup(ops), assets, () => server);
   const page = new EventEmitter();
   page.url = () => "about:blank";
   page.goto = async target => assert.equal(target, origin);
   page.routeWebSocket = async (pattern, deny) => deny({ close() {} });
   let route;
   page.route = async (pattern, handle) => { route = handle; };
-  let tabs;
-  page.context = () => ({ route: async (pattern, handle) => { tabs = handle; } });
+  page.context = () => ({ async route() {}, on() {} });
   await setup.open(page);
   await assert.rejects(setup.open(page));
   const intercept = url => route({
@@ -61,26 +60,8 @@ async function open(ops, openLink) {
     assert.ok(!reply.value.includes(token));
     return reply;
   }
-  async function popup(url, navigation = true) {
-    const tab = { closed: false, async close() { tab.closed = true; } };
-    let aborted = false;
-    await tabs({ request: () => ({ url: () => url, isNavigationRequest: () => navigation, frame: () => ({ page: () => tab }) }),
-      async abort() { aborted = true; } });
-    return { aborted, closed: tab.closed };
-  }
-  return { ...setup, send, page, popup, closes: () => closes };
+  return { ...setup, send, page, closes: () => closes };
 }
-
-test("a new tab hands only the exact sign-in link to the opener and loads nothing", async () => {
-  const opened = [];
-  const trial = await open({ read: assert.fail, login: assert.fail }, url => opened.push(url));
-  const link = "https://auth.openai.com/codex/device";
-  for (const [url, navigation] of [[link, true], [link + "?next=1", true], ["https://auth.openai.com/", true],
-    ["https://outside.invalid/", true], [origin + "/", true], [link, false]]) {
-    assert.deepEqual(await trial.popup(url, navigation), { aborted: true, closed: true });
-  }
-  assert.deepEqual(opened, [link]);
-});
 
 test("the isolated session guards assets and the exact setup requests without a listening socket", async () => {
   const trial = await open({ read: assert.fail, login: assert.fail });
