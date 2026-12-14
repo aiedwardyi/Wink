@@ -68,6 +68,12 @@ try {
     approvals: ["--test-name-pattern=one-time approval", "lab/t3/compare/connected-actions.test.ts"],
     steer: ["lab/t3/compare/steer-approval.test.mjs"],
     answers: ["lab/t3/compare/answers.test.ts"],
+    reload: ["lab/t3/compare/reload.test.ts"],
+    recall: ["lab/t3/compare/recall.test.mjs"],
+    history: ["lab/t3/compare/long-history.test.ts"],
+    retry: ["lab/t3/compare/retry.test.mjs"],
+    staged: ["lab/t3/compare/staged.test.mjs"],
+    stale: ["lab/t3/compare/stale-approval.test.ts"],
     scope: ["lab/t3/runtime/live-host.test.mjs", "lab/t3/compare/per-model.test.ts"],
     policy: ["lab/t3/compare/native-approval.test.ts", "lab/t3/compare/persona.test.ts",
       "lab/t3/compare/native-routes.test.ts", "lab/t3/runtime/fixture-approval.test.mjs"],
@@ -96,6 +102,8 @@ try {
     if (!Object.hasOwn(suites, name)) throw new Error("Unknown trial suite");
     checkMemory();
     const args = suites[name as keyof typeof suites];
+    // These drive the sandboxed Chromium build the preview checks use.
+    if (name === "retry" || name === "stale") env.PLAYWRIGHT_BROWSERS_PATH = join(process.env.LOCALAPPDATA!, "ms-playwright");
     if (name === "types" || name === "baseline") run(...args);
     else run("--test", "--test-concurrency=1", "--test-isolation=none", ...args);
   }
