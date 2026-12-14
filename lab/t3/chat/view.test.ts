@@ -79,6 +79,19 @@ test("ChatView ties a model change and a steer to their delivered prompts", { ti
     await bubble(compact, "user", "Stop this draft.").waitFor({ state: "attached" });
     await checkRows(compact);
     await compact.context().close();
+    const touchPage = await openPage({ ...pictureContext(360), viewport: { width: 360, height: 640 } }, proof.observe);
+    await bubble(touchPage, "bot", partial).waitFor();
+    assert.equal(await bubble(touchPage, "user", "Stop this draft.").count(), 0);
+    const historyButton = touchPage.getByRole("button", { name: "Show earlier messages" });
+    await historyButton.evaluate(button => {
+      button.addEventListener("click", () => document.documentElement.dataset.historyClick = "yes", { once: true });
+    });
+    await historyButton.tap();
+    assert.equal(await touchPage.locator("html").getAttribute("data-history-click"), "yes");
+    await bubble(touchPage, "user", "Stop this draft.").waitFor({ state: "attached" });
+    await checkRows(touchPage);
+    await proof.capture(touchPage, "earlier history expanded by touch");
+    await touchPage.context().close();
 
     for (const [width, font] of [[undefined, ""], [360, ""], [392, ""], [392, "Verdana"]] as const) {
       const page = width ? await openPage(pictureContext(width), proof.observe) : desktop;

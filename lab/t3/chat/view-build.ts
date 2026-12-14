@@ -17,6 +17,11 @@ export const trialView: Plugin = {
       const day = "{newDay && <DaySeparator at={m.at} />}";
       source = replaceOnce(source, list, list + "\nconst modelDivider = useModelDividers(transcript, engine);");
       source = replaceOnce(source, day, day + "{modelDivider(m.id)}");
+      // Keep the history button under the finger until Chromium delivers the click.
+      source = replaceOnce(source, "onClick={showEarlier}", "data-trial-earlier onClick={showEarlier}");
+      source = replaceOnce(source, "holdFollowForTouch(e.currentTarget, e.nativeEvent, pinBottom);",
+        "const readingEarlier = e.target instanceof Element && e.target.closest('[data-trial-earlier]');" +
+        "holdFollowForTouch(e.currentTarget, e.nativeEvent, () => { if (!readingEarlier) pinBottom(); });");
       return 'import { useModelDividers } from "/lab/t3/chat/view.tsx";\n' + source;
     }
     if (id.endsWith("/src/components/ChatBubble.tsx")) {

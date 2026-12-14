@@ -48,6 +48,31 @@ test("the final reply keeps all synchronous answer items from this attempt in or
   ]);
 });
 
+test("only a completed matching steer within the original attempt confirms it once", () => {
+  const state = { threadId: "thread", runId: "reused", messageId: "steer", delivery: "steered" };
+  const p = threadProjection("thread");
+  const before = snapshot(1, "original", "earlier");
+  const row = { type: "user_message", threadId: "thread", runId: "reused", nodeId: "node-1",
+    id: "row", inputIntent: "steer", messageId: "steer", ordinal: 3 };
+  let sequence = 0;
+  const record = (type, payload) => ({ kind: "event", sequence: ++sequence,
+    event: { threadId: "thread", type, payload } });
+  const change = (status, extra) => record("turn-item.updated", { ...row, status, ...extra });
+  const read = () => observe(state, p.read("reused"));
+  p.update([record("run.updated", before.run), record("run-attempt.updated", before.attempt),
+    change("completed"), change("pending", { id: "foreign", messageId: "other" })]);
+  assert.deepEqual(read(), []);
+  p.update([change("pending"), change("completed", { id: "foreign", messageId: "other" })]);
+  assert.deepEqual(read(), []);
+  p.update([change("completed"), change("completed")]);
+  assert.deepEqual(read(), [{ type: "steer-confirmed" }]);
+  assert.deepEqual(read(), []);
+  const restarted = snapshot(2, "steer", "new");
+  Object.assign(restarted.items[0], { inputIntent: "steer", status: "completed" });
+  assert.deepEqual(observe({ ...state, owner: undefined, confirmed: false }, restarted),
+    [{ type: "delta", text: "new" }]);
+});
+
 test("steering in place excludes text that preceded this message", () => {
   const state = { threadId: "thread", runId: "reused", messageId: "steer", delivery: "steered" };
   const before = snapshot(1, "original", "earlier");

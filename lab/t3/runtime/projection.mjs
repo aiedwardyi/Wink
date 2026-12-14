@@ -1,3 +1,5 @@
+const confirmedSteer = Symbol("observed steer confirmation");
+
 export function threadProjection(threadId) {
   const runs = new Map();
   const attempts = new Map();
@@ -45,7 +47,18 @@ export function threadProjection(threadId) {
       if (!Object.hasOwn(tables, type)) continue;
       const table = tables[type];
       if (table === runs && frame.event.nodeId && frame.event.nodeId !== payload.rootNodeId) continue;
-      table.set(payload.id, payload);
+      // T3 initially records the user's steer as completed, before the adapter processes it.
+      // Keep the subsequent pending-to-completed transition even if both arrive in one batch.
+      if (table === items && payload.type === "user_message" && payload.inputIntent === "steer") {
+        const prior = table.get(payload.id);
+        const same = prior?.type === "user_message" && prior.inputIntent === "steer" &&
+          prior.messageId === payload.messageId && prior.threadId === threadId && payload.threadId === threadId &&
+          prior.runId === payload.runId && prior.nodeId === payload.nodeId;
+        const read = same && payload.status === "completed" && (prior.status === "pending" || prior[confirmedSteer] === true);
+        table.set(payload.id, { ...payload, [confirmedSteer]: read });
+      } else {
+        table.set(payload.id, payload);
+      }
     }
     for (const check of barriers) check();
   }
@@ -86,6 +99,12 @@ export function observe(state, { run, attempt, items }) {
   state.attemptId = attempt?.id;
 
   const events = [];
+  // A steering restart owns the next attempt as its primary input. Only an additional,
+  // confirmed input on the existing attempt means that the running provider read it.
+  if (inPlace && attempt && run.userMessageId !== state.messageId && input[confirmedSteer] === true && !state.confirmed) {
+    state.confirmed = true;
+    events.push({ type: "steer-confirmed" });
+  }
   // A provider can finish one answer item and start another in the same attempt.
   // Keep the same ordered text for the live stream and the persisted final row.
   const answer = current.filter(item => item.type === "assistant_message" &&

@@ -126,6 +126,7 @@ lines.on("line", line => {
       if (params.expectedTurnId !== turns.get(threadId)?.id) {
         return write({ id, error: { code: -32000, message: "Wrong steer target" } });
       }
+      if (text === "Hold without confirming.") return reply({ turnId: params.expectedTurnId });
       notify("item/completed", { threadId, turnId: params.expectedTurnId, completedAtMs: Date.now(),
         item: { type: "userMessage", clientId: params.clientUserMessageId, id: randomUUID(), content: params.input } });
       reply({ turnId: turns.get(threadId).id });

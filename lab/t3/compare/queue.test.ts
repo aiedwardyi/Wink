@@ -60,3 +60,28 @@ test("Stop preserves both queued texts until separate explicit sends on the sele
     await proof.capture(desktop, "two restored texts delivered once");
   });
 });
+
+test("Stop after a steer with no read confirmation keeps the text without restoring or resending it", { timeout: 90000 }, async () => {
+  const dir = mkdtempSync(".omb-scratch/t3-unconfirmed-");
+  console.log("Wink on T3 with a withheld provider acknowledgement", dir);
+  const proof = evidence(dir, "codex");
+  await proof.run(async openPage => {
+    const desktop = await openPage(pictureContext(), proof.observe);
+    await submit(desktop, "Stop this draft.");
+    await bubble(desktop, "bot", "The draft is still in progress.").waitFor();
+    const correction = "Hold without confirming.";
+    const id = await submit(desktop, correction);
+    assert.equal(proof.receipts.at(-1)?.delivery, "steered");
+    await bubble(desktop, "user", correction).waitFor();
+    const stopped = await interrupt(desktop);
+    assert.deepEqual(stopped.returned, []);
+    await desktop.reload();
+    await desktop.getByText("Stopped", { exact: true }).waitFor();
+    assert.equal(await bubble(desktop, "user", correction).count(), 1);
+    assert.equal(await desktop.getByRole("log").getByText("Steer", { exact: true }).count(), 0);
+    assert.equal(await desktop.locator(composer).inputValue(), "");
+    assert.equal(proof.events.some(event => event.messageId === id && event.type === "steer-confirmed"), false);
+    assert.deepEqual(proof.provider().filter(op => op.input === correction).map(op => op.method), ["turn/steer"]);
+    await proof.capture(desktop, "stopped after an unconfirmed steer");
+  });
+});

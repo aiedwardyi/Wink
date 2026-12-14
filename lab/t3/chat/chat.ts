@@ -17,7 +17,7 @@ export type RunEvent = {
   runId: string;
   attemptId?: string;
   attemptOrdinal?: number;
-  type: "delta" | "done" | "interrupted" | "waiting" | "error";
+  type: "delta" | "done" | "interrupted" | "waiting" | "error" | "steer-confirmed";
   text?: string;
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
@@ -188,6 +188,13 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const held = queued.get(event.messageId);
     const turn = held ?? active;
     if (!turn || turn.runId !== event.runId || !turn.ids.has(event.messageId)) return;
+    if (event.type === "steer-confirmed") {
+      if (held || turn.row.id !== event.messageId || turn.row.steered || !event.attemptId ||
+          (turn.attemptId && event.attemptId !== turn.attemptId)) return;
+      turn.row.steered = true;
+      publish({ kind: "message.patch", threadId, message: turn.row });
+      return;
+    }
     if (event.attemptId && event.attemptOrdinal !== undefined) {
       if (turn.attemptId && turn.attemptId !== event.attemptId) {
         if (event.attemptOrdinal <= turn.ordinal! || turn.row.id !== event.messageId) return;
@@ -301,7 +308,6 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     } else {
       modelSelection = target;
       pendingModelSelection = null;
-      if (delivery === "steered") row.steered = true;
       // A steered receipt alone cannot distinguish an in-place steer from a new attempt.
       if (delivery === "steered" && active?.runId === runId) {
         active.ids.add(sendId);

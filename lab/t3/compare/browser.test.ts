@@ -27,6 +27,8 @@ test("real ACP replacement behind a same-run steer, including live reload", { ti
     await desktop.locator(stop).waitFor();
     await proof.capture(desktop, "replacement reloaded");
     assert.equal(await bubble(desktop, "bot", "pending").count(), 0);
+    assert.equal(await desktop.getByRole("log").getByText("Steer", { exact: true }).count(), 0,
+      "a restarted provider attempt must not show an in-place Steer marker");
     await screenshot(desktop, "acp-replacement-desktop");
     await settled(desktop, "ACP reply");
     await desktop.reload();
@@ -80,6 +82,8 @@ test("real Codex delivery through Wink across desktop and offline phone", { time
     await desktop.reload();
     await settled(desktop, "reply " + quick);
     await capture(desktop, "in-place and queue reloaded");
+    assert.equal(await desktop.getByRole("log").getByText("Steer", { exact: true }).count(), 1);
+    assert.equal(events.filter(event => event.type === "steer-confirmed" && event.messageId === steer).length, 1);
     await screenshot(desktop, "monday-desktop");
     console.log("In-place steer, same run and attempt, ordinary queue drained");
 

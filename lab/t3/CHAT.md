@@ -41,10 +41,11 @@ Run the shared checks locally with the same pinned files and RAM gate.
 
 ```powershell
 node lab/t3/chat/verify.ts "$cards/ram-gate.mjs" types shared
+node lab/t3/chat/view-verify.ts "$cards/ram-gate.mjs"
 node lab/t3/inner/verify.ts "$cards/ram-gate.mjs" --shared
 ```
 
-The first command checks types and runs the original grant, access and stock client tests. The second checks the inner types and mount contracts, then runs `compare/shared-styled.test.ts`. Each styled run prints its own `.omb-scratch/T3-SHARED-1214-ui-*` directory. It contains full-window captures, a picture manifest and `events.jsonl` with synthetic browser observations, allowed and denied RPC names, provider actions and teardown checks.
+The first command checks types and runs the original grant, access and stock client tests. The second checks the trial dividers, Steer, reloading and both a direct tap and a swipe to older history. Only the lab build suppresses the jump to the bottom when a finger lifts on Show earlier messages. The last command checks the inner types and mount contracts, then runs `compare/shared-styled.test.ts`. Each styled run prints its own `.omb-scratch/T3-SHARED-1214-ui-*` directory. It contains full-window captures, a picture manifest and `events.jsonl` with synthetic browser observations, allowed and denied RPC names, provider actions and teardown checks.
 
 Use `withShared({ mountInner, drive })` from `compare/shared.ts` with `mountInner` from `inner/mount.ts`. The host supplies a fresh guarded page, frozen route metadata and one existing native thread ID. The callback `drive({ wink, page, host, threadId, inner, openInner })` receives Wink's ChatView and the styled T3 page. Call `await openInner(392)` for another touch context on the same native thread. The helper closes its browser contexts and revokes sessions on exit.
 
@@ -62,6 +63,7 @@ The integration entry is `withChat(openT3, drive)` in `chat/browser.ts`. Inject 
 
 The server opens one empty workspace per session. It binds to an ephemeral IPv4 loopback port. The browser harness attaches a random session header only for that origin. The bridge checks the host, origin and session and serves a fixed set of in-memory assets and Wink routes. It has no proxy or generic runtime endpoint. Reload reconstructs the transcript and partial stream from session memory. Closing the session discards them.
 
+- The Wink trial labels an in-place correction Steer only after the same input on the active attempt moves from pending to completed. The initial item can already say completed before the adapter processes it. A command receipt alone is ambiguous. In the scripted Codex test that withholds confirmation, Stop leaves the correction visible without a Steer label, a returned draft or a repeat send. The trial has no separate recovery notice for this case.
 - A normal send starts with `queue`. During a run it requests `steer`. Ctrl+Enter requests `queue`. T3 decides delivery. The bridge only tracks receipts and rows for display.
 - A steer on the same attempt retains the stream. A newer attempt resets the partial and takes ownership even when T3 returns `steered` on the same run. Stop checks the displayed message and saves the partial with Wink's stopped marker. A failed interrupt still delivers any racing completion.
 - A waiting event keeps the active turn open. A delta resumes it. The final text replaces the partial reply. Retry forks only the latest user line with a fresh ID.

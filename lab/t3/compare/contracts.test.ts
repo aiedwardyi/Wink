@@ -61,6 +61,20 @@ test("simulated steered restart resets once and ignores delayed older text and c
   await chat.close();
 });
 
+test("an unconfirmed steer stays visible as text and Stop never resends it", async () => {
+  const { chat, fixture, bot, send, runId } = await manual();
+  await send("second");
+  const row = () => bot().messages.find(m => m.id === "second");
+  assert.equal(row()?.text, "second");
+  assert.ok(!row()?.steered, "the send receipt cannot confirm a steer");
+  const stopped = await chat.stop("second", {});
+  assert.deepEqual(stopped.returned, []);
+  assert.ok(!row()?.steered);
+  assert.equal(fixture.calls.length, 2);
+  assert.equal(fixture.stops[0]?.runId, runId);
+  await chat.close();
+});
+
 test("simulated in-place steer retains its partial", async () => {
   const { chat, fixture, stream, send, runId } = await manual();
   await send("second");
