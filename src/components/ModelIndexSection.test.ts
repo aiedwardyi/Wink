@@ -15,7 +15,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 
 import { ModelIndexSection } from "./ModelIndexSection";
-import { dodge, nearestEffort } from "./ModelIndexPlot";
+import { alignLabel, dodge, nearestEffort } from "./ModelIndexPlot";
 import { PhoneBadge, ProviderChips, placeNames } from "./ModelIndexPhone";
 import { ProviderMark } from "./ProviderIcons";
 
@@ -331,6 +331,14 @@ describe("promo price on the cost tab", () => {
 });
 
 describe("score vs cost", () => {
+  it("pairs the native model menu and its options with the theme's panel and ink colors", () => {
+    const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
+    expect(select.options.length).toBeGreaterThan(0);
+    for (const item of [select, ...select.options]) {
+      expect([...item.classList]).toEqual(expect.arrayContaining(["bg-panel", "text-ink"]));
+    }
+  });
+
   it("shows the model rank only for its best effort and highlights the selected series", () => {
     const model = host.querySelector<HTMLSelectElement>("[data-mi-model]")!;
     act(() => {
@@ -559,6 +567,17 @@ describe("index tabs", () => {
   });
 });
 
+function measureLabels(fonts: string[] = []) {
+  const ctx = {
+    set font(value: string) {
+      fonts.push(value);
+    },
+    measureText: (text: string) => ({ width: text.length * 6 }),
+  };
+  // SAFETY: the chart only sets `font` and calls `measureText` on its 2D context.
+  return vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+}
+
 describe("score vs cost axis", () => {
   const rebuild = async (width: number) => {
     vi.stubGlobal(
@@ -638,14 +657,7 @@ describe("score vs cost axis", () => {
 
   it("measures labels in the font the app is drawn in", async () => {
     const fonts: string[] = [];
-    const ctx = {
-      set font(value: string) {
-        fonts.push(value);
-      },
-      measureText: (text: string) => ({ width: text.length * 6 }),
-    };
-    // SAFETY: the chart only sets `font` and calls `measureText` on its 2D context.
-    const getContext = vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+    const getContext = measureLabels(fonts);
     document.documentElement.style.fontFamily = "serif";
     document.body.style.fontFamily = '"Space Grotesk", sans-serif';
     try {
@@ -1445,6 +1457,90 @@ describe("chart layout", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("keeps chart label connectors axis-aligned and distinct from effort lines", async () => {
+    await render(false, 594);
+    pick("Benchmark", "General Work");
+    const labels = [...host.querySelectorAll("svg[role=img] text[data-mi-label]")].filter(shown);
+    const lines = labels.map((label) => label.previousElementSibling!).filter(shown);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [x1, y1, x2, y2] = numbers(line.getAttribute("style")!.split(")")[0]!);
+      expect(x1 === x2 || y1 === y2).toBe(true);
+      expect([x1, y1]).not.toEqual([x2, y2]);
+      expect(line.hasAttribute("stroke-dasharray")).toBe(true);
+    }
+  });
+
+  it("keeps desktop connectors at least four pixels long after rounding the path", async () => {
+    measureLabels();
+    await render(false, 620);
+    pick("Benchmark", "General Work");
+    const labels = [...host.querySelectorAll("svg[role=img] text[data-mi-label]")].filter(shown);
+    const lines = labels.map((label) => label.previousElementSibling!).filter(shown);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [x1, y1, x2, y2] = numbers(line.getAttribute("style")!.split(")")[0]!);
+      expect.soft([x1, y1]).not.toEqual([x2, y2]);
+      expect(Math.hypot(x2! - x1!, y2! - y1!)).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it("keeps a phone fallback label outside the selection ring with a connector", () => {
+    const at = { x: 45, y: 60 };
+    const text = "Model Alpha";
+    const frame = { left: 0, right: 134, top: 0, bottom: 120 };
+    // The frame blocks the sides and two marks block the nearby spots above and below.
+    const taken = [49, 74].map((y) => ({ x: 53, y, w: 2, h: 2 }));
+    const label = placeNames([{ id: "model", text, at }], [at], frame, taken).get("model")!;
+    const w = width(text, 12.5);
+    expect(label.anchor).toBe("middle");
+    expect.soft(covers({ x: label.x - w / 2, y: label.y - 12, w, h: 16 }, { ...at, r: 12 })).toBe(false);
+    expect(label.leader).toBeDefined();
+  });
+
+  it("keeps every phone connector longer than the label halo and the halo off the selection ring", () => {
+    const bad: string[] = [];
+    let drawn = 0;
+    for (const text of ["Grok 4.7", "GPT-6 Luna", "Sonnet 5.5", "Opus 5.5", "Model Alpha"]) {
+      const w = width(text, 12.5);
+      // Dots near the top and bottom edges push ring spots back toward the dot.
+      for (let y = 2; y <= 118; y += 2) {
+        const at = { x: 45, y };
+        // Two marks block the nearby spots above and below, as in the case above.
+        const taken = [y - 11, y + 14].map((markY) => ({ x: 53, y: markY, w: 2, h: 2 }));
+        for (let right = 96; right <= 170; right += 2) {
+          const label = placeNames([{ id: "model", text, at }], [at], { left: 0, right, top: 0, bottom: 120 }, taken).get("model");
+          if (!label?.leader) continue;
+          drawn++;
+          const [from, to] = label.leader;
+          // The name's 2px panel halo paints over anything under it.
+          const halo = { x: label.x - w / 2 - 2, y: label.y - 14, w: w + 4, h: 20 };
+          if (Math.hypot(to.x - from.x, to.y - from.y) < 4 || covers(halo, { ...at, r: 12 })) bad.push(`${text} y${y} r${right}`);
+        }
+      }
+    }
+    expect(drawn).toBeGreaterThan(0);
+    expect(bad).toEqual([]);
+  });
+
+  it("keeps aligned labels inside the right and bottom edges", () => {
+    const frame = { left: 0, top: 0, right: 200, bottom: 150 };
+    expect.soft(alignLabel({ x: 197, y: 50 }, 160, 80, 40, 15, frame).x + 40).toBe(200);
+    expect(alignLabel({ x: 50, y: 149 }, 80, 135, 40, 15, frame).y + 15).toBe(150);
+  });
+
+  it("keeps an offset phone label above or below its own badge when the chart edge is close", () => {
+    const at = { x: 186, y: 35 };
+    const names = placeNames([{ id: "model", text: "Model", at }], [at],
+      { left: 0, right: 200, top: 0, bottom: 150 }, [{ x: 0, y: 0, w: 170, h: 60 }]);
+    const label = names.get("model")!;
+    expect(label.leader).toBeDefined();
+    const [from, to] = label.leader!;
+    expect(from.x).toBe(at.x);
+    expect(to.x).toBe(at.x);
+    expect(to.y).toBeGreaterThan(from.y);
   });
 
   it("overlaps no name with another name or a marker on the phone chart at 390", async () => {

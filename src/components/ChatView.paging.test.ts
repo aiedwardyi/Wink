@@ -188,6 +188,33 @@ const touch = (el: HTMLElement, type: string, clientY: number) => {
 const button = (host: HTMLElement, label: string) =>
   Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
 
+it("sends a choice from a detached room search result and shows the accepted answer there", async () => {
+  const thread = rows(0, 1000);
+  const ask: Message = { id: "m5", at: 1, role: "bot", kind: "options", from: { botId: "a", name: "A", color: "blue" },
+    card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  thread[5] = ask;
+  const group = { ...room(thread.slice(-200), true), memberIds: ["a"] };
+  pagedServer(group.threadId, thread, { bots: [bot([], false)], groups: [group] });
+  const served = fetch;
+  const posts: object[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url !== "/api/groups/g/messages" || init?.method !== "POST") return served(url, init);
+    const body = JSON.parse(String(init.body));
+    posts.push(body);
+    const message = { ...row(1000), text: body.text, answersCard: body.cardId, sendId: body.sendId };
+    return Response.json({ ok: true, threadId: group.threadId, idle: true, message }, { status: 202 });
+  });
+  const host = await mount("room");
+  await vi.waitFor(() => expect(host.textContent).toContain("row 999;"));
+  await act(async () => store.dispatch({ type: "select", id: group.id }));
+  await act(async () => store.dispatch({ type: "focusMessage", threadId: group.threadId, messageId: ask.id }));
+  await vi.waitFor(() => expect(button(host, "Yes, swap")).toBeDefined());
+  await act(async () => button(host, "Yes, swap")!.click());
+  expect(posts).toEqual([expect.objectContaining({ threadId: group.threadId, cardId: ask.id, text: "Yes, swap", answered: "Yes, swap" })]);
+  expect(host.querySelector('[data-ask-user-record="answered"]')).toBeTruthy();
+  expect(store.state.groups[0]!.messages.some(m => m.id === ask.id)).toBe(false);
+});
+
 function editFixture() {
   const answer = (id: string): Message => ({
     id: `${id}-reply`, parentId: id, at: 2, role: "bot", kind: "text", text: "Here is the answer.",
