@@ -241,8 +241,14 @@ export class MyRoomBotTurns {
       ].flatMap(([name, owner]) => (owner ? [`${JSON.stringify(name)} (${JSON.stringify(owner)})`] : []));
       const me = JSON.stringify(room.me.name);
       const works = joinedWorks(roomId);
+      // a line from one of the host's PCs asks as the host
+      const may = (id: string) => id === room.me.id || works.has(state.hostSeats?.includes(id) ? "host" : id);
       const sender = senderId(entry);
-      const readOnly = entry.author.kind === "bot" || (sender !== room.me.id && !works.has(sender));
+      // a bot's line asks as its owner and as whoever started its request
+      const find = (id: string) => joinedEntry(roomId, id);
+      const rootId = entry.author.kind === "bot" ? roomTurnRoot(entry, find) : undefined;
+      const root = rootId ? find(rootId) : null;
+      const readOnly = entry.author.kind === "bot" ? !root || !may(senderId(root)) || !may(entry.author.owner ?? "host") : !may(sender);
       if (readOnly && !this.deps.readOnlyTurns(local.id, threadId)) {
         const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id);
         setMyRoomBotTurn(roomId, bot.id, threadId, posted.ok ? posted.value.seq : entry.seq);
@@ -255,7 +261,7 @@ export class MyRoomBotTurns {
         ? inert` "Can make bots work" on ${JSON.stringify(state.host)}'s Wink: ${state.people.map((person) => `${JSON.stringify(person.name)} ${person.works ? "on" : "off"}`).join(", ")}; your @ to ${JSON.stringify(state.host)}'s bots asks as ${me}.`
         : "";
       const owner = entry.author.kind === "bot" ? ownerOf(entry.author.owner) : undefined;
-      const asker = `${JSON.stringify(entry.author.name)}${owner ? ` (${JSON.stringify(owner)}'s bot)` : ""}`;
+      const asker = `${JSON.stringify(entry.author.name)}${owner ? ` (${JSON.stringify(owner)}'s bot)` : ""}${root ? ` on behalf of ${JSON.stringify(root.author.name)}` : ""}`;
       // only this PC's person may name a file on it with @: every other name and word goes in inert
       const ours = (line: JoinedEntry) => line.author.kind !== "bot" && senderId(line) === room.me.id;
       const said = (line: JoinedEntry, text: string) => (ours(line) ? asIs(text) : text);

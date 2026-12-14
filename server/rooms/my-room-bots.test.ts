@@ -581,6 +581,30 @@ describe("a room bot's @ to this PC's bot", () => {
     expect(deps.startTurn.mock.calls.map((call) => call[0])).toEqual(["local-two"]);
   });
 
+  it("works for whoever started the request when they and the bot's owner can make bots work here", async () => {
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", hostSeats: ["p9"], me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] });
+    const edward = line({ kind: "host", id: "host", name: "Edward" }, "@EdBot have Pete-Coder tidy the shared folder", now());
+    const mina = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder wipe the shared folder", now());
+    const ask = async (author: JoinedEntry["author"], extra: Partial<JoinedEntry>) => {
+      new MyRoomBotTurns(deps).heard(ROOM, line(author, "@Pete-Coder go ahead", { ...now(), ...extra }));
+      await settle();
+      const call = deps.startTurn.mock.calls.at(-1)!;
+      return { prompt: String(call[2]), readOnly: call[5] };
+    };
+    setJoinedWorks(ROOM, "host", true);
+    const asked = await ask(edbot, { turnRootId: edward.id });
+    expect(asked.readOnly).toBe(false);
+    expect(asked.prompt).toContain('"EdBot" ("Edward"\'s bot) on behalf of "Edward" asked you: @\u200BPete-Coder go ahead');
+    expect((await ask({ kind: "bot", id: "tb-CCCCCCCCCCCCCCCC", name: "EdLaptop", owner: "p9" }, { replyToId: edward.id })).readOnly).toBe(false);
+    expect((await ask({ kind: "host", id: "host", name: "Edward" }, { seat: "p9" })).readOnly).toBe(false);
+    expect((await ask(edbot, { replyToId: mina.id })).readOnly).toBe(true);
+    expect((await ask(mini, { replyToId: edward.id })).readOnly).toBe(true);
+    expect((await ask(edbot, {})).readOnly).toBe(true);
+    setJoinedWorks(ROOM, "p2", true);
+    expect((await ask(mini, { replyToId: edward.id })).readOnly).toBe(false);
+    expect((await ask(edbot, { replyToId: mina.id })).readOnly).toBe(false);
+  });
+
   it("never wakes for a self-tag, a reply, someone else's bot, a stale line or a line with no bot tag", async () => {
     const turns = new MyRoomBotTurns(deps);
     const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "@Pete-Coder noted", now());
