@@ -468,3 +468,19 @@ it.each(["bot", "group"])("drops an offline move of a new unranked %s that a pee
   const state = again.store().state;
   expect([...state.bots, ...state.groups].find((item) => item.id === "d")?.rank).toBe("Z");
 });
+
+it("ranks every unranked joined room above a drop", async () => {
+  localStorage.setItem("sidebar.seed.host", "1");
+  const rows = [...ranked, { ...bots[0]!, id: "d", name: "d", threadId: "t-d" }];
+  const rooms = ["one", "two"];
+  try {
+    const page = await mount({ joined: Promise.resolve(), rooms, rows });
+    await vi.waitFor(() => expect(page.rows()).toEqual(["a", "b", "c", "joined:one", "joined:two", "d"]));
+    await page.drag("a", "d");
+    expect(page.rows()).toEqual(["b", "c", "joined:one", "joined:two", "d", "a"]);
+    const layout = loadJoinedRoomLayout();
+    expect([layout.one?.rank, layout.two?.rank].every(Boolean)).toBe(true);
+  } finally {
+    for (const id of rooms) forgetJoinedRoom(id);
+  }
+});

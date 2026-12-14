@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { roomAuthorIsMine } from "../../shared/room-routing";
 
 import { useI18n } from "@/lib/i18n";
@@ -14,6 +14,9 @@ export function useSidebarRooms() {
   const { state, dispatch, originalRank } = useStore();
   const rooms = useJoinedRooms();
   const [layout, setLayout] = useState(loadJoinedRoomLayout);
+  // One drop can patch several joined rooms before the next render.
+  const latest = useRef(layout);
+  latest.current = layout;
   useEffect(() => {
     const changed = (event: Event) => setLayout((event as CustomEvent<JoinedRoomLayout>).detail);
     window.addEventListener(ROOM_LAYOUT_EVENT, changed);
@@ -37,11 +40,12 @@ export function useSidebarRooms() {
   const patch = useCallback<typeof dispatch>((action) => {
     const id = action.type === "patchGroup" ? joinedRoomIdOf(action.groupId) : null;
     if (id && action.type === "patchGroup") {
-      const next = { ...layout, [id]: { ...layout[id], ...action.patch } };
+      const next = { ...latest.current, [id]: { ...latest.current[id], ...action.patch } };
+      latest.current = next;
       setLayout(next);
       saveJoinedRoomLayout(next);
     } else dispatch(action);
-  }, [layout, dispatch]);
+  }, [dispatch]);
   return { state: merged, dispatch: patch, originalRank };
 }
 
