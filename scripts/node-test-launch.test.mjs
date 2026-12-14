@@ -6,10 +6,38 @@ import { expect, it } from "vitest";
 
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
+// Observe the runner before its preload, so a regression fails before any window can open.
+const guardSource = `
+  require("node:diagnostics_channel").subscribe("child_process", ({ process: child }) => {
+    const spawn = child.spawn;
+    child.spawn = function (options) {
+      if (process.platform === "win32" && !options.windowsHide) throw Error("unhidden test child");
+      return spawn.call(this, options);
+    };
+  });
+`;
+
 it("loads the Windows guard before Vitest resolves its config and forks workers", () => {
   for (const name of ["test:watch", "test:fragile", "broker:test"]) {
     expect.soft(scripts[name]).toMatch(/^node --require=\.\/scripts\/node-test-windows\.cjs /);
   }
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const shard = ci.split("\n").find((line) => line.includes("vitest.mjs run $files"));
+  expect(shard).toContain("node --require=./scripts/node-test-windows.cjs ");
+});
+
+it("forwards CLI fixture input, output and failure status through hidden pipes", () => {
+  const script = `
+    process.stdin.pipe(process.stdout);
+    process.stderr.write(process.env.FIXTURE_MESSAGE);
+    process.exitCode = 7;
+  `;
+  const result = spawnSync(process.execPath, ["-e", `${guardSource}
+    require("./test/fixtures/windows/forward.cjs")(process.execPath, ["-e", process.argv[1]], { FIXTURE_MESSAGE: "diagnostic" });
+  `, script], { windowsHide: true, input: "request", encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(7);
+  expect(result.stdout).toBe("request");
+  expect(result.stderr).toBe("diagnostic");
 });
 
 it.runIf(process.platform === "win32")("hides Vitest's drive probe and worker before native spawn", () => {
@@ -45,16 +73,7 @@ it("hides isolated test children before launch and reports a failing assertion",
   const dir = mkdtempSync(join(tmpdir(), "node test "));
   try {
     const guard = join(dir, "guard.cjs");
-    // Observe the runner before its preload, so a regression fails before any window can open.
-    writeFileSync(guard, `
-      require("node:diagnostics_channel").subscribe("child_process", ({ process: child }) => {
-        const spawn = child.spawn;
-        child.spawn = function (options) {
-          if (process.platform === "win32" && !options.windowsHide) throw Error("unhidden test child");
-          return spawn.call(this, options);
-        };
-      });
-    `);
+    writeFileSync(guard, guardSource);
     const files = [true, false].map((pass) => {
       const file = join(dir, `case ${pass}.cjs`);
       writeFileSync(file, `

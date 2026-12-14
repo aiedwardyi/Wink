@@ -37,6 +37,8 @@ Three layers:
 
 `pnpm test` runs vitest behind `scripts/test-floor.mjs`, which fails the run when fewer tests register than a fixed floor. That catches a config or glob change that drops a large part of the suite, not one missing file.
 
+On Windows, use the wrapper below for targeted Vitest runs. It loads the guard before Vite checks mapped drives, which happens before the project config loads.
+
 Some suites boot the real server: `server/index.test.ts` and the others that import `server/index.ts`. They are the slow part of the suite. To run only the files you touched:
 
 ```powershell
