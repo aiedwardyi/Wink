@@ -716,3 +716,22 @@ it('joined remembered host work survives a chat round trip',async()=>{
  trace('joined-round-trip',rows())
  expect(rows()).toEqual([['live:review','unreachable','-']])
 })
+it('joined lost teammate bot keeps its last update while others keep talking',async()=>{
+ motion()
+ const {id,status,client,frame,state,me}=await joinedWorkers()
+ onTestFinished(()=>client.stop())
+ const now=Date.now()
+ const other={id:'other',name:'Peer'}
+ const meta=()=>$('[data-group-job="live:tb"] [data-job-meta]')?.textContent
+ await frame({kind:'state',state:{...state,version:2,people:[me,other],teamBots:[{id:'tb',owner:other.id,name:'Team',color:'blue'}]}})
+ await frame({kind:'entry',entry:{seq:3,id:'e3',at:now-10*60_000-500,author:{kind:'host',id:'host',name:'Host'},text:'Team, please check'}})
+ await status({working:[{id:'tb',since:now-40*60_000}],online:[me.id,other.id]});await joinedFrame(id)
+ await status({online:[me.id]});await joinedFrame(id)
+ trace('owner-lost',[rows(),meta()])
+ expect(meta()).toBe('last update 10 min ago')
+ await frame({kind:'entry',entry:{seq:4,id:'e4',at:now-1000,author:{kind:'host',id:'host',name:'Host'},text:'Anyone?'}});await joinedFrame(id)
+ trace('host-talks-later',[rows(),meta()])
+ expect(meta()).toBe('last update 10 min ago')
+ await status({online:[me.id,other.id]});await joinedFrame(id)
+ expect(rows()).toEqual([])
+})

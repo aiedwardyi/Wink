@@ -154,6 +154,8 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     else Object.assign(made, ended, { state: "done", answerId: row.id, took: Math.max(0, row.at - made.since) });
   });
   const now: GroupJob[] = [];
+  // rows that remember when their own bot was last heard; the room's time says nothing about that PC
+  const heardOwn = new Set<GroupJob>();
   const add = (entry: LiveBot, state: "working" | "queued" | "unreachable") => {
     const bot = botOf.get(entry.id);
     if (!bot || now.some((each) => each.botId === bot.id)) return;
@@ -161,6 +163,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: roomBotPc(bot, input), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
     if (state !== "unreachable" && needs?.has(bot.id)) made.state = "waiting";
     now.push(made);
+    return made;
   };
   for (const entry of working) add(entry, "working");
   for (const id of queued) add({ id }, "queued");
@@ -179,7 +182,8 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
       const reply = lastReply?.get(bot.id);
       if (reply !== undefined && after(reply)) continue;
       // its last update is the last line heard while it was here, not when it started
-      add({ ...lost, since: Math.max(lost.since ?? 0, lost.heard ?? 0) }, "unreachable");
+      const row = add({ ...lost, since: Math.max(lost.since ?? 0, lost.heard ?? 0) }, "unreachable");
+      if (row && lost.heard !== undefined) heardOwn.add(row);
       continue;
     }
     // A later answer or cancellation cannot inherit the old question.
@@ -196,7 +200,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const bot = botOf.get(current.botId);
     if (bot && (current.state === "unreachable" || !roomBotReachable(bot, input))) {
       current.state = "unreachable";
-      current.since = Math.max(current.since, heard ?? 0);
+      if (!heardOwn.has(current)) current.since = Math.max(current.since, heard ?? 0);
     }
   }
   const finished = all.filter((each) => ENDED.has(each.state)).slice(0, FINISHED_MAX);
