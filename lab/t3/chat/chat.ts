@@ -20,8 +20,9 @@ export type RunEvent = {
   runId: string;
   attemptId?: string;
   attemptOrdinal?: number;
-  type: "delta" | "done" | "interrupted" | "waiting" | "error" | "steer-confirmed";
+  type: "delta" | "done" | "interrupted" | "waiting" | "error" | "steer-confirmed" | "projection";
   text?: string;
+  project?: (turnId: string, publish: Publish) => void;
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
   send: (input: Send, requester?: string) => Promise<Receipt>;
@@ -52,6 +53,7 @@ const acp = scripted("acp", ["scripted"]);
 
 type Body = Record<string, unknown>;
 type Attempt = {
+  requester?: string;
   runId: string;
   attemptId?: string;
   ordinal?: number;
@@ -62,7 +64,7 @@ type Attempt = {
   partial: string;
   waiting: boolean;
 };
-type Publish = (frame: object) => void;
+type Publish = (frame: object, page?: string) => void;
 const validId = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value);
 
 function only(body: Body, keys: string[]) {
@@ -107,6 +109,11 @@ export type ChatOptions = {
     selection: ModelSelection;
     history?: Message[];
     onMessages?: (rows: Message[]) => void;
+    connection?: {
+      replay: (write: Publish, page: string) => void;
+      finish: (runId: string) => void;
+      pickedUp: (messageId: string) => void;
+    };
   };
 };
 
@@ -160,16 +167,18 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     live?.onMessages?.(structuredClone(messages));
   }
 
-  function replay(write: Publish) {
+  function replay(write: Publish, page?: string) {
     if (!active) return;
     write(runtimeFrame(active, { type: "turn.started" }));
     if (active.partial) write(runtimeFrame(active, {
       type: "content.delta", streamKind: "assistant_text", delta: active.partial,
     }));
+    if (page) live?.connection?.replay(write, page);
   }
 
   function finish(turn: Attempt, ok: boolean) {
     if (active !== turn) return;
+    live?.connection?.finish(turn.runId);
     active = undefined;
     publish(runtimeFrame(turn, { type: "turn.completed", ok }));
   }
@@ -189,6 +198,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   function start(turn: Attempt) {
     if (active) keepPartial(active);
     if (queued.delete(turn.row.id)) {
+      live?.connection?.pickedUp(turn.row.id);
       const receipt = receipts.get(turn.row.id)!;
       receipt.body = { threadId, message: turn.row };
     }
@@ -213,6 +223,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const held = queued.get(event.messageId);
     const turn = held ?? active;
     if (!turn || turn.runId !== event.runId || !turn.ids.has(event.messageId)) return;
+    if (event.type === "projection" && (!live?.connection || !event.project || turn.row.id !== event.messageId)) return;
     if (event.type === "steer-confirmed" && (held || turn.row.id !== event.messageId ||
         turn.ids.size < 2 || turn.row.steered || !event.attemptId ||
         (turn.attemptId && event.attemptId !== turn.attemptId))) return;
@@ -251,6 +262,10 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       if (event.type === "interrupted") return removeQueued(held);
       start(held);
     }
+    if (event.type === "projection") {
+      event.project!(turn.turnId, publish);
+      return;
+    }
     if (event.type === "delta") {
       if (typeof event.text !== "string") return;
       if (turn.waiting) {
@@ -280,7 +295,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   function removeQueued(turn: Attempt) {
     if (!queued.delete(turn.row.id)) return;
     receipts.get(turn.row.id)!.body = { cancelled: true, threadId };
-    publish({ kind: "queue.cancelled", botId, sends: [queuedRow(turn)] });
+    publish({ kind: "queue.cancelled", botId, sends: [queuedRow(turn)] }, live?.connection && turn.requester);
     announce();
   }
 
@@ -289,7 +304,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const { sendId, text, deliver } = body;
     if (body.threadId !== threadId || !validId(sendId) || typeof text !== "string" || !text.trim()
       || (deliver !== undefined && deliver !== "after")) throw new Refusal(400, "Unsupported send");
-    const key = JSON.stringify([text, deliver]);
+    const key = JSON.stringify([text, deliver, live?.connection && requester]);
     const previous = receipts.get(sendId);
     if (previous) {
       if (previous.key !== key) throw new Refusal(409, "Message ID already used");
@@ -300,6 +315,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const profile = profiles.find(item => item.instanceId === target.instanceId)!;
     const current = currentTurn();
     const mode = current && !deliver ? "steer" : "queue";
+    if (live?.connection && mode === "steer" && current?.requester !== requester) {
+      throw new Refusal(403, "Steer requires the initiating page");
+    }
     if (live && current && mode === "steer" && !sameModelSelection(current.row.trialSelection, target)) {
       throw new Refusal(409, "Cannot change the model or effort of a live steer");
     }
@@ -324,7 +342,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       parentId: fork?.parentId, waited: deliver === "after" || undefined,
     };
     const { delivery, runId } = receipt;
-    const turn: Attempt = { runId, turnId: sendId, provider: profile.driverKind,
+    const turn: Attempt = { runId, requester, turnId: sendId, provider: profile.driverKind,
       row, ids: new Set([sendId]), partial: "", waiting: false };
     const accepted = { key, body: delivery === "queued"
       ? { queued: true, threadId, queueId: sendId, actedAt: row.at }
@@ -383,10 +401,21 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       if (cancelOnly && !confirmed.has(id)) throw new Refusal(409, "Queue cancellation not confirmed");
       for (const item of candidates) {
         if (!confirmed.has(item.row.id) || queued.get(item.row.id) !== item) continue;
-        if (!queuedOnly) returned.push(queuedRow(item));
+        if (!queuedOnly && (!live?.connection || item.requester === requester)) returned.push(queuedRow(item));
         removeQueued(item);
       }
-      if (active === turn) interrupt(turn);
+      if (active === turn) {
+        // The interruption projection can carry a final delta before Stop returns.
+        if (live?.connection) {
+          for (const event of raced) {
+            if (event.runId !== turn.runId || event.messageId !== id || event.attemptId !== turn.attemptId ||
+                event.attemptOrdinal !== turn.ordinal) continue;
+            if (event.type === "interrupted" || event.type === "done" || event.type === "error") break;
+            if (event.type === "delta" && typeof event.text === "string") turn.partial += event.text;
+          }
+        }
+        interrupt(turn);
+      }
     } finally {
       stopping = undefined;
       for (const event of raced) onEvent(event);
@@ -410,8 +439,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     stop, patch, retry, replay, profiles,
     send(body: Body, requester?: string) { return dispatch(body, requester); },
     get profile() { return profiles.find(item => item.instanceId === selected.instanceId)!; },
-    snapshot() {
-      return { bots: [bot()], groups: [], queued: { [threadId]: [...queued.values()].map(queuedRow) } };
+    snapshot(page?: string) {
+      const pending = [...queued.values()].filter(item => !live?.connection || item.requester === page);
+      return { bots: [bot()], groups: [], queued: { [threadId]: pending.map(queuedRow) } };
     },
     async close() {
       closed = true;

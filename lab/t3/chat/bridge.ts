@@ -37,6 +37,8 @@ type Decision = { requestId: string; behavior: "allow" | "deny" | "answer"; mess
 export type BridgeOptions = ChatOptions & {
   live?: { instances: InstanceInfo[]; selection: ModelSelection; history?: Message[]; onMessages?: (rows: Message[]) => void };
   handlers?: {
+    authorized?: (page: string) => boolean;
+    cancelPending?: () => void;
     respond?: (requester: string, decision: Decision) => Promise<unknown>;
     recover?: (requester: string) => Promise<unknown>;
     acknowledge?: (requester: string, ids: string[]) => Promise<unknown>;
@@ -52,7 +54,7 @@ function decision(body: Body): Decision {
   return { requestId, behavior, message };
 }
 
-type Connect = (open: OpenT3, root: string, publish: (frame: object) => void, options: BridgeOptions) => Promise<Chat>;
+type Connect = (open: OpenT3, root: string, publish: (frame: object, page?: string) => void, options: BridgeOptions) => Promise<Chat>;
 
 export async function startBridge(openT3: OpenT3, assets: Assets, options: BridgeOptions = {}, connect: Connect = openChat) {
   const token = randomBytes(32).toString("hex");
@@ -63,11 +65,19 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
   let closing: Promise<void> | undefined;
   let commands = Promise.resolve();
   const position = () => cursor + ":" + sequence;
-  function publish(frame: object) {
+  function publish(frame: object, page?: string) {
     sequence++;
-    for (const res of streams.keys()) res.write("id: " + position() + "\ndata: " + JSON.stringify({ ...frame, seq: sequence }) + "\n\n");
+    for (const [res, client] of streams) {
+      if (page !== undefined && page !== client) continue;
+      if (handlers?.authorized && (!client || !handlers.authorized(client))) {
+        res.destroy();
+        continue;
+      }
+      res.write("id: " + position() + "\ndata: " + JSON.stringify({ ...frame, seq: sequence }) + "\n\n");
+    }
   }
 
+  const handlers = options.live && options.handlers;
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(join(scratch, "chat-"));
   const discard = () => rm(root, { recursive: true, force: true });
@@ -76,7 +86,6 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
     try { await chat.close(); } finally { await discard(); }
     throw new Refusal(503, "Live chat is unavailable");
   }
-  const handlers = options.live && options.handlers;
   const base = "/api/bots/" + botId;
   const thread = "/api/threads/" + threadId;
   const page = thread + "/messages";
@@ -87,7 +96,7 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
     streams.set(res, client);
     const write = (frame: object) => { res.write("data: " + JSON.stringify(frame) + "\n\n"); };
     write({ kind: "hello", resumed: false, cursor: position(), now: Date.now() });
-    chat.replay(write);
+    chat.replay(write, client);
     const timer = setInterval(() => write({ kind: "ping", now: Date.now() }), 10000);
     res.once("close", () => {
       clearInterval(timer);
@@ -111,6 +120,7 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
       if (!requester) throw new Refusal(403, "Missing trial page");
       return requester;
     }
+    if (handlers?.authorized && !handlers.authorized(owner())) throw new Refusal(403, "Unassigned trial page");
     const json = (value: unknown) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
@@ -125,7 +135,7 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
       if (url === "/api/events" || url.startsWith("/api/events?")) return events(res, requester);
       if (url.startsWith("/api/bots?")) {
         const query = new URLSearchParams(url.slice("/api/bots?".length));
-        const state = chat.snapshot();
+        const state = chat.snapshot(requester);
         return json({ ...state, bots: state.bots.map(bot => history.botPage(bot, query)), cursor: position() });
       }
       if (url === page || url.startsWith(page + "?")) {
@@ -166,6 +176,7 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
       const body = await readBody(req);
       // Order acknowledgements only. Even a busy send goes straight to T3.
       const job = commands.then(async () => {
+        if (closing) throw new Refusal(403, "Trial closed");
         if (method === "POST" && respond && handlers?.respond) return handlers.respond(owner(), decision(body));
         if (method === "POST" && ack && handlers?.acknowledge) {
           const { ids } = body;
@@ -207,6 +218,7 @@ export async function startBridge(openT3: OpenT3, assets: Assets, options: Bridg
     server.close();
     server.closeAllConnections();
     try {
+      handlers?.cancelPending?.();
       await commands;
       await chat.close();
     } finally {
