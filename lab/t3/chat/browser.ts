@@ -15,10 +15,11 @@ import { trialView } from "./view-build.ts";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const scratch = join(root, ".omb-scratch");
 
-async function buildChat() {
+async function buildChat(app: boolean) {
   const result = await build({
     root, configFile: false, envFile: false, logLevel: "error",
-    plugins: [launchRows, trialView, tailwindcss({ optimize: false })],
+    define: { "import.meta.env.WINK_T3": app },
+    plugins: [!app && launchRows, !app && trialView, tailwindcss({ optimize: false })],
     resolve: { alias: { "@": join(root, "src") } },
     cacheDir: join(scratch, "vite"),
     worker: { format: "es" },
@@ -50,8 +51,8 @@ async function buildChat() {
 type OpenPage = (options: BrowserContextOptions, observe: (page: Page) => void) => Promise<Page>;
 
 export type PreviewMode = "preview" | "preview-check";
-export function launchBrowser(mode?: PreviewMode) {
-  const localShell = join(scratch, "chromium/chrome-headless-shell.exe");
+export function launchBrowser(mode?: PreviewMode, executable?: string) {
+  const localShell = executable ?? join(scratch, "chromium/chrome-headless-shell.exe");
   return chromium.launch({
     headless: mode !== "preview",
     ...(mode ? { channel: "chromium", chromiumSandbox: true } :
@@ -63,15 +64,16 @@ export function launchBrowser(mode?: PreviewMode) {
 
 type Drive = (openPage: OpenPage, disconnect: (page: Page) => Promise<void>) => Promise<void>;
 
-export type BrowserOptions = BridgeOptions & { registerPage?: (id: string) => () => void };
+export type BrowserOptions = BridgeOptions & { registerPage?: (id: string) => () => void; app?: boolean; executable?: string };
 
 export async function withChat(openT3: OpenT3, drive: Drive, options: BrowserOptions = {}, mode?: PreviewMode) {
   const { registerPage } = options;
   const sidebar = options.sidebar === true;
-  const assets = await buildChat();
+  const assets = await buildChat(!!options.app);
   const bridge = await startBridge(openT3, assets, options);
   try {
-    const browser = await launchBrowser(mode);
+    const browser = await launchBrowser(mode, options.executable);
+    const app = options.app;
     const clients = new WeakMap<Page, string>();
     try {
       await drive(async (options, observe) => {
@@ -90,7 +92,13 @@ export async function withChat(openT3: OpenT3, drive: Drive, options: BrowserOpt
         await context.route("**/*", (route) => {
           const req = route.request();
           if (new URL(req.url()).origin !== bridge.origin || req.redirectedFrom()) return route.abort();
-          return route.continue({ headers: { ...req.headers(), "x-trial": bridge.token, "x-trial-page": id } });
+          const url = new URL(req.url());
+          if (app && url.pathname.startsWith("/api/t3/")) {
+            url.pathname = url.pathname.replace("/api/t3/", "/api/");
+            url.searchParams.delete("botId");
+            url.searchParams.delete("page");
+          }
+          return route.continue({ url: url.href, headers: { ...req.headers(), "x-trial": bridge.token, "x-trial-page": id } });
         });
         const page = await context.newPage();
         clients.set(page, id);

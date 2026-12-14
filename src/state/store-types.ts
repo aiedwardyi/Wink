@@ -72,6 +72,7 @@ export interface SecretRequestCardData {
 }
 
 export interface Message {
+  trialSelection?: ModelSelection;
   verify?: import("../../shared/live-verify").VerifyCardData;
   id: string;
   role: "bot" | "user";
@@ -333,6 +334,7 @@ export interface TaskUsage {
 }
 
 export interface Bot {
+  trialMessage?: string | null;
   id: string;
   threadId: string;
   /** every context this bot has, newest first */
@@ -507,7 +509,7 @@ export interface InstanceInfo {
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
   };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean }> };
+  models: { default: string; nativeCatalog?: boolean; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; effortLevels?: readonly EffortLevel[] }> };
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;

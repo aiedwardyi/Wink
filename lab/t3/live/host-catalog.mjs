@@ -30,7 +30,7 @@ function readSnapshot({ providers, modelCapabilityProfiles }, expected) {
   return { instanceId: codex.instanceId, instances };
 }
 
-export async function hostCatalog(server) {
+export async function hostCatalog(server, read = readSnapshot) {
   let socket;
   try {
     socket = server.access.rpc();
@@ -60,9 +60,11 @@ export async function hostCatalog(server) {
 
   function config(event) {
     if (event.type === "snapshot" || event.type === "compactSnapshot") {
-      current = readSnapshot(event.config, current?.instanceId);
+      current = read(event.config, current?.instanceId);
     } else if (event.type === "providerStatuses" && current) {
-      current = readSnapshot(event.payload, current.instanceId);
+      current = read(event.payload, current.instanceId);
+    } else if (read !== readSnapshot && current) {
+      return;
     } else {
       throw invalid();
     }

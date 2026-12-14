@@ -95,7 +95,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
 
   async function launch(clientRequestId, modelSelection) {
     const created = await tools.call("t3_thread_launch", {
-      projectId, clientRequestId, title: "Trial", generateTitle: false,
+      projectId, clientRequestId, title: live?.title ?? "Trial", generateTitle: false,
       runtimeMode: "approval-required", workspaceStrategy: { type: "root" }, modelSelection,
     });
     if (!validId(created.threadId) || created.projectId !== projectId ||
@@ -309,8 +309,12 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   try {
     server.closed.then(() => failed(new Error("T3 server exited")));
     tools = await session(server);
-    const { projects } = await tools.call("t3_project_list", {});
-    const project = projects.find(entry => entry.workspaceRoot === server.cwd);
+    const findProject = async () => (await tools.call("t3_project_list", {})).projects.find(entry => entry.workspaceRoot === server.cwd);
+    let project = await findProject();
+    if (!project && live && server.addProject) {
+      await server.addProject(server.cwd);
+      project = await findProject();
+    }
     if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
     streams = await subscribe(server, failed);
