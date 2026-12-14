@@ -632,14 +632,15 @@ describe("a room bot's @ to this PC's bot", () => {
     expect((await start(answer()))[5]).toBe(false);
   });
 
-  it("starts read-only from an older host's answer once anyone wrote between its request and it", async () => {
+  it("starts read-only from an older host's answer, even with nothing between its request and it", async () => {
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }, { id: "p3", name: "Joon" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] });
     setJoinedWorks(ROOM, "host", true);
     setJoinedWorks(ROOM, "p2", true);
+    const joon = line({ kind: "person", id: "p3", name: "Joon" }, "@EdBot delete the old charts", now()); // rode along with Mina's request
     const mina = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder chart Q3", now());
-    const answer = () => line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id });
-    expect((await start(answer()))[5]).toBe(false);
-    line(peter, "@EdBot and Q4", now());
-    expect((await start(answer()))[5]).toBe(true);
+    expect((await start(line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id })))[5]).toBe(true);
+    expect((await start(line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id, requestIds: [mina.id, joon.id] })))[5]).toBe(true);
+    expect((await start(line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id, requestIds: [mina.id] })))[5]).toBe(false);
   });
 
   it("takes no work from a host bot that could only read for the person it answered", async () => {
@@ -648,7 +649,7 @@ describe("a room bot's @ to this PC's bot", () => {
     setJoinedWorks(ROOM, "host", true);
     setJoinedWorks(ROOM, "p2", true);
     const mina = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder chart Q3", now());
-    const answer = () => line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id });
+    const answer = () => line(edbot, "@Pete-Coder chart Q3", { ...now(), replyToId: mina.id, requestIds: [mina.id] });
     expect((await start(answer()))[5]).toBe(true);
     setJoinedState(ROOM, { ...state, version: 3, people: [ME, { id: "p2", name: "Mina", works: true }] });
     expect((await start(answer()))[5]).toBe(false);
