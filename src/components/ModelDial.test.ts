@@ -11,6 +11,7 @@ import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { modelFamilyAccent } from "@/lib/model-chip";
 import { savePickerLook } from "@/lib/picker-look";
 import * as phoneSwipe from "@/lib/phone-swipe";
+import { applySkin } from "@/lib/skins";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 
@@ -182,6 +183,27 @@ describe("ModelDial", () => {
     expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("dark");
   });
 
+  it("follows live theme changes and resumes on the current face after an override", async () => {
+    media();
+    await mount();
+    const face = () => document.querySelector<HTMLElement>(".model-dial")!.dataset.clearFace;
+    try {
+      await act(async () => applySkin("astra-dark"));
+      expect(face()).toBe("astra-dark");
+      await act(async () => applySkin("astra"));
+      expect(face()).toBe("silk");
+      await act(async () => savePickerLook("sage"));
+      await act(async () => applySkin("atelier"));
+      expect(face()).toBe("sage");
+      await act(async () => savePickerLook("theme"));
+      expect(face()).toBe("atelier");
+      await act(async () => applySkin("precision"));
+      expect(face()).toBeUndefined();
+    } finally {
+      delete document.documentElement.dataset.skin;
+    }
+  });
+
   it("keeps the model family colors and black Claude eyes on the light dial faces", () => {
     expect(["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"].map(modelFamilyAccent))
       .toEqual(["#ed6549", "#3594ff", "#8b929c", "#aa7bfa", "#43ce8b"]);
@@ -194,14 +216,17 @@ describe("ModelDial", () => {
     ["precision-arcade-light", true],
     ["precision-arcade", false],
     ["atelier", false],
-    ["notebook", false],
-  ] as const)("scopes the silk background to Light and the default light theme on %s", async (skin, auto) => {
+    ["astra", true],
+    ["notebook", true],
+    ["wink-day", true],
+    ["snow", true],
+  ] as const)("uses the Light dial whenever Auto resolves to Light on %s", async (skin, auto) => {
     media();
     localStorage.setItem("omb-skin", skin);
     await mount();
     const dial = document.querySelector<HTMLElement>(".model-dial")!;
+    expect(dial.dataset.clearFace).toBe(auto ? "silk" : skin === "atelier" ? "atelier" : undefined);
     expect(dial.hasAttribute("data-light")).toBe(auto);
-    expect(dial.hasAttribute("data-clear-face")).toBe(auto || skin === "atelier");
     await act(async () => savePickerLook("light"));
     expect(dial.hasAttribute("data-light")).toBe(true);
     const colors = [...dial.querySelectorAll<HTMLElement>(".dial-chamber, .dial-wedge, .dial-logo, .dial-frame")].map((el) => el.style.getPropertyValue("--c"));

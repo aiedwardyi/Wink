@@ -50,7 +50,7 @@ describe("model picker look picked in the picker", () => {
   it("lists Theme first and starts on it", async () => {
     storage();
     const { PICKER_LOOK_CHOICES, pickedLook, shownPickerLook } = await import("./picker-look");
-    expect(PICKER_LOOK_CHOICES).toEqual(["theme", "dark", "light", "atelier", "sage", "astra-dark"]);
+    expect(PICKER_LOOK_CHOICES).toEqual(["theme", "dark", "light", "astra-dark", "atelier", "sage"]);
     expect(pickedLook()).toBe("theme");
     const skins: SkinId[] = ["precision", "wink-day", "atelier"];
     expect(skins.map((skin) => shownPickerLook("theme", skin))).toEqual(["dark", "light", "atelier"]);

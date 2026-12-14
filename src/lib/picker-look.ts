@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { HUD_SKIN_IDS, LIGHT_SKIN_IDS, type SkinId } from "./skins";
 import { trackSetting } from "./usage-stats";
 
-export const PICKER_LOOK_CHOICES = ["theme", "dark", "light", "atelier", "sage", "astra-dark"] as const;
+export const PICKER_LOOK_CHOICES = ["theme", "dark", "light", "astra-dark", "atelier", "sage"] as const;
 export type PickerLookChoice = (typeof PICKER_LOOK_CHOICES)[number];
 export type PickerLook = Exclude<PickerLookChoice, "theme">;
 // A new key: looks saved by the old Settings row (omb-picker-look) stay ignored.

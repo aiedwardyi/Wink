@@ -186,9 +186,10 @@ describe("Picker style strip", () => {
       await altT();
       // More looks is the last stop and the Style button the first; the inert view and unchecked tiles are no stops at all.
       const first = document.querySelector("[data-picker-style-button]");
-      const checked = document.querySelector<HTMLElement>(`[data-picker-look="${look}"]`)!;
+      const stop = document.querySelector<HTMLElement>('[data-picker-look][tabindex="0"]')!;
+      expect(stop.dataset.pickerLook).toBe(look === "atelier" || look === "sage" ? "theme" : look);
       const last = document.querySelector('[data-picker-more="look"]')!;
-      checked.focus();
+      stop.focus();
       expect([(await press("Tab")).defaultPrevented, document.activeElement === last]).toEqual([true, true]);
       expect([(await press("Tab")).defaultPrevented, document.activeElement === first]).toEqual([true, true]);
       expect([(await press("Tab", { shiftKey: true })).defaultPrevented, document.activeElement === last]).toEqual([true, true]);
@@ -204,10 +205,10 @@ describe("Picker style strip", () => {
       await mount(view);
       for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
       await altT();
-      // Auto is on: Down lands on its tile, Left wraps to Atelier, a tile at tabindex -1 the trap has no stop for.
+      // Auto is on: Down lands on its tile, Left wraps to Astra Dark, a tile at tabindex -1 the trap has no stop for.
       await press("ArrowDown");
       await press("ArrowLeft");
-      expect(document.activeElement?.getAttribute("data-picker-look")).toBe("atelier");
+      expect(document.activeElement?.getAttribute("data-picker-look")).toBe("astra-dark");
       expect((await press("Tab", { shiftKey })).defaultPrevented).toBe(true);
       expect(document.activeElement).toBe(document.querySelector(shiftKey ? '[data-picker-look="theme"]' : '[data-picker-more="look"]'));
       await act(async () => root.unmount());
@@ -256,14 +257,29 @@ describe("Picker style strip", () => {
     expect(text).not.toMatch(/AltS|Shift|Next/);
   });
 
+  it.each([
+    ["astra", "light"],
+    ["precision", "dark"],
+    ["atelier", "atelier"],
+    ["astra-dark", "astra-dark"],
+  ])("shows the resolved %s look in the Auto preview", async (skin, look) => {
+    localStorage.setItem("omb-skin", skin);
+    await mount();
+    await altT();
+    const preview = document.querySelector('[data-picker-style="dial"] .pss-mini')!;
+    expect(preview.getAttribute("data-look")).toBe(look);
+    const half = document.querySelector(`[data-picker-look="theme"] .pss-mini[data-look="${look}"]`);
+    expect(half?.getAttribute("data-skin")).toBe(preview.getAttribute("data-skin"));
+  });
+
   it("puts Auto first and on, and keeps a picked look until Auto is picked again", async () => {
     await mount();
     await altT();
-    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
+    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Astra Dark"]);
     expect(backdrop().hasAttribute("data-light")).toBe(false);
     await tap('[data-picker-look="light"]');
     await altT();
-    expect(looks()).toEqual(["Auto", "Dark", "Light*", "Atelier"]);
+    expect(looks()).toEqual(["Auto", "Dark", "Light*", "Astra Dark"]);
     expect([backdrop().hasAttribute("data-light"), localStorage.getItem("omb-model-picker-look")]).toEqual([true, "light"]);
     await act(async () => root.unmount());
     await mount();
@@ -271,7 +287,7 @@ describe("Picker style strip", () => {
     await altT();
     await tap('[data-picker-look="theme"]');
     await altT();
-    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
+    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Astra Dark"]);
     expect([backdrop().hasAttribute("data-light"), localStorage.getItem("omb-model-picker-look")]).toEqual([false, null]);
   });
 
@@ -286,29 +302,39 @@ describe("Picker style strip", () => {
     expect(picker()!.querySelector("[inert]")).toBeNull();
   });
 
-  it.each(["dial", "quick", "list", "chart"])("keeps Sage on the front row after picking it from More looks in %s", async (view) => {
+  it.each(["dial", "quick", "list", "chart"])("shows saved Atelier and Sage under More looks without displacing Astra Dark in %s", async (view) => {
     await mount(view);
-    await altT();
-    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
-    await tap('[data-picker-more="look"]');
-    expect(looks().slice(4)).toEqual(["Sage", "Astra Dark"]);
-    await tap('[data-picker-look="sage"]');
-    expect(localStorage.getItem("omb-model-picker-look")).toBe("sage");
-    expect(document.querySelector('[data-look="sage"][data-skin="atelier"]')).not.toBeNull();
-    await altT();
-    expect(looks()).toEqual(["Auto", "Dark", "Light", "Sage*"]);
-    await tap('[data-picker-more="look"]');
-    await tap('[data-picker-look="atelier"]');
-    expect(localStorage.getItem("omb-model-picker-look")).toBe("atelier");
+    for (const name of ["Sage", "Atelier"]) {
+      await altT();
+      const more = document.querySelector<HTMLButtonElement>('[data-picker-more="look"]')!;
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => more.click());
+      expect(more.getAttribute("aria-expanded")).toBe("true");
+      expect(looks().slice(4).map((label) => label.replace("*", ""))).toEqual(["Atelier", "Sage"]);
+      const id = name.toLowerCase();
+      await tap(`[data-picker-look="${id}"]`);
+      expect(localStorage.getItem("omb-model-picker-look")).toBe(id);
+      expect(document.querySelector(`[data-look="${id}"][data-skin="atelier"]`)).not.toBeNull();
+      await altT();
+      expect(looks()).toEqual(["Auto", "Dark", "Light", "Astra Dark"]);
+      const disclosure = document.querySelector<HTMLButtonElement>('[data-picker-more="look"]')!;
+      expect(disclosure.textContent).toContain(name);
+      expect(disclosure.textContent).toContain("2");
+      await press("ArrowDown");
+      expect(document.activeElement?.getAttribute("data-picker-look")).toBe("theme");
+      await act(async () => disclosure.click());
+      expect(looks().filter((label) => label.endsWith("*"))).toEqual([`${name}*`]);
+      await act(async () => disclosure.click());
+      expect(localStorage.getItem("omb-model-picker-look")).toBe(id);
+      await tap('[data-picker-look="theme"]');
+    }
   });
 
-  it.each(["dial", "quick", "list", "chart"])("applies Astra Dark independently from More looks in %s", async (view) => {
+  it.each(["dial", "quick", "list", "chart"])("applies Astra Dark directly from the first row in %s", async (view) => {
     localStorage.setItem("omb-skin", "astra");
     await mount(view);
     await altT();
-    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
-    await tap('[data-picker-more="look"]');
-    expect(looks().slice(4)).toEqual(["Sage", "Astra Dark"]);
+    expect(looks()).toEqual(["Auto*", "Dark", "Light", "Astra Dark"]);
     await tap('[data-picker-look="astra-dark"]');
     const picker = document.querySelector(view === "quick" ? "[data-quick-model-picker]" : ".model-cross-backdrop")!;
     expect(picker.getAttribute("data-look")).toBe("astra-dark");
@@ -324,6 +350,7 @@ describe("Picker style strip", () => {
   it("leaves Enter and Space native on a focused tile, and its click closes the strip", async () => {
     await mount();
     await altT();
+    await tap('[data-picker-more="look"]');
     const tile = document.querySelector<HTMLElement>('[data-picker-look="atelier"]')!;
     tile.focus();
     // jsdom does not turn Enter or Space into a click; a browser does, so the strip must not swallow them.
@@ -386,18 +413,19 @@ describe("Picker style strip", () => {
     await closesWithFade();
   });
 
-  it.each(["style", "look"] as const)("folds eight %s tiles to four plus More, keeping the pick up front; opening More picks nothing", async (kind) => {
+  it("keeps a picked style up front when folding extra styles", async () => {
+    const kind = "style";
     const tiles = Array.from({ length: 8 }, (_, i) => ({ id: `t${i + 1}`, label: `T${i + 1}`, mini: null }));
     const onPick = vi.fn();
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     await act(async () => {
-      root.render(createElement(TileRow, { kind, title: kind, more: (count: number) => `More (${count})`, tiles, selected: "t7", onPick }));
+      root.render(createElement(TileRow, { kind, title: kind, more: "More", tiles, selected: "t7", onPick }));
     });
     const names = () => [...host.querySelectorAll(`[data-picker-${kind}]`)].map((tile) => tile.textContent);
     expect(names()).toEqual(["T1", "T2", "T3", "T7"]);
-    expect(host.querySelector(`[data-picker-more="${kind}"]`)?.textContent).toBe("More (4)");
+    expect(host.querySelector(".pss-count")?.textContent).toBe("4");
     await tap(`[data-picker-more="${kind}"]`);
     expect(names()).toEqual(["T1", "T2", "T3", "T7", "T4", "T5", "T6", "T8"]);
     expect(onPick).not.toHaveBeenCalled();
