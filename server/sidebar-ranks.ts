@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { rankSchema, seedRankSchema } from "../shared/sidebar-rank.ts";
+import { isSeedRank, rankSchema, seedRankSchema } from "../shared/sidebar-rank.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { remoteFieldsToApply, type ProfileSyncSettings, type ProfileSyncState, type SyncEntityValues } from "./profile-sync.ts";
 import type { GroupRecord, Store } from "./store.ts";
@@ -74,11 +74,13 @@ export function createSidebarRanks(dir: string, announce: (ranks: Record<string,
       }
       if (ranks.unassigned) sections.push({ entity: "section", entityId: "unassigned", changes: { rank: ranks.unassigned } });
     },
-    importSections(state: ProfileSyncState, { deviceId, syncedHashes }: ProfileSyncSettings) {
+    importSections(state: ProfileSyncState, { deviceId, syncedHashes }: Pick<ProfileSyncSettings, "deviceId" | "syncedHashes">) {
       const imported: Record<string, string> = {};
       for (const remote of Object.values(state.sections)) {
         if (!remote.rank || (!remote.name && remote.id !== "unassigned")) continue;
         const key = remote.id === "unassigned" ? "unassigned" : "section:" + remote.name;
+        // Never synced here: a real local move publishes instead of taking a peer's value.
+        if (ranks[key] && !isSeedRank(ranks[key]) && syncedHashes[`section:${remote.id}:rank`] === undefined) continue;
         const applied = remoteFieldsToApply(state, deviceId, syncedHashes, "section", remote.id,
           { rank: remote.rank }, { rank: ranks[key] });
         if (applied.rank) imported[key] = rankSchema.parse(applied.rank);
