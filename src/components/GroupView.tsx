@@ -1209,9 +1209,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
   const room = group.room && "teamBots" in group.room ? group.room : undefined;
-  const teamWorking = (room?.working ?? []).flatMap((work) => {
+  const teamWorking = (room?.working ?? []).flatMap((work, at, all) => {
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
-    return bot ? [{ ...work, bot }] : [];
+    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ ...work, bot }] : [];
   });
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;

@@ -98,8 +98,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
-  const others = (status === null ? room?.working ?? [] : []).flatMap((work) => {
-    const bot = bots?.find((candidate) => candidate.id === work.id);
+  const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
+    const bot = all.findIndex((each) => each.id === work.id) === at ? bots?.find((candidate) => candidate.id === work.id) : undefined;
     const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
     return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, label: workingLine(bot.name, asker, work.step) }] : [];
   });
