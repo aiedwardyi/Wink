@@ -114,7 +114,7 @@ export async function refresh(today = day(new Date().toISOString()), { publicAA,
     }
   }
   if (wrote) {
-    const build = spawnSync(process.execPath, [join(root, "scripts/model-index/build-data.mjs")], { encoding: "utf8" });
+    const build = spawnSync(process.execPath, [join(root, "scripts/model-index/build-data.mjs")], { windowsHide: true, encoding: "utf8" });
     if (build.status !== 0) {
       failed = true;
       out.push(formatBuildFailure(build));

@@ -121,7 +121,7 @@ writeFileSync(
 
 let proxyReport = null;
 try {
-  const { stdout } = await promisify(execFile)(process.execPath, [probe], { cwd: staging });
+  const { stdout } = await promisify(execFile)(process.execPath, [probe], { windowsHide: true, cwd: staging });
   proxyReport = JSON.parse(stdout);
 } catch (error) {
   proxyReport = { error: String((error && error.message) || error) };
@@ -143,7 +143,7 @@ writeFileSync(
 );
 let bootReport = null;
 try {
-  const { stdout } = await promisify(execFile)(process.execPath, [bootProbe], { cwd: staging });
+  const { stdout } = await promisify(execFile)(process.execPath, [bootProbe], { windowsHide: true, cwd: staging });
   bootReport = JSON.parse(stdout);
 } catch (error) {
   bootReport = { error: String((error && error.message) || error) };
@@ -164,7 +164,7 @@ writeFileSync(
 );
 let tailReport = null;
 try {
-  const { stdout } = await promisify(execFile)(process.execPath, [tailProbe], { cwd: staging });
+  const { stdout } = await promisify(execFile)(process.execPath, [tailProbe], { windowsHide: true, cwd: staging });
   tailReport = JSON.parse(stdout);
 } catch (error) {
   tailReport = { error: String((error && error.message) || error) };

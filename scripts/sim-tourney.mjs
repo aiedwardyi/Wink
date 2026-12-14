@@ -18,7 +18,7 @@ export const USES = 3;
 const PARITY = 100;
 
 export const lockedIn = (paths) => paths.filter((path) => LOCKED.some((prefix) => path.startsWith(prefix)));
-const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, encoding: "utf8" }).trim();
 const lines = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 // --no-renames lists a renamed file under its old name too, so moving a locked file away is a touch
 export const armDiff = (repo, base, sha) => lines(git(repo, "diff", "--name-only", "--no-renames", base, sha));
@@ -48,7 +48,7 @@ function dropWorktree(repo, dir) {
 }
 
 function score(root, on, sets, out, parity) {
-  const run = spawnSync(process.execPath, ["--experimental-strip-types", join(BENCH, "scripts", "recall-bench.ts"), "--root", root, "--sets", sets, "--set", on, "--out", out, "--parity", String(parity)], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const run = spawnSync(process.execPath, ["--experimental-strip-types", join(BENCH, "scripts", "recall-bench.ts"), "--root", root, "--sets", sets, "--set", on, "--out", out, "--parity", String(parity)], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   if (run.status !== 0) refuse(`scorer failed on ${root}`);
   return JSON.parse(readFileSync(out, "utf8"));
 }
@@ -85,7 +85,7 @@ export function tourney({ spec, on = "tuning", sets, ledger, out = join(sets, ".
   const manifest = JSON.parse(readFileSync(join(BENCH, "scripts", "recall-sets.json"), "utf8"));
   const pins = { ruleHash, scorerHash: fileHash(join(BENCH, "scripts", "recall-bench.ts")), generatorHash: fileHash(join(BENCH, "scripts", "recall-sets.ts")), tuning: manifest.tuning?.hash, heldOut: manifest["held-out"]?.hash };
   for (const [key, now] of Object.entries(pins)) if (prereg.files?.[key] !== now) refuse(`pre-registration ${spec.prereg} names files.${key} ${prereg.files?.[key]}, but the bench has ${now}: a changed scorer, set generator, set or rule needs a new pre-registration`);
-  const filedAt = spawnSync("git", ["-C", BENCH, "rev-parse", "--verify", "--quiet", `${prereg.files.bench}^{commit}`], { encoding: "utf8" }).stdout.trim();
+  const filedAt = spawnSync("git", ["-C", BENCH, "rev-parse", "--verify", "--quiet", `${prereg.files.bench}^{commit}`], { windowsHide: true, encoding: "utf8" }).stdout.trim();
   if (!filedAt) refuse(`pre-registration ${spec.prereg} names bench ${prereg.files.bench}, which is not a commit here: file a new pre-registration at this bench`);
   const drift = lockedIn(armDiff(BENCH, filedAt, "HEAD"));
   if (drift.length) refuse(`pre-registration ${spec.prereg} was filed at bench ${filedAt.slice(0, 9)}; ${drift.join(", ")} changed since: file a new pre-registration`);
@@ -131,7 +131,7 @@ export function tourney({ spec, on = "tuning", sets, ledger, out = join(sets, ".
       uses[hash] = [...used, { run, date: today, arms: start.arms }];
       writeFileSync(usesFile, `${JSON.stringify(uses, null, 1)}\n`);
       writeFileSync(join(dir, "start.json"), `${JSON.stringify(start, null, 1)}\n`);
-      execFileSync(process.execPath, [resolve(ledger), "tourney", join(dir, "start.json")], { stdio: "inherit" });
+      execFileSync(process.execPath, [resolve(ledger), "tourney", join(dir, "start.json")], { windowsHide: true, stdio: "inherit" });
     }
     const baseScore = score(baseRoot, on, sets, join(dir, "base.json"), PARITY);
     if (baseScore.parity.mismatches || baseScore.parity.checked < Math.min(PARITY, baseScore.totals.cases)) refuse(`bench parity ${baseScore.parity.checked - baseScore.parity.mismatches}/${baseScore.parity.checked} with the base lookup: the scorer no longer reads the real pick`);
@@ -151,7 +151,7 @@ export function tourney({ spec, on = "tuning", sets, ledger, out = join(sets, ".
       arms: scored.map((arm, at) => ({ name: arm.name, sham: Boolean(arm.sham), sha: arm.sha, patch: arm.patch, diff: arm.diff, totals: arm.score.totals, lookupMs: arm.score.lookupMs, ...round.arms[at] })),
     };
     writeFileSync(join(dir, "result.json"), `${JSON.stringify(result, null, 1)}\n`);
-    if (on === "held-out") execFileSync(process.execPath, [resolve(ledger), "tourney", join(dir, "result.json")], { stdio: "inherit" });
+    if (on === "held-out") execFileSync(process.execPath, [resolve(ledger), "tourney", join(dir, "result.json")], { windowsHide: true, stdio: "inherit" });
     return { dir, result };
   } finally {
     if (!keep) for (const path of trees.reverse()) dropWorktree(repo, path);

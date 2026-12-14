@@ -26,6 +26,7 @@ function replay(holds, cards) {
   db.close();
   writeFileSync(join(copy, "forum-holds.ndjson"), holds.map(([threadId, at]) => `${JSON.stringify({ at, kind: "ask", botId: "ada", threadId, postIds: ["p1"] })}\n`).join(""));
   const run = spawnSync(process.execPath, [SCRIPT, copy, "--end", new Date(AT + 60 * MINUTE).toISOString()], {
+    windowsHide: true,
     encoding: "utf8",
     env: { ...process.env, HOME: home, USERPROFILE: home },
   });

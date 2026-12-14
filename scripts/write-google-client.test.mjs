@@ -19,18 +19,18 @@ function bake(env) {
   dirs.push(dir);
   const target = join(dir, "google-client.json");
   const { WINK_GOOGLE_CLIENT_ID, WINK_GOOGLE_CLIENT_SECRET, WINK_GOOGLE_WEB_CLIENT_ID: _webClientId, WINK_TEAM_RELAY: _teamRelay, WINK_TEAM_OWNER: _teamOwner, ...rest } = process.env;
-  execFileSync(process.execPath, [SCRIPT, target], { env: { ...rest, ...env } });
+  execFileSync(process.execPath, [SCRIPT, target], { windowsHide: true, env: { ...rest, ...env } });
   return target;
 }
 
 describe("google sign-in client", () => {
   it("is in no tracked file", () => {
-    const found = spawnSync("git", ["grep", "-I", "-l", "-E", REAL_CLIENT], { cwd: ROOT, encoding: "utf8" });
+    const found = spawnSync("git", ["grep", "-I", "-l", "-E", REAL_CLIENT], { windowsHide: true, cwd: ROOT, encoding: "utf8" });
     expect(found.status, found.stdout).toBe(1);
   });
 
   it("bakes into a git-ignored file", () => {
-    expect(spawnSync("git", ["check-ignore", "-q", "electron/google-client.json"], { cwd: ROOT }).status).toBe(0);
+    expect(spawnSync("git", ["check-ignore", "-q", "electron/google-client.json"], { windowsHide: true, cwd: ROOT }).status).toBe(0);
   });
 
   it("writes both values from the env, else nothing", () => {

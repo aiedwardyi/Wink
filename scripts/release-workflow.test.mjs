@@ -109,7 +109,7 @@ describe("the draft's feed check", () => {
   const step = () => workflow().jobs.assemble.steps.find((s) => s.name?.startsWith("Verify"));
   const verify = (dir, mac) => {
     const script = step().run.match(/<<'EOF'\n([\s\S]*?)\nEOF/)[1];
-    return spawnSync(process.execPath, ["--input-type=module", "-"], { cwd: dir, input: script, encoding: "utf8", env: { ...process.env, MAC: String(mac) } });
+    return spawnSync(process.execPath, ["--input-type=module", "-"], { windowsHide: true, cwd: dir, input: script, encoding: "utf8", env: { ...process.env, MAC: String(mac) } });
   };
 
   it("passes when every feed matches its bytes", () => {
@@ -133,7 +133,7 @@ describe("the draft's feed check", () => {
 });
 
 describe("regenerate-mac-feed", () => {
-  const regenerate = (dir) => spawnSync(process.execPath, [join(ROOT, "scripts/regenerate-mac-feed.mjs"), join(dir, "latest-mac.yml")], { encoding: "utf8" });
+  const regenerate = (dir) => spawnSync(process.execPath, [join(ROOT, "scripts/regenerate-mac-feed.mjs"), join(dir, "latest-mac.yml")], { windowsHide: true, encoding: "utf8" });
 
   it("rewrites every hash and size from the stapled bytes", () => {
     const dir = assets({ ...MAC, "latest-mac.yml": feed(MAC, true) });
@@ -194,7 +194,7 @@ describe("two release runs for the same version", () => {
       if (failed || (step.if && !evaluate(step.if, context))) return;
       const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, interpolate(v, context)]));
       const script = `gh() { "${node}" "${stub}" "$@"; }\n${step.run}`;
-      const out = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: workspace, encoding: "utf8", env: { ...process.env, ...env, GH_STATE: join(root, "state.json") } });
+      const out = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { windowsHide: true, cwd: workspace, encoding: "utf8", env: { ...process.env, ...env, GH_STATE: join(root, "state.json") } });
       if (out.status !== 0) failed = true;
     });
     const draftStep = job.steps.filter((step) => step.run).findIndex((step) => step.name?.startsWith("Create or update"));
