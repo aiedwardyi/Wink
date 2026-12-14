@@ -6578,8 +6578,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // turn's replies. Synchronous through the busy flip, so nothing slips past.
   // a failed check rides again wherever the record does, so a new session hears it
   const askNotes = closes.notes(rewound || fresh || recycled || compactedThisTurn || resumeSessionUnseeded(seedInputs) || recovering || Boolean(unsettled));
+  const foldedOwners: Array<() => boolean> = [];
   const folded = ownsSend()
-    ? foldPeerQueuedSends(store, bot.id, threadId, claimMark, instance.adapter.capabilities.queueing === true)
+    ? foldPeerQueuedSends(store, bot.id, threadId, claimMark, instance.adapter.capabilities.queueing === true, foldedOwners)
     : [];
   if (folded.length) {
     for (const message of store.activePath(threadId).slice(-folded.length)) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
@@ -7087,7 +7088,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         // Sends during the setup awaits had no provider turn to steer, so they queued; they join here.
         const late: string[] = [];
         const foldLate = (steering = live.adapter.capabilities.queueing === true) => {
-          const queued = foldPeerQueuedSends(store, bot.id, threadId, claimMark, steering);
+          const queued = foldPeerQueuedSends(store, bot.id, threadId, claimMark, steering, foldedOwners);
           if (!queued.length) return 0;
           for (const message of store.pathTail(threadId, queued.length)) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
           late.push(...queued);
@@ -7322,9 +7323,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         let input = preparedInput.input;
         const typed = turnStartedByUser(opts) || folded.length > 0 || late.length > 0;
         const captureWorkerTurn = () => {
+          const hasOwnerInput = () => turnStartedByUser(opts) || foldedOwners.some(current => current());
+          const ownerAtCapture = hasOwnerInput();
+          // A report without owner input can still gain it through a later live steer.
           workerTurns.capture(bot.id, threadId, live, input,
-            () => ownsSend() && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
-            { typed, ownerChat: !notOwnerChats().has(threadId), opts });
+            () => ownsSend() && (!ownerAtCapture || hasOwnerInput()) && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
+            { typed: ownerAtCapture, ownerChat: !notOwnerChats().has(threadId), opts });
         };
         const checkDispatch = (turnId?: string) => {
           if (!ownsSend() || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {
