@@ -11,7 +11,7 @@ import { GroupListItem } from "./SidebarConversations";
 
 export function useSidebarRooms() {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch, originalRank } = useStore();
   const rooms = useJoinedRooms();
   const [layout, setLayout] = useState(loadJoinedRoomLayout);
   useEffect(() => {
@@ -41,7 +41,7 @@ export function useSidebarRooms() {
       saveJoinedRoomLayout(next);
     } else dispatch(action);
   }, [layout, dispatch]);
-  return { state: merged, dispatch: patch };
+  return { state: merged, dispatch: patch, originalRank };
 }
 
 export function SidebarGroupListItem(props: ComponentProps<typeof GroupListItem>) {
