@@ -3738,7 +3738,7 @@ function flushInterruptedTask(
   return next ? persistTaskPacket(next) : null;
 }
 
-function releaseInterruptedBot(botId: string, threadId: string, lane = roomLanes.thread(botId) === threadId) {
+function releaseInterruptedBot(botId: string, threadId: string, lane = onRoomLane(botId, threadId)) {
   if (!lane) stopScreenPoller(botId);
   if (activeVpsThreads.get(botId) === threadId) activeVpsThreads.delete(botId);
   const group = store.groupByThread(threadId);
@@ -3966,7 +3966,7 @@ const watchdog = new TurnWatchdog({
       }));
     }
     // read now: the stalled turn's own terminal event can settle the lane before the grace ends
-    const lane = roomLanes.thread(turn.botId) === turn.threadId;
+    const lane = onRoomLane(turn.botId, turn.threadId);
     const stalledDispatch = turnDispatchedAt.get(turn.threadId);
     const stalledTurnId = turnRegistry.current(turn.threadId)?.turnId;
     const instance = bot ? botAccounts.instance(bot, turn.threadId) : null;
@@ -4191,7 +4191,7 @@ bus.subscribe((event: RuntimeEvent) => {
   foldContinuationStart(event, {
     botByThread: (threadId) => store.botByThread(threadId),
     claimed: (botId) => turnStartClaims.has(botId),
-    lane: (botId, threadId) => roomLanes.thread(botId) === threadId,
+    lane: onRoomLane,
     adopt: (botId, threadId, turnId) => {
       const instance = event.providerInstanceId ? providerReload.started(threadId, event.providerInstanceId) : null;
       if (instance) workerTurns.capture(botId, threadId, instance);
@@ -4959,7 +4959,7 @@ bus.subscribe((event: RuntimeEvent) => {
         routineRun = routines?.requestWaiting(event, routineOwnerId) ?? routineRun;
         if (!asker) return;
         // the bot is not working now — it is waiting on a person
-        if (asker.busy && roomLanes.thread(asker.id) !== event.threadId) store.setActivity(asker.id, "waiting-on-you");
+        if (asker.busy && !onRoomLane(asker.id, event.threadId)) store.setActivity(asker.id, "waiting-on-you");
         notify(buildNotification(
           permission ? "approval" : "question",
           asker,
@@ -5001,7 +5001,7 @@ bus.subscribe((event: RuntimeEvent) => {
     case "request.resolved": {
       // answered (by whoever): the turn is working again, unless it settled
       const waiting = bot ?? (speaker ? store.bot(speaker.botId) : undefined);
-      if (waiting?.activity === "waiting-on-you" && roomLanes.thread(waiting.id) !== event.threadId) store.setActivity(waiting.id, "working");
+      if (waiting?.activity === "waiting-on-you" && !onRoomLane(waiting.id, event.threadId)) store.setActivity(waiting.id, "working");
       const messageId = event.requestId ? askMessageByRequest.get(`${event.threadId}:${event.requestId}`) : null;
       if (messageId) {
         const existing = store.row(event.threadId, messageId);
@@ -5060,8 +5060,9 @@ bus.subscribe((event: RuntimeEvent) => {
       // a setup error means the engine could not even start: the bot is
       // dead until something changes, not merely idle. The next successful
       // dispatch moves it to working; turn.completed (which follows a setup
-      // failure) is told to leave "dead" alone.
-      if (event.setup && bot) store.setActivity(bot.id, "dead");
+      // failure) is told to leave "dead" alone. A room lane's turn ran beside
+      // the bot's own turn, which is still working.
+      if (event.setup && bot && !onRoomLane(bot.id, event.threadId)) store.setActivity(bot.id, "dead");
       break;
     }
     case "thread.token-usage.updated":
@@ -5215,7 +5216,7 @@ bus.subscribe((event: RuntimeEvent) => {
           limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted);
           // settled → idle; a setup failure already marked it dead, keep that.
           // A room lane's turn ran beside the bot's own turn: only its lane frees, below.
-          if (roomLanes.thread(bot.id) === event.threadId) queueMicrotask(drainQueuedSends);
+          if (onRoomLane(bot.id, event.threadId)) queueMicrotask(drainQueuedSends);
           else {
             if (store.bot(bot.id)?.activity !== "dead") store.setActivity(bot.id, "idle");
             clearSendRunning(bot.id);
@@ -5263,7 +5264,7 @@ bus.subscribe((event: RuntimeEvent) => {
           );
         }
         // a room lane's turn ran beside the bot's own turn, so the bot's live screen belongs to that turn
-        if (screenPollers.has(bot.id) && roomLanes.thread(bot.id) !== event.threadId) {
+        if (screenPollers.has(bot.id) && !onRoomLane(bot.id, event.threadId)) {
           // the last live frame becomes a settled inline screen message —
           // the screenshot-in-chat moment. One fresh capture first, so the
           // frame shows the turn's END state (the final tool's poke may
@@ -5299,7 +5300,7 @@ bus.subscribe((event: RuntimeEvent) => {
         groupSpeakers.delete(event.threadId);
         store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
         const speakingBot = store.bot(speaker.botId);
-        if (speakingBot?.busy && roomLanes.thread(speakingBot.id) !== event.threadId) {
+        if (speakingBot?.busy && !onRoomLane(speakingBot.id, event.threadId)) {
           store.setActivity(speakingBot.id, "idle");
           // Channel replies only affect the channel unread state.
         }
@@ -5867,6 +5868,11 @@ const dispatchedThreads = new Map<string, string>();
 store.holdThreads(() => dispatchedThreads.values());
 const roomLanes = createRoomLanes();
 const laneHandoffs = createLaneHandoffs();
+
+/** The turn on threadId is the bot's room lane turn, which runs beside the bot's own turn. */
+function onRoomLane(botId: string, threadId: string): boolean {
+  return roomLanes.thread(botId) === threadId;
+}
 
 function liveDivertedThread(botId: string): string | undefined {
   for (const threadId of bus.divertedThreads()) {
@@ -8049,7 +8055,7 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   interrupt: async (botId, threadId) => {
     const bot = store.bot(botId);
     // a turn still preparing has no session to interrupt yet; a lane turn's Stop leaves the bot's own turn running
-    const key = bot && (roomLanes.thread(bot.id) === threadId ? laneKey(bot.id) : bot.id);
+    const key = bot && (onRoomLane(bot.id, threadId) ? laneKey(bot.id) : bot.id);
     if (key) markThreadInterrupted(threadId, key, bumpTurnEpoch(key) - 1);
     await (bot && botAccounts.instance(bot, threadId))?.adapter.interruptTurn(threadId).catch(() => {});
     closeOpenApprovals(threadId);
@@ -9283,7 +9289,7 @@ const groupRoutes = createGroupRoutes({
   flushInterruptedTask,
   closeOpenApprovals,
   releaseInterruptedBot,
-  roomLaneThread: roomLanes.thread,
+  onRoomLane,
   rooms: {
     created: scheduleProfilePublish,
     edited: (before, patch) => {
@@ -9488,7 +9494,7 @@ const botChatRoutes = createBotChatRoutes({
   markThreadInterrupted,
   flushInterruptedTask,
   releaseInterruptedBot,
-  roomLaneThread: roomLanes.thread,
+  onRoomLane,
   beginOwnerSteer: workerTurns.beginOwnerSteer,
   clearUnattended,
   routines: routines!,

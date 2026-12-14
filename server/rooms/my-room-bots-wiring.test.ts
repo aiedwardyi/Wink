@@ -33,6 +33,15 @@ it("gives a joined room's read-only asks the host's room lane", () => {
   expect(between("async function startTurn(", "\n}\n")).toContain("claimRoomLane(botId, opts.threadId)");
   expect(between("const myRoomBotTurns: MyRoomBotTurns", "\n});\n")).toContain("laneKey(bot.id)");
   // a lane turn's end leaves the bot's own turn working, with its live screen
-  expect(source).toContain("if (roomLanes.thread(bot.id) === event.threadId) queueMicrotask(drainQueuedSends);");
-  expect(source).toContain("if (screenPollers.has(bot.id) && roomLanes.thread(bot.id) !== event.threadId) {");
+  expect(source).toContain("if (onRoomLane(bot.id, event.threadId)) queueMicrotask(drainQueuedSends);");
+  expect(source).toContain("if (screenPollers.has(bot.id) && !onRoomLane(bot.id, event.threadId)) {");
+});
+
+it("asks one helper whether a turn is the bot's room lane turn", () => {
+  expect(between("function onRoomLane(", "\n}\n")).toContain("return roomLanes.thread(botId) === threadId;");
+  // a lane turn that cannot start leaves the bot's own running turn working
+  expect(source).toContain('if (event.setup && bot && !onRoomLane(bot.id, event.threadId)) store.setActivity(bot.id, "dead");');
+  expect(source).toContain("lane: onRoomLane,");
+  const asks = source.match(/roomLanes\.thread\b/g) ?? [];
+  expect(asks.length).toBe(1);
 });

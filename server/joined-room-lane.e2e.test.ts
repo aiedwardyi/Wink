@@ -15,6 +15,7 @@ const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const HOOK = pathToFileURL(join(SERVER_DIR, "testing", "joined-room-hook.ts")).href;
+const SIGNED_OUT = "signed-out-ask";
 const ME = { id: "p1", name: "Sam" };
 const TEAMMATE = { kind: "person", id: "p2", name: "Kim" } as const;
 
@@ -64,9 +65,9 @@ const door = async (command: Record<string, unknown>) => {
   expect(ndjson(join(ctl, "out.ndjson")).find((line) => line.ack === name).error).toBeUndefined();
 };
 
-const newBot = async (name: string) => {
+const newBot = async (name: string, instanceId = "claude") => {
   const bot = (await api("POST", "/api/bots")).body.bot;
-  expect((await api("PATCH", `/api/bots/${bot.id}`, { name, modelSelection: { instanceId: "claude", model: "claude-fake" } })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { name, modelSelection: { instanceId, model: "claude-fake" } })).status).toBe(200);
   return bot as { id: string };
 };
 /** A room this PC joined, with the bot in it as teamName. */
@@ -99,12 +100,12 @@ beforeAll(async () => {
   prompts = join(home, "prompts.ndjson");
   ctl = join(home, "door");
   for (const dir of [holds, join(ctl, "in"), join(home, ".orbit")]) mkdirSync(dir, { recursive: true });
-  const instance = () => ({
+  const instance = (environment: Record<string, string> = {}) => ({
     driver: "claudeAgent",
-    environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: prompts },
+    environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: prompts, ...environment },
     config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" },
   });
-  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: instance() } }));
+  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: instance(), signedOut: instance({ FAKE_CLAUDE_SIGNED_OUT: SIGNED_OUT }) } }));
   const port = await freePortBlock([0, 1]);
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ["--import", HOOK, join(SERVER_DIR, "index.ts")], {
@@ -128,7 +129,7 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
-  for (const name of ["one1", "lane1", "one2", "own2", "one4", "l4a", "l4b"]) if (holds) open(name);
+  for (const name of ["one1", "lane1", "one2", "own2", "one4", "l4a", "l4b", "one9"]) if (holds) open(name);
   child?.kill();
   await new Promise<void>((resolve) => (!child || child.exitCode !== null ? resolve() : child.once("close", () => resolve())));
   removeTestData(home);
@@ -187,5 +188,19 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     open("one4");
     await poll(() => activity(bot.id)).toEqual([false, "idle"]);
     expect({ runs: [ran("l4a").length, ran("l4b").length], answers: answers(room), turn: await turnOf(room) }).toEqual({ runs: [1, 1], answers: [first, second], turn: {} });
+  }, 60_000);
+
+  it("leaves the bot working when its lane turn finds the engine signed out", async () => {
+    const bot = await newBot("Wes", "signedOut");
+    const room = await joinRoom(bot, "WesBot");
+    await holdOneOnOne(bot, "one9");
+    await hear(room, TEAMMATE, `@WesBot ${SIGNED_OUT} status?`);
+    await poll(() => turnOf(room)).toEqual({ error: "failed" });
+    const signedOut = () => ndjson(prompts).filter((row: Prompt) => row.text.includes(SIGNED_OUT));
+    expect(signedOut().map((row) => readOnly(row.argv))).toEqual([true]);
+    expect(await activity(bot.id)).toEqual([true, "working"]);
+    open("one9");
+    await poll(() => activity(bot.id)).toEqual([false, "idle"]);
+    expect({ runs: signedOut().length, turn: await turnOf(room) }).toEqual({ runs: 1, turn: { error: "failed" } });
   }, 60_000);
 });
