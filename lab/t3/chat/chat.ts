@@ -151,6 +151,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   let latest = messages.findLast(row => row.role === "user");
   const queued = new Map<string, Attempt>();
   const receipts = new Map<string, { key: string; body: object }>();
+  const questions = new Map<string, Message>();
   const unacknowledged = new Map<string, { signature: string; events: RunEvent[] }>();
   const runtime = await openT3({ root, onEvent });
 
@@ -180,6 +181,26 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (row.role === "user") latest = row;
     messages.push(row);
     publish({ kind: "message", threadId, message: row });
+    live?.onMessages?.(structuredClone(messages));
+  }
+
+  // Wink's own chat keeps a question in the transcript as a card row, not in the activity feed.
+  function project(frame: object, page?: string) {
+    const event = (frame as { kind?: string; event?: Record<string, unknown> }).kind === "runtime"
+      ? (frame as { event: Record<string, unknown> }).event : undefined;
+    const requestId = event?.requestId as string;
+    if (event?.type === "request.opened" && event.requestType === "question") {
+      const row: Message = { id: randomUUID(), role: "bot", kind: "options", at: Date.now(), card: {
+        title: "Your bot has a question", subtitle: event.summary as string, options: event.choices as string[], requestId,
+      } };
+      questions.set(requestId, row);
+      return append(row);
+    }
+    const row = event?.type === "request.resolved" && questions.get(requestId);
+    if (!row) return publish(frame, page);
+    questions.delete(requestId);
+    row.card = { ...row.card!, answered: event.behavior as string, dismissed: event.source !== "user" };
+    publish({ kind: "message.patch", threadId, message: row });
     live?.onMessages?.(structuredClone(messages));
   }
 
@@ -281,7 +302,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       start(held);
     }
     if (event.type === "projection") {
-      event.project!(turn.turnId, publish);
+      event.project!(turn.turnId, project);
       return;
     }
     if (event.type === "delta") {

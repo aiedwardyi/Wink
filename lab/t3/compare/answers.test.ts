@@ -47,3 +47,44 @@ test("Always allow this session covers later checks on the trial thread only", {
     assert.equal(await bubble(wink, "bot", "Approved.").count(), 0);
   } });
 });
+
+async function asked(wink: Page) {
+  await submit(wink, "question");
+  const card = wink.locator(".orbit-question-card").filter({ hasText: "Continue?" });
+  await card.waitFor({ timeout: 60000 });
+  await wink.getByText("Your bot has a question", { exact: true }).waitFor();
+  return card;
+}
+
+function responded(wink: Page) {
+  return wink.waitForResponse(r => r.url().endsWith("/respond") && r.request().method() === "POST");
+}
+
+test("the Wink layout answers the agent's question once from the card's field", { timeout: 140000 }, async () => {
+  await withConnected({ source: "scripted", async drive({ wink }) {
+    const card = await asked(wink);
+    const field = wink.getByPlaceholder("Type your own answer");
+    await field.fill("Yes");
+    const [res] = await Promise.all([responded(wink), field.press("Enter")]);
+    assert.equal(res.status(), 200);
+    const body = res.request().postDataJSON();
+    assert.deepEqual([body.behavior, body.message], ["answer", "Yes"]);
+    await settled(wink, "Answered Yes.");
+    assert.equal(await card.getAttribute("data-answered"), "true");
+    const again = await wink.evaluate(body => fetch("/api/bots/trial-bot/respond", { method: "POST",
+      headers: { "content-type": "application/json" }, body }).then(r => r.status),
+    JSON.stringify({ requestId: body.requestId, behavior: "answer", message: "No" }));
+    assert.equal(again, 409);
+    assert.equal(await bubble(wink, "bot", "Answered No.").count(), 0);
+  } });
+});
+
+test("dismissing the Wink layout's question answers it with the dismissal text", { timeout: 140000 }, async () => {
+  await withConnected({ source: "scripted", async drive({ wink }) {
+    const card = await asked(wink);
+    const [res] = await Promise.all([responded(wink), card.getByRole("button", { name: "Dismiss question" }).click()]);
+    assert.equal(res.status(), 200);
+    assert.deepEqual(res.request().postDataJSON().message, "Dismissed by user.");
+    await settled(wink, "Answered Dismissed by user.");
+  } });
+});
