@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { DEVICE_DIR, listDevices, recordDeviceLoad, writeDeviceRecord } from "./device-sync.ts";
 import { createPcLoadReceipts, createPcLoadSampler, loadRemoteHosts, PC_LOAD_STALE_MS, pcLoadText, spawnHostFor, type PcLoad } from "./pc-load.ts";
-import { soonAfterWake } from "./pc-wake.ts";
+import { soonAfterWake, wakeClock } from "./pc-wake.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
@@ -18,6 +18,35 @@ const load = (cpu: number, at = NOW): PcLoad => ({ cpu, memUsed: 8 * GB, memTota
 const received = (cpu: number, receivedAt = NOW, at = receivedAt) => ({ ...load(cpu, at), receivedAt });
 
 describe("pc load sampler", () => {
+  it("samples on the first read after an awake gap but drops an interval spanning a wake", () => {
+    const start = Date.now() + 3_600_000;
+    const tick = wakeClock(10_000);
+    let elapsed = 0;
+    let free = GB;
+    const sampler = createPcLoadSampler({
+      cpus: () => [core(Math.min(elapsed, 30_000), Math.max(0, elapsed - 30_000))],
+      freemem: () => free, totalmem: () => 2 * GB,
+    }, () => start + elapsed, () => elapsed);
+    tick(start);
+    const advance = (ms: number) => { elapsed += ms; tick(start + elapsed); };
+    advance(30_000);
+    const first = sampler.sample()!;
+    expect(first.cpu).toBe(100);
+    free = GB / 2;
+    for (let i = 0; i < 24; i++) advance(10_000);
+    expect(sampler.sample()).toMatchObject({
+      at: start + elapsed, session: first.session, seq: first.seq + 1, cpu: 0, memUsed: 1.5 * GB,
+    });
+    expect(sampler.health()?.sampleAgeMs).toBe(0);
+    advance(96_000);
+    expect(sampler.sample()).toBeUndefined();
+    expect(sampler.health()).toBeUndefined();
+    advance(30_000);
+    const after = sampler.sample()!;
+    expect(after.session).not.toBe(first.session);
+    expect(after.cpu).toBe(0);
+  });
+
   it("does not record a wake when the PC list reopens after a sampling gap", () => {
     const wakeWindowMs = 600_000;
     const start = Date.now() + wakeWindowMs + 1;
