@@ -3,7 +3,7 @@ import test from "node:test";
 import type { Page } from "playwright";
 import { controls, earlier, latest } from "../inner/controls.ts";
 import { mountInner } from "../inner/mount.ts";
-import { bubble, interrupt, settled, stop, submit } from "./proof.ts";
+import { bubble, composer, interrupt, settled, stop, submit } from "./proof.ts";
 import { evidence } from "./shared-evidence.ts";
 import { withShared } from "./shared.ts";
 
@@ -22,8 +22,14 @@ test("Wink and styled native T3 keep independent conversations on one host", { t
     "Review the middle section.", "Check the last example.", "Prepare the final summary."];
   const mobile = "마지막 문장을 확인해 주세요.";
   let nativeThread = "";
+  let foreignPreview = false;
+  let ownPreview = false;
   await withShared({
     audit, afterClose,
+    inspect(frame) {
+      foreignPreview ||= ["Open the review.", "Stop this draft.", "Finish the review."].some(text => frame.includes(text));
+      ownPreview ||= frame.includes("Open the outline.");
+    },
     async mountInner(input) {
       const { page, host, threadId } = input;
       observe(page);
@@ -105,9 +111,18 @@ test("Wink and styled native T3 keep independent conversations on one host", { t
       await send("hold");
       await latest(page, "reply");
       await stopB.waitFor();
-      await interrupt(wink);
+      const unread = "Finish the review.";
+      const queuedId = await submit(wink, unread, "Control+Enter");
+      await bubble(wink, "user", unread).waitFor();
+      const stopped = await interrupt(wink);
+      assert.deepEqual(stopped.returned.map((row: { sendId: string }) => row.sendId), [queuedId]);
       await wink.getByText("Stopped", { exact: true }).waitFor();
-      await submit(wink, "Finish the review.");
+      await wink.reload();
+      await wink.locator(composer).waitFor();
+      assert.equal(await wink.locator(composer).inputValue(), unread);
+      await picture(wink, "wink-draft");
+      assert.ok(await stopB.isVisible());
+      await wink.locator(composer).press("Enter");
       await settled(wink, "reply Finish the review.");
       assert.ok(await stopB.isVisible());
       trace("A stopped and sent again", { nativeStillBusy: true });
@@ -168,4 +183,7 @@ test("Wink and styled native T3 keep independent conversations on one host", { t
     },
   });
   verify(nativeThread, lines, mobile);
+  trace("shell visibility", { ownPreview, foreignPreview });
+  assert.ok(ownPreview, "native responses must be inspected");
+  assert.equal(foreignPreview, false, "native socket received the other chat's preview");
 });

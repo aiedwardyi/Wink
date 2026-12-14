@@ -100,8 +100,10 @@ export function evidence() {
       const index = actions.findIndex(t => t.method === "turn/interrupt");
       assert.equal(actions.filter(t => t.method === "turn/interrupt").length, 1);
       assert.equal(actions[index - 1].inputHash, hash(client === "A" ? "Stop this draft." : "Pause for review."));
-      assert.deepEqual(statuses.sort(), inputs.map(text => text === "failure" ? "failed"
-        : text === "Stop this draft." || text === "Pause for review." ? "interrupted" : "completed").sort());
+      const expected: string[] = inputs.map(text => text === "failure" ? "failed"
+        : text === "Stop this draft." || text === "Pause for review." ? "interrupted" : "completed");
+      if (client === "A") expected.push("cancelled");
+      assert.deepEqual(statuses.sort(), expected.sort());
     }
     console.log("Two threads, 17 ordered starts, two steers, one targeted interrupt per client");
   }

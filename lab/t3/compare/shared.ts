@@ -4,7 +4,8 @@ import { withChat } from "../chat/browser.ts";
 import { bindThread, chatRoutes } from "../inner/mount.ts";
 import { openT3 } from "../runtime.mjs";
 
-type Access = NonNullable<Awaited<ReturnType<typeof openT3>>["inner"]>;
+type Inspect = (frame: string) => void;
+type Access = NonNullable<Awaited<ReturnType<typeof openT3>>["inner"]> & { inspect?: Inspect };
 type Host = ReturnType<typeof bindThread>;
 type Mount = { page: Page; host: Host; threadId: string };
 type Mounted<T> = Mount & { inner: T };
@@ -78,7 +79,11 @@ function forward(route: WebSocketRoute, access: Access, audit: Audit, allowed: (
   route.onClose(() => server.close());
   server.onerror = () => { audit("socket error"); close(); };
   server.onclose = close;
-  server.onmessage = ({ data }) => route.send(typeof data === "string" ? data : Buffer.from(data));
+  server.onmessage = ({ data }) => {
+    const frame = typeof data === "string" ? data : Buffer.from(data);
+    access.inspect?.(frame.toString());
+    route.send(frame);
+  };
   route.onMessage(data => {
     if (!permits(data, access.threadId, audit)) {
       // Reject only this request. Optional shell subscriptions share the chat socket.
@@ -146,17 +151,18 @@ async function guard(context: BrowserContext, access: Access, audit: Audit) {
 }
 
 export async function withShared<T>({
-  mountInner, drive, audit = () => {}, afterClose,
+  mountInner, drive, audit = () => {}, afterClose, inspect,
 }: {
   mountInner: (input: Mount) => Promise<T>;
   drive: (input: Mounted<T> & { wink: Page; openInner: (width: number) => Promise<Mounted<T>> }) => Promise<void>;
   audit?: Audit;
+  inspect?: Inspect;
   afterClose?: (root: string) => void;
 }) {
   let access: Access;
   await withChat(async options => {
     const runtime = await openT3({ ...options, browser: true });
-    access = runtime.inner!;
+    access = { ...runtime.inner!, inspect };
     return {
       ...runtime,
       async close() {
