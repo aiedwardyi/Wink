@@ -338,7 +338,8 @@ import { storageResponse } from "./storage.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
-import { createWorkerMap, MAP_ROUTES } from "./map-pane.ts";
+import { botFolder, createWorkerMap, MAP_ROUTES } from "./map-pane.ts";
+import { createFoldersPane, FOLDERS_ROUTES } from "./folders-pane.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
 import { traceTerminalRead } from "./terminal-read-log.ts";
 import { deferMailboxAuto, mailboxSecretFor } from "./mailbox.ts";
@@ -9487,6 +9488,8 @@ const threadRoutes = createThreadRoutes({
 const terminalLive = createTerminalLive({ access: () => terminalBridgeAccess, botCaller: (header) => Boolean(commsCallers.resolve(header)) });
 const workerMap = createWorkerMap(store, () => terminalBridgeAccess);
 const MAP_ROUTE = new RegExp(`^/api/bots/([\\w-]+)/map/(${MAP_ROUTES.join("|")})$`);
+const foldersPane = createFoldersPane((botId) => botFolder(store, botId));
+const FOLDERS_ROUTE = new RegExp(`^/api/bots/([\\w-]+)/folders/(${FOLDERS_ROUTES.join("|")})$`);
 startupTiming.mark("boot.handler");
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   /** scratch for route matches, shared by every `path.match` below */
@@ -10443,6 +10446,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m) {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       return await workerMap.handle(req, res, m[1], m[2], url);
+    }
+    m = path.match(FOLDERS_ROUTE);
+    if (m) {
+      if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
+      return await foldersPane.handle(req, res, m[1], m[2], url);
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/terminal-cwd$/);
     if (m && method === "GET") {

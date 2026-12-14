@@ -23,6 +23,7 @@ const HINTED: Record<ShortcutId, readonly string[] | string> = {
   media: ["PaneTabs"],
   check: ["PaneTabs"],
   map: ["PaneTabs"],
+  folders: ["PaneTabs"],
   timeline: ["PaneTabs"],
   terminal: ["PaneTabs"],
   palette: ["Sidebar"],

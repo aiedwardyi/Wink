@@ -25,13 +25,14 @@ export function ConfirmDialog({
 }: {
   title: ReactNode;
   body?: ReactNode;
-  confirmLabel: string;
+  /** Left out, the dialog only has its Cancel button. */
+  confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
   light?: boolean;
   confirmDisabled?: boolean;
   closing?: boolean;
-  onConfirm: () => void;
+  onConfirm?: () => void;
   onCancel: () => void;
   children?: ReactNode;
 }) {
@@ -134,7 +135,7 @@ export function ConfirmDialog({
           >
             {cancelLabel ?? t("createBot.cancel")}
           </button>
-          <button
+          {confirmLabel !== undefined && <button
             type="button"
             disabled={confirmDisabled}
             onClick={onConfirm}
@@ -145,7 +146,7 @@ export function ConfirmDialog({
             }
           >
             {confirmLabel}
-          </button>
+          </button>}
         </div>
       </div>
     </div>,

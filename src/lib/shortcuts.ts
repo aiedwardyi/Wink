@@ -13,6 +13,7 @@ export const SHORTCUTS = {
   media: ["Alt", "P"],
   check: ["Alt", "K"],
   map: ["Alt", "C"],
+  folders: ["Alt", "F"],
   timeline: ["Alt", "L"],
   terminal: ["Mod", "`"],
   palette: ["Mod", "K"],

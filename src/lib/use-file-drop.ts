@@ -17,14 +17,16 @@ export function useFileDrop(onFiles: (files: File[], isActive: () => boolean) =>
     // Chromium marks a drag of an in-page image as "Files"; a cancelled start or a source gone mid-drag never sends dragend here.
     const fromInside = () => !!inside && !inside.defaultPrevented && (inside.target as Node).isConnected;
     const start = (e: DragEvent) => { inside = e; };
+    // A region that takes its own drops, as the Folders tab does, keeps them from the chat.
+    const own = (e: DragEvent) => e.target instanceof Element && e.target.closest("[data-own-drop]") !== null;
     const end = () => { inside = null; };
     const enter = (e: DragEvent) => {
-      if (disabled || !carriesFiles(e) || fromInside()) return;
+      if (disabled || !carriesFiles(e) || fromInside() || own(e)) return;
       depth += 1;
       setDragging(true);
     };
     const leave = (e: DragEvent) => {
-      if (!carriesFiles(e)) return;
+      if (!carriesFiles(e) || own(e)) return;
       depth = Math.max(0, depth - 1);
       if (depth === 0) setDragging(false);
     };
@@ -36,7 +38,7 @@ export function useFileDrop(onFiles: (files: File[], isActive: () => boolean) =>
       e.preventDefault();
       depth = 0;
       setDragging(false);
-      if (fromInside()) return end();
+      if (fromInside() || own(e)) return end();
       const current = intake.current;
       if (!disabled) void holdReload(Promise.resolve(current.onFiles(Array.from(e.dataTransfer?.files ?? []), () => active && intake.current === current)));
     };

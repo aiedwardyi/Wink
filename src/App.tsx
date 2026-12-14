@@ -44,7 +44,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -358,6 +358,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const mapping = useMapThread();
   const crewThread = useWorkersThread();
   const timelineThread = useTimelineThread();
+  const foldersThread = useFoldersThread();
   const toolsThread = useToolsThread();
   const joinedChat = useMemo(() => joinedId ? { threadId: joinedSelection(joinedId), hasMore: false } : undefined, [joinedId]);
   const watchChat = group ?? bot ?? joinedChat;
@@ -368,7 +369,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     : undefined, watchChat?.threadId);
   const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardIn(chatMessages) : undefined, watchChat?.threadId);
   const withWatch = Boolean(bot || joinedId || group && (isTeamRoom(group) || LIVE_VERIFY_V0));
-  const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread, terminalThread];
+  const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, foldersThread, toolsThread, terminalThread];
   // A chat left on its Terminal tab gets it back, as the docked terminal stayed with its bot; the tab never follows to another chat.
   const terminalBack = Boolean(!phoneMenuVisible && bot && terminalViews[bot.id]);
   const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen && !terminalBack ? hopTab(watchChat.threadId, paneThreads.filter((thread) => thread !== terminalThread), checking, Boolean(bot), canWatch(paneCard)) : undefined;
@@ -379,10 +380,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const mapOn = Boolean(watchChat && mapping === watchChat.threadId) || hop === "map";
   const workersOn = Boolean(watchChat && crewThread === watchChat.threadId) || hop === "workers";
   const timelineOn = Boolean(watchChat && timelineThread === watchChat.threadId) || hop === "timeline";
+  const foldersOn = Boolean(watchChat && foldersThread === watchChat.threadId) || hop === "folders";
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
   const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, card: paneCard, source } : null);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
   const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
@@ -408,7 +410,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     </LazyView>
   );
 
-  // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
+  // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+F Folders · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector("[data-media-viewer]")) return;
@@ -465,7 +467,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
         if (tool) {
           // Only a terminal keeps its Alt keys (xterm types through a textarea); every other box hands them over, as it does Alt+W.
           const inTerminal = e.target instanceof Element && e.target.closest(".xterm");
-          if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || inTerminal) return;
+          if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline" || tool === "folders") && !bot || inTerminal) return;
           e.preventDefault();
           e.stopPropagation();
           trackFeature("pane.key", { kind: tool });

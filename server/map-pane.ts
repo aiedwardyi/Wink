@@ -313,13 +313,15 @@ const botWrites = async (store: Pick<Store, "adopt" | "loaded" | "messagesFor">,
   return rows ?? store.messagesFor(threadId);
 };
 
+/** The folder Code shows for a bot. The engine runs in the task's pinned folder: a new bot folder applies from its next task. */
+export function botFolder(store: Pick<Store, "bot" | "taskByThread">, botId: string) {
+  const bot = store.bot(botId);
+  const task = bot && store.taskByThread(bot.id, bot.threadId);
+  return task && task.cwd !== undefined ? task.cwd : bot?.cwd ?? bot?.lastProjectCwd;
+}
+
 export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess | null) {
-  // The engine runs in the task's pinned folder: a new bot folder applies from its next task.
-  const folder = (botId: string) => {
-    const bot = store.bot(botId);
-    const task = bot && store.taskByThread(bot.id, bot.threadId);
-    return task && task.cwd !== undefined ? task.cwd : bot?.cwd ?? bot?.lastProjectCwd;
-  };
+  const folder = (botId: string) => botFolder(store, botId);
   return createMapPane({
     flows: join(DATA_DIR, "map-flows.json"),
     folder,
