@@ -124,7 +124,7 @@ function useFlow(base: string, worker: string, active: boolean) {
   return flow?.worker === worker ? flow.flow : undefined;
 }
 
-function useRead<T>(url: string | null, active: boolean) {
+function useRead<T>(url: string | null, active: boolean, revision?: string) {
   const [got, setGot] = useState<{ url: string; data?: T; failed?: boolean }>();
   const [tries, setTries] = useState(0);
   useEffect(() => {
@@ -135,7 +135,7 @@ function useRead<T>(url: string | null, active: boolean) {
       () => { if (!controller.signal.aborted) setGot({ url, failed: true }); },
     );
     return () => controller.abort();
-  }, [url, active, tries]);
+  }, [url, active, tries, revision]);
   return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
 }
 
@@ -190,7 +190,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const listed: StreamFile[] = shown.map(file => ({
     file,
     url: `${base}/file?${new URLSearchParams({ worker: helper.id, path: file.path, ...sha && { sha } })}`,
-    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, helper.editedAt]].join("\0"),
+    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, helper.revision ?? helper.editedAt]].join("\0"),
     also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
   }));
   const note = !helper.git ? t("code.notGit")
@@ -248,7 +248,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} changed={helper.files} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {phone && note && <p className="code-empty">{note}</p>}
@@ -303,16 +303,17 @@ function Commits({ flow, sha, onCommit }: { flow: MapFlow; sha: string | null; o
   );
 }
 
-function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: string; active: boolean; changed: readonly MapFile[]; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
+function AllFiles({ url, active, worker, marks, color, nick, onOpen }: { url: string; active: boolean; worker: MapWorker; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
   const { t } = useI18n();
-  const { got, retry } = useRead<MapRepo>(url, active);
+  const { files: changed, repoRevision } = worker;
+  const { got, retry } = useRead<MapRepo>(url, active, repoRevision);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const query = filter.trim().toLowerCase();
   const [shut, setShut] = useState<{ query: string; paths: ReadonlySet<string> }>(() => ({ query, paths: new Set() }));
   if (shut.query !== query) setShut({ query, paths: new Set() });
   const listed = got?.data?.paths;
-  // The list is read once per open; the live changes keep it current after that.
+  // Keep the last listing visible while a new one loads for the same worker.
   const paths = useMemo(() => {
     const all = new Set(Array.isArray(listed) ? listed : []);
     for (const file of changed) if (file.deleted) all.delete(file.path); else all.add(file.path);

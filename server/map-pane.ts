@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -59,11 +60,8 @@ export interface MapPaneDeps {
 }
 
 // The bot's own row lasts while a file it wrote is still unshipped there: uncommitted, unpushed or on an unmerged branch.
-const shown = ({ pane, worker }: WatchedPane) => {
-  if (!pane.self) return true;
-  const own = new Set(pane.self.map(path => path.toLowerCase()));
-  return !worker.error && worker.files.some(file => own.has(file.path.toLowerCase()));
-};
+const shown = ({ pane, worker }: WatchedPane) => !pane.self || (!worker.error && worker.files.length > 0);
+const sameWrites = (a: MapPaneRecord, b: MapPaneRecord) => a.self?.join("\0") === b.self?.join("\0");
 
 export function createMapPane(deps: MapPaneDeps) {
   const fallback = new Map<string, string | null>();
@@ -116,15 +114,17 @@ export function createMapPane(deps: MapPaneDeps) {
           fallback.set(`${botId}:${record.pane.sessionId}`, base);
           record.worker = { ...record.worker, git: true };
         }
-        const fork = record.pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
-        const { files, more } = await mapFiles(record.root, fork, [...panes.values()].find(value => value.base)?.base ?? undefined);
+        const { pane } = record;
+        const fork = pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
+        const common = [...panes.values()].find(value => value.base)?.base ?? undefined;
+        const { files, more, repoRevision } = await mapFiles(record.root, fork, common, pane.self);
         if (closed || !record.watcher) return;
         const latest = record.path && files.some(file => file.path === record.path)
           ? { path: record.path, at: Date.now() } : await latestMapFile(record.root, files);
-        const reason = await deps.reason?.(botId, record.pane, latest.at);
-        if (closed || !record.watcher) return;
+        const reason = await deps.reason?.(botId, pane, latest.at);
+        if (closed || !record.watcher || record.pane !== pane) return;
         record.fork = fork;
-        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, editedAt: latest.at, path: latest.path, reason };
+        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), repoRevision, editedAt: latest.at, path: latest.path, reason };
         record.path = undefined;
         if (!quiet) send();
       } catch {
@@ -162,15 +162,27 @@ export function createMapPane(deps: MapPaneDeps) {
         for (const pane of live) {
           const existing = panes.get(pane.sessionId);
           if (!existing) { fresh.push(pane); continue; }
-          // Only the watcher re-reads git: a chat event can change no more than the reason line and the bot's own files.
-          if (pane.self?.join("\0") !== existing.pane.self?.join("\0")) { existing.pane = pane; changed = true; }
+          // The filesystem event may have arrived before its write record.
+          if (!sameWrites(pane, existing.pane)) {
+            existing.pane = pane;
+            await refresh(existing, true);
+            changed = true;
+            continue;
+          }
           const { editedAt } = existing.worker;
           const reason = await deps.reason?.(botId, existing.pane, editedAt);
           // a refresh during the read moved the edit time and set its own reason
           if (existing.worker.editedAt === editedAt && reason !== existing.worker.reason) { existing.worker = { ...existing.worker, reason }; changed = true; }
         }
         const last = known.get(botId);
-        if (!panes.size && fresh.length && last && fresh.every(pane => last.has(pane.sessionId))) write({ workers: fresh.map(pane => last.get(pane.sessionId)!).filter(shown).map(record => record.worker) });
+        if (!panes.size && fresh.length && last) {
+          // Two tasks in the same checkout share a row id, but may have different writes.
+          const cached = fresh.flatMap(pane => {
+            const record = last.get(pane.sessionId);
+            return record && sameWrites(pane, record.pane) ? [record] : [];
+          });
+          if (cached.length === fresh.length) write({ workers: cached.filter(shown).map(record => record.worker) });
+        }
         // New workers are read together and sent once: sent one by one, Map rebuilt its tree per worker as it opened.
         const records = await Promise.all(fresh.map(async (pane): Promise<WatchedPane> => {
           const key = `${botId}:${pane.sessionId}`;
@@ -270,9 +282,14 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
-      const read = record.base ? mapRepoFiles(root).then(paths => { lists.set(root, paths); return { paths }; }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
-      // A Git list drifts mostly by the worker's own edits, which Map adds from the snapshot: the last list paints at once, this read serves the next open.
-      const last = lists.get(root);
+      // Helpers overlay live changes on a cached index. The bot needs the
+      // current working tree because its snapshot omits manual changes.
+      const self = !!record.pane.self;
+      const read = record.base ? mapRepoFiles(root, self).then(paths => {
+        if (!self) lists.set(root, paths);
+        return { paths };
+      }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
+      const last = self ? undefined : lists.get(root);
       if (last) { read.catch(() => lists.delete(root)); return json(res, 200, { name: basename(root), paths: last }); }
       try { return json(res, 200, { name: basename(root), ...await read }); }
       catch { return json(res, 503, { error: "Could not list the files" }); }

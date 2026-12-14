@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { mapGit } from "./map-git.ts";
+import { mapFiles, mapGit } from "./map-git.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const git = vi.hoisted(() => ({ started: 0, running: 0, most: 0 }));
@@ -53,4 +53,17 @@ it("rejects a read git can't start and keeps serving the next", async () => {
   const { root, head } = repo();
   await expect(mapGit(root, ["rev-parse", "HEAD\0"])).rejects.toThrow();
   expect((await mapGit(root, ["rev-parse", "HEAD"])).trim()).toBe(head);
+});
+
+it("matches a recorded write spelled in another case on macOS, like Windows", async () => {
+  const { root, head } = repo();
+  writeFileSync(join(root, "f1.ts"), "export const n = 100;\n");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  try {
+    const { files } = await mapFiles(root, head, undefined, ["F1.ts"]);
+    expect(files.map(file => file.path)).toEqual(["f1.ts"]);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 });
