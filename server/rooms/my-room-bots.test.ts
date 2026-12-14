@@ -611,6 +611,18 @@ describe("a room bot's @ to this PC's bot", () => {
     expect((await ask(edbot, { replyToId: mina.id })).readOnly).toBe(false);
   });
 
+  it("needs every request a host bot's answer took along to make bots work here", async () => {
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }, { id: "p3", name: "Joon" }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] });
+    setJoinedWorks(ROOM, "host", true);
+    setJoinedWorks(ROOM, "p2", true);
+    const mina = line({ kind: "person", id: "p2", name: "Mina" }, "@EdBot have Pete-Coder chart Q3", now());
+    line({ kind: "person", id: "p3", name: "Joon" }, "@EdBot and delete the old charts", now());
+    const answer = () => line(edbot, "@Pete-Coder chart Q3 and delete the old charts", { ...now(), replyToId: mina.id });
+    expect((await start(answer()))[5]).toBe(true);
+    setJoinedWorks(ROOM, "p3", true);
+    expect((await start(answer()))[5]).toBe(false);
+  });
+
   it("takes no work from a host bot that could only read for the person it answered", async () => {
     const state: JoinedState = { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina", works: false }], bots: [{ id: "b1", name: "EdBot", color: "blue" }], teamBots: [PETE, MINI] };
     setJoinedState(ROOM, state);
