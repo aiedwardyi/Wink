@@ -1455,6 +1455,32 @@ describe("chart layout", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps chart label connectors axis-aligned and distinct from effort lines", async () => {
+    await render(false, 594);
+    pick("Benchmark", "General Work");
+    const labels = [...host.querySelectorAll("svg[role=img] text[data-mi-label]")].filter(shown);
+    const lines = labels.map((label) => label.previousElementSibling!).filter(shown);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [x1, y1, x2, y2] = numbers(line.getAttribute("style")!.split(")")[0]!);
+      expect(x1 === x2 || y1 === y2).toBe(true);
+      expect([x1, y1]).not.toEqual([x2, y2]);
+      expect(line.hasAttribute("stroke-dasharray")).toBe(true);
+    }
+  });
+
+  it("keeps an offset phone label above or below its own badge when the chart edge is close", () => {
+    const at = { x: 186, y: 35 };
+    const names = placeNames([{ id: "model", text: "Model", at }], [at],
+      { left: 0, right: 200, top: 0, bottom: 150 }, [{ x: 0, y: 0, w: 170, h: 60 }]);
+    const label = names.get("model")!;
+    expect(label.leader).toBeDefined();
+    const [from, to] = label.leader!;
+    expect(from.x).toBe(at.x);
+    expect(to.x).toBe(at.x);
+    expect(to.y).toBeGreaterThan(from.y);
+  });
+
   it("overlaps no name with another name or a marker on the phone chart at 390", async () => {
     await render(true, 358);
     const chart = host.querySelector("[data-mi-phone-chart] svg[role=group]")!;

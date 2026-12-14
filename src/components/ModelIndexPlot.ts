@@ -32,6 +32,18 @@ export type ChartSelection = {
 type Frame = { left: number; top: number; right: number; bottom: number };
 export const BADGE = 8;
 
+/** Align each connector with its badge before checking for collisions. */
+export function alignLabel(at: Spot, x: number, y: number, w: number, h: number, frame: Frame) {
+  const dx = Math.max(x - at.x, at.x - x - w, 0);
+  const dy = Math.max(y - at.y, at.y - y - h, 0);
+  if (dy > dx) {
+    x = Math.max(frame.left, at.x - w + 4, Math.min(x, at.x - 4, frame.right - w));
+  } else {
+    y = Math.max(frame.top, at.y - h + 3, Math.min(y, at.y - 3, frame.bottom - h));
+  }
+  return { x, y };
+}
+
 /** Separate colliding marks by their painted sizes. Readouts always use the original measurements. */
 export function dodge(spots: (Spot & { radius?: number })[], r = BADGE, frame?: Frame) {
   const out = spots.map((spot) => ({ ...spot }));
