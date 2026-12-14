@@ -2908,6 +2908,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
       },
       onSnapshotRequired: (cursor) => {
+        window.dispatchEvent(new Event("orbit-devices-reset"));
         clearTimeout(hydrationFallback);
         // Frames buffered before this non-resumable stream belong to an
         // abandoned generation. Keep the new generation behind hydrate().
@@ -2924,6 +2925,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return hydrate(cursor);
       },
       onFrame: (frame) => {
+        if (frame.kind === "devices" || frame.kind === "devices.reset") {
+          window.dispatchEvent(new Event(frame.kind === "devices.reset" ? "orbit-devices-reset" : "orbit-devices-change"));
+          return;
+        }
         receivedAt.set(frame, Date.now());
         if (frame.kind === "joined") {
           const roomId = (frame as { roomId?: unknown }).roomId;

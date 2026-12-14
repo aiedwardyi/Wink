@@ -404,10 +404,12 @@ import {
   machineKey,
   namedDevicePeers,
   pickerDevices,
+  viewerDevices,
   saveDeviceName,
   writeDeviceRecord,
   type DeviceListItem,
 } from "./device-sync.ts";
+import { createDeviceDirectory } from "./device-directory.ts";
 import { PhoneAccess } from "./phone-access.ts";
 import { createDevicePresence, loadScope, retainedLoadKey, type LoadScope } from "./device-presence.ts";
 import { postPhoneKeepAwake, type PhoneKeepAwakeMessage } from "./phone-keep-awake.ts";
@@ -696,7 +698,10 @@ const phoneAccess: PhoneAccess = new PhoneAccess({
   },
   teamBase: teamRelayBase(googleEnv.teamRelay),
   room: handleRoomDoor,
-  onPoked: () => googleSync.poked(),
+  onPoked: () => {
+    googleSync.poked();
+    deviceDirectory.poked();
+  },
   onChange: () => {
     postPhoneKeepAwake(phoneAccess, utilityParentPort);
     const host = phoneAccess.presenceHost();
@@ -2617,15 +2622,37 @@ function scheduleProfilePublish(): void {
 
 let deviceName = loadDeviceName(DATA_DIR);
 let deviceLaptop = false;
-const removedPcs: Record<string, number> = {};
+let removedPcs: Record<string, number> = {};
 const deviceMachine = machineKey(DATA_DIR);
 const pcLoad = createPcLoadSampler();
 const pcLoadPeerAuth = createPcLoadPeerAuth(DATA_DIR);
 const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
-const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
+const deviceDirectory = createDeviceDirectory({
+  dataDir: DATA_DIR,
+  account: googleAccount,
+  self: () => {
+    const relayHost = phoneAccess.presenceHost() ?? undefined;
+    return {
+      deviceId: profileSyncSettings.deviceId,
+      name: deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()),
+      host: REMOTE_HOST ?? relayHost ?? "",
+      relayHost,
+      laptop: deviceLaptop,
+      machine: deviceMachine,
+    };
+  },
+  uploaded: () => phoneAccess.poke(),
+  changed: (reset) => {
+    if (reset) {
+      removedPcs = {};
+      devicePresence.probe([], false);
+    }
+    broadcast({ kind: reset ? "devices.reset" : "devices" });
+  },
+});
 
 function publishDeviceRecord(removing?: string): boolean {
-  const folder = profileSyncSettings.folder;
+  const folder = profileSyncSettings.folder && googleSync.deviceFolder();
   if (!folder) return false;
   try {
     const now = Date.now();
@@ -2668,13 +2695,17 @@ const serverServing = new Promise<void>((resolve) => { markServerServing = resol
 /** Tailnet detection and the relay both call this; the heartbeat starts once. */
 function startDevicePresence(): void {
   publishDeviceRecord();
+  void deviceDirectory.refresh(true);
   void serverServing.then(() => devicePresence.probe(syncedDevices(), REMOTE_HOST));
   if (devicePresenceStarted) return;
   devicePresenceStarted = true;
   setInterval(publishDeviceRecord, DEVICE_HEARTBEAT_MS).unref();
   void serverServing.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1_000))).then(detectLaptop).then((laptop) => {
     deviceLaptop = laptop;
-    if (laptop) publishDeviceRecord();
+    if (laptop) {
+      publishDeviceRecord();
+      void deviceDirectory.refresh(true);
+    }
   });
 }
 
@@ -2706,18 +2737,14 @@ function resolveDeviceLoads(devices: readonly DeviceListItem[], now: number, sco
   return loads;
 }
 
-const syncedDevices = (withLoad = false, now = Date.now()) => {
-  // A joining PC lists the other PCs as their records land, before the join finishes.
-  const folder = syncedDeviceFolder();
-  return folder ? listDevices(folder, profileSyncSettings.deviceId, now, undefined, googleSync.deviceKnown, withLoad ? pcLoadReceipt : undefined) : [];
-};
+const syncedDevices = (withLoad = false, now = Date.now(), includeDirectory = false) =>
+  listDevices(googleSync.deviceFolder(), profileSyncSettings.deviceId, now, undefined, googleSync.deviceKnown,
+    withLoad ? pcLoadReceipt : undefined, includeDirectory ? deviceDirectory.read() : []);
 const remoteRetry = remoteHostRetry(process.env, PORT, (host) => {
   if (host === REMOTE_HOST) return;
   ({ host: REMOTE_HOST, key: REMOTE_KEY } = initRemoteAccess(process.env, DATA_DIR, console.log, host));
   startDevicePresence();
 });
-if (REMOTE_HOST !== undefined) startDevicePresence();
-else void remoteRetry.refresh();
 
 const memorySyncs = new Map<string, Promise<void>>();
 
@@ -2868,7 +2895,10 @@ const googleSync = createGoogleSync({
   kindsReady: () => googleKindsReady,
   pull: pullSyncedThread,
   picture: (name) => broadcast({ kind: "picture", name }),
-  device: (path) => recordDeviceLoad(path, pcLoadReceipt, Date.now()),
+  device: (path) => {
+    recordDeviceLoad(path, pcLoadReceipt, Date.now());
+    broadcast({ kind: "devices" });
+  },
   memory: (botSyncId) => peerMemoryLanded(botSyncId, profileSyncSettings.botMap, (botId) => botHasActiveTurn(botId), syncMemory),
   uploaded: () => phoneAccess.poke(),
   openThread: () => threadRoutes.openThread(),
@@ -10029,10 +10059,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "GET" && path === "/api/remote-link") {
       const setupOpen = url.searchParams.get("setup") === "1";
       if (setupOpen || REMOTE_HOST === undefined) await remoteRetry.refresh(setupOpen && url.searchParams.get("cached") !== "1");
+      const local = !relay && credentials.bearerOk && isLoopbackHost(req.headers.host);
       return json(res, 200, {
         url: remoteLinkUrl(REMOTE_HOST, REMOTE_KEY) ?? null,
         setup: remoteLinkSetup(REMOTE_HOST, remoteRetry.status(), setupOpen),
-        ...(setupOpen ? { pcs: namedDevicePeers(await remoteRetry.devices(), profileSyncSettings.folder ? listDevices(profileSyncSettings.folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [], teamRelayBase(googleEnv.teamRelay)) } : {}),
+        pcs: setupOpen
+          ? namedDevicePeers(await remoteRetry.devices(), syncedDevices(false, Date.now(), local), teamRelayBase(googleEnv.teamRelay))
+          : undefined,
         phones: phoneVisits.list(),
       });
     }
@@ -10053,20 +10086,24 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "POST" && path === BOARD_ROUTES.remove) return await boardRoutes.remove(req, res);
     if (method === "GET" && path === "/api/devices") {
       const withLoad = url.searchParams.get("load") === "1";
-      const listed = syncedDevices(withLoad);
+      res.setHeader("Cache-Control", "no-store");
+      const local = !relay && credentials.bearerOk && isLoopbackHost(req.headers.host);
+      const listed = viewerDevices({
+        local, relay, phoneId: phone?.id, owner: (id) => phoneAccess.owner(id),
+        list: (owner) => syncedDevices(withLoad, Date.now(), owner),
+      });
       const setup = remoteRetry.status();
       const scope = relay ? undefined : loadScope(REMOTE_HOST, setup, listed);
       const checking = setup.state === "checking";
       const peers = relay ? listed : withLoad ? await devicePresence.refreshLoads(listed, scope, checking) : devicePresence(listed, scope, checking);
       const now = Date.now();
-      const picked = pickerDevices(peers, relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, !relay && isLoopbackHost(req.headers.host));
+      const picked = pickerDevices(peers, relay ? phoneAccess.base() : null, teamRelayBase(googleEnv.teamRelay), now, local);
       // The picker uses the live connection revision to drop an old reading even if no poll saw the PC offline.
       const devices = picked.map((item) => {
         const { load: _load, loadKey: _loadKey, machine: _machine, removed: _removed, chatSync: _chatSync, ...device } = item;
         return { ...device, presence: devicePresence.barrier(item, scope)?.revision };
       });
       if (!withLoad) return json(res, 200, { devices });
-      res.setHeader("Cache-Control", "no-store");
       const readings = resolveDeviceLoads(picked, now, scope);
       const loads = Object.fromEntries([...readings].map(([id, { cpu, memUsed, memTotal }]) => [id, { cpu, memUsed, memTotal }]));
       const loadTtlMs = Object.fromEntries([...readings].map(([id, { ttlMs }]) => [id, Math.floor(ttlMs)]));
@@ -10076,10 +10113,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Manage devices on this PC" });
       const deviceId = decodeURIComponent(path.slice("/api/devices/".length));
       // The same presence the list showed, so a PC shown offline can be removed.
-      const shown = devicePresence(syncedDevices(), REMOTE_HOST, remoteRetry.status().state === "checking").find((device) => device.deviceId === deviceId);
+      const now = Date.now();
+      const listed = syncedDevices(false, now, true);
+      const setup = remoteRetry.status();
+      const peers = devicePresence(listed, loadScope(REMOTE_HOST, setup, listed), setup.state === "checking");
+      const shown = pickerDevices(peers, null, teamRelayBase(googleEnv.teamRelay), now, true).find((device) => device.deviceId === deviceId);
       if (!shown) return json(res, 409, { error: "PC is no longer listed", code: "pc-gone" });
       if (shown.current || !shown.offline || shown.checking) return json(res, 409, { error: "Only an offline PC can be removed", code: "pc-online" });
-      if (!publishDeviceRecord(deviceId)) return json(res, 409, { error: "This PC cannot hold a removal yet", code: "no-own-record" });
+      const published = publishDeviceRecord(deviceId);
+      const removed = deviceDirectory.remove(deviceId, now);
+      if (published && !removed) broadcast({ kind: "devices" });
+      if (!published && !removed) return json(res, 409, { error: "This PC cannot hold a removal yet", code: "no-own-record" });
       return json(res, 200, { ok: true });
     }
     if (method === "PUT" && path === "/api/devices/name") {
@@ -10088,6 +10132,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!name.success) return json(res, 400, { error: "name must be 1-64 characters" });
       deviceName = saveDeviceName(DATA_DIR, name.data);
       publishDeviceRecord();
+      void deviceDirectory.refresh(true);
+      broadcast({ kind: "devices" });
       phoneAccess.nameChanged();
       return json(res, 200, { name: deviceName });
     }
@@ -11136,6 +11182,9 @@ void limitWaits.restoreLogins(id => registry.accountChecking(id) && registry.get
 setImmediate(() => void limitWaits.tick().catch((error) => console.error("limit-waits: startup failed", error)));
 setImmediate(drainQueuedSends);
 googleSync.resume();
+deviceDirectory.start();
+if (REMOTE_HOST !== undefined) startDevicePresence();
+else void remoteRetry.refresh();
 startupTiming.measure("uploads", () => uploads.sweep());
 startupTiming.measure("side chats", () => sweepSide());
 startupTiming.mark("boot.tail");

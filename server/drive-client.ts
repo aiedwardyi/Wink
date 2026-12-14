@@ -5,10 +5,11 @@ const FILES_URL = "https://www.googleapis.com/drive/v3/files";
 const CHANGES_URL = "https://www.googleapis.com/drive/v3/changes";
 const UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER_TYPE = "application/vnd.google-apps.folder";
-const FILE_FIELDS = "id,name,mimeType,appProperties,md5Checksum,size,createdTime,modifiedTime,trashed";
+const FILE_FIELDS = "id,name,mimeType,appProperties,md5Checksum,size,createdTime,modifiedTime,trashed,ownedByMe,shared";
 
 const fileSchema = z.object({
   id: z.string().min(1), name: z.string().min(1), mimeType: z.string().optional(),
+  ownedByMe: z.boolean().optional(), shared: z.boolean().optional(),
   appProperties: z.record(z.string(), z.string()).optional(),
   md5Checksum: z.string().regex(/^[a-f0-9]{32}$/).optional(), size: z.string().regex(/^\d+$/).optional(),
   createdTime: z.iso.datetime({ offset: true }), modifiedTime: z.iso.datetime({ offset: true }), trashed: z.boolean(),
@@ -32,6 +33,7 @@ interface DriveChangePage { changes: DriveChange[]; newStartPageToken: string }
 export interface DriveClient {
   listRoots(): Promise<DriveFile[]>;
   findOrCreateRoot(): Promise<DriveFile>;
+  listDeviceFiles(rootId: string): Promise<DriveFile[]>;
   listChildren(rootId: string): Promise<DriveFile[]>;
   listNamed(rootId: string, name: string): Promise<DriveFile[]>;
   getFile(id: string): Promise<DriveFile>;
@@ -165,6 +167,9 @@ export function createDriveClient(options: Options): DriveClient {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "Wink sync (managed by Wink)", mimeType: FOLDER_TYPE, appProperties: { winkRoot: "1" } }),
       });
+    },
+    listDeviceFiles(rootId) {
+      return list(`trashed = false and 'me' in owners and '${quoted(rootId)}' in parents and (name contains 'devices%2F' or name contains 'pc-')`);
     },
     listChildren(rootId) {
       return list(`trashed = false and '${quoted(rootId)}' in parents`);

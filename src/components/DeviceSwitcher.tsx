@@ -30,33 +30,12 @@ const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: num
   device.laptop ? <Laptop size={size} className={cn("shrink-0", className)} /> : <Monitor size={size} className={cn("shrink-0", className)} />;
 
 const DEVICES_CHANGE = "orbit-devices-change";
-const SAVED = "omb-devices";
+const DEVICES_RESET = "orbit-devices-reset";
 type VisibleLoad = { value: PcLoad; expiresAt: number };
 const EMPTY_LOADS: ReadonlyMap<string, VisibleLoad> = new Map();
 
 function rosterOnly(devices: (DeviceItem & { load?: unknown })[]): DeviceItem[] {
-  return devices.some((device) => "load" in device) ? devices.map(({ load, ...device }) => device) : devices;
-}
-
-function savedDevices(): DeviceItem[] | null {
-  try {
-    const body = JSON.parse(localStorage.getItem(SAVED) ?? "null");
-    if (!Array.isArray(body)) return null;
-    const devices = rosterOnly(body);
-    if (devices !== body) keepDevices(devices);
-    return devices;
-  } catch {
-    return null;
-  }
-}
-
-function keepDevices(devices: DeviceItem[]) {
-  try {
-    const text = JSON.stringify(devices);
-    if (localStorage.getItem(SAVED) !== text) localStorage.setItem(SAVED, text);
-  } catch {
-    /* The next open fetches again. */
-  }
+  return devices.some((device) => "load" in device) ? devices.map(({ load: _load, ...device }) => device) : devices;
 }
 
 function keepOnlineLoads(current: ReadonlyMap<string, VisibleLoad>, eligible: ReadonlySet<string>, snapshot?: ReadonlyMap<string, VisibleLoad>) {
@@ -76,9 +55,9 @@ function keepOnlineLoads(current: ReadonlyMap<string, VisibleLoad>, eligible: Re
   return changed || next.size !== current.size ? next : current;
 }
 
-/** Saved roster rows paint before the PC replies. Load is held only for the visible list. */
-export function useDevices(enabled: boolean, watching = false, saved = false, includeCurrent = true) {
-  const [roster, setRoster] = useState(() => ({ devices: saved ? savedDevices() : null, loads: EMPTY_LOADS }));
+/** Only the server knows which account may see cached PCs. */
+export function useDevices(enabled: boolean, watching = false, includeCurrent = true) {
+  const [roster, setRoster] = useState<{ devices: DeviceItem[] | null; loads: ReadonlyMap<string, VisibleLoad> }>({ devices: null, loads: EMPTY_LOADS });
   const wasWatching = useRef(false);
   const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
   const reload = useCallback(async () => { await refresh.current?.(); }, []);
@@ -88,7 +67,11 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
     wasWatching.current = watching;
     const clearLoads = () => setRoster((current) => current.loads.size ? { ...current, loads: EMPTY_LOADS } : current);
     clearLoads();
-    if (!enabled) return;
+    try { localStorage.removeItem("omb-devices"); } catch {}
+    if (!enabled) {
+      setRoster({ devices: null, loads: EMPTY_LOADS });
+      return;
+    }
     let watchingPage = true;
     let requested = 0;
     let applied = 0;
@@ -148,7 +131,6 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
         if (!late) {
           applied = request;
           lastRosterAt = performance.now();
-          keepDevices(devices);
         }
         const snapshot = withLoad ? new Map<string, VisibleLoad>() : undefined;
         if (snapshot) {
@@ -159,8 +141,13 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
           }
         }
         setRoster((current) => ({ devices: late ? current.devices : devices, loads: keepOnlineLoads(current.loads, eligible, snapshot) }));
-      } catch {
-        if (active() && (withLoad || request > applied)) reset();
+      } catch (error) {
+        if (active() && (withLoad || request > applied)) {
+          reset();
+          if (error instanceof Error && "status" in error && (error.status === 401 || error.status === 403)) {
+            setRoster({ devices: null, loads: EMPTY_LOADS });
+          }
+        }
       } finally {
         if (pending === controller) pending = undefined;
       }
@@ -169,12 +156,19 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
       reset();
       void load();
     };
+    const clearRoster = () => {
+      wasWatching.current = false;
+      reset();
+      setRoster({ devices: null, loads: EMPTY_LOADS });
+      void load();
+    };
     const refreshRoster = () => load();
     refresh.current = refreshRoster;
     if (!closed) void load();
     const timer = watching ? window.setInterval(() => { void load(true); }, 1_000) : undefined;
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener(DEVICES_CHANGE, refreshRoster);
+    window.addEventListener(DEVICES_RESET, clearRoster);
     return () => {
       watchingPage = false;
       cancelLoad();
@@ -182,6 +176,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener(DEVICES_CHANGE, refreshRoster);
+      window.removeEventListener(DEVICES_RESET, clearRoster);
     };
   }, [enabled, watching, includeCurrent]);
 
@@ -229,7 +224,7 @@ export function DeviceSwitcher({
   const remoteWindow = !window.ogb && /\bElectron\//.test(navigator.userAgent);
   const visible = labeled || Boolean(deviceWindow) || (!window.ogb && !isPhone());
   const [open, setOpen] = useState(false);
-  const [devices, , , loads] = useDevices(visible, open, true);
+  const [devices, , , loads] = useDevices(visible, open);
   // The drawer is transformed, so a phone menu pinned inside it would clip. Portal it instead.
   const [pinned, setPinned] = useState<CSSProperties>();
   const [renaming, setRenaming] = useState(false);
@@ -253,6 +248,10 @@ export function DeviceSwitcher({
     setRenaming(false);
     setOfflineNote(null);
   };
+  useEffect(() => {
+    window.addEventListener(DEVICES_RESET, close);
+    return () => window.removeEventListener(DEVICES_RESET, close);
+  }, []);
   useBackLayer(open && shown, close);
   if (!shown) return null;
 
@@ -313,6 +312,7 @@ export function DeviceSwitcher({
                   <button
                     type="button"
                     data-device-id={device.deviceId}
+                    disabled={!device.current && !device.host}
                     onClick={() => {
                       if (device.current) return close();
                       // A browser sent to an offline PC lands on a raw error, so say so in place.

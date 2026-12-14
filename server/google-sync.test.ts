@@ -843,7 +843,9 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     const home = makePC("home", { bots: [bot("Counsel")], pictures: { "old.png": "old" } });
     await startOn(home);
     const uploads = driveA().uploads.length;
+    expect(home.sync.deviceFolder()).toBe(home.folder);
     home.account.setSession(null);
+    expect(home.sync.deviceFolder()).toBeNull();
     expect(home.sync.status()).toMatchObject({ state: "signed-out", email: null, boundEmail: A.email });
     const calls = driveA().calls.length;
     home.pictures["new.png"] = "new";
@@ -1124,7 +1126,9 @@ describe("auto start after sign-in", { timeout: 60_000 }, () => {
     const work = makePC("work");
     await startOn(work);
     const binding = readGoogleBinding(work.dataDir);
+    expect(work.sync.deviceFolder()).toBe(work.folder);
     work.account.setSession(B);
+    expect(work.sync.deviceFolder()).toBeNull();
     expect(await work.sync.read()).toMatchObject({ state: "other-account", boundEmail: A.email });
     await work.sync.idle();
     expect(work.activations).toHaveLength(1);

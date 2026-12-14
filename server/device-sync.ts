@@ -17,15 +17,17 @@ export const DEVICE_DIR = "devices";
 export const DEVICE_HEARTBEAT_MS = 5 * 60_000;
 export const DEVICE_STALE_MS = 15 * 60_000;
 const DEVICE_NAME_FILE = "device-name.json";
-const MAX_DEVICE_FILES = 64;
+export const MAX_DEVICE_FILES = 64;
 const LEGACY_MACHINE_KEY_LENGTH = 16;
 
 export const deviceNameSchema = z.string().trim().min(1).max(64);
 
-const deviceSchema = z.object({
-  deviceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/),
+export const deviceIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/);
+export const deviceHostSchema = z.string().max(253).regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/);
+export const deviceSchema = z.object({
+  deviceId: deviceIdSchema,
   name: deviceNameSchema,
-  host: z.string().max(253).regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
+  host: deviceHostSchema,
   /** `<label>.<base>` when this PC is enrolled with the phone relay. A relay-only PC repeats it as `host`. */
   relayHost: z.string().max(253).regex(/^[a-z2-7]{16}(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/).optional().catch(undefined),
   lastSeen: z.number().int().nonnegative(),
@@ -34,7 +36,7 @@ const deviceSchema = z.object({
   machine: z.string().regex(/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/).optional().catch(undefined),
   loadKey: z.custom<string>(isSeatKey).optional().catch(undefined),
   /** PCs this PC removed from the list, by id, with when; one shows again once it runs Wink after that. */
-  removed: z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), z.number().int().nonnegative())
+  removed: z.record(deviceIdSchema, z.number().int().nonnegative())
     .refine((value) => Object.keys(value).length <= MAX_DEVICE_FILES).optional().catch(undefined),
   load: pcLoadSchema.optional().catch(undefined),
 });
@@ -111,7 +113,34 @@ export function deviceDisplayName(saved: string | null, envName: string | undefi
 }
 
 /** Valid records by name; a mirror still catching up leaves peer presence unknown. */
-export function listDevices(folder: string, currentId: string, now: number, limit = MAX_DEVICE_FILES, known: (deviceId: string) => boolean = () => true, receipt?: ReturnType<typeof createPcLoadReceipts>): DeviceListItem[] {
+export function listDevices(folder: string | null, currentId: string, now: number, limit = MAX_DEVICE_FILES, known: (deviceId: string) => boolean = () => true, receipt?: ReturnType<typeof createPcLoadReceipts>, directory: DeviceRecord[] = []): DeviceListItem[] {
+  const files = folder ? readDevices(folder, currentId, now, limit, known, receipt) : [];
+  const items = new Map(files.map((device) => [device.deviceId, device]));
+  const removedAt = new Map<string, number>();
+  for (const item of [...files, ...directory]) {
+    for (const [id, at] of Object.entries(item.removed ?? {})) removedAt.set(id, Math.max(at, removedAt.get(id) ?? 0));
+  }
+  for (const record of directory) {
+    const current = record.deviceId === currentId;
+    const local = items.get(record.deviceId);
+    if (!current && local && local.lastSeen > record.lastSeen) continue;
+    const sameHost = local?.host === record.host && local.machine === record.machine;
+    const { load: _load, ...device } = record;
+    items.set(record.deviceId, {
+      ...(sameHost ? local : undefined), ...device, relayHost: record.relayHost,
+      current, offline: !current && now - record.lastSeen > DEVICE_STALE_MS, checking: false,
+    });
+  }
+  const rows = [...items.values()];
+  // A PC whose data was wiped comes back under a new id. Keep its newest record.
+  const outranks = (a: DeviceListItem, b: DeviceListItem) => a.current || (!b.current && (a.lastSeen > b.lastSeen || (a.lastSeen === b.lastSeen && a.deviceId > b.deviceId)));
+  return rows
+    .filter((item) => !rows.some((other) => other !== item && samePc(item, other) && outranks(other, item)))
+    .filter((item) => item.current || item.lastSeen > (removedAt.get(item.deviceId) ?? -1))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function readDevices(folder: string, currentId: string, now: number, limit: number, known: (deviceId: string) => boolean, receipt?: ReturnType<typeof createPcLoadReceipts>): DeviceListItem[] {
   const directory = join(folder, DEVICE_DIR);
   let names: string[];
   try {
@@ -129,24 +158,18 @@ export function listDevices(folder: string, currentId: string, now: number, limi
       items.push({ ...device, current, offline: !current && !checking && now - device.lastSeen > DEVICE_STALE_MS, checking });
     } catch {}
   }
-  const removedAt = new Map<string, number>();
-  for (const item of items) for (const [id, at] of Object.entries(item.removed ?? {})) removedAt.set(id, Math.max(at, removedAt.get(id) ?? 0));
-  // A PC whose ~/.orbit was wiped comes back under a new id; only its newest record shows.
-  const outranks = (a: DeviceListItem, b: DeviceListItem) => a.current || (!b.current && (a.lastSeen > b.lastSeen || (a.lastSeen === b.lastSeen && a.deviceId > b.deviceId)));
-  return items
-    .filter((item) => !items.some((other) => other !== item && samePc(item, other) && outranks(other, item)))
-    .filter((item) => item.current || item.lastSeen > (removedAt.get(item.deviceId) ?? -1))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  return items;
 }
 
 function samePc(a: DeviceRecord, b: DeviceRecord): boolean {
+  if (a.relayHost && a.relayHost === b.relayHost) return true;
   if (a.machine && b.machine) {
     if (a.machine.length === b.machine.length) return a.machine === b.machine;
     // A pre-upgrade key needs the same tailnet host to disambiguate matching names and paths.
     if (a.machine.slice(0, LEGACY_MACHINE_KEY_LENGTH) !== b.machine.slice(0, LEGACY_MACHINE_KEY_LENGTH)) return false;
   }
   // A relay host is per install.
-  return a.host !== a.relayHost && a.host === b.host;
+  return !!a.host && a.host !== a.relayHost && a.host === b.host;
 }
 
 export function readOsMachineId(): string | undefined {
@@ -209,6 +232,17 @@ export function pickerDevices(items: DeviceListItem[], relayBase: string | null,
     }
     return relayHost && labelFromHost(relayHost, relayBase) ? [{ ...item, host: relayHost }] : [];
   });
+}
+
+/** Remote cookies retain the synced picker. Only this app and the current Google owner see the directory. */
+export function viewerDevices(viewer: {
+  local: boolean;
+  relay: boolean;
+  phoneId?: string;
+  owner: (id: string) => boolean;
+  list: (includeDirectory: boolean) => DeviceListItem[];
+}) {
+  return viewer.list(viewer.relay ? !!viewer.phoneId && viewer.owner(viewer.phoneId) : viewer.local);
 }
 
 export interface DeviceScan {

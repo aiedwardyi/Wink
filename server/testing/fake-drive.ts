@@ -33,7 +33,7 @@ export class FakeDrive {
   add(name: string, properties: Record<string, string>, bytes = Buffer.alloc(0), parents: string[] = [], folder = false): DriveFile {
     const time = new Date(this.tick++).toISOString();
     const file: DriveFile = {
-      id: `file-${this.nextId++}`, name, appProperties: { ...properties },
+      id: `file-${this.nextId++}`, name, ownedByMe: true, shared: false, appProperties: { ...properties },
       mimeType: folder ? "application/vnd.google-apps.folder" : "application/octet-stream",
       createdTime: time, modifiedTime: time, trashed: false,
     };
@@ -112,6 +112,9 @@ export class FakeDrive {
       const q = url.searchParams.get("q") ?? "";
       let records = [...this.records.values()].filter(({ file }) => !this.hiddenFromSearch.has(file.id));
       if (q.includes("trashed = false")) records = records.filter(({ file }) => !file.trashed);
+      if (q.includes("'me' in owners")) records = records.filter(({ file }) => file.ownedByMe);
+      const prefixes = [...q.matchAll(/name contains '([^']+)'/g)].map((match) => match[1]);
+      if (prefixes.length) records = records.filter(({ file }) => prefixes.some((prefix) => file.name.startsWith(prefix)));
       const named = /(?:^| )name = '((?:\\.|[^'])*)'/.exec(q);
       if (named) records = records.filter(({ file }) => file.name === unquote(named[1]));
       if (q.includes("mimeType = 'application/vnd.google-apps.folder'")) records = records.filter(({ file }) => file.mimeType === "application/vnd.google-apps.folder");

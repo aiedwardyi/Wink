@@ -41,6 +41,15 @@ const nameText = (row: Element, name: string) => {
 };
 
 describe("Your PCs", () => {
+  it("lists an active PC without offering Open when it has no route", async () => {
+    const { host, root } = await renderView([{ ...DEVICES[1], host: "" }]);
+    const [row] = rows(host);
+    expect(row.textContent).toBe("Home");
+    expect(row.querySelector('[aria-label="Online"]')).not.toBeNull();
+    expect(row.querySelector("button")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("this pc not listed under your pcs", async () => {
     const { host, root } = await renderView();
     expect(rows(host).map((row) => row.querySelector("[data-device-name]")?.textContent)).toEqual(["Home", "Laptop", "Den"]);
@@ -328,22 +337,21 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
-  it("paints the last list without legacy load before the PC answers, then updates it in place", async () => {
+  it("keeps the previous account hidden until the PC answers", async () => {
     const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() + 10 * 60_000 };
     localStorage.setItem("omb-devices", JSON.stringify(DEVICES.map((device) => ({ ...device, load }))));
-    let answer = (_: Response) => {};
+    let answer!: (response: Response) => void;
     vi.stubGlobal("fetch", vi.fn((url: string) => new Promise<Response>((resolve) => { if (url === "/api/devices") answer = resolve; })));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
       expect(host.querySelector("[data-pc-load]")).toBeNull();
-      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOfflineRemove", "DenChecking"]);
-      const first = rows(host)[0];
+      expect(rows(host)[0].textContent?.trim()).toBe("");
+      expect(localStorage.getItem("omb-devices")).toBeNull();
       await act(async () => answer(Response.json({ devices: DEVICES.map((device) => ({ ...device, offline: false, checking: false })) })));
       expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOpen", "DenOpen"]);
-      expect(rows(host)[0]).toBe(first);
-      expect(JSON.parse(localStorage.getItem("omb-devices")!)[2].offline).toBe(false);
+      expect(localStorage.getItem("omb-devices")).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }
@@ -360,10 +368,9 @@ describe("Your PCs", () => {
     await act(async () => root.unmount());
   });
 
-  it("waits for live online presence before polling load for saved PCs", async () => {
+  it("waits for live online presence after a roster failure", async () => {
     vi.useFakeTimers();
-    localStorage.setItem("omb-devices", JSON.stringify(DEVICES));
-    let roster: Response | undefined;
+    let roster: Response | undefined = Response.json({ devices: DEVICES });
     const fetch = vi.fn(async (url: string) => url === "/api/devices" && roster
       ? roster.clone() : Response.json({}, { status: 503 }));
     vi.stubGlobal("fetch", fetch);
@@ -374,6 +381,8 @@ describe("Your PCs", () => {
       await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
       const [home] = rows(host);
       expect(home!.textContent).toBe("HomeOpen");
+      roster = undefined;
+      await act(async () => { window.dispatchEvent(new Event("orbit-devices-change")); });
       await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
       expect(loadRequests()).toHaveLength(0);
 

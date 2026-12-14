@@ -77,6 +77,17 @@ const tick = (ms = 1_000) => act(async () => { await vi.advanceTimersByTimeAsync
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
 
 describe("DeviceSwitcher", () => {
+  it("lists a signed-in PC without opening a window when no route is available", async () => {
+    const open = setDesktop();
+    const { host } = await renderView([device("home", { current: true }), device("desk", { host: "" })]);
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    const row = host.querySelector<HTMLButtonElement>('[data-device-id="desk"]')!;
+    expect(row.textContent).toBe("desk");
+    expect(row.disabled).toBe(true);
+    await act(async () => row.click());
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("puts each online PC's CPU and memory under its name, warm when busy", async () => {
     vi.useFakeTimers();
     setDesktop();
@@ -286,32 +297,55 @@ describe("DeviceSwitcher", () => {
     }
   });
 
-  it("paints the saved PCs and removes all legacy load before either endpoint answers", async () => {
+  it("discards an unscoped roster before the server answers", async () => {
     setDesktop();
-    const load = { cpu: 91, memUsed: 81, memTotal: 100, at: Date.now() };
-    localStorage.setItem("omb-devices", JSON.stringify([
-      { ...device("home", { current: true }), load },
-      { ...device("work"), load: { ...load, at: load.at + 10 * 60_000 } },
-    ]));
+    localStorage.setItem("omb-devices", JSON.stringify([device("home", { current: true }), device("work")]));
     store.api.mockReturnValue(new Promise(() => {}));
-    const host = document.createElement("div");
-    document.body.append(host);
+    const host = document.body.appendChild(document.createElement("div"));
     await act(async () => renderRoot(host).render(createElement(I18nProvider, null, createElement(DeviceSwitcher))));
-    await act(async () => click(host.querySelector("button[aria-expanded]")!));
-    expect(host.querySelector('[data-device-id="home"] [data-pc-load]')).toBeNull();
-    const row = host.querySelector<HTMLButtonElement>('[data-device-id="work"]')!;
-    expect(row.querySelector("[data-pc-load]")).toBeNull();
-    expect(row.textContent).toBe("work");
-    expect(row.disabled).toBe(false);
-    expect(localStorage.getItem("omb-devices")).not.toContain('"load"');
+    expect(host.querySelector("button[aria-expanded]")).toBeNull();
+    expect(localStorage.getItem("omb-devices")).toBeNull();
   });
 
-  it("waits for live online presence before polling load for saved PCs", async () => {
+  it("clears every open chooser on owner change and ignores a late response from the previous owner", async () => {
+    setDesktop();
+    const old = [device("home", { current: true }), device("work")];
+    const views = [await renderView(old), await renderView(old)];
+    const deferred = () => {
+      let resolve!: (body: { devices: DeviceItem[] }) => void;
+      const promise = new Promise<{ devices: DeviceItem[] }>((done) => { resolve = done; });
+      return { resolve, promise };
+    };
+    const pending = deferred();
+    store.api.mockReturnValue(pending.promise);
+    await act(async () => { window.dispatchEvent(new Event("orbit-devices-change")); });
+    const next = deferred();
+    store.api.mockReturnValue(next.promise);
+    await act(async () => { window.dispatchEvent(new Event("orbit-devices-reset")); });
+    await act(async () => pending.resolve({ devices: old }));
+    for (const { host } of views) expect(host.textContent).toBe("");
+    await act(async () => next.resolve({ devices: [device("desk", { current: true }), device("studio")] }));
+    for (const { host } of views) {
+      await act(async () => click(host.querySelector("button[aria-expanded]")!));
+      expect(host.querySelector('[data-device-id="studio"]')).not.toBeNull();
+      expect(host.querySelector('[data-device-id="work"]')).toBeNull();
+    }
+    expect(localStorage.getItem("omb-devices")).toBeNull();
+  });
+
+  it.each([401, 403])("clears the last roster when the session is refused with %s", async (status) => {
+    setDesktop();
+    const { host } = await renderView([device("local", { current: true }), device("work")]);
+    store.api.mockRejectedValue(Object.assign(new Error("Denied"), { status }));
+    await act(async () => { window.dispatchEvent(new Event("orbit-devices-change")); });
+    expect(host.querySelector("button[aria-expanded]")).toBeNull();
+  });
+
+  it("waits for live online presence after a roster failure", async () => {
     vi.useFakeTimers();
     setDesktop();
     const saved = [device("home", { current: true }), device("work")];
-    localStorage.setItem("omb-devices", JSON.stringify(saved));
-    store.api.mockRejectedValue(new Error("Unavailable"));
+    store.api.mockResolvedValueOnce({ devices: saved }).mockRejectedValue(new Error("Unavailable"));
     const host = document.body.appendChild(document.createElement("div"));
     const root = renderRoot(host);
     const loadRequests = () => store.api.mock.calls.filter(([path]) => path === "/api/devices?load=1");

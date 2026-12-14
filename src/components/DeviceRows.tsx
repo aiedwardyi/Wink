@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { leaveFor } from "@/lib/back-navigation";
 import { cn } from "@/lib/cn";
@@ -58,12 +58,22 @@ export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00
 /** The picker's other PCs; this one leads the page as This PC. */
 export function YourPcs() {
   const { t } = useI18n();
-  const [devices, reload, known, loads] = useDevices(true, true, true, false);
+  const [devices, reload, known, loads] = useDevices(true, true, false);
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<{ name: string; code?: string } | null>(null);
+  useEffect(() => {
+    const clear = () => {
+      setOpening(null);
+      setRemoving(null);
+      setAsking(false);
+      setFailed(null);
+    };
+    window.addEventListener("orbit-devices-reset", clear);
+    return () => window.removeEventListener("orbit-devices-reset", clear);
+  }, []);
   const others = devices.filter((device) => !device.current);
   if (!known) return <DevicesSection title={t("chrome.devices")} data-your-pcs=""><PendingRow /></DevicesSection>;
   const deviceWindow = window.ogb?.deviceWindow;
@@ -105,7 +115,7 @@ export function YourPcs() {
         const online = !device.offline && !device.checking;
         const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : undefined;
         return <DeviceRow key={device.deviceId} name={device.name} sub={sub} ready={online ? t("settings.devices.online") : undefined}
-          control={online ? <button type="button" disabled={opening === device.host} onClick={() => open(device.host, device.name, device.relayHost)} className={OPEN_BUTTON}>{t("settings.devices.openButton")}</button>
+          control={online && device.host ? <button type="button" disabled={opening === device.host} onClick={() => open(device.host, device.name, device.relayHost)} className={OPEN_BUTTON}>{t("settings.devices.openButton")}</button>
             : device.offline && onThisPc() ? <button type="button" onClick={() => {
               setRemoving(device);
               setAsking(true);
