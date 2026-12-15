@@ -362,7 +362,8 @@ describe("sync", () => {
       kind: "status", working: [], online: [], helpers: helpers.slice(offset, end), offset, more: end < helpers.length,
     })}\n\n`);
     send(0, 200);
-    await new Promise(resolve => setTimeout(resolve, 30));
+    const sync = () => (c as unknown as { syncs: Map<string, { partialHelpers?: unknown[] }> }).syncs.get("r1");
+    await until(() => sync()?.partialHelpers?.length === 200);
     expect(c.room("r1")?.helpers).toBeUndefined();
     send(200, 241);
     await until(() => c.room("r1")?.helpers?.length === 241);
