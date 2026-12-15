@@ -25,8 +25,8 @@ function section(from: string, to: string, start = source.indexOf("async functio
 // Run the send and Stop paths against a real store without starting the server.
 const body = [
   section("function currentTurnEpoch(", "function markThreadInterrupted(", 0),
-  "return { bumpTurnEpoch, async send(botId, text, opts) {",
-  section("  const epoch = currentTurnEpoch(botId);", "  // Sends queued before this claim"),
+  "return { bumpTurnEpoch, async send(botId, text, opts, lane = false) {",
+  section("  const turnKey = lane ? laneKey(botId) : botId;", "  // Sends queued before this claim"),
   section("  const bot = store.bot(botId);", "  await startupTiming.waitFor("),
   section("  let userMessage = opts?.userMessage;", "  let rootId = rootForStart"),
   section("  if (!opts?.cardContinuation) leaf =", "  const priorTaskPacket ="),

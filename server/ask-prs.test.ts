@@ -480,11 +480,10 @@ describe("a closing turn in index.ts", () => {
     const save = source.slice(source.indexOf("function saveLandedCloses("), source.indexOf("function closeMergedAsks("));
     expect(save).toContain("askPrs.landed(");
     expect(save).toContain("persistTaskPacket(");
-    for (const bound of ["bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);", "bindInterruptedTurn(threadId, started.turnId, turnKey, epoch);"]) {
-      const at = source.indexOf(bound);
-      expect(at, bound).toBeGreaterThan(0);
-      expect(source.slice(at, at + 300)).toContain("askPrs.closing(threadId, started.turnId");
-    }
+    // a 1:1 turn and a room turn each bind under their own turn key
+    const bounds = [...source.matchAll(/bindInterruptedTurn\(threadId, started\.turnId, turnKey, epoch\);/g)].map((match) => match.index);
+    expect(bounds).toHaveLength(2);
+    for (const at of bounds) expect(source.slice(at, at + 300)).toContain("askPrs.closing(threadId, started.turnId");
   });
 
   it("puts the close line in every turn note list, rebuilt ones too, and in a room's context", () => {

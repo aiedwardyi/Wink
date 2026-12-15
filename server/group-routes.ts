@@ -37,7 +37,8 @@ type GroupRouteDeps = {
   clientMessage: (message: Message) => Message;
   registry: ProviderRegistry;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
-  roomLaneThread?: (botId: string) => string | undefined;
+  /** The turn on threadId is the bot's room lane turn. */
+  onRoomLane?: (botId: string, threadId: string) => boolean;
   createGroupTaskRequestSchema: z.ZodType<{ title?: string }>;
   checkedMemberIds: (value: unknown, roster?: readonly string[]) => { ok: true; memberIds: string[] } | { ok: false; error: string };
   checkedGroupResponder: (value: unknown, memberIds: string[]) => GroupDefaultResponder | null;
@@ -125,7 +126,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
     const busy = store.bot(botId);
     const instance = busy ? (deps.instanceForBot ? deps.instanceForBot(busy, threadId) : registry.get(busy.modelSelection.instanceId)) : undefined;
     // read before the interrupt: the lane lets go of the thread when the turn ends
-    const lane = deps.roomLaneThread?.(botId) === threadId;
+    const lane = deps.onRoomLane?.(botId, threadId) === true;
     if (busy) {
       const key = lane ? laneKey(busy.id) : busy.id;
       const epoch = bumpTurnEpoch(key) - 1;

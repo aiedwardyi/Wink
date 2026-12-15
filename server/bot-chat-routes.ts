@@ -73,7 +73,8 @@ type BotChatRouteDeps = {
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
   releaseInterruptedBot: (botId: string, threadId: string) => void;
-  roomLaneThread?: (botId: string) => string | undefined;
+  /** The turn on threadId is the bot's room lane turn. */
+  onRoomLane?: (botId: string, threadId: string) => boolean;
   beginOwnerSteer?: (botId: string, threadId: string, ownsReply: () => boolean) => (() => void) | undefined;
   clearUnattended: (botId: string) => void;
   routines: RoutineManager;
@@ -704,7 +705,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // a bot busy in a ROOM is running on the room's thread - stopping it
       // from its own chat must reach that turn, not just the 1:1 thread
       // a room on the bot's second lane has its own Stop
-      const busyGroup = store.groups.find((g) => g.busyBotId === bot.id && deps.roomLaneThread?.(bot.id) !== g.threadId);
+      const busyGroup = store.groups.find((g) => g.busyBotId === bot.id && !deps.onRoomLane?.(bot.id, g.threadId));
       if (busyGroup) {
         if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
           return json(res, 409, { error: `this bot is working in channel ${busyGroup.id}` });

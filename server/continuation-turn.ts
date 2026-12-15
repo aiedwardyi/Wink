@@ -116,6 +116,8 @@ export interface ContinuationDeps {
   botByThread(threadId: string): ContinuationBot | null | undefined;
   /** startTurn holds this bot's claim but may not have flipped busy yet. */
   claimed(botId: string): boolean;
+  /** A room lane's own turn: it runs beside the bot's busy turn, so it is neither adopted nor disowned. */
+  lane?(botId: string, threadId: string): boolean;
   adopt(botId: string, threadId: string, turnId: string): void;
   /** Busy elsewhere: its completion must not mark the bot idle. */
   disown(turnId: string): void;
@@ -129,7 +131,7 @@ export function foldContinuationStart(
 ): ContinuationFold {
   const bot = deps.botByThread(event.threadId);
   if (!bot || !event.turnId) return "ignored";
-  if (bot.busy && bot.activeThreadId === event.threadId) return "owned";
+  if ((bot.busy && bot.activeThreadId === event.threadId) || deps.lane?.(bot.id, event.threadId)) return "owned";
   if (bot.busy || deps.claimed(bot.id)) {
     deps.disown(event.turnId);
     return "disowned";

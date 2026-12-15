@@ -56,7 +56,7 @@ it("commits a reservation right on the accepted dispatch result, with no await b
   const block = statement.parent as ts.Block;
   const index = block.statements.indexOf(statement);
   // only the synchronous interrupt binding sits between the accepted start and the commit
-  expect(compact(block.statements[index - 1]!.getText(source))).toBe("bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);");
+  expect(compact(block.statements[index - 1]!.getText(source))).toBe("bindInterruptedTurn(threadId, started.turnId, turnKey, epoch);");
   expect(compact(block.statements[index - 2]!.getText(source))).toMatch(/^const started = await dispatchAdapterTurn\(threadId, /);
   let owner: ts.Node = statement;
   while (!ts.isFunctionDeclaration(owner)) owner = owner.parent;
