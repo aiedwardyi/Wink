@@ -3179,22 +3179,10 @@ html:lang(ko) {
 /* These labels sit outside the solid bubbles. */
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
   [data-orbit-note], [data-room-speaker], [data-image-caption],
-  [data-day-separator], button[aria-expanded].bg-inset\/25,
+  [data-day-separator],
   [data-run] div.px-3.text-ink-secondary
 ) {
   background-color: var(--color-app);
-}
-
-@media (hover: hover) {
-  :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:hover, button:focus-visible) {
-    background-color: var(--color-app);
-  }
-}
-
-@media (hover: none) {
-  :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] .border-transparent.text-ink-secondary:not(button:focus-visible) {
-    background-color: var(--color-app);
-  }
 }
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-day-separator] {
@@ -3209,13 +3197,15 @@ html:lang(ko) {
 
 /* Keep small text and icons legible across the silk. */
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
-  [data-worker-run] button, [data-orbit-worker], [data-orbit-message] button.cursor-default.tabular-nums
+  [data-worker-run] button, [data-orbit-worker], [data-orbit-message] button.cursor-default.tabular-nums,
+  .border-transparent.text-ink-secondary, button[aria-expanded].bg-inset\/25
 ) {
   text-shadow: 0 0 1px var(--color-app), 0 0 2px var(--color-app), 0 0 4px var(--color-app);
 }
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
-  [data-worker-mark], [data-worker-run] svg.text-ink-secondary, [data-message-hover-actions] svg
+  [data-worker-mark], [data-worker-run] svg.text-ink-secondary, [data-message-hover-actions] svg,
+  .border-transparent.text-ink-secondary svg, button[aria-expanded].bg-inset\/25 svg
 ) {
   filter: drop-shadow(0 0 1px var(--color-app)) drop-shadow(0 0 1px var(--color-app)) drop-shadow(0 0 2px var(--color-app));
 }

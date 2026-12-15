@@ -134,10 +134,10 @@ describe("skins", () => {
       .filter(([, selector]) => selector.includes(`[data-skin="${id}"]`));
     const styles = (label: string) => rules.filter(([, selector]) => selector.includes(label)).map(([, , body]) => body).join("\n");
     expect(styles("[data-orbit-note]")).toContain("background-color: var(--color-app);");
-    for (const label of ["[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums"]) {
+    for (const label of ["[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums", ".border-transparent.text-ink-secondary", "button[aria-expanded].bg-inset"]) {
       expect.soft(styles(label), label).not.toMatch(/background(?:-color)?:\s*var\(--color-app\)/);
     }
-    for (const label of ["[data-worker-run] button", "[data-orbit-worker]", "button.cursor-default.tabular-nums"]) {
+    for (const label of ["[data-worker-run] button", "[data-orbit-worker]", "button.cursor-default.tabular-nums", ".border-transparent.text-ink-secondary", "button[aria-expanded].bg-inset"]) {
       expect.soft(styles(label), label).toContain("text-shadow: 0 0 1px var(--color-app)");
     }
     for (const icon of ["[data-worker-mark]", "[data-worker-run] svg.text-ink-secondary", "[data-message-hover-actions] svg"]) {
