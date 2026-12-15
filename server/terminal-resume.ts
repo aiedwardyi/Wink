@@ -39,7 +39,7 @@ export async function terminalResumeResponse(
     access: context.access, botId, threadId, submittedAgo, afterMessageId,
     activePath: id => store.activePath(id),
     appendMessage: (id, text) => store.appendMessage(id, { role: "bot", kind: "launch", text }),
-    canResume: run => !!run && run.state !== "working" && store.bot(botId)?.threadId === threadId,
+    canResume: run => !!run && run.state !== "working" && run.state !== "starting" && store.bot(botId)?.threadId === threadId,
   }, sessionId, true, fetchImpl);
   if ("error" in note) {
     if (note.error === "main terminal") return { status: 200, body: { resumed: false } };

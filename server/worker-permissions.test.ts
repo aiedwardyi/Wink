@@ -529,10 +529,12 @@ it("keeps another pane's completion and resume through repeated reports", () => 
   expect(supersededReport("busy", leaf, session, 3)).toBe(true);
 });
 
-it("settles only an earlier verified wait on a current completion", () => {
+it.each(["DONE", "FAIL", "BLOCKED"])("settles only an earlier verified wait on a current %s report", status => {
   const workerSessionId = "abc00001-first";
   const open = { ...ask, workerSessionId };
-  const done = { ...open, id: "done", at: 5, workerPermission: undefined, text: "[pane abc00001] DONE Check branch=local sha=12345678 dirty=no" };
+  const done = { ...open, id: "done", at: 5, workerPermission: undefined, text: `[pane abc00001] ${status} Check branch=local sha=12345678 dirty=no` };
+  replaceThread("chat", [open, { ...done, parentId: open.id }], done.id);
+  expect(workerPermissions("chat", done.id).map(row => row.id)).toEqual([done.id]);
   expect(workerRuns([open, done]).some(run => run.permission)).toBe(false);
   expect(workerRuns([open, done, { ...open, id: "again", at: 6 }]).some(run => run.permission)).toBe(true);
   expect(workerRuns([open, { ...done, workerSessionId: "abc00001-other" }]).some(run => run.permission)).toBe(true);

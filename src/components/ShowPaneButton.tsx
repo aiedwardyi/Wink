@@ -8,7 +8,8 @@ import { togglePane, usePaneOpen } from "@/lib/show-pane";
 import { closePane, togglePaneTool, useVerifyWatch } from "@/lib/verify-watch";
 import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
-import { listedFor, useShareWorkers, WORKER_STATUS, workerCounts, type WorkerSource } from "./WorkerRows";
+import { activeWorker } from "@/lib/worker-state";
+import { listedFor, useShareWorkers, WORKER_STATUS, workerStripLabel, type WorkerSource } from "./WorkerRows";
 
 /** What togglePane hears about a chat's workers: listed ones or a group's bot jobs open Workers, else a Workers tab when the terminal is there. */
 export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && (workers.jobs || listedFor(workers).length > 0) ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
@@ -23,10 +24,9 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
   const listed = workers ? listedFor(workers) : [];
   const hasWorkers = listed.length > 0;
   const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal || workers?.jobs);
-  const counts = workerCounts(listed);
   const total = openWorkerCount(listed, workers?.livePanes);
   const first = listed[0];
-  const badge = first && total > 0 && (counts.working > 0 || counts.waiting > 0);
+  const badge = first && total > 0 && listed.some(({ state }) => activeWorker(state));
   const checking = watch?.threadId === threadId;
   const open = checking || paneOpen;
   useLayoutEffect(() => {
@@ -57,7 +57,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
       type="button"
       data-show-pane-button
       aria-pressed={open}
-      aria-label={hasWorkers || workers?.onOpenTerminal ? t("workers.stripAria", counts) : t("show.pane")}
+      aria-label={hasWorkers || workers?.onOpenTerminal ? workerStripLabel(listed, t) : t("show.pane")}
       title={t("show.pane")}
       data-tip-key={workerTab && !inPane ? shortcutLabel("workers") : undefined}
       onClick={() => open ? closePane() : togglePane(threadId, map, paneWorkers(workers))}

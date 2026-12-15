@@ -12,6 +12,7 @@ import { createTerminalLineTracker } from "@/lib/terminal-input";
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns } from "@/lib/worker-runs";
+import type { WorkerActivity } from "@/lib/worker-state";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -24,7 +25,7 @@ type RemoteTerminalPane = {
   cwd?: string;
   main: boolean;
   exited?: boolean;
-  changedAt?: number;
+  workerActivity?: WorkerActivity;
 };
 
 type RemoteTerminalSnapshot = {

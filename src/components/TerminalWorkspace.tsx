@@ -12,6 +12,7 @@ import { loadWebTerminalFonts, webTerminalFonts, type LiveOutput, type TerminalB
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns } from "@/lib/worker-runs";
+import { finishedWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -25,7 +26,7 @@ import { noteTerminalFetching, noteTerminalShown, type TerminalStart } from "@/l
 type SessionInfo = { cwd: string; shell: string };
 type OutputEvent = LiveOutput;
 type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: TerminalStart };
-type BotPane = { id: string; label: string | null; exited?: boolean; changedAt?: number };
+type BotPane = { id: string; label: string | null; exited?: boolean; workerActivity?: WorkerActivity };
 const TERMINAL_FONT_MIN = 8;
 const TERMINAL_FONT_MAX = 128;
 const HEADER_CONTROL = "text-ink-secondary hover:bg-raised hover:text-ink";
@@ -163,7 +164,7 @@ export function TerminalWorkspace({
     const closed = new Set<string>();
     void Promise.resolve().then(() => webBridge ? bridge.readBot?.(bot.id, { panesOnly: true }) : bridge.readBot?.(bot.id)).then((snapshot) => {
       if (!alive || !snapshot?.panes) return;
-      const seeded = snapshot.panes.filter((item) => !item.main && !closed.has(item.sessionId)).map((item) => ({ id: item.sessionId, label: item.label, exited: item.exited, changedAt: item.changedAt }));
+      const seeded = snapshot.panes.filter((item) => !item.main && !closed.has(item.sessionId)).map((item) => ({ id: item.sessionId, label: item.label, exited: item.exited, workerActivity: item.workerActivity }));
       setPanes((list) => [...seeded, ...list.filter((item) => !seeded.some((seed) => seed.id === item.id))]);
     }).catch(() => {}).finally(() => { if (alive) setSeeded(true); });
     const offOpened = bridge.onOpened?.((event) => {
@@ -188,6 +189,23 @@ export function TerminalWorkspace({
       offClosed?.();
     };
   }, [bot.id]);
+
+  const watchWorkers = visible && panes.some(item => !item.exited && (item.workerActivity || workers.some(run => run.sessionId === item.id && run.state === "starting"))
+    && !finishedWorker(latestPaneRun(workers, item.id)?.state ?? "unknown"));
+  useEffect(() => {
+    const bridge = webBridge ?? window.ogb?.terminal;
+    if (!bridge || !watchWorkers) return;
+    let alive = true;
+    const timer = setInterval(async () => {
+      try {
+        const snapshot = await bridge.readBot?.(bot.id, { panesOnly: true });
+        if (!alive || !snapshot?.panes) return;
+        const updates = new Map(snapshot.panes.map(p => [p.sessionId, p.workerActivity]));
+        setPanes(list => list.map(item => ({ ...item, workerActivity: updates.get(item.id) })));
+      } catch {}
+    }, WORKER_READ_MS);
+    return () => { alive = false; clearInterval(timer); };
+  }, [bot.id, webBridge, watchWorkers]);
 
   // xterm + bridge listeners for this bot. Shell open waits until visible.
   useEffect(() => {
@@ -807,7 +825,7 @@ export function TerminalWorkspace({
       setConfirmClose(true);
     }
   };
-  const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, exited: item.exited, changedAt: item.changedAt }));
+  const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, exited: item.exited, workerActivity: item.workerActivity }));
   const chip = rosterChip(workers, roster);
   const permission = pane !== null && chip.permissionPanes.has(pane);
   const paneOrder = workerPaneOrder(roster, workers);

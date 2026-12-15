@@ -71,7 +71,7 @@ declare global {
     modes?: number[];
     resetModes?: number[];
     cursor?: { x: number; y: number; visible: boolean };
-    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; changedAt?: number }[];
+    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity }[];
   }
 
   interface Window {
