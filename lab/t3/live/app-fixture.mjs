@@ -167,7 +167,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   async function request(method, path, body, headers = {}) {
     const req = Object.assign(Readable.from(body ? [JSON.stringify(body)] : []), { headers: { "x-trial-page": "page", ...headers }, method });
     const res = { writeHead(status) { this.status = status; }, end(data) { this.body = data && JSON.parse(data); } };
-    await app.handle(req, res, new URL("/api/t3/" + path, "http://localhost"));
+    await app.handle(req, res, new URL("/api/t3/" + path, "http://localhost"), "desktop");
     return { status: res.status, body: res.body };
   }
   async function bot(id) {
@@ -181,7 +181,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   async function follow(id) {
     const stream = Object.assign(new EventEmitter(), { destroyed: false, frames: [], writeHead() {}, end() { this.emit("close"); },
       write(data) { this.frames.push(data); changes.emit("change"); } });
-    await app.handle({ method: "GET", headers: {} }, stream, new URL("http://localhost/api/t3/events?page=page&botId=" + id));
+    await app.handle({ method: "GET", headers: {} }, stream, new URL("http://localhost/api/t3/events?page=page&botId=" + id), "desktop");
     streams.push(stream);
     return () => stream.frames.flatMap(data => data.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))));
   }

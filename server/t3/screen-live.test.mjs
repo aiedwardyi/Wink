@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -230,6 +230,8 @@ test("a chat still opens when the account check fails", { timeout: 90000 }, asyn
 
 test("a chat opens when another chat adds the same folder first", { timeout: 90000 }, async t => {
   const client = await openFixture(t, { folderTaken: true });
+  client.bots[0].cwd = join(client.root, "data", "shared");
+  await mkdir(client.bots[0].cwd);
   const local = (await clients(t, client.app))("desktop");
   const { status } = await local("/api/t3/screen?botId=one");
   assert.equal(status, 200, client.warnings.join("\n"));
