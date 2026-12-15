@@ -473,6 +473,7 @@ describe("sync", () => {
   });
 
   const statusTail = (c: GuestClient) => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
+  const statusRetry = (c: GuestClient) => (c as unknown as { syncs: Map<string, { statusRetry?: unknown }> }).syncs.get("r1")!.statusRetry;
 
   async function liveRoom(onStatus: (res: ServerResponse, bots: string[]) => void, onStream = quietDoor) {
     let active = "";
@@ -585,9 +586,9 @@ describe("sync", () => {
     set("");
     await until(() => remote.length === 0);
     // each failure leaves one try behind, and a status that landed none
+    await statusTail(c);
+    expect(statusRetry(c)).toBeUndefined();
     expect(received).toEqual([["tb-a"], [], [], [], []]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(received).toHaveLength(5);
   });
 
   it("tries only the newest status again, once, and never one the host refuses for good", async () => {
@@ -607,7 +608,7 @@ describe("sync", () => {
     status = 404;
     set("");
     await statusTail(c);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(statusRetry(c)).toBeUndefined();
     expect(received).toEqual([["tb-a"], ["tb-b"], ["tb-b"], []]);
   });
 
