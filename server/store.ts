@@ -23,7 +23,7 @@ import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
-import { latestTaskAsks } from "../shared/task-ask-list.ts";
+import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
 export { mentionedBots, roomResponders };
@@ -53,6 +53,8 @@ import {
 } from "./task-state.ts";
 import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
 import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
+import { FailedTaskReads } from "./task-read-memory.ts";
+import { forgetTaskView, viewTaskState } from "./task-view.ts";
 import {
   botAvatarChoiceSchema,
   botAvatarProfile,
@@ -834,6 +836,9 @@ export class Store {
   private foundOnDisk = new Map<string, string | null>();
   /** Threads a driver still owns after Stop marked its bot idle; the cache keeps them. */
   private heldThreads: () => Iterable<string> = () => [];
+  /** Crash marks a start could not write because the record would not read; each is written at that thread's next read. */
+  private crashMarks = new Map<string, { botId: string; turnsAtWrite: number }>();
+  private failedTaskReads = new FailedTaskReads();
   private taskPackets = new Map<string, TaskResumePacket | null>();
   private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
@@ -1022,28 +1027,38 @@ export class Store {
     for (const [botId, threadId] of crashedTaskThreads) {
       const target = this.crashRecoveryTarget(botId, threadId);
       if (!target) continue;
-      const existing = this.taskPacket(target.threadId);
-      if (existing) {
-        // a room packet names the line's first responder; Continue has to run the member that was cut off
-        this.writeTaskPacket({ ...existing, botId, flushReason: "crash" });
-        continue;
+      try {
+        this.markCrash(botId, target.threadId, target.turnsAtWrite);
+      } catch (error) {
+        // one record that will not read must neither stop the start nor lose its mark
+        console.error(`task state: crash mark for ${target.threadId} waits for its record to read`, error);
+        this.crashMarks.set(target.threadId, { botId, turnsAtWrite: target.turnsAtWrite });
       }
-      const instruction = lastUserInstruction(this.messagesFor(target.threadId));
-      const seeded = packetAfterInterruption(null, "crash", {
-        now: Date.now(),
-        turnsAtWrite: target.turnsAtWrite,
-      }, instruction
-        ? {
-          botId,
-          threadId: target.threadId,
-          text: instruction.text,
-          messageId: instruction.messageId,
-          now: instruction.at,
-          turnsAtWrite: target.turnsAtWrite,
-        }
-        : null);
-      if (seeded) this.writeTaskPacket(seeded);
     }
+  }
+
+  private markCrash(botId: string, threadId: string, turnsAtWrite: number): void {
+    const existing = this.taskPacket(threadId);
+    if (existing) {
+      // a room packet names the line's first responder; Continue has to run the member that was cut off
+      this.writeTaskPacket({ ...existing, botId, flushReason: "crash" });
+      return;
+    }
+    const instruction = lastUserInstruction(this.messagesFor(threadId));
+    const seeded = packetAfterInterruption(null, "crash", {
+      now: Date.now(),
+      turnsAtWrite,
+    }, instruction
+      ? {
+        botId,
+        threadId,
+        text: instruction.text,
+        messageId: instruction.messageId,
+        now: instruction.at,
+        turnsAtWrite,
+      }
+      : null);
+    if (seeded) this.writeTaskPacket(seeded);
   }
 
   private saveList(file: string, json: string) {
@@ -1312,6 +1327,9 @@ export class Store {
     this.threads.delete(threadId);
     this.foundOnDisk.delete(threadId);
     this.taskPackets.delete(threadId);
+    this.failedTaskReads.forget(threadId);
+    this.crashMarks.delete(threadId);
+    forgetTaskView(threadId);
     try {
       deleteTaskResumePacket(threadId);
     } catch {}
@@ -2392,9 +2410,8 @@ export class Store {
     if (threadId) {
       const task = this.taskByThread(botId, threadId);
       if (task) return { threadId: task.threadId, turnsAtWrite: task.usage?.turns ?? 0 };
-      if (this.conversationForBot(botId, threadId)) {
-        return { threadId, turnsAtWrite: this.taskPacket(threadId)?.turnsAtWrite ?? 0 };
-      }
+      // read nothing here: the count only seeds a thread with no record, where it was always 0
+      if (this.conversationForBot(botId, threadId)) return { threadId, turnsAtWrite: 0 };
       return null;
     }
     const task = this.activeTask(botId);
@@ -2402,7 +2419,15 @@ export class Store {
   }
 
   private repairRoomTaskPacketOwner(group: GroupRecord, threadId: string): TaskResumePacket | null {
-    if (!this.taskPackets.has(threadId)) this.taskPackets.set(threadId, readTaskResumePacket(threadId));
+    if (!this.taskPackets.has(threadId)) {
+      try {
+        this.taskPackets.set(threadId, this.readTaskRecord(threadId));
+      } catch (error) {
+        // writes nothing: the next read of this thread runs the repair again
+        console.error(`task state: owner repair for ${threadId} waits for its record to read`, error);
+        return null;
+      }
+    }
     const packet = this.taskPackets.get(threadId);
     if (!packet) return null;
     if (group.memberIds.includes(packet.botId) && this.bot(packet.botId)) return packet;
@@ -2432,11 +2457,26 @@ export class Store {
     }
   }
 
+  /** The disk read of a record; one that failed throws again without a read for a few seconds. */
+  private readTaskRecord(threadId: string): TaskResumePacket | null {
+    return this.failedTaskReads.read(threadId, () => readTaskResumePacket(threadId));
+  }
+
   taskPacket(threadId: string): TaskResumePacket | null {
+    const crash = this.crashMarks.get(threadId);
+    if (crash) {
+      this.crashMarks.delete(threadId);
+      try {
+        this.markCrash(crash.botId, threadId, crash.turnsAtWrite);
+      } catch (error) {
+        this.crashMarks.set(threadId, crash);
+        throw error;
+      }
+    }
     if (!this.taskPackets.has(threadId)) {
       // an unknown thread may be a trashed bot's, so its null is not cached past a restore
       if (!this.botByThread(threadId) && !this.groupByThread(threadId)) return null;
-      this.taskPackets.set(threadId, readTaskResumePacket(threadId));
+      this.taskPackets.set(threadId, this.readTaskRecord(threadId));
     }
     const packet = this.taskPackets.get(threadId);
     if (!packet) return null;
@@ -2450,12 +2490,12 @@ export class Store {
   otherChatAsks(botId: string, threadId: string, notOwner: ReadonlySet<string>): TaskAsk[] {
     const bot = this.bot(botId);
     if (!bot || notOwner.has(threadId)) return [];
-    const key = (ask: TaskAsk) => `${ask.at}\0${ask.ask}`;
-    const own = new Set((this.taskPacket(threadId)?.asks ?? []).map(key));
+    const own = this.taskPacket(threadId)?.asks ?? [];
     const threads = new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)]);
     threads.delete(threadId);
-    const records = [...threads].filter((id) => !notOwner.has(id)).map((id) => this.taskPacket(id)).filter((record) => record !== null);
-    return latestTaskAsks(records, (ask) => ask.ask).filter((ask) => isOpenAsk(ask) && !own.has(key(ask)));
+    // a chat whose record will not read sits out this turn's nudge
+    const records = [...threads].filter((id) => !notOwner.has(id)).map((id) => viewTaskState(id, (thread) => this.taskPacket(thread))).filter((record) => record !== undefined);
+    return latestTaskAsks(records, (ask) => ask.ask).filter((ask) => isOpenAsk(ask) && !own.some((mine) => mine.at === ask.at && mine.ask === ask.ask && sameTaskAsk(mine, ask)));
   }
 
   /** `staged` is a send's write: readers have the record at once, and settleTaskPacket pays its fsync after the dispatch. `seen` holds the asks of queued records this one replaced and the closed asks its update trimmed. */
@@ -2470,7 +2510,7 @@ export class Store {
 
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
   private savePacket(packet: TaskResumePacket, opts: { staged?: boolean; settle?: boolean } = {}, seen: readonly TaskAsk[] = []): TaskResumePacket {
-    const before = this.taskPackets.has(packet.threadId) ? this.taskPackets.get(packet.threadId) : readTaskResumePacket(packet.threadId);
+    const before = this.taskPackets.has(packet.threadId) ? this.taskPackets.get(packet.threadId) : this.readTaskRecord(packet.threadId);
     const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);

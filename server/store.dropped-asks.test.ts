@@ -207,6 +207,9 @@ describe("Store drop log", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const body = (name: string) => index.slice(index.indexOf(`function ${name}(`), index.indexOf("\n}\n", index.indexOf(`function ${name}(`)));
     expect(body("queueTaskPacket")).toContain("pending.seen = [...(pending.seen ?? []), ...(pending.packet.asks ?? [])];");
-    expect(body("persistTaskPacket")).toContain("store.writeTaskPacket(packet, opts, [...(pending?.seen ?? []), ...(pending?.packet.asks ?? []), ...seen])");
+    expect(body("persistTaskPacket")).toContain("const replaced = [...(pending?.seen ?? []), ...(pending?.packet.asks ?? []), ...seen];");
+    expect(body("persistTaskPacket")).toContain("store.writeTaskPacket(packet, { staged: opts?.staged }, replaced)");
+    // a failed save keeps a packet that was waiting, with what it replaced
+    expect(body("persistTaskPacket")).toContain("if (pending || opts?.staged || opts?.retain) queueTaskPacket(packet, replaced);");
   });
 });
