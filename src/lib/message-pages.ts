@@ -16,20 +16,23 @@ const EARLIER_ROWS = 40;
 export function createEarlierWindow(messages: Message[], {
   terminal, renders, workers,
 }: { terminal: boolean; renders: (message: Message) => boolean; workers: readonly { run: WorkerRun }[] }) {
-  let built: { first: number; last: number }[] | undefined;
-  const rows = () => {
-    if (built) return built;
-    const anchors = workerAnchors(workers, messages);
+  // A worker, a tool run or a run of saves is one row on screen, however many messages it holds.
+  const rowsFrom = (from: number) => {
+    const list = from ? messages.slice(from) : messages;
+    const anchors = workerAnchors(workers, list);
     const visible = (message: Message) => anchors.has(message.id)
       ? Boolean(anchors.get(message.id))
       : message.kind !== "launch" && renders(message);
-    const indices = new Map(messages.map((message, index) => [message.id, index]));
-    return built = groupActivityRuns(messages, terminal, visible).flatMap((item) => {
+    const indices = new Map(list.map((message, index) => [message.id, from + index]));
+    return groupActivityRuns(list, terminal, visible).flatMap((item) => {
       const first = item.kind === "message" ? item.message : item.messages[0];
       const last = item.kind === "message" ? first : item.messages.at(-1)!;
       return visible(first) ? [{ first: indices.get(first.id)!, last: indices.get(last.id)! }] : [];
     });
   };
+  let built: ReturnType<typeof rowsFrom> | undefined;
+  const rows = () => built ??= rowsFrom(0);
+  let tail: { from: number; known: number; firsts: Set<number> } | undefined;
   const start = (before: number, viewport: HTMLElement | null): number => {
     let size = TRANSCRIPT_WINDOW_SIZE;
     if (viewport && viewport.clientHeight > 0) {
@@ -55,7 +58,18 @@ export function createEarlierWindow(messages: Message[], {
     if (box && box.height > 0 && box.top < viewport.getBoundingClientRect().bottom + viewport.clientHeight) return null;
     return cut.first;
   };
-  return { start, end };
+  /** Whether a row on screen begins at this message. */
+  const starts = (index: number) => {
+    // Only the newest rows are grouped until an older one is asked for, so a new message costs the same in a long chat.
+    while (!tail || (index < tail.known && tail.from > 0)) {
+      const from = Math.max(0, messages.length - (tail ? (messages.length - tail.from) * 4 : EARLIER_CAP * 2));
+      const found = from ? rowsFrom(from) : rows();
+      // the first row may have begun before the cut
+      tail = { from, known: from ? found[1]?.first ?? messages.length : 0, firsts: new Set(found.map((row) => row.first)) };
+    }
+    return tail.firsts.has(index);
+  };
+  return { start, end, renders: starts };
 }
 
 async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
@@ -304,7 +318,7 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
   previousScrollTop: React.RefObject<number>;
   setWindow: React.Dispatch<React.SetStateAction<W>>;
   pauseFollow: () => void;
-  renders: (rows: Message[], index: number) => boolean;
+  renders: (rows: Message[]) => (index: number) => boolean;
 }) {
   const anchor = useRef<{ key: string; row: TranscriptAnchor | null } | null>(null);
   const changing = useRef(false);
@@ -333,7 +347,7 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
       changing.current = true;
       pauseFollow();
       anchor.current = { key, row: captureTranscriptAnchor(el) };
-      const next = advanceWindow(startIndex, endIndex, rows.length, undefined, (index) => renders(rows, index));
+      const next = advanceWindow(startIndex, endIndex, rows.length, undefined, renders(rows));
       setWindow((current) => current === window ? { ...current, ...next, expanded: false } : current);
     };
     if (endIndex < shown.length) commit(shown);

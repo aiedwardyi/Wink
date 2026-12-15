@@ -12,7 +12,7 @@ import { mailboxGrant, permissionGrant } from "./mailbox.ts";
 import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { Store, type Message } from "./store.ts";
-import { supersededReport, workerPermissions } from "./worker-permissions.ts";
+import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
 
@@ -589,4 +589,44 @@ it("does not send a delayed permission after its completion crossed the receipt"
   expect.soft(plan(store.activePath(threadId))).toEqual(new Set());
   expect(plan([start, done, { ...wait, at: 6 }])).toEqual(new Set([wait.id]));
   expect(plan([start, done, { ...wait, workerSessionId: "abc00001-second" }])).toEqual(new Set([wait.id]));
+});
+
+it("reuses the worker history for pages on the same unchanged branch", () => {
+  const id = "busy-pages";
+  replaceThread(id, [start, ask, close], close.id);
+  const page = (head: string) => workerPage([ask], id, head)[0]?.workerPermissionSettled;
+  expect(page(close.id)).toBe(true);
+  const prepared = vi.spyOn(messageDatabase(), "prepare");
+  try {
+    expect(read(id)).toEqual([]);
+    expect(page(close.id)).toBe(true);
+    expect(prepared.mock.calls.some(([sql]) => sql.includes("FROM worker_steps"))).toBe(false);
+  } finally {
+    prepared.mockRestore();
+  }
+  expect(page(ask.id)).toBeUndefined();
+  expect(page(close.id)).toBe(true);
+  applySyncedRows(id, [{ ...close, workerPermission: undefined, text: "Still running" }]);
+  expect(page(close.id)).toBeUndefined();
+  const result = read(id);
+  expect(result.map(m => m.id)).toEqual([ask.id]);
+  result[0]!.text = "mutated by the caller";
+  expect(read(id)[0]?.text).toEqual(ask.text);
+  const external = new Set<string>();
+  workerPermissions(id, close.id, external);
+  external.add(ask.id);
+  expect(page(close.id)).toBeUndefined();
+  const db = messageDatabase();
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE messages SET json = ? WHERE thread_id = ? AND id = ?").run(JSON.stringify(close), id, close.id);
+    expect(page(close.id)).toBe(true);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  expect(page(close.id)).toBeUndefined();
+  closeMessageDb();
+  expect(page(close.id)).toBeUndefined();
+  applySyncedRows(id, [close]);
+  expect(page(close.id)).toBe(true);
 });

@@ -1,4 +1,4 @@
-import "./ProfileFields.test-dom.ts";
+import { setTestViewport } from "./ProfileFields.test-dom.ts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +67,7 @@ beforeEach(() => {
   }));
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 392, height: 844 });
+  setTestViewport(392, 844);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -79,7 +79,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   localStorage.clear();
   vi.unstubAllGlobals();
-  (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1024, height: 800 });
+  setTestViewport(1024, 800);
 });
 
 describe("cached chat preview", () => {
@@ -126,8 +126,52 @@ describe("cached chat preview", () => {
     expect(host.querySelector('[data-mid="heavy-199"]')).toBe(tail);
   });
 
+  it.each([["bot", 390], ["bot", 1501], ["room", 390], ["room", 1501]] as const)("keeps cached text visible above folded memory saves in a %s at %ipx", async (kind, width) => {
+    setTestViewport(width, 900);
+    const saves = Array.from({ length: 136 }, (_, i): Message => ({
+      id: `save-${i}`, role: "bot", kind: "activity", at: 201 + i,
+      tool: { name: "memory.save", ok: true, summary: "Saved a preference" },
+    }));
+    const history = [...heavyMessages.slice(-64), ...saves];
+    if (kind === "bot") await render(false, { ...heavyBot, activeLeafId: undefined, messages: history });
+    else await renderRoom(false, { ...heavyRoom, messages: history });
+    expect(host.textContent).toContain("Cached line 199");
+    expect(requests.some((url) => url.includes("before="))).toBe(false);
+  });
+
+  it.each([["bot", 390], ["bot", 1501], ["room", 390], ["room", 1501]] as const)("shows cached conversation in a %s after switching back past folded worker events at %ipx", async (kind, width) => {
+    setTestViewport(width, 900);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-orbit-transcript") ? 600 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-orbit-transcript") ? this.querySelectorAll("[data-orbit-message], [data-worker-run]").length * 60 : 0;
+    });
+    const events = Array.from({ length: 128 }, (_, i): Message => {
+      const id = String(Math.floor(i / 2) % 3 + 1).repeat(8);
+      const closed = i % 2 !== 0;
+      return {
+        id: `event-${i}`, at: 201 + i, role: "bot", kind: "note",
+        workerPermission: closed ? "closed" : "open", workerSessionId: `${id}-2844-43b0-982e-88305df70570`,
+        text: `[pane ${id}] [Test-${id} | script] from A (a): ${closed ? "PERMISSION CLOSED: The worker has moved on." : "PERMISSION: Review the request in the worker."}`,
+      };
+    });
+    const history = [...heavyMessages.slice(-72), ...events];
+    const show = (back: boolean) => kind === "bot"
+      ? render(false, back ? { ...heavyBot, activeLeafId: undefined, messages: history } : { ...heavyBot, id: "other", threadId: "other-thread", messages, activeLeafId: undefined })
+      : renderRoom(false, back ? { ...heavyRoom, messages: history } : { ...heavyRoom, id: "other", threadId: "other-thread", messages });
+    for (let pass = 0; pass < 2; pass++) {
+      await show(false);
+      await show(true);
+      expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(3);
+      expect(host.textContent).toContain("Cached line 199");
+      expect(host.querySelector("[data-orbit-transcript]")!.scrollHeight).toBeGreaterThan(600);
+    }
+    expect(requests.some((url) => url.includes("before="))).toBe(false);
+  });
+
   it.each(["bot", "room"] as const)("keeps the desktop %s tap window", async (kind) => {
-    (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1440, height: 900 });
+    setTestViewport(1440, 900);
     if (kind === "bot") await render(false, heavyBot);
     else await renderRoom(false, heavyRoom);
     expect(host.querySelectorAll("[data-mid]")).toHaveLength(TRANSCRIPT_TAIL_SIZE);
@@ -153,7 +197,7 @@ describe("cached chat preview", () => {
     else await renderRoom(false, heavyRoom);
     const tail = host.querySelector('[data-mid="heavy-199"]');
     await act(async () => {
-      (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1440, height: 900 });
+      setTestViewport(1440, 900);
       change();
       await new Promise<void>((done) => requestAnimationFrame(() => done()));
     });
@@ -410,7 +454,7 @@ describe("cached room preview", () => {
   });
 
   it("keeps the desktop people-only room transcript", async () => {
-    (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1440, height: 900 });
+    setTestViewport(1440, 900);
     await renderLines(false);
     expect(host.querySelectorAll("[data-mid]")).toHaveLength(200);
   });
@@ -425,7 +469,7 @@ describe("cached room preview", () => {
     await renderLines(false);
     const tail = host.querySelector('[data-mid="heavy-199"]');
     await act(async () => {
-      (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1440, height: 900 });
+      setTestViewport(1440, 900);
       change();
       await new Promise<void>((done) => requestAnimationFrame(() => done()));
     });

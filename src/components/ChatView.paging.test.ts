@@ -377,15 +377,61 @@ describe("paged transcripts", () => {
     const flat = [...rows(0, 30), ...saves, ...rows(30, 60)];
     const thread = flat.map((message, i) => ({ ...message, parentId: flat[i - 1]?.id ?? null }));
     const threadId = view === "chat" ? "thread-a" : "thread-g";
-    pagedServer(threadId, thread, { bots: view === "chat" ? [bot(thread, false)] : [], groups: view === "room" ? [room(thread, false)] : [] });
+    // The loaded page starts inside the run of saves.
+    const loaded = thread.slice(70);
+    pagedServer(threadId, thread, { bots: view === "chat" ? [bot(loaded, true)] : [], groups: view === "room" ? [room(loaded, true)] : [] });
     const host = await mount(view);
     const { scroller, topRows } = measureTranscript(host, true);
     scroller.scrollTop = 0;
     const foldTop = () => topRows().findIndex((el) => el.hasAttribute("data-run")) * 30 - scroller.scrollTop;
     expect(topRows()[0].hasAttribute("data-run")).toBe(true);
     await act(async () => button(host, "Show earlier messages")!.click());
-    expect(topRows()[0].hasAttribute("data-mid")).toBe(true);
+    await vi.waitFor(() => expect(topRows()[0].hasAttribute("data-mid")).toBe(true));
     expect(foldTop()).toBe(0);
+  });
+
+  it.each(["chat", "room"] as const)("keeps the earlier rows a %s reader opened when the layout, not the reader, reaches the end", async (view) => {
+    const thread = rows(0, 1000).map((message, i, all) => ({ ...message, parentId: all[i - 1]?.id ?? null }));
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    const loaded = thread.slice(-200);
+    pagedServer(threadId, thread, { bots: view === "chat" ? [bot(loaded, true)] : [], groups: view === "room" ? [room(loaded, true)] : [] });
+    const host = await mount(view);
+    const { scroller } = measureTranscript(host, true);
+    const end = () => scroller.scrollHeight - scroller.clientHeight;
+    const scrolled = () => act(async () => { scroller.dispatchEvent(new Event("scroll")); });
+    const settled = () => act(async () => resizeCallbacks.forEach((callback) => callback()));
+    for (const oldest of [840, 800, 760]) {
+      await act(async () => button(host, "Show earlier messages")!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain(`row ${oldest};`));
+    }
+    scroller.scrollTop = end() - 600;
+    await scrolled();
+    scroller.scrollTop = end();
+    await settled();
+    await scrolled();
+    await arrive(threadId, { ...thread.at(-1)!, id: "live-1", parentId: thread.at(-1)!.id, at: 5_000, text: "live row 1" });
+    expect(host.textContent).toContain("row 770;");
+    scroller.scrollTop = end() - 600;
+    await scrolled();
+    scroller.scrollTop = end();
+    await scrolled();
+    await arrive(threadId, { ...thread.at(-1)!, id: "live-2", parentId: "live-1", at: 5_001, text: "live row 2" });
+    expect(host.textContent).not.toContain("row 770;");
+  });
+
+  it.each(["chat", "room"] as const)("keeps one worker row in a %s while its notes arrive", async (view) => {
+    const thread = [workerLaunch("launch", 1), ...rows(0, 20)];
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    pagedServer(threadId, thread, { bots: view === "chat" ? [bot(thread, false)] : [], groups: view === "room" ? [room(thread, false)] : [] });
+    const host = await mount(view);
+    const worker = host.querySelector("[data-worker-run]")!;
+    expect(worker).not.toBeNull();
+    for (const permission of ["open", "closed"] as const) {
+      await arrive(threadId, { ...workerDone(`note-${permission}`, 2), workerPermission: permission, workerSessionId: "aaaaaaaa-1", text: `[pane aaaaaaaa] [JOB | script] from A (a): ${permission === "open" ? "PERMISSION: Review the request in the worker." : "PERMISSION CLOSED: The worker has moved on."}` });
+      expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(1);
+      expect(host.querySelector("[data-worker-run]")).toBe(worker);
+      expect(worker.closest("[data-mid]")?.getAttribute("data-mid")).toBe(`note-${permission}`);
+    }
   });
 
   it.each(["chat", "room"] as const)("does not reopen scrollback in a %s when Jump to latest comes before the page lands", async (view) => {
