@@ -7,9 +7,9 @@ import { modelChanges } from "./view-changes";
 import "./view.css";
 
 // Label-only layout from T3 TimelineSystemDivider. See ../T3-LICENSE.
-export function useModelDividers(transcript: Message[], engine: InstanceInfo | undefined) {
+export function useModelDividers(transcript: Message[], engine: InstanceInfo | undefined, catalog?: InstanceInfo[]) {
   const { t } = useI18n();
-  const changes = useMemo(() => modelChanges(transcript, engine, t), [transcript, engine, t]);
+  const changes = useMemo(() => modelChanges(transcript, engine, t, catalog), [transcript, engine, t, catalog]);
   return (id: string) => {
     const label = changes.get(id);
     return label && (

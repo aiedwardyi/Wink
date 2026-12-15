@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { ArrowDown, ArrowUp, CornerUpRight, ListPlus, Pencil, Play, Square, X } from "lucide-react";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { composerEnterIntent } from "@/lib/composer-enter";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
@@ -25,18 +26,18 @@ import "./T3Chat.css";
 type Props = ComponentProps<typeof ChatView>;
 
 export default function T3Chat(props: Props) {
-  return <Column key={props.bot.id} {...props} />;
+  return <Column key={props.bot.threadId} {...props} />;
 }
 
 const empty: Message[] = [];
 function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposerBlocked }: Props) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
-  const chat = useT3Session(bot.id);
+  const chat = useT3Session(bot.id, bot.threadId);
   const thread = chat.bot;
   const rows = thread ? visibleMessages(thread) : empty;
   const engine = chat.picker.state.instances.find(item => item.instanceId === thread?.modelSelection.instanceId);
-  const divider = useModelDividers(rows, engine);
+  const divider = useModelDividers(rows, engine, chat.picker.state.instances);
   const side = useSidebarSide();
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -46,7 +47,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const panes = useLivePanes(bot.id, !!onOpenTerminalPane && !hidden && !!runs.length,
     state.terminalPanes[bot.id]?.join("\n") ?? "", runs.map(row => row.sessionId).join("\n"), dispatch, runs);
   const workers = useMemo(() => shownWorkers(runs, panes), [runs, panes]);
-  const launches = workerAnchors(workers, rows.filter(row => row.kind === "launch"));
+  const launches = useMemo(() => workerAnchors(workers, rows.filter(row => row.kind === "launch")), [workers, rows]);
   const question = rows.find(row => row.kind === "options" && row.card?.requestId && !row.card.answered && !row.card.dismissed);
   const request = chat.activity.requests[0] ?? question;
   const last = rows.findLast(row => row.role === "user" && row.kind === "text");
@@ -103,18 +104,18 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
                 {row === rows.at(-1) && last && !thread?.busy && <button className="ml-3 text-accent" disabled={chat.disabled} onClick={() => void chat.retry(last)}>Retry</button>}
               </div>;
             }
-            if (row.kind !== "text" || !row.text || row.quick) return null;
+            if (row.kind !== "text" || (!row.text && !row.stopped) || row.quick) return null;
             return <div key={row.id} data-mid={row.id} className="min-w-0">
               {divider(row.id)}
               <div className={`flex flex-col ${row.role === "user" ? "items-end" : "items-start"}`}>
                 {row.steered && <SteerMarker />}
                 {row.role === "user" ? <div data-user-message-bubble className="max-w-[85%] whitespace-pre-wrap break-words">{row.text}</div>
-                  : <Answer text={row.text} bot={bot} />}
+                  : row.text && <Answer text={row.text} bot={bot} />}
                 {row.stopped && <span className="mt-2 text-sm text-ink-secondary">Run interrupted · Stopped by user</span>}
               </div>
             </div>;
           })}
-          {chat.activity.tools.filter(row => row.tool?.ok === undefined).map(row =>
+          {chat.activity.tools.filter(row => row.tool?.ok === undefined && row.tool?.name !== "Helper").map(row =>
             <div key={row.id} className="text-sm text-ink-secondary">{row.tool?.summary || row.tool?.name}</div>)}
           {chat.partial && <Answer text={chat.partial} bot={bot} streaming />}
           {chat.queue.map((row, i) => <Queued key={row.queueId} row={row} index={i} chat={chat} />)}
@@ -147,12 +148,12 @@ function Decision({ card, chat }: { card: NonNullable<Message["card"]>; chat: T3
       <button disabled={chat.disabled} onClick={chat.stop}>Stop</button>
       {card.tool ? <>
         <button disabled={chat.disabled} onClick={() => chat.respond(card.requestId!, "deny")}>Deny</button>
-        <button disabled={chat.disabled} onClick={() => chat.respond(card.requestId!, "allow")}>Allow once</button>
+        <button className={`${PRIMARY_BUTTON} rounded-full px-4 py-2`} disabled={chat.disabled} onClick={() => chat.respond(card.requestId!, "allow")}>Allow once</button>
       </> : <>
         {card.options.map(option => <button key={option} disabled={chat.disabled} onClick={() => answer(option)}>{option}</button>)}
         <form className="flex w-full gap-2" onSubmit={e => { e.preventDefault(); void answer(text); }}>
           <input aria-label="Answer" className="min-w-0 flex-1 rounded-lg bg-control px-3 py-2" value={text} onChange={e => setText(e.target.value)} />
-          <button disabled={!text.trim() || chat.disabled}>Submit</button>
+          <button className={`${PRIMARY_BUTTON} rounded-full px-4 py-2 disabled:opacity-50`} disabled={!text.trim() || chat.disabled}>Submit</button>
         </form>
       </>}
     </div>
@@ -180,7 +181,7 @@ function Input({ chat, bot, focus, latest }: { chat: T3Session; bot: Bot; focus:
     <div className="flex min-w-0 items-center justify-end gap-2">
       <ModelPickerControl bot={bot} dial store={chat.picker} className="min-w-0" />
       {steer && !stop && <button className="p-1 md:hidden" disabled={chat.disabled} onClick={() => submit(true)} aria-label="Queue message"><ListPlus size={18} /></button>}
-      <button data-orbit-composer-stop={stop ? "" : undefined} className={`grid size-8 shrink-0 place-items-center rounded-full ${stop ? "bg-danger text-white" : "bg-accent text-accent-ink"}`}
+      <button data-orbit-composer-stop={stop ? "" : undefined} className={`grid size-8 shrink-0 place-items-center rounded-full ${stop ? "bg-danger text-white" : PRIMARY_BUTTON}`}
         disabled={chat.disabled || (!stop && !chat.draft.trim())} aria-label={label} title={steer && !stop ? label + " · " + shortcutLabel("queue") + " to queue" : label}
         onClick={e => stop ? chat.stop() : submit(e.ctrlKey || e.metaKey)}>
         {stop ? <Square className="fill-current" size={12} /> : steer ? <CornerUpRight size={16} /> : bot.busy ? <ListPlus size={16} /> : <Play className="fill-current" size={15} />}

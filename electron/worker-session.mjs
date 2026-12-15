@@ -24,6 +24,22 @@ try {
     $fields.eventId = [Guid]::NewGuid().ToString()
     $fields.started = ([DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime).ToUnixTimeMilliseconds()
     if ($fields.source -eq 'PermissionRequest') {
+      # Codex fires this hook before automatic review too. Only the turn context names the reviewer.
+      try {
+        $stream = [IO.File]::Open($hook.transcript_path, 'Open', 'Read', [IO.FileShare]'ReadWrite, Delete')
+        $reader = [IO.StreamReader]::new($stream)
+        try {
+          $reviewer = $null
+          while ($null -ne ($line = $reader.ReadLine())) {
+            if (-not $line.Contains('"turn_context"') -or -not $line.Contains($hook.turn_id)) { continue }
+            $row = $line | ConvertFrom-Json
+            if ($row.type -ceq 'turn_context' -and $row.payload.turn_id -ceq $hook.turn_id) {
+              $reviewer = $row.payload.approvals_reviewer
+            }
+          }
+          if ($reviewer -ceq 'auto_review') { exit 0 }
+        } finally { $reader.Dispose() }
+      } catch {} # Keep notifying when the current turn cannot be verified.
       $operation = ConvertTo-Json -InputObject $hook.tool_input -Depth 64 -Compress
       $bytes = [Text.Encoding]::UTF8.GetBytes([string]$hook.tool_name + [char]0 + $operation)
       $fields.operation = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()

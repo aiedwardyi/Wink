@@ -162,6 +162,36 @@ describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
     }
   });
 
+  it("preserves unread through worker status changes until a reply arrives", () => {
+    const pane = { role: "bot", kind: "note", workerSessionId: "abc00001-worker" } as const;
+    const events: Omit<Message, "id" | "at">[] = [
+      { role: "bot", kind: "launch", text: "Launched Review\nSession: abc00001-worker" },
+      { ...pane, workerPermission: "open", text: "[pane abc00001] PERMISSION: Review" },
+      { ...pane, workerPermission: "closed", quiet: true, text: "[pane abc00001] PERMISSION CLOSED: Done" },
+      { ...pane, text: "[pane abc00001] WAITING: Check the pane." },
+      { role: "bot", kind: "launch", text: "Resumed Review\nSession: abc00001-worker" },
+      { ...pane, text: "[pane abc00001] DONE Review branch=local sha=12345678 dirty=no" },
+      { role: "bot", kind: "note", text: "[pane abc00001] FINISHED: command ended without a report." },
+    ];
+    const r = rig(target);
+    for (const event of events) {
+      for (const unread of [false, true]) {
+        r.state.unread = unread;
+        r.start();
+        r.append(event);
+        r.settle();
+        expect.soft(r.state.unread, event.text).toBe(unread);
+      }
+    }
+    r.state.unread = false;
+    r.start();
+    r.append(events[1]!);
+    r.append({ role: "bot", kind: "text", text: "The review is ready." });
+    r.append(events[2]!);
+    r.settle();
+    expect(r.state.unread).toBe(true);
+  });
+
   it.each(visible)("marks a %s unread without leaking into the next turn", (_label, message) => {
     const r = rig(target);
     r.start();
