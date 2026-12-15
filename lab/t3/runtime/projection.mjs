@@ -81,7 +81,14 @@ export function threadProjection(threadId) {
       ? turn.turnTokenUsage : undefined;
     return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal), ...(usage && { usage }) };
   }
-  return { update, read, through };
+  function deliveryFor(messageId) {
+    const input = [...items.values()].find(item => item.type === "user_message" && item.messageId === messageId);
+    const run = runs.get(input?.runId) ?? [...runs.values()].find(row => row.userMessageId === messageId);
+    if (!run || run.threadId !== threadId) throw new Error("Missing T3 delivery");
+    const delivery = run.status === "queued" ? "queued" : run.userMessageId !== messageId ? "steered" : "started";
+    return { threadId, runId: run.id, messageId, delivery };
+  }
+  return { update, read, through, deliveryFor };
 }
 
 export function observe(state, { run, attempt, items, usage }) {

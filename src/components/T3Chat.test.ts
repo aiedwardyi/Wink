@@ -50,6 +50,42 @@ async function markup(element: ReturnType<typeof createElement>) {
 const SKINS = ["astra-dark", "github-dimmed", "precision", "precision-arcade", "precision-arcade-light", "glass-waves", "samurai-ink", "warp", "snow-night", "terminal", "astra", "atelier", "ledger"];
 
 describe("Wink Preview chat", () => {
+  it("renders posted questions and pictures in the new transcript", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    rows.push({ id: "ask", parentId: "m2", role: "bot", kind: "options", at: 3,
+      card: { askUser: true, title: "Choose", subtitle: "Pick a size", options: ["Small", "Large"] } },
+      { id: "pic", parentId: "ask", role: "bot", kind: "screen", image: "sample.png", text: "Layout preview", at: 4 });
+    bot.activeLeafId = "pic";
+    try {
+      const html = await markup(createElement(T3Chat, { bot }));
+      expect(html).toContain("data-ask-user-record");
+      expect(html).toContain("sample.png");
+    } finally {
+      rows.splice(2);
+      bot.activeLeafId = "m2";
+      vi.unstubAllGlobals();
+    }
+  });
+  it("shows the existing key, connection and peer approval cards", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    rows.push({ id: "key", parentId: "m2", role: "bot", kind: "secret", at: 3,
+      secret: { target: "geminiApiKey", label: "Example key", description: "", placeholder: "", helpUrl: "", requestKey: "test" } },
+      { id: "app", parentId: "key", role: "bot", kind: "connector", at: 4,
+        connector: { slug: "test", label: "Example app", description: "", status: "required", resumeKey: "test" } },
+      { id: "peer", parentId: "app", role: "bot", kind: "options", at: 5,
+        card: { title: "Contact helper", subtitle: "Check the layout", requestId: "ask", tool: "ask_bot", options: [] } });
+    bot.activeLeafId = "peer";
+    try {
+      const html = await markup(createElement(T3Chat, { bot }));
+      expect(html).toContain("Example key");
+      expect(html).toContain("Example app");
+      expect(html).toContain("Check the layout");
+    } finally {
+      rows.splice(2);
+      bot.activeLeafId = "m2";
+      vi.unstubAllGlobals();
+    }
+  });
   it("offers Usage and retry for a confirmed limit without the raw provider error", async () => {
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const name = "error: Claude API rate limit reached. Try again later.";

@@ -99,6 +99,11 @@ export function recoverProjection(target, sequence, previous, checkpoint) {
         if (payload.threadId !== undefined) check(payload.threadId === t3ThreadId);
         if (frame.sequence <= sequence) continue;
         check(type !== "thread.deleted" && type !== "thread.archived" && type !== "thread.created");
+        if (type === "thread.runtime-mode-updated" && target.modeChange?.expected) {
+          check(payload.runtimeMode === target.modeChange.expected);
+          target.runtimeMode = payload.runtimeMode;
+          delete target.modeChange.expected;
+        }
         if (type.startsWith("thread.") && type !== "thread.visit-recorded" &&
             type !== "thread.pull-request-link-updated") checkThread(payload, target);
         const table = tables.get(type);

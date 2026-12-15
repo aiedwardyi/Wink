@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { bindConsent } from "./live/bind-consent.mjs";
+import { bindConsent, dispatch as dispatchCommand } from "./live/bind-consent.mjs";
 import { activeSnapshot, prepareMessage, receipt, restore, sameSelection, scopeFor, select,
   validateLive, validId } from "./live/route.mjs";
 import { stopForChat, withCommands } from "./runtime/control.mjs";
@@ -200,6 +200,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       clientRequestId = reserved.key;
     }
     ready();
+    const rights = live?.rights?.(messageId, engine);
+    const runtimeMode = rights?.runtimeMode === "auto" ? "auto" : "approval-required";
     if (!thread.id) {
       const id = await launch(thread.key, modelSelection);
       const route = claim(thread, id);
@@ -209,6 +211,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
         const restored = await restore(live.resume, route, tools, streams, () => publish(thread), live);
         if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
         thread.projection = restored.projection;
+        thread.runtimeMode = restored.runtimeMode;
+        thread.modeChange = restored.modeChange;
       } else {
         thread.projection = await streams.watch(id, () => publish(thread));
       }
@@ -221,24 +225,52 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       if (live && !Number.isSafeInteger(result.sequence)) throw new Error("Unexpected T3 configure result");
     }
     thread.selection = modelSelection;
-    live?.onThread?.(thread.scope);
+    if (rights && thread.runtimeMode !== runtimeMode) {
+      thread.runtimeMode = undefined;
+      thread.modeChange.expected = runtimeMode;
+      try {
+        const sequence = await server.control(socket => dispatchCommand(socket, {
+          type: "thread.runtime-mode.set", commandId: randomUUID(), threadId: thread.id, runtimeMode,
+        }, () => !closing && !exited));
+        await thread.projection.through(sequence);
+        if (thread.modeChange.expected) throw new Error("Unexpected T3 mode");
+        thread.runtimeMode = runtimeMode;
+      } finally {
+        delete thread.modeChange.expected;
+      }
+    }
+    live?.onThread?.(thread.scope, rights);
     ready();
-    const sent = await tools.call("t3_thread_send", {
-      threadId: thread.id, message, mode, clientRequestId,
-    });
+    const sent = runtimeMode === "auto"
+      ? await ownerMessage(thread, clientRequestId, message, mode, modelSelection)
+      : await tools.call("t3_thread_send", { threadId: thread.id, message, mode, clientRequestId });
     if (!validId(sent.messageId) || sent.threadId !== thread.id) throw new Error("Unexpected T3 send result");
     const result = receipt(sent);
     const { runId, delivery } = result;
     const previous = thread.runs.get(runId);
     // Keep Stop available immediately, but bind approval authority only after the receipt is durable.
     const state = { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
-      attemptId: previous?.attemptId, ordinal: previous?.ordinal, instanceId: engine };
+      attemptId: previous?.attemptId, ordinal: previous?.ordinal, instanceId: engine, runtimeMode };
     thread.runs.set(runId, state);
     if (live) await live.receipts.accept(threadId, messageId, clientRequestId, result,
       { ...thread.scope, t3MessageId: sent.messageId });
     ready();
     state.requesterId = requesterId;
     return result;
+  }
+
+  // Only an owner's Auto turn uses the native client command. The MCP
+  // caller stays at approval-required for all other turns.
+  async function ownerMessage(thread, id, text, mode, modelSelection) {
+    const messageId = "wink:" + id;
+    const sequence = await server.control(socket => dispatchCommand(socket, {
+      type: "message.dispatch", threadId: thread.id, commandId: id, messageId, text,
+      createdBy: "user", creationSource: "web", attachments: [], modelSelection,
+      ...(mode === "queue" ? { dispatchMode: { type: "queue_after_active" } } :
+        { dispatchMode: { type: "start_immediately" }, deliveryIntent: "steer" }),
+    }, () => !closing && !exited && thread.runtimeMode === "auto"));
+    await thread.projection.through(sequence);
+    return thread.projection.deliveryFor(messageId);
   }
 
   async function send(request, requesterId = undefined) {

@@ -7,6 +7,8 @@ import { startHost } from "./host.mjs";
 import { openTools } from "./tools.mjs";
 import { phoneMessage, threadStarts } from "./starts.mjs";
 import { savedPage } from "./history.ts";
+import { chatWriters } from "./writers.mjs";
+import { postedCard } from "../../shared/chat-cards.ts";
 
 function channel() {
   const listeners = new Map();
@@ -28,9 +30,9 @@ function channel() {
     write({ kind: "hello", resumed: false, cursor: cursor(), now: Date.now() });
     chat.replay(write, starts.requester(page));
     const timer = setInterval(() => write({ kind: "ping", now: Date.now() }), 10000);
-    res.once("close", () => { clearInterval(timer); listeners.delete(res); });
+    res.once("close", () => { clearInterval(timer); listeners.delete(res); starts.checkPeer(); });
   }
-  return { emit, events, cursor, close() { for (const res of listeners.keys()) res.end(); } };
+  return { emit, events, cursor, connected: () => listeners.size > 0, close() { for (const res of listeners.keys()) res.end(); } };
 }
 
 function turns(bot) {
@@ -45,6 +47,7 @@ function turns(bot) {
 
 export function createApp(options) {
   const chats = new Map();
+  const { write, idle, writer } = chatWriters(options);
   let host, closing, tools;
   async function boot() {
     await options.restoreAccounts();
@@ -57,13 +60,20 @@ export function createApp(options) {
   }
   async function open(bot, existing) {
     const stream = channel();
-    const starts = threadStarts(bot, options, stream);
+    const starts = threadStarts(bot, { ...options, unanswered: (threadId, turnId) => {
+      void interrupt(threadId, turnId).catch(error => console.warn("Chat interrupt failed", error.name));
+    } }, stream);
     // A legacy queue drain appends the user row before calling startTurn.
     // Importing that row on first open would make the send look like a duplicate.
     const copiedHistory = existing && options.copiedHistory
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
-    const chat = await createChat({ ...options, copiedHistory, bot, host: await server(), tools, emit: starts.emit });
+    const chat = await createChat({ ...options, copiedHistory, bot, host: await server(), tools, rights: starts.rights,
+      emit(frame, page) {
+        if ((frame.kind === "bot" && !frame.bot.busy) ||
+            (frame.event?.type === "turn.completed" && !frame.retrying && !chat.snapshot().bots[0].busy)) idle(bot);
+        starts.emit(frame, page);
+      } });
     let commands = Promise.resolve();
     return {
       chat, stream, starts,
@@ -118,10 +128,14 @@ export function createApp(options) {
   async function dispatch(bot, body, { source, resolve, page, phone }) {
     if (source?.webReader || source?.readOnly) throw new Refusal(403, "This chat cannot run a read-only turn");
     const { chat, starts, run } = await getChat(bot, source?.userMessage);
-    return run(() => {
+    return run(async () => {
       if (closing || target(bot.id, source)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
-      return starts.send(chat, body, page, source, resolve);
+      const { cardId, answered, ...input } = body;
+      const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
+      const receipt = await write(bot, chat, () => starts.send(chat, input, page, source, resolve));
+      if (!receipt.cancelled) finish?.();
+      return receipt;
     });
   }
   async function start(botId, text, source = {}, resolve) {
@@ -152,11 +166,13 @@ export function createApp(options) {
     if (typeof page !== "string" || !/^[\w.-]{1,128}$/.test(page)) throw new Refusal(400, "Invalid page");
     const thread = match?.[1] === "threads";
     const id = match?.[2] ?? query.get("botId");
-    const bot = id && options.lookup(id, thread);
+    const stopping = !thread && match?.[3] === "/interrupt" && writer(id);
+    const bot = stopping ? options.lookup(stopping, true) : id && options.lookup(id, thread);
     if (!bot) throw new Refusal(404, "Chat not found");
     const { threadId } = bot;
     const { chat, stream, run, starts } = await getChat(bot);
-    if (closing || options.lookup(id, thread)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
+    const current = () => stopping ? writer(id) : options.lookup(id, thread)?.threadId;
+    if (closing || current() !== threadId) throw new Refusal(409, "Chat changed");
     const action = match?.[3] ?? "";
     if (method === "GET") {
       if (path === "events") return stream.events(res, page, chat, starts);
@@ -185,12 +201,13 @@ export function createApp(options) {
       return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
     }
     const result = await run(async () => {
-      if (closing || options.lookup(id, thread)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
+      if (closing || current() !== threadId) throw new Refusal(409, "Chat changed");
       if (method === "POST" && action === "/respond") {
         const { requestId, behavior, message } = body;
         if (!requestId || typeof requestId !== "string" || !["allow", "deny", "answer"].includes(behavior) ||
             (message !== undefined && typeof message !== "string")) throw new Refusal(400, "Invalid decision");
-        return chat.respond(starts.requester(page), { requestId, behavior, message });
+        return options.respondCard?.(res, threadId, requestId, behavior) ??
+          chat.respond(starts.requester(page), { requestId, behavior, message });
       }
       if (thread && method === "POST" && action === "/drafts/ack" && Array.isArray(body.ids)) return chat.acknowledge(page, body.ids);
       if (!thread) {
@@ -200,17 +217,18 @@ export function createApp(options) {
           return chat.stop(target, body, false, page);
         }
         const edit = /^\/messages\/([\w.-]+)\/edit$/.exec(action);
-        if (method === "POST" && edit) return chat.retry(edit[1], body, page);
+        if (method === "POST" && edit) return write(bot, chat, () => chat.retry(edit[1], body, page));
         const cancel = /^\/queue\/([\w.-]+)$/.exec(action);
         if (method === "DELETE" && cancel) return chat.stop(cancel[1], body, true, page);
       }
       throw new Refusal(404, "Unknown chat route");
     });
-    json(res, 200, result);
+    if (!res.writableEnded) json(res, 200, result);
   }
 
-  async function handle(req, res, url) {
+  async function handle(req, res, url, owner) {
     try {
+      if (!owner) throw new Refusal(403, "Access denied");
       await route(req, res, url);
     } catch (error) {
       if (res.headersSent) return res.end();
@@ -226,6 +244,11 @@ export function createApp(options) {
     await Promise.allSettled([...chats.values()].map(async job => (await job).close()));
     try { await (await host)?.close(); } finally { tools?.close(); }
   }
+  async function card(threadId, row) {
+    if (closing || !postedCard(row)) return;
+    const session = await chats.get(threadId);
+    session?.chat.card(row);
+  }
   function launch(threadId, row) {
     if (closing) return;
     void chats.get(threadId)?.then(({ chat }) => chat.launch(row)).catch(() => {});
@@ -236,5 +259,6 @@ export function createApp(options) {
     if (bot) void getChat(bot, { id }).then(({ chat }) => chat.peerReply(id, from, text))
       .catch(error => console.warn("Could not show peer reply", error.name));
   }
-  return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close };
+  return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close, writer,
+    card, refresh: id => tools?.refresh(id) };
 }

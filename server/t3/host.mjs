@@ -74,7 +74,7 @@ export async function startHost(root, mcpServers, claudeAccounts) {
     },
   });
   try {
-    const { picker, native } = await hostCatalog(server, snapshot => {
+    const { picker, native, modes } = await hostCatalog(server, snapshot => {
       const providers = snapshot.providers.filter(p => p.enabled);
       if (!providers.length || providers.some(p => p.auth?.status === "unknown" &&
           /checking|not been checked/i.test(p.message))) return {};
@@ -83,7 +83,8 @@ export async function startHost(root, mcpServers, claudeAccounts) {
       const chosen = ordered(claudeAccounts()).find(row => native.some(p => p.instanceId === providerId(row)));
       const visible = providers.flatMap(p => p.driver !== "claudeAgent" ? [p]
         : chosen && p.instanceId === providerId(chosen) ? [{ ...p, instanceId: "claudeAgent" }] : []);
-      return { instances: { native, picker: catalog({ ...snapshot, providers: visible }) } };
+      const modes = new Map(providers.map(p => [p.instanceId, p.supportedRuntimeModes]));
+      return { instances: { native, picker: catalog({ ...snapshot, providers: visible }), modes } };
     });
     if (!picker.length) throw new Error("No available chat providers");
     function route({ engine, model }) {
@@ -114,7 +115,7 @@ export async function startHost(root, mcpServers, claudeAccounts) {
       }
       return { text: "[wink:" + id + "]\n" + text };
     }
-    return { ...server, instances: picker, providers: native, route, usageLimit, prepare };
+    return { ...server, instances: picker, providers: native, modes, route, usageLimit, prepare };
   } catch (error) {
     await server.close();
     throw error;

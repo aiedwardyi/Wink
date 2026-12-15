@@ -3,6 +3,8 @@
 // folds one SSE event stream; every provider process runs here.
 import { chatRuntime } from "./t3/platform.ts";
 import { chatLifecycle } from "./t3/lifecycle.ts";
+import { chatCards } from "./t3/cards.ts";
+import { postedCard } from "../shared/chat-cards.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -5867,6 +5869,7 @@ const DEFAULT_RULES = CORPUS_SEARCH_INSTRUCTIONS + CODE_FIX_INSTRUCTIONS + PLAIN
 
 /** Bot id to the thread its claimed start targets; activeThreadId is only set after preparation. */
 const turnStartClaims = new Map<string, string | undefined>();
+const privateWriters = new Map<string, string>();
 // A resolved turn's account hold belongs to the claim holder until its dispatcher takes it.
 const startingHolds = new Map<string, () => void>();
 function takeStartingHold(botId: string) {
@@ -5882,6 +5885,7 @@ function takeStartingHold(botId: string) {
  * has to come through here, or a turn started inside that gap is refused by
  * the driver after the harness has already committed a user message. */
 function threadHasLiveTurn(threadId: string): boolean {
+  if (privateWriters.size && privateWriters.get(store.botByThread(threadId)?.id ?? "") === threadId) return true;
   // A reload disposes the whole fleet before rebuilding it, so an instance
   // that drops out of this list has already killed the turn it owned — the
   // thread it held really is free by then.
@@ -5897,7 +5901,7 @@ startupTiming.mark("boot.lanes");
  * the driver reports the thread free, so a stale one can only ever be
  * corrected to "free" — never invented. */
 const dispatchedThreads = new Map<string, string>();
-store.holdThreads(() => dispatchedThreads.values());
+store.holdThreads(() => privateWriters.size ? [...dispatchedThreads.values(), ...privateWriters.values()] : dispatchedThreads.values());
 const roomLanes = createRoomLanes();
 const laneHandoffs = createLaneHandoffs();
 
@@ -5911,6 +5915,7 @@ function liveDivertedThread(botId: string): string | undefined {
  * working on, or the thread being asked about is held by someone. Both
  * matter — one provider process per bot, and one turn per thread. */
 function botHasLiveTurn(botId: string, threadId?: string): boolean {
+  if (privateWriters.has(botId)) return true;
   if (threadId !== undefined && threadHasLiveTurn(threadId)) return true;
   if (liveDivertedThread(botId)) return true;
   const owned = dispatchedThreads.get(botId);
@@ -9463,6 +9468,8 @@ const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacke
 const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
   root: DATA_DIR,
+  writers: privateWriters, occupied: botHasActiveTurn, busyRejection,
+  ...chatCards(store, approvalBus, resolveAndSendRoutine),
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
   copiedHistory: (threadId) => store.activePath(threadId).map(clientMessage),
@@ -9482,9 +9489,9 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
       aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
   },
   pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
-  integrations: (id, threadId) => ({
-    agents: agentsIntegration(id, threadId, 0, !notOwnerChats().has(threadId)),
-    terminal: store.bot(id)?.shareTerminalWithChat === false ? null : terminalIntegration(id),
+  integrations: (id, threadId, depth) => ({
+    agents: agentsIntegration(id, threadId, depth, !notOwnerChats().has(threadId)),
+    terminal: !store.bot(id) || store.bot(id)?.shareTerminalWithChat === false ? null : terminalIntegration(id),
   }),
   sent: (req, threadId) => usageStats.sent(threadId, req.headers["user-agent"], isLoopbackHost(req.headers.host)),
   hosted: groupId => Boolean(store.group(groupId)?.hosted),
@@ -9507,6 +9514,12 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   }),
 }) : undefined;
 if (t3) store.onChange(change => {
+  if ((change.type === "message" || change.type === "message.patch") && postedCard(change.message)) {
+    void t3.card(change.threadId, clientMessage(change.message)).catch(error => console.warn("Chat card unavailable", error.name));
+  }
+  if (change.type === "bot.deleted" || (change.type === "bot" && store.bot(change.botId)?.shareTerminalWithChat === false)) {
+    t3.refresh(change.botId);
+  }
   if (change.type === "message" && change.message.comm?.peer === "reply" && change.message.text && !change.imported) {
     const { withBotId, withName, withColor } = change.message.comm;
     t3.reply(change.threadId, change.message.id, { botId: withBotId, name: withName, color: withColor }, change.message.text);
@@ -9554,6 +9567,7 @@ const botChatRoutes = createBotChatRoutes({
   resumePaneWakes,
   drainQueuedSends,
   turnStartClaims,
+  privateWriter: id => privateWriters.get(id),
   botHasActiveTurn,
   taskResumes,
   startTurn,
@@ -9659,15 +9673,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     // Same pane-grant scheme as the mailbox; only panes on this PC call it.
     if (paneWebReadServes(method, path, relay, req.headers.host)) return await paneWebRead(req, res, url);
-    if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !credentials.phoneSession &&
-        !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
+    const signedIn = credentials.phoneSession || apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path);
+    if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !signedIn &&
+        !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
     }
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
         (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
-          t3.owns(path.split("/")[3]!)))) {
-      return await t3.handle(req, res, url);
+          (path.endsWith("/interrupt") ? t3.writer(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {
+      return await t3.handle(req, res, url, signedIn);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;
     if (verifyRunId) return await verifySite.handleDecision(req, res, verifyRunId, { relay, phoneSession: credentials.phoneSession });

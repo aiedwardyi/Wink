@@ -81,6 +81,7 @@ type BotChatRouteDeps = {
   resumePaneWakes: (botId: string) => void;
   drainQueuedSends: () => void;
   turnStartClaims: Map<string, string | undefined>;
+  privateWriter?: (botId: string) => string | undefined;
   botHasActiveTurn: (botId: string, threadId?: string) => boolean;
   taskResumes: TaskResumeScheduler;
   startTurn: (botId: string, text: string, opts?: { threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean }) => Promise<StartedTurn>;
@@ -172,7 +173,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     quick,
     queuePressure,
   } = deps;
-  const workingTask = (bot: BotRecord) => workingThreadId({
+  const workingTask = (bot: BotRecord) => deps.privateWriter?.(bot.id) ?? workingThreadId({
     busy: Boolean(bot.busy),
     viewedThreadId: bot.threadId,
     liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}),

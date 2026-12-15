@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { toggledReactions } from "../../shared/reactions.ts";
+import { serviceRequest } from "../../shared/chat-cards.ts";
 
 type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null; from?: object;
   replyToId?: string; reactions?: { emoji: string; by: string }[];
@@ -81,7 +82,7 @@ export function history(root: string) {
       db.exec("BEGIN IMMEDIATE");
       try {
         for (const row of copiedHistory()) {
-          const item = row.card?.requestId && !row.card.answered
+          const item = row.card?.requestId && !serviceRequest(row.card) && !row.card.answered
             ? { ...row, card: { ...row.card, dismissed: true } } : row;
           save.run(item.id, JSON.stringify(item));
         }
@@ -95,7 +96,7 @@ export function history(root: string) {
     if (partial !== null) {
       const messages = rows();
       for (const row of messages) {
-        if (row.card?.requestId && !row.card.answered && !row.card.dismissed) {
+        if (row.card?.requestId && !serviceRequest(row.card) && !row.card.answered && !row.card.dismissed) {
           row.card.dismissed = true;
           save.run(row.id, JSON.stringify(row));
         }

@@ -8,8 +8,9 @@ import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { chatFolder, history } from "./history.ts";
 import { promptWithReply } from "../replies.ts";
+import { postedCard } from "../../shared/chat-cards.ts";
 
-export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
+export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory, rights }) {
   const { instances } = host;
   const { id: botId, threadId, cwd } = bot;
   const folder = chatFolder(root, threadId);
@@ -65,7 +66,8 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       async openRuntime({ live, ...options }) {
         runtime = await openT3({ ...options, live: {
           ...live, ...binding, provider: {}, title: bot.name,
-          onThread: scope => tools.bind(scope.t3ThreadId, botId, threadId),
+          rights: rights && ((id, engine) => rights(id, current(), host.modes?.get(engine))),
+          onThread: (scope, policy) => tools.bind(scope.t3ThreadId, botId, threadId, policy?.depth),
           startServer: async () => ({ ...host, cwd, access: undefined, close: async () => {} }),
         } });
         try {
@@ -87,6 +89,8 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       store.record(frame);
       emit(frame, page);
     }, chatOptions);
+    // Service decisions can settle while this chat is closed, including at startup.
+    for (const row of copiedHistory?.(threadId) ?? []) if (postedCard(row)) chat.card(row);
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close,

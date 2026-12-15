@@ -7,6 +7,31 @@ export function threadStarts(bot, options, stream) {
   const pending = new Map();
   const internal = randomUUID();
   let active, currentModel;
+  const requests = new Set();
+
+  function rights(id, current, modes) {
+    const source = pending.get(id)?.source ?? {};
+    // T3 can pick up a queued run before its first projection reaches Wink.
+    // A shared provider must never gain authority while a peer still holds it.
+    const sources = [source, active?.source, ...Array.from(pending.values(), item => item.source)];
+    const depth = Math.max(...sources.map(item => item?.commsDepth ?? 0));
+    const restricted = depth || sources.some(item => item?.unattended || item?.automationSource ||
+      item?.guest || item?.readOnly || item?.webReader || item?.cardContinuation || item?.peerSender);
+    const auto = current.autoApprove === true && !restricted && (!modes || modes.includes("auto"));
+    return { depth, runtimeMode: auto ? "auto" : "approval-required" };
+  }
+
+  function checkPeer() {
+    if (!active?.source.commsDepth || !requests.size || stream.connected()) return;
+    const id = active.original;
+    queueMicrotask(() => {
+      if (active?.original !== id || !requests.size || stream.connected() || active.unanswered) return;
+      active.unanswered = true;
+      active.resolve?.({ replied: false, text: "Approval unavailable" });
+      active.resolve = undefined;
+      options.unanswered?.(bot.threadId, id);
+    });
+  }
 
   function cancel(id, reason) {
     const item = pending.get(id);
@@ -18,6 +43,7 @@ export function threadStarts(bot, options, stream) {
 
   function emit(frame, page) {
     const event = frame.event;
+    const decision = event?.type === "request.opened" || event?.type === "request.resolved";
     if (frame.kind === "bot") currentModel = frame.bot.modelSelection;
     if (event?.type === "turn.started") {
       if (active?.retrying) {
@@ -40,19 +66,24 @@ export function threadStarts(bot, options, stream) {
       if (frame.message.kind === "activity" && frame.message.tool?.ok === false) active.error = frame.message;
     }
     if (active && event?.turnId === active.id) {
+      if (event.type === "turn.completed") requests.clear();
       if (frame.retrying) active.retrying = true;
       else if (event.type === "turn.completed") {
         const answer = event.ok && active.answer?.text;
         active.resolve?.({ replied: Boolean(answer), text: answer || "The bot did not reply." });
         options.settled(bot, active.registryId, event.ok, active.source, active.answer, { ...event, turnId: active.original }, active.error);
         active = undefined;
-      } else if (event.type === "request.opened" || event.type === "request.resolved") {
+      } else if (decision) {
+        active.requester = page;
+        if (event.type === "request.opened") requests.add(event.requestId);
+        else requests.delete(event.requestId);
+        checkPeer();
         options.request?.(bot, { ...event, turnId: active.original }, active.source);
       }
     }
-    stream.emit(frame, page === internal ? undefined : page);
+    stream.emit(frame, decision || page === internal ? undefined : page);
     if (frame.kind === "message" || frame.kind === "message.patch" ||
-        (frame.kind === "runtime" && (!page || page === "local" || page === internal))) {
+        (frame.kind === "runtime" && (decision || !page || page === "local" || page === internal))) {
       options.publish?.(frame);
     }
   }
@@ -79,8 +110,8 @@ export function threadStarts(bot, options, stream) {
   }
 
   return {
-    emit, send,
-    requester: page => active?.internal ? internal : page,
+    emit, send, rights, checkPeer,
+    requester: page => active?.requester ?? (active?.internal ? internal : page),
     async interrupt(chat, turnId) {
       if (!active || (turnId && active.original !== turnId)) return false;
       const id = chat.snapshot().bots[0].trialMessage;
@@ -96,6 +127,6 @@ export function threadStarts(bot, options, stream) {
 }
 
 export function phoneMessage(body, threadId) {
-  const { text, sendId = randomUUID(), replyToId, deliver, actedAt, sendSeq, sentAfterId, locale } = body;
-  return { threadId: body.threadId ?? threadId, text, sendId, replyToId, deliver, actedAt, sendSeq, sentAfterId, locale };
+  const { text, sendId = randomUUID(), replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered } = body;
+  return { threadId: body.threadId ?? threadId, text, sendId, replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered };
 }

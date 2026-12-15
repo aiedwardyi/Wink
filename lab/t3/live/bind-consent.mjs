@@ -5,7 +5,7 @@ import { createConsent } from "./consent.mjs";
 import { activeSnapshot, scopeFor, validId } from "./route.mjs";
 
 // Recheck ownership after opening the control socket.
-async function dispatch(socket, payload, current) {
+export async function dispatch(socket, payload, current) {
   const result = Promise.withResolvers();
   const timeout = AbortSignal.timeout(15000);
   const fail = () => result.reject(new Error("T3 approval unavailable"));
@@ -94,7 +94,7 @@ export function bindConsent(thread, server, publish, ready) {
     const { run, attempt } = snapshot;
     if (state.instanceId !== run.providerInstanceId || attempt.providerInstanceId !== state.instanceId ||
         !validId(attempt.providerTurnId) || (attempt.startedModes &&
-          attempt.startedModes.runtimeMode !== "approval-required")) return finish(state);
+          attempt.startedModes.runtimeMode !== (state.runtimeMode ?? "approval-required"))) return finish(state);
     const prior = state.consentOwner;
     if (prior && (prior.attemptId !== state.attemptId || prior.attemptOrdinal !== state.ordinal)) finish(state);
     state.consentOwner = { threadId: thread.id, runId: state.runId,
