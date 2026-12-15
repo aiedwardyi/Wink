@@ -39,6 +39,7 @@ await withChat(fixture.open, async open => {
   await page.locator('[data-quick-model="gpt-5.5"]').click();
   await page.locator("[data-model-label]").filter({ hasText: "gpt-5.5" }).waitFor();
   await page.keyboard.press("Escape");
+  await page.locator("[data-quick-model-picker]").waitFor({ state: "hidden" });
   await editor.fill("What about Monday?");
   await editor.press("Enter");
   await stop.waitFor();
