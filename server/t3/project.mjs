@@ -91,7 +91,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       startServer: async () => server(host()),
     };
     function server(running) {
-      return { ...running, cwd, access: undefined, close: async () => {},
+      return { ...running, cwd, spare: running.cwd, access: undefined, close: async () => {},
         async renew(requested) {
           const next = engine ? await engine(requested) : host();
           return { ...server(next), ...await next.renew() };

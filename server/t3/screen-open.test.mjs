@@ -7,6 +7,7 @@ import { createChat } from "./chat.mjs";
 import { createApp } from "./app.mjs";
 import { screenRoute } from "./screen.mjs";
 import { providerSettings } from "./providers.mjs";
+import { chatPreferences } from "./preferences.mjs";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 
 function fixture(t) {
@@ -113,4 +114,35 @@ test("a signed-out owner gets saved history without waiting for engine startup",
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { unavailable: true });
   } finally { await app.close(); }
+});
+
+test("a Gemini chat opens on the model and effort the engine lists, and a pick is saved in Wink's form", async () => {
+  const bot = { id: "one", modelSelection: { instanceId: "antigravity", model: "gemini-4-neon-high" } };
+  const picked = [];
+  const preferences = chatPreferences(() => [], () => bot, { selection: () => null, select() {} }, (_, value) => picked.push(value));
+  assert.deepEqual(preferences.selection(), { instanceId: "gemini", model: "gemini-4-neon", effort: "high" });
+  bot.modelSelection = { instanceId: "claude", model: "claude-sonnet-5-5", effort: "high" };
+  assert.deepEqual(preferences.selection(), { instanceId: "claudeAgent", model: "claude-sonnet-5-5", effort: "high" });
+  preferences.pick({ instanceId: "gemini", model: "gemini-4-neon", effort: "xhigh" });
+  preferences.pick({ instanceId: "gemini", model: "gemini-4-carbon" });
+  preferences.pick({ instanceId: "codex", model: "gpt-6.3-astra", effort: "high" });
+  assert.deepEqual(picked, [
+    { instanceId: "antigravity", model: "gemini-4-neon-xhigh", mode: "pinned" },
+    { instanceId: "antigravity", model: "gemini-4-carbon-high", mode: "pinned" },
+    { instanceId: "codex", model: "gpt-6.3-astra", effort: "high", mode: "pinned" },
+  ]);
+});
+
+test("a chat that the engine cannot open keeps its saved messages on screen", async t => {
+  const options = fixture(t);
+  const host = { providers: [], instances: [],
+    openT3: async () => ({
+      async resume(threadId, initial) { if (initial) throw new Error("t3_thread_launch failed: model_unavailable"); },
+      async close() {},
+    }) };
+  const chat = await createChat({ ...options, host });
+  try {
+    assert.deepEqual(await chat.screen(), { unavailable: true });
+    assert.equal(chat.snapshot().bots[0].messages.at(-1).text, "Remember this");
+  } finally { await chat.close(); }
 });

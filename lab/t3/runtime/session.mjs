@@ -13,7 +13,7 @@ export async function session({ origin, token }) {
   async function request(method, params) {
     const id = params && String(++sequence);
     const response = await fetch(url, {
-      headers, method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+      headers, method: "POST", redirect: "error", signal: AbortSignal.timeout(60000),
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     });
     const sessionId = response.headers.get("mcp-session-id");
