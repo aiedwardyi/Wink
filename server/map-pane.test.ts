@@ -369,7 +369,8 @@ it("opens with every live worker in its first snapshot instead of adding them on
 
 async function open(workers: MapPaneRecord[], flows?: string, folder?: string) {
   let listener = () => {};
-  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined });
+  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined,
+    project: (_bot, thread) => thread === "chat" ? folder : undefined });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -399,6 +400,34 @@ async function open(workers: MapPaneRecord[], flows?: string, folder?: string) {
   }
   return { url, seen, until, chat: () => listener(), close: () => abort.abort() };
 }
+
+it("shows the picked helper's files and launch diff for two separate checkouts", async () => {
+  const bot = repo();
+  const workers = ["alpha", "beta"].map(sessionId => {
+    const { root, git, base } = repo();
+    writeFileSync(join(root, "file.ts"), `const ${sessionId} = 2;\n`);
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "edit");
+    writeFileSync(join(root, sessionId + ".txt"), sessionId);
+    return { sessionId, cwd: root, baseHead: base };
+  });
+  const map = await open(workers, undefined, bot.root);
+  await map.until(snapshot => snapshot.workers.length === 2);
+  const project = map.url + "/project?threadId=chat";
+  for (const { sessionId } of workers) {
+    const url = project + "&worker=" + sessionId;
+    const diff = await fetch(url);
+    expect(await diff.json()).toMatchObject({ patch: expect.stringContaining(`+const ${sessionId} = 2;`), added: [{ name: sessionId + ".txt" }] });
+    expect((await fetch(url, { headers: { "If-None-Match": diff.headers.get("etag")! } })).status).toBe(304);
+    const files = await fetch(url + "&files=1").then(res => res.json());
+    expect(files).toMatchObject({ paths: expect.arrayContaining([sessionId + ".txt", "file.ts"]) });
+    expect(files).toHaveProperty("paths.length", 2);
+    expect(await fetch(url + "&path=file.ts").then(res => res.json())).toMatchObject({ contents: `const ${sessionId} = 2;\n` });
+  }
+  expect((await fetch(project + "&worker=missing")).status).toBe(404);
+  expect((await fetch(map.url + "/project?threadId=other&worker=alpha")).status).toBe(404);
+  expect(await fetch(project + "&files=1").then(res => res.json())).toMatchObject({ paths: ["file.ts"] });
+  map.close();
+});
 
 it("reopens on the last snapshot and file list at once, then sends the fresh read", async () => {
   const { root, base } = repo();

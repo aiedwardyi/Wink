@@ -49,9 +49,9 @@ async function changes(root: string, head: string | null): Promise<ProjectDiff> 
   return { git: true, patch, added, capped };
 }
 
-export async function readProject(cwd: string, query: URLSearchParams): Promise<MapRepo | ProjectDiff | ProjectFile> {
+export async function readProject(cwd: string, query: URLSearchParams, base?: string | null): Promise<MapRepo | ProjectDiff | ProjectFile> {
   const root = await realpath(cwd);
-  const head = await mapHead(root);
+  const head = base === undefined ? await mapHead(root) : base;
   if (!query.has("files") && !query.has("path")) return changes(root, head);
   const listing = head ? { paths: await mapRepoFiles(root, true) } : await mapWalkFiles(root);
   const name = query.get("path");

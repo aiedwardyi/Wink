@@ -53,7 +53,7 @@ interface WatchedPane {
 }
 
 export interface MapPaneDeps {
-  panes(botId: string): Promise<MapPaneRecord[]>;
+  panes(botId: string, helpersOnly?: boolean): Promise<MapPaneRecord[]>;
   reason?(botId: string, pane: MapPaneRecord, editedAt: number): Promise<string | undefined> | string | undefined;
   subscribe(botId: string, listener: () => void, disconnected?: () => void): () => void;
   gh?: MapGh;
@@ -75,7 +75,7 @@ export function createMapPane(deps: MapPaneDeps) {
   const lists = new Map<string, string[]>();
   const flows = createMapFlow(deps.gh, deps.flows);
 
-  function live(res: ServerResponse, botId: string) {
+  function live(res: ServerResponse, botId: string, helpersOnly: boolean) {
     const panes = new Map<string, WatchedPane>();
     const botReaders = readers.get(botId) ?? new Set();
     botReaders.add(panes);
@@ -157,7 +157,7 @@ export function createMapPane(deps: MapPaneDeps) {
       if (syncing) { syncAgain = true; return; }
       syncing = true;
       try {
-        const live = (await deps.panes(botId)).filter(pane => !pane.main && !pane.exited);
+        const live = (await deps.panes(botId, helpersOnly)).filter(pane => !pane.main && !pane.exited && !(helpersOnly && pane.self));
         if (closed) return;
         const ids = new Set(live.map(pane => pane.sessionId));
         let changed = resend;
@@ -246,11 +246,18 @@ export function createMapPane(deps: MapPaneDeps) {
 
   async function handle(req: IncomingMessage, res: ServerResponse, botId: string, route: string, url: URL) {
     if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+    if (route === "live") return live(res, botId, url.searchParams.get("helpers") === "1");
+    const sessionId = url.searchParams.get("worker") ?? "";
+    const open = readers.get(botId);
+    // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
+    const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(Boolean));
     if (route === "project") {
       const root = deps.project?.(botId, url.searchParams.get("threadId") ?? "");
       if (!root) return json(res, 404, { error: "No such project" });
+      const worker = url.searchParams.has("worker") ? record : undefined;
+      if (url.searchParams.has("worker") && (!worker?.root || worker.pane.self)) return json(res, 404, { error: "No such worker" });
       try {
-        const body = JSON.stringify(await readProject(root, url.searchParams));
+        const body = JSON.stringify(await readProject(worker?.root ?? root, url.searchParams, worker?.fork ?? worker?.base));
         const tag = `"${createHash("sha256").update(body).digest("hex")}"`;
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("ETag", tag);
@@ -261,8 +268,6 @@ export function createMapPane(deps: MapPaneDeps) {
         return sendJson(res, 200, body);
       } catch { return json(res, 503, { error: "Could not read the project" }); }
     }
-    if (route === "live") return live(res, botId);
-    const sessionId = url.searchParams.get("worker") ?? "";
     const path = url.searchParams.get("path") ?? "";
     if (route === "raw") {
       // A file tab reads after Code's stream has closed, so it looks past the open readers.
@@ -295,9 +300,6 @@ export function createMapPane(deps: MapPaneDeps) {
         return void createReadStream(real).on("error", () => res.destroy()).pipe(res);
       } catch { return json(res, 404, { error: "No such file" }); }
     }
-    const open = readers.get(botId);
-    // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
-    const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(Boolean));
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
@@ -360,11 +362,11 @@ export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess
     flows: join(DATA_DIR, "map-flows.json"),
     folder,
     project: (botId, threadId) => store.bot(botId)?.threadId === threadId ? folder(botId) ?? workspaceDir(botId) : undefined,
-    panes: async botId => {
+    panes: async (botId, helpersOnly) => {
       const bot = store.bot(botId);
       const bridge = access();
       const [self, snapshot] = await Promise.all([
-        bot ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId))) : [],
+        bot && !helpersOnly ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId))) : [],
         bridge && terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true }),
       ]);
       if (!snapshot || snapshot.status === 404) return self;

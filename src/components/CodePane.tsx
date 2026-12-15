@@ -16,7 +16,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { Segmented } from "./Segmented";
-import { WORKER_STATUS, useSharedWorkers, type ShownRun } from "./WorkerRows";
+import { WORKER_STATUS, useSharedWorkers } from "./WorkerRows";
 import "./CodePane.css";
 
 type View = "changed" | "all";
@@ -74,7 +74,7 @@ async function readsAsText(src: string) {
   } catch { return false; }
 }
 
-function useSnapshot(base: string, active: boolean) {
+function useSnapshot(base: string, active: boolean, helpersOnly: boolean) {
   const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
   const [live, setLive] = useState(false);
@@ -84,7 +84,7 @@ function useSnapshot(base: string, active: boolean) {
     let stream: EventSource;
     let reopen: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
-      stream = new EventSource(`${base}/live`);
+      stream = new EventSource(`${base}/live${helpersOnly ? "?helpers=1" : ""}`);
       stream.onmessage = event => {
         try {
           const data: MapSnapshot = JSON.parse(event.data);
@@ -102,7 +102,7 @@ function useSnapshot(base: string, active: boolean) {
     };
     connect();
     return () => { clearTimeout(reopen); stream.close(); setLive(false); };
-  }, [base, active, link]);
+  }, [base, active, link, helpersOnly]);
   // The server knows a helper only while a stream is open: reads wait for its first snapshot.
   return { snapshot, failed, live, retry: () => setLink(link + 1) };
 }
@@ -139,32 +139,36 @@ function useRead<T>(url: string | null, active: boolean, revision?: string) {
   return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
 }
 
-export function CodePane({ botId, threadId, maximized, active = true, kept }: { botId: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean }) {
-  const { t } = useI18n();
-  const phone = useIsPhone();
-  const base = `/api/bots/${encodeURIComponent(botId)}/map`;
-  const { snapshot, failed, live, retry } = useSnapshot(base, active);
+export function useCodeWorkers(base: string, active: boolean, helpersOnly = false) {
+  const { snapshot, failed, live, retry } = useSnapshot(base, active, helpersOnly);
   const reading = active && live;
   const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
   const [picked, setPicked] = useState<string | null>(null);
   const helper = workers.find(worker => worker.id === picked) ?? workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined);
   if (helper && helper.id !== picked) setPicked(helper.id);
+  const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
+  if (next !== slots) setSlots(next);
+  const color = (id: string) => mapWorkerColor(next.get(id) ?? -1);
+  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
+  return { snapshot, failed, retry, reading, workers, helper, setPicked, color, flow };
+}
+
+export function CodePane({ botId, threadId, maximized, active = true, kept }: { botId: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean }) {
+  const { t } = useI18n();
+  const phone = useIsPhone();
+  const base = `/api/bots/${encodeURIComponent(botId)}/map`;
+  const { snapshot, failed, retry, reading, workers, helper, setPicked, color, flow } = useCodeWorkers(base, active);
   const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
   const sha = helper && commitPick?.worker === helper.id ? commitPick.sha : null;
   const [view, setView] = useState<View>("changed");
   const [files, setFiles] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
-  const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
   const pinned = useRef(false);
-  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
   const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
-  const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const clashes = useMemo(() => mapClashes(workers), [workers]);
-  const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
-  if (next !== slots) setSlots(next);
-  const color = (id: string) => mapWorkerColor(next.get(id) ?? -1);
   const nick = new Map(workers.map(worker => [worker.id, worker.nick]));
 
   useLayoutEffect(() => {
@@ -232,7 +236,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   return frame(
     <>
       <header className="code-bar">
-        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
+        <Picker workers={workers} helper={helper} color={color} threadId={threadId} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
         <Pr flow={flow} />
         <span className="verify-watch-grow" />
         <FilesToggle on={files} onChange={setFiles} />
@@ -361,8 +365,9 @@ function AllFiles({ url, active, worker, marks, color, nick, onOpen }: { url: st
   );
 }
 
-function Picker({ workers, helper, color, runs, onPick }: { workers: readonly MapWorker[]; helper: MapWorker; color: (id: string) => string; runs: ReadonlyMap<string, ShownRun>; onPick: (worker: MapWorker) => void }) {
+export function Picker({ workers, helper, color, threadId, onPick }: { workers: readonly MapWorker[]; helper: MapWorker; color: (id: string) => string; threadId?: string; onPick: (worker: MapWorker) => void }) {
   const { t } = useI18n();
+  const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const pop = usePop();
   return (
     <>

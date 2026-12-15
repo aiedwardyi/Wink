@@ -5,6 +5,8 @@ import type { CodeViewHandle } from "@pierre/diffs/react";
 import type { ProjectDiff, ProjectFile } from "../../shared/map-pane";
 import { clientId, fetchResponse } from "@/lib/api-request";
 import { useI18n } from "@/lib/i18n";
+import { Picker, useCodeWorkers } from "./CodePane";
+import { Pr } from "./CodeParts";
 import { FileExplorerPane } from "./FileExplorerPane";
 import { parseChanges, StyledDiffCodeView } from "./StyledDiffCodeView";
 import "./ChatRightPanel.css";
@@ -19,9 +21,9 @@ interface Props {
 
 const LIVE_REFRESH_MIN_INTERVAL_MS = 10_000;
 
-function useProjectRead<T>(url: string | null, active: boolean, refresh: number) {
+function useProjectRead<T>(url: string | null, active: boolean, refresh: string) {
   const [result, setResult] = useState<{ url: string; data?: T; failed?: boolean }>();
-  const last = useRef({ url: "", time: 0, refresh: 0, tag: "" });
+  const last = useRef({ url: "", time: 0, refresh: "", tag: "" });
   useEffect(() => {
     if (!active || !url) return;
     const controller = new AbortController();
@@ -67,9 +69,14 @@ function toggleAllDiffFiles(paths: readonly string[], collapsed: ReadonlySet<str
   return next;
 }
 
-function DiffPanel({ base, active }: { base: string; active: boolean }) {
+const DiffPanel = memo(function DiffPanel({ base, active, revision, files, setFiles }: {
+  base: string;
+  active: boolean;
+  revision?: string;
+  files: boolean;
+  setFiles: (open: boolean) => void;
+}) {
   const { t } = useI18n();
-  const [files, setFiles] = useState(false);
   const [split, setSplit] = useState(false);
   const [wrap, setWrap] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -77,8 +84,9 @@ function DiffPanel({ base, active }: { base: string; active: boolean }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const viewer = useRef<CodeViewHandle<undefined, undefined>>(null);
   const [reveal, setReveal] = useState<string>();
-  const diff = useProjectRead<ProjectDiff>(base, active && !path, refresh);
-  const file = useProjectRead<ProjectFile>(path ? base + "&" + new URLSearchParams({ path }) : null, active, refresh);
+  const version = `${refresh}:${revision ?? ""}`;
+  const diff = useProjectRead<ProjectDiff>(base, active && !path, version);
+  const file = useProjectRead<ProjectFile>(path ? base + "&" + new URLSearchParams({ path }) : null, active, version);
   const changes = useMemo(() => parseChanges(diff?.data), [diff?.data]);
   const paths = useMemo(() => changes.files.map(file => file.name), [changes]);
   const allCollapsed = areAllDiffFilesCollapsed(paths, collapsed);
@@ -128,17 +136,33 @@ function DiffPanel({ base, active }: { base: string; active: boolean }) {
                 split={split} wrap={wrap} />}
           {result?.data?.capped && <p className="project-note">{t("code.limited")}</p>}
         </div>
-        {files && <FileExplorerPane base={base} active={active} refresh={refresh} changes={changes.files} onSelect={select} onClose={() => setFiles(false)} />}
+        {files && diff && <FileExplorerPane base={base} active={active} refresh={version} changes={changes.files} onSelect={select} onClose={() => setFiles(false)} />}
       </div>
     </div>
   );
-}
+});
 
 export default memo(function ChatRightPanel({ botId, threadId, maximized, active, kept }: Props) {
-  const base = `/api/bots/${encodeURIComponent(botId)}/map/project?${new URLSearchParams({ threadId: threadId ?? "" })}`;
+  const map = `/api/bots/${encodeURIComponent(botId)}/map`;
+  const [files, setFiles] = useState(false);
+  // A brief visit to another tab keeps the stream that authorizes worker reads.
+  const [warm, setWarm] = useState(active);
+  useEffect(() => {
+    if (active) { setWarm(true); return; }
+    const timer = window.setTimeout(() => setWarm(false), 1500);
+    return () => clearTimeout(timer);
+  }, [active]);
+  const { workers, helper, setPicked, color, flow, reading, failed } = useCodeWorkers(map, warm, true);
+  const query = new URLSearchParams({ threadId: threadId ?? "" });
+  if (helper) query.set("worker", helper.id);
+  const base = `${map}/project?${query}`;
   return (
-    <section className="verify-watch-frame chat-right-panel" data-kept={kept} data-maximized={maximized || undefined}>
-      <DiffPanel key={base} base={base} active={active} />
+    <section className="verify-watch-frame chat-right-panel code-pane" data-kept={kept} data-maximized={maximized || undefined}>
+      {helper && <header className="code-bar">
+        <Picker workers={workers} helper={helper} color={color} threadId={threadId} onPick={worker => setPicked(worker.id)} />
+        <Pr flow={flow} />
+      </header>}
+      <DiffPanel key={base} base={base} active={reading || (warm && failed && !helper)} revision={helper?.revision} files={files} setFiles={setFiles} />
     </section>
   );
 });

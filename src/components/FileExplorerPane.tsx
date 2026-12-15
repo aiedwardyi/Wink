@@ -64,7 +64,7 @@ const WIDTH_KEY = "wink.diff-file-tree-width";
 interface Props {
   base: string;
   active: boolean;
-  refresh: number;
+  refresh: string;
   changes: FileDiffMetadata[];
   onSelect: (path: string, changed: boolean) => void;
   onClose: () => void;
