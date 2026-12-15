@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { readSnapshotCache, SNAPSHOT_CACHE_KEY, writeSnapshotCache } from "./snapshot-cache";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
+import { sidebarOrderedItems } from "@/lib/sidebar-order";
 import { listedRuns, rosterChip, workerRuns } from "@/lib/worker-runs";
 import { initialState, previewMessages, reducer, type Bot, type Group, type Message, type Task } from "./store";
 import { cachedTail } from "./store-transforms";
@@ -163,6 +164,18 @@ describe("worker status after restoring a 50-message snapshot", () => {
     writeSnapshotCache({ bots: [{ ...chat, messages }], groups: [], selectedId: chat.id }, local);
     return readSnapshotCache(local)!.bots[0]!;
   }
+
+  it("keeps an offscreen worker's chat in place through waits, resumes and completion", () => {
+    const sidebarOrder = loadSidebarOrder(null);
+    const first = { ...bot([update(0)]), id: "b2", threadId: "t2" };
+    let state = reducer(initialState, { type: "hydrate", bots: [first, bot([])], groups: [], sidebarOrder });
+    for (const row of [launch, ask, close, resume, { ...done, at: 253, workerSessionId: sessionId }]) {
+      const message = { ...row, parentId: state.bots[1]!.activeLeafId ?? null };
+      state = reducer(state, { type: "messageAdded", threadId: "t1", message });
+      expect(sidebarOrderedItems(state.bots, state.groups, sidebarOrder).map(item => item.id)).toEqual(["b2", "b1"]);
+      expect(state.bots[1]!.unread).toBe(false);
+    }
+  });
 
   it.each(["close", "resume", "open", "reopen", "plain"])("matches live after %s, including the boundary request ID", kind => {
     let state = kind === "plain" ? hydrate([launch, done, plain], []) : hydrate(Array.from({ length: 200 }, (_, i) => update(i)), [ask]);
