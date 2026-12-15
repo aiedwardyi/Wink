@@ -65,6 +65,33 @@ it("the four login modes still read differently from one another", async () => {
   expect(rows.size).toBeGreaterThan(1);
 });
 
+it("keeps the busy result when a check started before the update finishes late", async () => {
+  vi.stubGlobal("ogb", { platform: "win32" });
+  const offer = { installed: "1.5.1", latest: "1.5.10", status: "available" };
+  request.mockResolvedValueOnce({ update: offer });
+  await connections({ ...MODES.plan, version: "1.5.1" }, undefined);
+  let finish!: () => void;
+  request.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ update: offer }); }));
+  await connections({ ...MODES.plan, version: "1.5.2" }, undefined);
+  request.mockResolvedValueOnce({ update: { ...offer, status: "busy" } });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-engine-head] button[aria-label^='Update ']")!.click());
+  expect(host.textContent).toContain("In use");
+  await act(async () => finish());
+  expect(host.textContent).toContain("In use");
+});
+
+it("keeps a verified label only for an exact version match", async () => {
+  vi.stubGlobal("ogb", { platform: "win32" });
+  request.mockResolvedValueOnce({ update: { installed: "1.5.1", latest: "1.5.1", status: "updated" } });
+  await connections({ ...MODES.plan, version: "1.5.0" }, undefined);
+  request.mockResolvedValueOnce({ update: null });
+  await connections({ ...MODES.plan, version: "tool v1.5.1" }, undefined);
+  expect(host.querySelector("[data-engine-head] [role=status]")?.textContent).toBe("v1.5.1");
+  request.mockResolvedValueOnce({ update: null });
+  await connections({ ...MODES.plan, version: "tool v1.5.10" }, undefined);
+  expect(host.querySelector("[data-engine-head] [role=status]")?.textContent).not.toBe("v1.5.1");
+});
+
 it("offers a desktop update only for a newer CLI and replaces it with the verified version", async () => {
   vi.stubGlobal("ogb", { platform: "win32" });
   const offer = { installed: "1.5.1", latest: "1.5.10", status: "available" };

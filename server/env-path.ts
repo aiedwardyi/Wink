@@ -58,6 +58,7 @@ let probed = false;
 let loginShellPath: string | null = null;
 let diskLoaded = false;
 let scanGeneration = 0;
+const cliGenerations = new Map<string, number>();
 const candidates = new Map<string, string[]>();
 const windowsFiles = new Map<string, string | null>();
 // A later PATH hit that answered --version after the first one could not; held until a rescan.
@@ -100,6 +101,7 @@ function loadPathCache(): void {
 /** Refresh filesystem discovery without walking PATH on the server loop. */
 export async function refreshPathCache(names: readonly string[]): Promise<void> {
   const generation = scanGeneration;
+  const started = new Map(cliGenerations);
   const key = pathCacheKey();
   const dirs = process.platform === "win32" ? windowsKnownDirs() : knownDirs();
   const known = await Promise.all(dirs.map(async (dir) => (await stat(dir).catch(() => null)) ? dir : ""));
@@ -114,7 +116,7 @@ export async function refreshPathCache(names: readonly string[]): Promise<void> 
     files: new Set((await readdir(dir).catch(() => [])).map((name) => process.platform === "win32" ? name.toLowerCase() : name)),
   })));
   const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
-  const entries = await Promise.all([...new Set(names)].filter((name) => name && !/[/\\\r\n]/.test(name)).map(async (name) => {
+  const scanned = await Promise.all([...new Set(names)].filter((name) => name && !/[/\\\r\n]/.test(name)).map(async (name) => {
     const found: string[] = [];
     let file: string | null = null;
     for (const { dir, files } of listings) {
@@ -131,8 +133,10 @@ export async function refreshPathCache(names: readonly string[]): Promise<void> 
     return [name, found, file] as const;
   }));
   if (generation !== scanGeneration || key !== pathCacheKey()) return;
-  cached = path;
+  // A local install can finish while the directory listings are in flight.
+  const entries = scanned.filter(([name]) => started.get(name) === cliGenerations.get(name));
   diskLoaded = true;
+  cached = entries.length === scanned.length ? path : augmentedPath();
   candidates.clear();
   windowsFiles.clear();
   for (const [name, found, file] of entries) {
@@ -142,12 +146,13 @@ export async function refreshPathCache(names: readonly string[]): Promise<void> 
   const file = pathCacheFile();
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileAtomic(file, JSON.stringify({ key, path, loginShellPath, entries }), { mode: 0o600 });
+    writeFileAtomic(file, JSON.stringify({ key, path: cached, loginShellPath, entries }), { mode: 0o600 });
   } catch {}
 }
 
 /** A rescan must re-probe the login shell without losing its last usable PATH. */
 export function resetPathCache(): void {
+  cliGenerations.clear();
   cached = null;
   preferred.clear();
   probed = false;
@@ -159,6 +164,8 @@ export function resetPathCache(): void {
 
 /** One CLI changed on disk: find its executable again and keep every other CLI's choice. */
 export function resetCliPath(name: string): void {
+  loadPathCache();
+  cliGenerations.set(name, (cliGenerations.get(name) ?? 0) + 1);
   cached = null;
   preferred.delete(name);
   candidates.delete(name);
@@ -221,6 +228,7 @@ function probeLoginShellPath(): void {
 
 /** Test hook — the cache is process-wide otherwise. */
 export function resetPathCacheForTests(): void {
+  cliGenerations.clear();
   cached = null;
   preferred.clear();
   probed = false;

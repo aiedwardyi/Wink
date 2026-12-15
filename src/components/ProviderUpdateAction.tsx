@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ProviderUpdate } from "../../shared/provider-update";
+import { providerVersion, type ProviderUpdate } from "../../shared/provider-update";
 import { api, type InstanceInfo } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -12,15 +12,16 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
   const [offer, setOffer] = useState<ProviderUpdate | null>(null);
   const [pending, setPending] = useState(false);
   const running = useRef(false);
+  const checkId = useRef(0);
 
   useEffect(() => {
     if (!window.ogb || snapshot.state !== "available" || !snapshot.version || running.current) return;
-    let live = true;
+    const id = ++checkId.current;
     void api(path).then(({ update }) => {
-      if (live && !running.current) setOffer((last) => update ??
-        (last?.installed && snapshot.version?.includes(last.installed) && (last.status === "updated" || last.status === "current") ? last : null));
+      if (id === checkId.current) setOffer((last) => update ??
+        (last?.installed && providerVersion(snapshot.version) === last.installed && (last.status === "updated" || last.status === "current") ? last : null));
     }).catch(() => { /* Offline checks leave the row alone. */ });
-    return () => { live = false; };
+    return () => { checkId.current++; };
   }, [path, snapshot.state, snapshot.version]);
 
   if (!offer || snapshot.state !== "available") return null;
@@ -28,6 +29,7 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
 
   const apply = async () => {
     if (running.current) return;
+    checkId.current++;
     running.current = true;
     setPending(true);
     try {

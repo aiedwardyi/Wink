@@ -1,8 +1,8 @@
 // Adapted from T3 Code v0.1.16's provider maintenance flow. See NOTICE.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { ProviderUpdate } from "../shared/provider-update.ts";
+import { providerVersion, type ProviderUpdate } from "../shared/provider-update.ts";
 import { scrubbedEnv } from "./config.ts";
 import type { EngineInstall, ProviderInstance } from "./contracts.ts";
 import { augmentedPath, resetCliPath } from "./env-path.ts";
@@ -18,12 +18,6 @@ const os = process.platform === "win32" ? "windows" : process.platform;
 const arch = process.arch === "x64" ? "amd64" : process.arch;
 if (arch === "arm64" || arch === "amd64") {
   feeds.set("antigravityAgent", "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + os + "_" + arch + ".json");
-}
-
-// CLI output includes banners. Muse's R build and revision are numeric release components.
-export function providerVersion(text?: string | null) {
-  return text?.match(/(?:^|[\s(v])(\d+\.\d+\.\d+-R\d+(?:\.\d+)?)(?=$|[\s)+])/i)?.[1]
-    ?? text?.match(/(?:^|[\s(v])(\d+\.\d+\.\d+)(?=$|[\s)+])/i)?.[1] ?? null;
 }
 
 function newer(latest: string, installed: string) {
@@ -181,14 +175,34 @@ export async function installProvider(kind: string, command: string) {
       : { command: "/bin/bash", args: ["-o", "pipefail", "-c", command] };
   // No interactive prompt or terminal. Keep the engine held until the
   // installer exits, including when a timeout requires stopping its children.
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(launch.command, launch.args, {
-      env, cwd: homedir(), stdio: "ignore", windowsHide: true, detached: process.platform !== "win32",
-    });
-    const timer = setTimeout(() => killCliTree(child), 300_000);
-    child.once("error", reject);
-    child.once("close", (code) => {
+  await waitForInstaller(spawn(launch.command, launch.args, {
+    env, cwd: homedir(), stdio: "ignore", windowsHide: true, detached: process.platform !== "win32",
+  }));
+}
+
+export function waitForInstaller(child: ChildProcess) {
+  return new Promise<void>((resolve, reject) => {
+    let escalation: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      killCliTree(child);
+      if (process.platform === "win32") return;
+      escalation = setTimeout(() => {
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+        }
+        reject(new Error("Provider installation timed out"));
+      }, 10_000);
+    }, 300_000);
+    const clearTimers = () => {
       clearTimeout(timer);
+      clearTimeout(escalation);
+    };
+    child.once("error", error => {
+      clearTimers();
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimers();
       if (code === 0) resolve();
       else reject(new Error("Provider installation failed"));
     });

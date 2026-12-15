@@ -1,9 +1,12 @@
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { resetPathCacheForTests } from "./env-path.ts";
+import { findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
-import { ProviderUpdates, latestRelease, probeProvider, providerVersion } from "./provider-updates.ts";
+import { providerVersion } from "../shared/provider-update.ts";
+import { ProviderUpdates, latestRelease, probeProvider, waitForInstaller } from "./provider-updates.ts";
 import { testHome } from "./testing/test-home.ts";
 
 const row = {
@@ -208,6 +211,43 @@ it.each([true, false])("keeps the old CLI working after a failed or ineffective 
   expect(f.probe).toHaveBeenCalledTimes(2);
   expect(await f.probe()).toBe(row.snapshot.version);
   expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
+});
+
+it("discards only the updated executable from a scan that began before the reset", async () => {
+  const bin = join(testHome(), "update-scan");
+  mkdirSync(bin, { recursive: true });
+  vi.stubEnv("OMB_EXTRA_PATH", bin);
+  resetPathCacheForTests();
+  const scan = refreshPathCache(["updated-tool", "other-tool"]);
+  resetCliPath("updated-tool");
+  await scan;
+  for (const name of ["updated-tool", "other-tool"]) {
+    writeFileSync(join(bin, name + (process.platform === "win32" ? ".CMD" : "")), "fixture");
+  }
+  expect(findCliCandidates("updated-tool")).toHaveLength(1);
+  expect(findCliCandidates("other-tool")).toEqual([]);
+});
+
+it("stops a stalled installer that ignores the first timeout and releases the engine", async () => {
+  const kill = vi.fn();
+  const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, signalCode: null });
+  vi.useFakeTimers();
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" }, kill: { value: kill } }));
+  try {
+    const f = fixture();
+    f.install.mockImplementation(() => waitForInstaller(child as ChildProcess));
+    const result = f.service.check(row, true);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(kill).toHaveBeenCalledWith(-child.pid, "SIGTERM");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(kill).toHaveBeenCalledWith(-child.pid, "SIGKILL");
+    expect(await result).toMatchObject({ status: "failed" });
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.service.pending(row.driverKind)).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 it("keeps another engine on the later PATH hit that answered while probing the updated one", async () => {
