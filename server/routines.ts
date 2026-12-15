@@ -774,6 +774,7 @@ export class RoutineManager {
       for (const missed of missedRuns) this.options.onRunFailed?.(missed);
 
       const queued = this.runs.filter((run) => run.status === "queued").sort((a, b) => a.scheduledFor - b.scheduledFor);
+      this.dropPassedSlots(queued, now);
       for (const run of queued) {
         if (run.status !== "queued") continue;
         const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
@@ -824,6 +825,28 @@ export class RoutineManager {
     } finally {
       if (dispatch) this.ticking = false;
     }
+  }
+
+  /** An interval waits with its latest slot only, so a bot that was busy never runs the earlier ones back to back.
+   * A run from before an edit to other work or another bot stays. */
+  private dropPassedSlots(queued: readonly RoutineRun[], now: number) {
+    const latest = new Map<string, RoutineRun>();
+    const passed: RoutineRun[] = [];
+    for (const run of queued) {
+      if (run.triggerSource !== "schedule" || this.routines.find((r) => r.id === run.routineId)?.schedule.type !== "interval") continue;
+      const work = JSON.stringify([run.routineId, run.botId, run.prompt]);
+      const earlier = latest.get(work);
+      if (earlier) passed.push(earlier);
+      latest.set(work, run);
+    }
+    if (!passed.length) return;
+    for (const run of passed) {
+      run.status = "cancelled";
+      run.attention = undefined;
+      run.finishedAt = now;
+    }
+    this.save();
+    for (const run of passed) this.emitRun(run);
   }
 
   private async startChatRun(run: RoutineRun) {

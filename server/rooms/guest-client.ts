@@ -238,6 +238,9 @@ interface Sync {
   partialHelpers?: Helper[];
   statusConfirmed?: { stream: ClientRequest; working: string };
   statusQueued?: string;
+  /** The one pending try after a status the host did not take, and how many failed in a row. */
+  statusRetry?: NodeJS.Timeout;
+  statusTries?: number;
 }
 
 export class GuestClient {
@@ -280,13 +283,14 @@ export class GuestClient {
     return joinedRooms().map((room) => this.view(room));
   }
 
-  /** Held rows only, contiguous from the oldest held to the newest, so `hasMore` is the oldest seq past 1. */
-  room(roomId: string, limit = VIEW_ENTRIES): (JoinedView & { entries: JoinedEntry[]; hasMore: boolean; noticeEntry?: JoinedEntry }) | null {
+  /** Held rows only, contiguous from the oldest held to the newest, so `hasMore` is the oldest seq past 1. `from` reaches back to a row a reader has open. */
+  room(roomId: string, limit = VIEW_ENTRIES, from = Infinity): (JoinedView & { entries: JoinedEntry[]; hasMore: boolean; noticeEntry?: JoinedEntry }) | null {
     const room = joinedRoom(roomId);
     if (!room) return null;
     const notice = room.state?.notice && joinedEntry(roomId, room.state.notice.entryId);
-    const count = Math.trunc(limit) || VIEW_ENTRIES;
-    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? Math.max(1, count) : VIEW_ENTRIES);
+    const open = Math.trunc((joinedEntries(roomId, 1)[0]?.seq ?? 0) - from) + 1;
+    const count = Math.max(1, Math.trunc(limit) || VIEW_ENTRIES, open);
+    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? count : VIEW_ENTRIES);
     return { ...this.view(room), entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
   }
 
@@ -829,6 +833,7 @@ export class GuestClient {
     if (!sync) return;
     sync.stopped = true;
     if (sync.timer) clearTimeout(sync.timer);
+    clearTimeout(sync.statusRetry);
     sync.req?.destroy();
     this.syncs.delete(roomId);
   }
@@ -846,6 +851,9 @@ export class GuestClient {
     sync.partialHelpers = undefined;
     sync.status = undefined;
     sync.statusQueued = undefined;
+    clearTimeout(sync.statusRetry);
+    sync.statusRetry = undefined;
+    sync.statusTries = 0;
     // The host clears working bots on stream open. A late POST can overwrite that reset,
     // so a POST with no reply keeps the list unknown until a later POST confirms it.
     if (link !== "live" && sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
@@ -869,6 +877,7 @@ export class GuestClient {
     };
     if (queued === wanted || (!previous && isConfirmed())) return;
     sync.statusQueued = wanted;
+    let again = false;
     // Each POST replaces this PC's whole working list.
     const next = (previous ?? Promise.resolve()).then(async () => {
       if (sync.stopped || sync.req !== stream || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
@@ -878,12 +887,29 @@ export class GuestClient {
       const result = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
       const current = this.syncs.get(roomId);
       if (result.ok && current && joinedKey(roomId)?.key === creds.key) current.statusConfirmed = { stream, working: wanted };
+      if (result.ok) sync.statusTries = 0;
+      // any other refusal would only be repeated
+      else again = result.status >= 500 || result.status === 429;
     }).catch(() => {}).finally(() => {
       if (this.statusPosts.get(roomId) !== next) return;
       this.statusPosts.delete(roomId);
       sync.statusQueued = undefined;
+      if (again) this.retryStatus(roomId, sync, stream);
     });
     this.statusPosts.set(roomId, next);
+  }
+
+  /** The host keeps a finished bot on Working until a status lands, so whatever is newest goes again while this stream lives. */
+  private retryStatus(roomId: string, sync: Sync, stream: ClientRequest): void {
+    if (sync.statusRetry || sync.stopped || sync.req !== stream || sync.link !== "live") return;
+    const { retryMs = 1_000, maxRetryMs = 60_000 } = this.deps.timing ?? {};
+    const tries = sync.statusTries ?? 0;
+    sync.statusTries = tries + 1;
+    sync.statusRetry = setTimeout(() => {
+      sync.statusRetry = undefined;
+      this.botsWorking(roomId);
+    }, Math.min(maxRetryMs, retryMs * 2 ** Math.min(tries, 16)));
+    sync.statusRetry.unref();
   }
 
   private retry(roomId: string, sync: Sync): void {

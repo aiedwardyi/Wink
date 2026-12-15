@@ -1696,14 +1696,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const pending: { stop?: Promise<{ removed: boolean; returned: boolean }> } = {};
           postingBotSends.current.set(sendId, pending);
           let retainDraft = false;
+          const putBack = () => returnSendsToComposer(botDraftId(action.botId, threadId!), threadId!, [
+            { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+          ]);
           const restoreStopped = async (cancelled: boolean) => {
             if (!pending.stop || typeof threadId !== "string") return false;
             const { removed, returned } = await pending.stop;
             if (returned) return true;
             if (!removed && !cancelled) return false;
-            returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
-              { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
-            ]);
+            putBack();
             return true;
           };
           const post = () =>
@@ -1737,6 +1738,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const deleted = body?.queued && typeof body.queueId === "string" &&
                   await api(`/api/bots/${action.botId}/queue/${body.queueId}`, { method: "DELETE" }).catch(() => null);
                 await restoreStopped(body?.cancelled === true || Boolean(deleted?.send));
+              } else if (body?.unsent && keep) {
+                // Another window stopped it before it started. Only this one still has its words.
+                putBack();
               }
               action.onRejected?.(Boolean(pending.stop || body?.cancelled));
               return;

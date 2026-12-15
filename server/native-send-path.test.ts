@@ -368,7 +368,7 @@ describe("native send path", () => {
       store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: noop, setActivity: idle },
       turnStartClaims: { delete: idle }, releaseTurnStart: idle, botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
       lane: false, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
-      opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
+      opts: {}, authority: undefined, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });
     await Promise.resolve();
     await h.build.idle();
@@ -777,7 +777,8 @@ describe("native send path", () => {
     h.generateText.mockRejectedValue(new Error("summary unavailable"));
     await finish(30_000);
     const result = await sending;
-    expect(h.generateText).toHaveBeenCalledTimes(7);
+    // The held call, then two failures in a row, which end the pass.
+    expect(h.generateText).toHaveBeenCalledTimes(3);
     expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text), { timeoutMs: 60_000 });
     expect(h.appended).toHaveLength(1);
     expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
@@ -1143,11 +1144,11 @@ describe("native send path", () => {
   it("keeps a seeded resume immediate after the background tail fails", async () => {
     const h = await replayHandoff(60);
     h.rows.at(-1)!.text = harbor(155_000);
-    for (let i = 0; i < 6; i++) h.generateText.mockRejectedValueOnce(new Error("unavailable"));
+    for (let i = 0; i < 2; i++) h.generateText.mockRejectedValueOnce(new Error("unavailable"));
     h.build.onSettled("bot", THREAD);
     await quiet();
     await h.build.idle();
-    expect(h.generateText).toHaveBeenCalledTimes(6);
+    expect(h.generateText).toHaveBeenCalledTimes(2);
     h.generateText.mockClear();
     const { prepared, summaryWaitMs } = await h.send();
     expect(prepared.status).toBe("ready");

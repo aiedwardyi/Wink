@@ -37,9 +37,9 @@ export function installCommandFor(install: EngineInstall | undefined, host?: Pla
 
 export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
-/** Installed but missing the cloud account session. */
+/** Installed but missing a cloud account session that can answer. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
+  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot));
 }
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
@@ -592,7 +592,7 @@ export function EngineSetup({
     ? t("engine.signInTo", { name: instance.displayName })
     : t("engine.installName", { name: instance.displayName });
   const description = oneClick
-    ? t("engines.notSignedIn")
+    ? t(needsPaidPlan(instance.snapshot) ? "engines.claudePaidPlan" : "engines.notSignedIn")
     : signInOnly
       ? t("engine.signInBody")
       : intent === "inject"

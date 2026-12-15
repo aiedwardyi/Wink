@@ -151,6 +151,74 @@ describe("this PC's bot in a joined room", () => {
     expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
   });
 
+  it("answers a teammate's question that arrives after the answer to another", async () => {
+    deps.hasTask = (_botId, threadId) => threadId === "task-1";
+    deps.client.botSend.mockImplementation(async (_room, id, text, replyToId) => ({ ok: true, value: line({ kind: "bot", ...PETE, id }, text, { replyToId }) }));
+    const turns = new MyRoomBotTurns(deps);
+    const first = line(peter, "@Pete-Coder first");
+    turns.sent(ROOM, first);
+    await settle();
+    // the host stored Mina's line before the answer, but it reaches this PC after it
+    seq += 1;
+    const late: JoinedEntry = { seq, id: `e${seq}`, at: Date.now(), author: { kind: "person", id: "p2", name: "Mina" }, text: "@Pete-Coder second" };
+    thread.push({ id: "a1", at: 1, role: "bot", kind: "text", text: "First answer." });
+    await turns.settled("task-1", true);
+    addJoinedEntries(ROOM, [late], late.seq);
+    turns.heard(ROOM, late);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([first.text, late.text]);
+    thread.push({ id: "a2", at: 2, role: "bot", kind: "text", text: "Second answer." });
+    await turns.settled("task-1", true);
+    expect(deps.client.botSend.mock.calls.map((call) => [call[2], call[3]])).toEqual([["First answer.", first.id], ["Second answer.", late.id]]);
+    turns.heard(ROOM, late);
+    new MyRoomBotTurns(deps).heard(ROOM, late);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["failed", "stopped", "stopped while waiting", "refused", "answered without a saved answer"])("never brings back a request that was %s, even after a restart", async (how) => {
+    let busy = how === "stopped while waiting";
+    Object.assign(deps, { busy: () => busy, interrupt: vi.fn(async () => {}), readOnlyTurns: () => how !== "refused" });
+    deps.hasTask = (_botId, threadId) => threadId === "task-1";
+    const turns = new MyRoomBotTurns(deps);
+    const ask = how === "refused" ? line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder run the build", { at: Date.now() }) : line(peter, "@Pete-Coder long job", { at: Date.now() });
+    const hear = (to: MyRoomBotTurns) => how === "refused" ? to.heard(ROOM, ask) : to.sent(ROOM, ask);
+    hear(turns);
+    await settle();
+    await settle();
+    if (how.startsWith("stopped")) await turns.stopMine(ROOM);
+    if (how === "answered without a saved answer") thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Done." });
+    if (how !== "refused" && how !== "stopped while waiting") await turns.settled("task-1", how === "answered without a saved answer");
+    busy = false;
+    const starts = deps.startTurn.mock.calls.length;
+    const posts = deps.client.botSend.mock.calls.length;
+    hear(turns);
+    hear(new MyRoomBotTurns(deps));
+    await settle();
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(starts);
+    expect(deps.client.botSend).toHaveBeenCalledTimes(posts);
+  });
+
+  it("never brings back a bot's @ that Stop ended, even after a restart", async () => {
+    let busy = true;
+    Object.assign(deps, { busy: () => busy });
+    const edbot = { kind: "bot" as const, id: "b1", name: "EdBot" };
+    const turns = new MyRoomBotTurns(deps);
+    const waiting = line(edbot, "@Pete-Coder first", { at: Date.now() });
+    turns.heard(ROOM, waiting);
+    await settle();
+    turns.stop(ROOM);
+    const after = line(edbot, "@Pete-Coder second", { at: Date.now() });
+    turns.heard(ROOM, after);
+    busy = false;
+    const restarted = new MyRoomBotTurns(deps);
+    restarted.heard(ROOM, waiting);
+    restarted.heard(ROOM, after);
+    await settle();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+  });
+
   it("reads the room plan at dispatch after waiting for another task", async () => {
     let busy = true;
     Object.assign(deps, { busy: () => busy });
@@ -1061,6 +1129,26 @@ describe("a room bot's @ to this PC's bot", () => {
     await settle();
     expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
     expect(deps.client.botSend).not.toHaveBeenCalled();
+  });
+
+  it.each(["the room's Stop", "the bot's own Stop"])("settles a start cancelled by %s while another message waits for the bot", async (stop) => {
+    Object.assign(deps, { interrupt: vi.fn(async () => {}) });
+    let started!: (value: unknown) => void;
+    deps.startTurn.mockImplementationOnce(() => new Promise((resolve) => (started = resolve)));
+    const turns = new MyRoomBotTurns(deps);
+    turns.sent(ROOM, line(peter, "@Pete-Coder long job"));
+    await settle();
+    if (stop === "the room's Stop") await turns.stopMine(ROOM);
+    // a queued chat message keeps the bot busy, so only the start can say it was cancelled
+    let busy = true;
+    Object.assign(deps, { busy: () => busy });
+    started({ cancelled: true });
+    await settle();
+    expect(turns.turn(ROOM, PETE.id)?.working).toBeFalsy();
+    busy = false;
+    turns.sent(ROOM, line(peter, "@Pete-Coder next"));
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual(["@Pete-Coder long job", "@Pete-Coder next"]);
   });
 
   it("leaves an ask sent during Stop running", async () => {

@@ -81,7 +81,17 @@ export function createApp(options, services = { openTools, startHost }) {
     void chats.get(change.threadId)?.then(({ chat, run }) => run(() => chat.refreshHistory()))
       .catch(error => console.warn("Chat history update failed", error.name));
   });
-  const { write, page: pageWriter, idle, writer } = chatWriters(options);
+  const { write, page: pageWriter, idle, writer, waiting, stop: stopWaiting } = chatWriters(options);
+  // A message taken back while it waited for its engine's update never starts. Its sender gets it back like a cancelled one.
+  async function writeOrReturn(bot, chat, work, returned) {
+    try {
+      return await write(bot, chat, work);
+    } catch (error) {
+      if (!error?.stopped) throw error;
+      returned?.("The queued turn was cancelled.");
+      return { cancelled: true, unsent: true, threadId: bot.threadId };
+    }
+  }
   let closing, tools;
   let prepared = options.prepared;
   const engine = createEngine(async contexts => {
@@ -194,8 +204,11 @@ export function createApp(options, services = { openTools, startHost }) {
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
       const { cardId, answered, ...input } = body;
       const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
-      const receipt = await write(bot, chat, () => sending.run({ source, text: input.text },
-        () => starts.send(chat, input, page, source, resolve, call)));
+      const receipt = await writeOrReturn(bot, chat, () => sending.run({ source, text: input.text },
+        () => starts.send(chat, input, page, source, resolve, call)), reason => {
+        resolve?.({ replied: false, text: reason });
+        source?.onDispatchError?.(reason);
+      });
       if (!receipt.cancelled) finish?.();
       return receipt;
     });
@@ -215,7 +228,11 @@ export function createApp(options, services = { openTools, startHost }) {
   async function interrupt(threadId, turnId) {
     const session = await chats.get(threadId);
     if (!session) return false;
-    return session.run(() => session.starts.interrupt(session.chat, turnId));
+    // A message that waits for an update holds this chat's line of commands, and so may the next one. Stop takes the first back and waits behind neither.
+    const held = waiting(threadId);
+    const returned = !turnId && stopWaiting(threadId);
+    const stop = () => session.starts.interrupt(session.chat, turnId);
+    return held ? await stop() || returned : session.run(stop);
   }
   async function route(req, res, url, owner) {
     const { method, headers } = req;
@@ -269,6 +286,8 @@ export function createApp(options, services = { openTools, startHost }) {
     const body = await readBody(req, 512000);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Refusal(400, "Expected JSON");
     const legacy = !url.pathname.startsWith("/api/t3/");
+    const held = waiting(threadId);
+    const returned = stopping && (body.threadId ?? threadId) === threadId && stopWaiting(threadId);
     if (!thread && method === "POST" && action === "/messages") {
       const input = legacy ? phoneMessage(body, threadId) : body;
       const tag = legacy && parseCallTag(body.call);
@@ -277,7 +296,10 @@ export function createApp(options, services = { openTools, startHost }) {
       options.sent?.(req, threadId);
       return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
     }
-    const result = await run(async () => {
+    // Nor does an answer to the turn that is running.
+    const line = held && ["/respond", "/interrupt"].includes(action) ? job => job() : run;
+    const result = await line(async () => {
+      if (returned && !chat.snapshot().bots[0].busy) return { stopped: true, returned: [] };
       if (!thread && (method === "PATCH" && body.modelSelection || method === "POST" && action.endsWith("/edit"))) await server();
       if (closing || current() !== threadId) throw new Refusal(409, "Chat changed");
       if (method === "POST" && action === "/respond") {
@@ -301,7 +323,7 @@ export function createApp(options, services = { openTools, startHost }) {
         const edit = /^\/messages\/([\w.-]+)\/edit$/.exec(action);
         if (method === "POST" && edit) {
           await chat.beforeSend?.();
-          return write(bot, chat, () => chat.retry(edit[1], body, page));
+          return writeOrReturn(bot, chat, () => chat.retry(edit[1], body, page));
         }
         const cancel = /^\/queue\/([\w.-]+)$/.exec(action);
         if (method === "DELETE" && cancel) return chat.stop(cancel[1], body, true, page);
@@ -326,6 +348,7 @@ export function createApp(options, services = { openTools, startHost }) {
   async function close() {
     closing = true;
     unsubscribe?.();
+    stopWaiting();
     await Promise.allSettled([...chats.values()].map(async job => (await job).close()));
     try { await engine.close(); } finally { tools?.close(); }
   }

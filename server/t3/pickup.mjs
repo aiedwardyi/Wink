@@ -93,7 +93,7 @@ const failedInputs = new WeakMap();
 // T3 already stores the queued text, order and run state. Keep only the
 // routing information needed to expand its opaque prefix across host restarts.
 export function createPickup(root, { lookup, context, record, museServers, owner }, internal = new Map()) {
-  const db = new DatabaseSync(join(root, "chat-inputs.sqlite"));
+  const db = new DatabaseSync(join(root, "chat-inputs.sqlite"), { timeout: 3000 });
   db.exec(`CREATE TABLE IF NOT EXISTS inputs (
     id TEXT PRIMARY KEY, botId TEXT NOT NULL, threadId TEXT NOT NULL,
     cwd TEXT NOT NULL, replyToId TEXT NOT NULL, length INTEGER NOT NULL,

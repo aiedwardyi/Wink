@@ -18,7 +18,7 @@ import { createTerminalHost, paneProcesses, trustedTerminalSender } from "./term
 import { createPaneCleanupWorker } from "./pane-cleanup.mjs";
 import { resolveWorkerLaunch } from "./terminal-worker.mjs";
 import { installOrbitMsg, postPaneNote, readMailboxSecret } from "./terminal-mailbox.mjs";
-import { deliverMailboxOutbox } from "./mailbox-outbox.mjs";
+import { deliverMailboxOutbox, retryMailboxOutbox } from "./mailbox-outbox.mjs";
 import { publishTerminalDiscovery } from "./terminal-discovery.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
@@ -2408,8 +2408,13 @@ app.whenReady().then(async () => {
   if (!verifyProbe) {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
+    let outboxTimer;
     // Panes the worker host kept come back first, so a delivered report never closes the record of a pane that still runs.
     void adoptWorkers({ client: workerHost, runs: paneRuns, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
+      // A helper whose first delivery failed leaves its report here while the app runs, and nothing else asks for it.
+      outboxTimer ??= setInterval(() => {
+        if (serverReady && !quitting) void retryMailboxOutbox(app.getPath("userData"), app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : mailboxUrl, paneRuns).catch(slog);
+      }, 30_000).unref();
       // Queued reports reach their bots before any KEPT or RESTARTED note.
       const result = serverReady ? await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns).catch(slog) : undefined;
       const held = new Set();

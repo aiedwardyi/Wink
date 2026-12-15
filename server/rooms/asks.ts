@@ -234,14 +234,15 @@ const soleBot = (threadId: string) => {
   }).length === 1;
 };
 
-/** The queued asks that wait behind `id` for a group's only bot, oldest first. */
+/** The queued asks that wait behind `id` for a group's only bot, oldest first. One turn runs one way, so only asks with the same rights share it. */
 export function askRiders(id: string): RoomAsk[] {
   const ask = askById(id);
   if (!ask || !soleBot(ask.threadId)) return [];
-  return roomAsks(ask.roomId, ["queued"]).filter((row) => row.id !== id && row.threadId === ask.threadId && row.botId === ask.botId && row.grant === "work");
+  const mode = askMode(ask);
+  return roomAsks(ask.roomId, ["queued"]).filter((row) => row.id !== id && row.threadId === ask.threadId && row.botId === ask.botId && row.grant === "work" && askMode(row) === mode);
 }
 
-/** Queued > running, right before the engine is called. `riders` from askRiders start with it, off the queue. */
+/** Queued > running, right before the engine is called. `riders` from askRiders start with it, off the queue. False with the ask still queued: someone lost the rights its prompt was prepared with, so it has to be prepared again. */
 export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly?: boolean): boolean {
   const ask = askById(id);
   if (ask?.state !== "queued") return false;
@@ -253,12 +254,7 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly?:
   // The prepared prompt already contains every rider's request.
   const requests = [ask, ...riders];
   const works = !readOnly && asksWork(requests);
-  if (readOnly === false && !works) {
-    for (const request of requests) {
-      if (askById(request.id)?.state === "queued") void endAsk(request.id, "cancelled");
-    }
-    return false;
-  }
+  if (readOnly === false && !works) return false;
   if (!moveAsk(id, "queued", "running")) return false;
   const started = riders.filter((rider) => {
     const live = askById(rider.id);
@@ -343,6 +339,13 @@ function askPermission(ask: RoomAsk) {
 }
 
 export const askFromHost = (ask: RoomAsk | null) => Boolean(ask && askPermission(ask) === "host");
+
+/** How an ask's turn runs. A teammate with work on runs as the host does only on an Auto bot. */
+function askMode(ask: RoomAsk): "full" | "limited" | "read-only" {
+  const level = askPermission(ask);
+  if (level === "read-only") return level;
+  return level === "host" || need().store.bot(ask.botId)?.autoApprove ? "full" : "limited";
+}
 
 const askerWorks = (ask: RoomAsk) => askPermission(ask) !== "read-only";
 

@@ -1,5 +1,7 @@
 import type { ModelCatalog } from "./contracts.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
+import { usageLimitFromError } from "./drivers/rate-limits.ts";
+import { isSignOut } from "./drivers/signout.ts";
 import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { userTyping, withoutBlocks } from "./memory-pass.ts";
@@ -329,17 +331,23 @@ function requestText(history: ReplayUnit[], plans: Set<ReplayUnit>, room: number
   return header + rows.flatMap(row => kept.get(row) ?? []).join("\n");
 }
 
-function batchExcerpt(batch: ReplayUnit[]): string {
+/** Typed words go in whole. A long paragraph can be an instruction or a paste, so it shares what they leave of `room` with the answers. */
+function batchExcerpt(batch: ReplayUnit[], room = Infinity): string {
+  const header = "[Conversation excerpts]";
   const requests = batch.filter(item => item.turn || item.card);
-  const typed = requests.flatMap(item => {
-    const text = item.turn ? userTyping(item.text, false) : item.text;
-    return text ? [sourceLine({ ...item, text })] : [];
-  });
-  return redactSecretsInText([
-    "[Conversation excerpts]",
-    ...(typed.length ? typed : requests.map(sourceLine)),
-    ...batch.filter(item => !item.turn && !item.card).map(item => clipText(sourceLine(item), FALLBACK_EXCERPT_TOKENS)),
-  ].join("\n"));
+  const rows = requests.map(item => ({
+    item,
+    parts: item.turn
+      ? redactSecretsInText(withoutBlocks(item.text).trim() || item.text).split(/\n\s*\n/).map(text => ({ text: text.trim(), kept: userTyping(text, false) })).filter(part => part.text)
+      : [{ text: item.text, kept: item.text }],
+  }));
+  const line = ({ item, parts }: typeof rows[number]) => sourceLine({ ...item, text: parts.map(part => part.kept).join("\n\n") });
+  const long = rows.flatMap(row => row.parts).filter(part => !part.kept);
+  const answers = batch.filter(item => !item.turn && !item.card).map(item => clipText(sourceLine(item), FALLBACK_EXCERPT_TOKENS)).join("\n");
+  const shared = shareRoom([...long.map(part => part.text), answers], room - textTokens([header, ...rows.map(line), ""].join("\n")));
+  for (const [index, part] of long.entries()) part.kept = shared[index]!;
+  const lines = rows.filter(row => row.parts.length).map(line);
+  return redactSecretsInText([header, ...(lines.length ? lines : requests.map(sourceLine)), shared.at(-1)!].filter(Boolean).join("\n"));
 }
 
 /** Previous chain kept whole, then a digest of the new segment in what is left. */
@@ -1158,17 +1166,27 @@ function callResult(text: string, signal?: AbortSignal): SummaryCallResult {
   return /abort/i.test(text) ? "aborted" : "error";
 }
 
-/** Give each stretch room, sharing what shorter ones leave with the longer ones. */
-function joinStretches(stretches: string[], budget: number): string {
-  let left = budget - messageTokens(summaryMessage("", 0)) - stretches.length;
-  const parts = [...stretches];
-  const sizes = stretches.map((text, index) => ({ index, tokens: textTokens(text) })).sort((a, b) => a.tokens - b.tokens);
+/** Give each text room, sharing what shorter ones leave with the longer ones. */
+function shareRoom(texts: string[], left: number, clip = (index: number, room: number) => clipText(texts[index]!, room)): string[] {
+  const parts = [...texts];
+  const sizes = texts.map((text, index) => ({ index, tokens: textTokens(text) })).sort((a, b) => a.tokens - b.tokens);
   for (const [i, { index, tokens }] of sizes.entries()) {
     const room = Math.max(1, Math.floor(left / (sizes.length - i)));
-    if (tokens > room) parts[index] = clipText(parts[index]!, room);
+    if (tokens > room) parts[index] = clip(index, room);
     left -= Math.min(tokens, room);
   }
-  const text = parts.join("\n\n");
+  return parts;
+}
+
+/** A written part is cut only past its share of the budget, so a run of excerpts never squeezes a good summary. */
+function joinStretches(stretches: (string | ReplayUnit[])[], budget: number): string {
+  const left = budget - messageTokens(summaryMessage("", 0)) - stretches.length;
+  const size = (texts: string[]) => texts.reduce((total, text) => total + textTokens(text), 0);
+  const batches = stretches.filter(part => typeof part !== "string");
+  const excerpts = batches.map(part => batchExcerpt(part));
+  const written = shareRoom(stretches.filter(part => typeof part === "string"), Math.max(Math.floor(left * SUMMARY_PREVIOUS_SHARE), left - size(excerpts)));
+  const shared = shareRoom(excerpts, left - size(written), (index, room) => clipText(batchExcerpt(batches[index]!, room), room));
+  const text = stretches.map(part => typeof part === "string" ? written.shift()! : shared.shift()!).join("\n\n");
   return messageTokens(summaryMessage(text, 0)) > budget ? trimSummary(text, budget) : text;
 }
 
@@ -1205,6 +1223,9 @@ async function summarizeSegment(input: {
     current && !isFallbackSummary(current) && messageTokens(summaryMessage(current, 0)) <= summaryBudget
       ? Math.floor(textTokens(current) * SUMMARY_FLOOR_SHARE)
       : 0;
+  // Once the engine cannot answer, every further batch would wait for the same failure.
+  let unavailable = false;
+  let failedCalls = 0;
   const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<SegmentResult> => {
     for (const attempt of [1, 2] as const) {
       const started = Date.now();
@@ -1227,8 +1248,13 @@ async function summarizeSegment(input: {
       } catch (error) {
         const result = callResult(error instanceof Error ? error.message : String(error), input.signal);
         record(0, result);
+        // One failed call can be about that batch alone. A spent limit, a sign-out or a second failure in a row is not.
+        failedCalls++;
+        unavailable = result === "timeout" || failedCalls > 1
+          || (error instanceof Error && (usageLimitFromError(error, true) !== null || isSignOut(error.message)));
         return { status: "error", result };
       }
+      failedCalls = 0;
       const valid = validSummary(raw, minTokens);
       const outTokens = raw.trim() ? textTokens(raw) : 0;
       if (typeof valid !== "string") {
@@ -1246,6 +1272,10 @@ async function summarizeSegment(input: {
   let successes = 0;
   for (const [index, batch] of batches.entries()) {
     if (input.signal?.aborted) return { status: "error", result: "aborted" };
+    if (unavailable) {
+      stretches.push(batch);
+      continue;
+    }
     const generated = await summarizeValid(summaryPrompt({
       previousSummary: summary,
       history: batch,
@@ -1270,10 +1300,10 @@ async function summarizeSegment(input: {
   const plans = planExchanges(dialogue(input.history));
   if (!stretches.length && [...plans].every(item => summary.includes(item.text))) return { status: "ok", summary };
   if (summary) stretches.push(summary);
-  const parts = stretches.flatMap(part => {
+  const parts = stretches.flatMap<string | ReplayUnit[]>(part => {
     if (typeof part === "string") return [part];
     const rest = part.filter(item => !plans.has(item));
-    return rest.length ? [batchExcerpt(rest)] : [];
+    return rest.length ? [rest] : [];
   });
   if (plans.size) parts.unshift(redactSecretsInText(Array.from(plans, sourceLine).join("\n")));
   return { status: "ok", summary: joinStretches(parts, summaryBudget) };

@@ -1645,7 +1645,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.stallArmedAt = now();
       session.stallChangedAt = session.stallArmedAt;
       session.idleCompacting = false;
-      const engineText = launch ?? submitted;
+      // A pasted command keeps its paste marks. At the shell they hide the engine it starts; a paste into a running program starts none.
+      const engineText = launch ?? (session.shellExecuting ? submitted : submitted.replace(/\x1b\[20[01]~/g, ""));
       const launched = session.botPane ? WORKER_CLI_RE.exec(engineText) : null;
       if (launched) {
         session.engine = launched[1].toLowerCase();
@@ -1658,7 +1659,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.claudeTrustAnswered = false;
         session.agentSeen = false;
         session.agentEchoed = false;
-        session.agentCommand = (launch ? text : submitted).replace(/\s+/g, "");
+        session.agentCommand = (launch ? text : engineText).replace(/\s+/g, "");
         session.contextNote = null;
         session.contextCompactPending = false;
         watchStalls(session);

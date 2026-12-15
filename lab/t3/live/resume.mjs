@@ -27,7 +27,7 @@ function openRegistry(root, dataDir) {
     const sidecar = lstatSync(path + suffix, { throwIfNoEntry: false });
     if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1)) throw new Error("Invalid resume journal");
   }
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(path, { timeout: 3000 });
   try {
     db.exec("PRAGMA trusted_schema = OFF");
     if (!file) db.exec(schema);

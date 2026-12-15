@@ -413,7 +413,8 @@ const lastLabels = new Map<string, Map<string, string>>();
 const rememberLabels = (botId: string, panes: { sessionId: string; label?: string | null }[]) =>
   lastLabels.set(botId, new Map(panes.flatMap((p) => (p.label ? [[p.sessionId, p.label] as const] : []))));
 
-const lastActivities = new Map<string, Map<string, WorkerActivity>>();
+/** What each pane's engine was doing at the last read. useLivePanes hands back a new set with every read, so key a memo on that. */
+export const lastActivities = new Map<string, Map<string, WorkerActivity>>();
 
 /** Drops every cached live set. Tests only. */
 export function clearLivePaneCache() {

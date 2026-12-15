@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { testHome } from "../testing/test-home.ts";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -38,5 +40,28 @@ it("reopens the user's existing chat, new turn and memory in the same Wink home"
       chat.close();
       closeMessageDb();
     }
+  }
+});
+
+it("waits for another reader of a chat's file instead of losing the message", async () => {
+  const folder = mkdtempSync(join(testHome(), "busy-chat-"));
+  const chat = history(folder);
+  const reader = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(workerData, { readOnly: true });
+    db.exec("BEGIN");
+    db.prepare("SELECT id FROM messages").all();
+    parentPort.postMessage("reading");
+    setTimeout(() => { db.exec("COMMIT"); db.close(); }, 300);
+  `, { eval: true, workerData: join(folder, "chat.sqlite") });
+  try {
+    await once(reader, "message");
+    chat.record({ kind: "message", message: { id: "ask", role: "user", kind: "text", text: "Hello", at: Date.now() } });
+    expect(chat.message("ask")?.text).toBe("Hello");
+    await once(reader, "exit");
+  } finally {
+    await reader.terminate();
+    chat.close();
   }
 });

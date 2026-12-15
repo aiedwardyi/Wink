@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { captureTranscriptScroll, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptScroll } from "@/lib/bottom-follow";
+import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
@@ -234,14 +234,21 @@ export interface RoomEmpty {
   retry?: unknown;
 }
 
+function capturePlace(el: HTMLElement | null) {
+  const scroll = captureTranscriptScroll(el);
+  return scroll && { scroll, row: captureTranscriptAnchor(el) };
+}
+
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
+export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef, atEndRef }: {
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   /** Takes a line home; the server reads its author. */
   takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
   jumpRef?: RefObject<((id: string) => void) | null>;
+  /** Tells whoever loads the lines whether the reader follows the newest one. */
+  atEndRef?: RefObject<boolean>;
 }) {
   const preview = useChatPreview();
   const shownRows = useChatPeekRows();
@@ -259,7 +266,8 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const canTranslate = useTranslationAvailable(base);
   const scrollRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
+  const ownEnd = useRef(true);
+  const atEnd = atEndRef ?? ownEnd;
   const [behind, setBehind] = useState(false);
   const media = useMemo(() => lines.map((line) => {
     const message = roomMessage(line);
@@ -272,7 +280,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const touchY = useRef(0);
   // A finger, wheel or key asking for older lines. It breaks follow only through a scroll that leaves the end.
   const reaching = useRef(false);
-  const beforePage = useRef<TranscriptScroll | null>(null);
+  const beforePage = useRef<ReturnType<typeof capturePlace>>(null);
   const [compactWindow, setCompactWindow] = useState(preview || phone);
   const tailSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : base.startsWith("/api/joined/rooms/") ? TRANSCRIPT_TAIL_SIZE : 0;
   const pageSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_WINDOW_SIZE;
@@ -285,7 +293,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   if (locatedHead === 0) setWindowHead(null);
   useLayoutEffect(() => {
     if (preview || phone || !compactWindow) return;
-    if (!atEnd.current) beforePage.current = captureTranscriptScroll(scrollRef.current);
+    if (!atEnd.current) beforePage.current = capturePlace(scrollRef.current);
     setCompactWindow(false);
     setWindowHead(atEnd.current ? undefined : null);
   }, [preview, phone, compactWindow]);
@@ -293,25 +301,28 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const earlierLines = startIndex > 0 ? lines : null;
   const loadPage = useCallback(() => {
     if (earlierLines) {
-      beforePage.current = captureTranscriptScroll(scrollRef.current);
+      beforePage.current = capturePlace(scrollRef.current);
       setWindowHead(startIndex > pageSize ? earlierLines[startIndex - pageSize].id : null);
       return;
     }
-    if (!preview) loadOlder?.(() => { beforePage.current = captureTranscriptScroll(scrollRef.current); });
+    if (!preview) loadOlder?.(() => { beforePage.current = capturePlace(scrollRef.current); });
   }, [loadOlder, preview, startIndex, earlierLines, pageSize]);
   const fill = useCallback(() => {
     const el = scrollRef.current;
     if (!peekSettled) return;
     if (startIndex > 0 && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) {
-      beforePage.current = captureTranscriptScroll(el);
+      beforePage.current = capturePlace(el);
       setWindowHead(lines[Math.max(0, startIndex - (lines.length - startIndex))].id);
       return;
     }
     if ((startIndex > 0 || !preview && hasMore) && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) loadPage();
   }, [hasMore, loadPage, peekSettled, preview, startIndex, lines]);
   useLayoutEffect(() => {
-    if (beforePage.current && scrollRef.current) restoreTranscriptScroll(scrollRef.current, beforePage.current);
+    const el = scrollRef.current;
+    const before = beforePage.current;
     beforePage.current = null;
+    // A new line below can land with the older ones, so the height only speaks for the place once its message is gone.
+    if (el && before && !(before.row && restoreTranscriptAnchor(el, before.row))) restoreTranscriptScroll(el, before.scroll);
   }, [lines, windowHead]);
   useLayoutEffect(() => {
     const el = scrollRef.current;

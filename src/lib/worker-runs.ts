@@ -614,7 +614,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     if (!state) return;
     // Closing a wait defaults to working only when the run has no report.
     events.get(run)!.push({ at, index, state, permission: note.permission });
-    if (note.permission) return;
+    // A stall, limit or prompt warns about a job that is still open. Only its end may replace a resume.
+    if (note.permission || note.alert && note.alert.kind !== "finished" && note.alert.kind !== "restarted") return;
     const newest = paneNotes.get(pane);
     if (!newest || at > newest.at || (at === newest.at && index > newest.index)) paneNotes.set(pane, { at, index });
   });

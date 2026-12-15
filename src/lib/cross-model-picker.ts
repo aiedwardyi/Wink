@@ -1,7 +1,8 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
-import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { isRetiredEngineKind, needsPaidPlan, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
+import { accountReady } from "./accounts.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 export type PickerCell = { label: string; options: ModelOption[]; offList?: boolean };
@@ -38,8 +39,15 @@ export function pickerInstances(instances: InstanceInfo[]): InstanceInfo[] {
     .map((instance) => instance.pickerSnapshot ? { ...instance, snapshot: instance.pickerSnapshot, models: instance.pickerModels ?? instance.models } : instance);
 }
 
-export function pickerRows(instances: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
-  instances = pickerInstances(instances);
+/** A chat answers from another Claude account when Main has no paid plan. */
+function withPaidPlan(instance: InstanceInfo, accounts: InstanceInfo[]): InstanceInfo {
+  const paid = needsPaidPlan(instance.snapshot) &&
+    accounts.some((row) => row.accountOf === instance.instanceId && accountReady(row) && !needsPaidPlan(row.snapshot));
+  return paid ? { ...instance, snapshot: { ...instance.snapshot, reason: undefined } } : instance;
+}
+
+export function pickerRows(accounts: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
+  const instances = pickerInstances(accounts).map((instance) => withPaidPlan(instance, accounts));
   const ordered: Array<{ instance: InstanceInfo; label: string }> = ENGINES.flatMap(([kind, label]) => instances
     .filter((instance) => instance.driverKind === kind)
     .map((instance) => ({ instance, label })));

@@ -1004,6 +1004,19 @@ describe("ModelPicker commit and selection", () => {
       selection: { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" } });
   });
 
+  it.each([
+    ["list", false], ["dial", false], ["list", true], ["dial", true],
+  ])("asks for a paid plan before a free Claude account is picked in the %s, unless another account has one: %s", async (view, another) => {
+    const claude = { ...engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]), accountOf: "claude", accountMain: true,
+      install: { login: { args: ["login"] } } };
+    claude.snapshot.reason = "inactive_subscription";
+    const second = { ...engine("second", "claudeAgent", ["claude-opus-5-5"]), accountOf: "claude" };
+    mock.instances = [claude, engine("grok", "grokAgent", ["grok-4.7"]), ...(another ? [second] : [])];
+    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, true, false, "bot-1", undefined, view === "dial");
+    expect(document.body.textContent?.includes("This Claude account needs a paid plan.")).toBe(!another);
+    expect(Boolean(document.querySelector("[data-sign-in]"))).toBe(!another);
+  });
+
   it("commits an effort-only change with Enter when the effort cell has focus", async () => {
     mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-1"], ["low", "medium", "high", "xhigh", "max"])];
     await mount({ instanceId: "claude", model: "claude-fable-5-1", mode: "pinned" });

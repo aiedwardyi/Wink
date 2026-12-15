@@ -115,7 +115,9 @@ describe("replay across a failed batch", () => {
     });
     if (built.status !== "ready") throw new Error(built.result);
     const text = await replay(built.compaction);
-    for (const expected of [first, planText, decision, last, "What remains?"]) expect(text).toContain(expected);
+    // No call follows a timeout, so the last batch keeps its own words instead of a summary.
+    for (const expected of [first, planText, decision, reply ? last : "Write a report.", "What remains?"]) expect(text).toContain(expected);
+    if (!reply) expect(records.map(record => record.result)).toEqual(["ok", "timeout"]);
     if (reply) expect(text).not.toContain(reply);
     const bad = records.filter(record => record.batch === 2);
     expect(bad).toHaveLength(reply ? 2 : 1);
@@ -132,6 +134,48 @@ describe("replay across a failed batch", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe("a summary that takes many calls", () => {
+    const rows = Array.from({ length: 72 }, (_, i) => message(`m${i}`, `Section ${i} ${`item ${i} `.repeat(160)}`, { role: i % 2 ? "bot" : "user" }));
+    const good = "The archive review is done. ".repeat(60).trim();
+    async function pass(reply: (call: number) => string) {
+      const records: SummaryCallRecord[] = [];
+      const ready = await prepareModelContext({ messages: rows, contextWindow: 16_384, taskRecordText: "Goal: archive review",
+        summarize: async () => {
+          const text = reply(records.length + 1);
+          if (!text.startsWith("SUMMARY") && text !== "No summary") throw new Error(text);
+          return text;
+        }, onSummaryCall: record => records.push(record) });
+      if (ready.status !== "ready") throw new Error(ready.status);
+      expect(ready.estimatedTokens).toBeLessThanOrEqual(ready.budgetTokens);
+      return { results: records.map(record => record.result), batches: records[0]!.batches, summary: ready.compaction!.summary };
+    }
+
+    it.each(["request timed out", "Claude usage limit reached", "API Error: 401 unauthorized"])("asks the engine once after %s", async reason => {
+      const { results, batches, summary } = await pass(() => reason);
+      expect(batches).toBeGreaterThan(8);
+      expect(results).toHaveLength(1);
+      expect(isFallbackSummary(summary)).toBe(true);
+    });
+
+    it("keeps the good part whole and excerpts every batch after a timeout", async () => {
+      const { results, summary } = await pass(call => call === 1 ? `SUMMARY\n${good}` : "request timed out");
+      expect(results).toEqual(["ok", "timeout"]);
+      expect(summary).toContain(good);
+      for (const section of ["Section 20", "Section 40", "Section 60"]) expect(summary).toContain(section);
+    });
+
+    it("goes on after one bad summary or one failed call, and stops at the second failed call in a row", async () => {
+      const bad = await pass(call => call < 3 ? "No summary" : `SUMMARY\n${good}`);
+      expect(bad.results.slice(0, 3)).toEqual(["invalid", "invalid", "ok"]);
+      expect(bad.results).toHaveLength(bad.batches + 1);
+      const one = await pass(call => call === 2 ? "the connection dropped" : `SUMMARY\n${good}`);
+      expect(one.results.slice(0, 3)).toEqual(["ok", "error", "ok"]);
+      expect(one.results).toHaveLength(one.batches);
+      const two = await pass(call => call > 1 ? "the connection dropped" : `SUMMARY\n${good}`);
+      expect(two.results).toEqual(["ok", "error", "error"]);
+    });
   });
 
   it.each([true, false])("keeps the exchange when no batch succeeds (inline %s)", async inline => {
@@ -161,6 +205,28 @@ describe("replay across a failed batch", () => {
     const { turnText } = buildTurnContext({ text: "continue", transcript: ready.transcript, fresh: true, rewound: false, replaysNatively: false });
     expect(turnText).toContain(planText);
     expect(turnText).toContain(decision);
+    expect(ready.estimatedTokens).toBeLessThanOrEqual(ready.budgetTokens);
+  });
+
+  it.each([
+    ["in its own message", "", ""],
+    ["after a short line in the same message", "One more rule.\n\n", ""],
+    ["in a block of its own", "```text\n", "\n```"],
+  ])("keeps a long instruction %s when its batch fails", async (_, opening, closing) => {
+    const secret = `sk-${"z".repeat(32)}`;
+    const rule = "Never publish the draft before Dana has read it, because the second table still shows the old numbers. ".repeat(5) + "Ask her first.";
+    const path = [...messages];
+    path.splice(4, 0, message("rule", `${opening}${rule} Key ${secret}${closing}`), message("log", "validator output ".repeat(300)), message("ask", "Also check the ramps."));
+    const ready = await prepareModelContext({ ...input, messages: path, summarize: async prompt =>
+      /Never publish|validator output|check the ramps/.test(prompt.split("<new_history>")[1]!) ? "No summary" : "SUMMARY\n" + "Archive review in progress. ".repeat(100) });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    const summary = ready.compaction!.summary;
+    expect(summary).toContain("Archive review in progress.");
+    expect(summary).toContain(rule);
+    expect(summary).toContain("Also check the ramps.");
+    expect(summary.indexOf(rule)).toBeLessThan(summary.indexOf("Also check the ramps."));
+    expect(summary).toContain(opening.trim());
+    expect(summary).not.toContain(secret);
     expect(ready.estimatedTokens).toBeLessThanOrEqual(ready.budgetTokens);
   });
 

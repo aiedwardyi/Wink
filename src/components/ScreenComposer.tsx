@@ -3,8 +3,10 @@ import { createPortal } from "react-dom";
 import { File } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
+import { appendPastedText, attachmentImageUrl, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
+import { onUploadJobs, uploadJobs } from "@/lib/big-upload";
 import { useI18n } from "@/lib/i18n";
-import { botDraftId, getDraftAttachments, mentionPicks, replyDraft, restoredSendId, setDraft, storedDraft } from "@/lib/drafts";
+import { botDraftId, getDraftAttachments, mentionPicks, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { useStore, type Bot } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 
@@ -25,7 +27,8 @@ type Editor = HTMLElement & {
 };
 
 // Keep an old plain draft available on rollback until the user changes,
-// sends or clears it. A reply, retry or attachment needs its own context.
+// sends or clears it. A reply or retry needs its own context, and a draft
+// with attachments moves below.
 function previousDraft(botId: string, threadId: string) {
   const id = botDraftId(botId, threadId);
   const text = storedDraft(id);
@@ -48,6 +51,98 @@ function previousDraft(botId: string, threadId: string) {
     done = true;
     if (storedDraft(id) === text) setDraft(localStorage, id, "");
   };
+}
+
+/** The typed text with each long paste back where it was pasted. */
+function unfolded(text: string, pastes: PasteAttachment[]) {
+  const placed = (paste: PasteAttachment) => paste.at !== undefined && paste.at < text.length;
+  // Last place first, so the places before it still match the typed text.
+  const whole = pastes.filter(placed).sort((a, b) => a.at! - b.at!)
+    .reduceRight((all, paste) => all.slice(0, paste.at) + paste.text + all.slice(paste.at), text);
+  return pastes.filter(paste => !placed(paste)).reduce((all, paste) => appendPastedText(all, paste.text), whole);
+}
+
+async function readPictures(items: ImageAttachment[], signal: AbortSignal) {
+  const pictures = new Map<string, ArrayBuffer>();
+  for (const item of items) {
+    const url = attachmentImageUrl(item.path);
+    if (!url) continue;
+    try {
+      const response = await fetch(url, { signal });
+      if (response.ok) pictures.set(item.id, await response.arrayBuffer());
+    } catch { /* It goes along as a link. */ }
+  }
+  return pictures;
+}
+
+// The page takes a picture only as a pasted file, so pictures are read first.
+// Any other file goes along as a link to where it is saved.
+function previousAttachments(doc: Document, botId: string, threadId: string) {
+  const id = botDraftId(botId, threadId);
+  const controller = new AbortController();
+  // A file that is still uploading goes along with its words, so both wait until it is saved.
+  const uploading = () => getDraftAttachments(localStorage, id).some(item => {
+    const phase = item.kind === "upload" && uploadJobs().get(item.id)?.phase;
+    return phase && phase !== "failed" && phase !== "done";
+  });
+  if (uploading()) {
+    const stop = onUploadJobs(() => {
+      if (uploading()) return;
+      stop();
+      moveAttachments(doc, id, threadId, controller.signal);
+    });
+    controller.signal.addEventListener("abort", stop);
+  } else moveAttachments(doc, id, threadId, controller.signal);
+  return () => controller.abort();
+}
+
+function moveAttachments(doc: Document, id: string, threadId: string, signal: AbortSignal) {
+  // Reading the text also loads the names picked in it.
+  const typed = storedDraft(id);
+  const saved = getDraftAttachments(localStorage, id);
+  if (!saved.length || mentionPicks(id) || restoredSendId(id) || replyDraft(threadId)) return;
+
+  const pastes = saved.filter(item => item.kind === "paste");
+  const images = saved.filter(item => item.kind === "image");
+  const files = saved.filter(item => item.kind === "image" || item.kind === "file");
+  void readPictures(images, signal).then(pictures => {
+    if (signal.aborted) return;
+    const observer = new MutationObserver(move);
+    signal.addEventListener("abort", () => observer.disconnect());
+    observer.observe(doc.body, { childList: true, subtree: true });
+    move();
+
+    function move() {
+      const box = doc.querySelector<Editor>(editor);
+      const view = doc.defaultView;
+      if (!box?.editor || !view) return;
+      observer.disconnect();
+      // Another window can change this draft while its pictures are read.
+      if (!box.editor.isEmpty || storedDraft(id) !== typed || JSON.stringify(getDraftAttachments(localStorage, id)) !== JSON.stringify(saved) ||
+        doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]")) return;
+
+      const clipboardData = new view.DataTransfer();
+      for (const image of images) {
+        const data = pictures.get(image.id);
+        if (data) clipboardData.items.add(new view.File([data], image.name, { type: image.mime }));
+      }
+      const pasted = pictures.size > 0 &&
+        !box.dispatchEvent(new view.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+      const links = files.filter(item => !pasted || !pictures.has(item.id));
+      const text = unfolded(typed, pastes);
+      const nodes: object[] = text ? [{ type: "text", text: links.length && !/\s$/.test(text) ? text + " " : text }] : [];
+      for (const { name, path } of links) {
+        const source = "[" + name.replace(/[\\[\]]/g, "\\$&") + "](" +
+          encodeURI(path).replace(/[()&#?]/g, char => "%" + char.charCodeAt(0).toString(16)) + ")";
+        nodes.push({ type: "composer-mention", attrs: { path, source } }, { type: "text", text: " " });
+      }
+      if (nodes.length && !box.editor.commands.insertContentAt({ from: 1, to: 1 }, nodes)) return;
+      setDraft(localStorage, id, "");
+      // An unfinished upload cannot move yet. It stays where it can still finish.
+      const moved = new Set([...pastes, ...files].map(item => item.id));
+      setDraftAttachments(localStorage, id, saved.filter(item => !moved.has(item.id)));
+    }
+  });
 }
 
 function cursor(doc: Document) {
@@ -100,6 +195,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const [menu, setMenu] = useState<Menu>();
 
   useLayoutEffect(() => controls(doc), [doc]);
+  useLayoutEffect(() => previousAttachments(doc, bot.id, bot.threadId), [doc, bot.id, bot.threadId]);
   useLayoutEffect(() => {
     const restore = previousDraft(bot.id, bot.threadId);
     let current: Menu | undefined;

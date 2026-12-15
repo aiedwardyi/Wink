@@ -109,6 +109,67 @@ it("keeps internal wakes off the visible queue and reports a cancelled dispatch"
   await app.close();
 });
 
+it("starts a message only once its engine's update has ended, and Stop takes it back meanwhile", async () => {
+  const gate = () => {
+    let resolve!: () => void;
+    return { promise: new Promise<void>(done => { resolve = done; }), resolve: () => resolve() };
+  };
+  const updates = new Map([["codex", gate()]]);
+  const { app } = setup({ updating: (id: string) => updates.get(id)?.promise });
+  const starting = app.start("a", "after the update", {});
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(sent).toHaveLength(0);
+  const first = updates.get("codex")!;
+  updates.delete("codex");
+  first.resolve();
+  await starting;
+  expect(sent.map(input => input.text)).toEqual(["after the update"]);
+  finish(sent[0]);
+  expect(app.writer("a")).toBeUndefined();
+
+  updates.set("codex", gate());
+  const onDispatchError = vi.fn();
+  const stopped = app.start("a", "taken back", { onDispatchError });
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  expect(await app.interrupt("home", "another turn")).toBe(false);
+  expect(app.writer("a")).toBe("home");
+  expect(await app.interrupt("home")).toBe(true);
+  expect(await stopped).toEqual({ cancelled: true, unsent: true, threadId: "home" });
+  expect(onDispatchError).toHaveBeenCalledOnce();
+  expect(app.writer("a")).toBeUndefined();
+
+  const asked = app.ask("a", "question", null);
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  await app.interrupt("home");
+  expect((await asked).replied).toBe(false);
+  const closing = app.start("a", "quit meanwhile", {});
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  await app.close();
+  expect(await closing).toMatchObject({ cancelled: true });
+  expect(sent).toHaveLength(1);
+});
+
+it("answers Stop at once while a second message waits for the same update, and still starts that one", async () => {
+  let updated!: () => void;
+  let updating: Promise<void> | undefined = new Promise(resolve => { updated = resolve; });
+  const { app } = setup({ updating: () => updating });
+  const first = app.start("a", "taken back", {});
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  const second = app.start("a", "stays", {});
+  await new Promise(resolve => setImmediate(resolve));
+  expect(await app.interrupt("home")).toBe(true);
+  expect(await first).toEqual({ cancelled: true, unsent: true, threadId: "home" });
+  expect(sent).toHaveLength(0);
+  updating = undefined;
+  updated();
+  await second;
+  expect(sent.map(input => input.text)).toEqual(["stays"]);
+  finish(sent[0]);
+  expect(rows().map(row => row.text)).not.toContain("Stopped");
+  await app.close();
+});
+
 it("does not turn a read-only borrowed reader into an ordinary tool user", async () => {
   const { app } = setup();
   await expect(app.start("a", "read", { webReader: true })).rejects.toThrow(/read.only/i);

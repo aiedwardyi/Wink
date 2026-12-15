@@ -66,7 +66,7 @@ export function history(root: string, destination?: Destination) {
 }
 
 function createHistory(root: string, destination?: Destination) {
-  const db = new DatabaseSync(join(root, "chat.sqlite"));
+  const db = new DatabaseSync(join(root, "chat.sqlite"), { timeout: 3000 });
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;

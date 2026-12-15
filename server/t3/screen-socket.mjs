@@ -257,7 +257,9 @@ export function screenSocket(screen, res, query, dispose) {
         const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId,
           commandType: payload.type, message: error.message, cause: { _tag: "OrchestratorCommandRejectedError" } };
         write({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
-      } else write(deny(id, error instanceof Refusal ? error.message : undefined));
+      // The person stopped it themselves, so the page gets the message back without an error.
+      } else if (error.stopped) write({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Interrupt", fiberId: 0 }] } });
+      else write(deny(id, error instanceof Refusal ? error.message : undefined));
       return command && answered();
     }
     if (ended()) return cancel?.();

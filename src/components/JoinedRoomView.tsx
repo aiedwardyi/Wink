@@ -45,7 +45,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const [limit, setLimit] = useState(PAGE);
   const beforeOlder = useRef<(() => void) | null>(null);
   const paging = useRef<number | null>(null);
-  const room = useJoinedRoom(roomId, limit, beforeOlder);
+  const atEnd = useRef(true);
+  const room = useJoinedRoom(roomId, limit, beforeOlder, atEnd);
   const entries = room?.entries;
   const hostBots = room?.state?.bots;
   const teamBots = room?.state?.teamBots;
@@ -53,6 +54,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const bots = useMemo(() => (teamBots?.length ? [...(hostBots ?? []), ...teamBots] : hostBots), [hostBots, teamBots]);
   const myBots = room?.myBots;
   const first = entries?.[0]?.seq;
+  const count = entries?.length ?? 0;
   const loadOlder = useCallback((beforeCommit: () => void) => {
     // Held per oldest row, so a scroll before the bigger page lands asks once; nothing more stops it.
     if (first === undefined || paging.current === first) return;
@@ -61,10 +63,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       .then(({ more }) => {
         if (!more) return;
         beforeOlder.current = beforeCommit;
-        setLimit((shown) => shown + PAGE);
+        setLimit((shown) => Math.max(shown, count) + PAGE);
       })
       .catch(() => { paging.current = null; });
-  }, [roomId, first]);
+  }, [roomId, first, count]);
   const meId = room?.me.id;
   const meHost = room?.me.host;
   const people = room?.state?.people;
@@ -175,6 +177,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       <TeamRoomTranscript
         key={base}
         jumpRef={jumpRef}
+        atEndRef={atEnd}
         lines={lines}
         loading={room === undefined}
         hasMore={Boolean(room?.hasMore)}

@@ -146,6 +146,25 @@ describe("room codes", () => {
     expect((await joinedRoute("POST", "/api/joined/rooms/missing/read", c, async () => ({ seq: 0 })))?.status).toBe(404);
   });
 
+  it("answers with the newest page, and with every line since one a reader has open", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    addJoinedEntries("r1", Array.from({ length: 450 }, (_, index): JoinedEntry => ({ seq: index + 101, id: `e${index}`, at: 1, text: "Hi", author: { kind: "host", id: "host", name: "Edward" } })), 550);
+    const c = guest({ readOnly: true });
+    const seqs = async (query: string) => {
+      const { room } = (await joinedRoute("GET", "/api/joined/rooms/r1", c, async () => ({}), new URLSearchParams(query)))!.body as { room: { entries: JoinedEntry[] } };
+      return [room.entries[0]!.seq, room.entries.at(-1)!.seq, room.entries.length];
+    };
+    expect(await seqs("")).toEqual([351, 550, 200]);
+    expect(await seqs("from=140")).toEqual([140, 550, 411]);
+    expect(await seqs("limit=400&from=140")).toEqual([140, 550, 411]);
+    // An older page asks for more than the reader has open.
+    expect(await seqs("limit=420&from=140")).toEqual([131, 550, 420]);
+    // A room that started over holds nothing that old, or nothing that new.
+    expect(await seqs("from=3")).toEqual([101, 550, 450]);
+    expect(await seqs("from=9000")).toEqual([351, 550, 200]);
+    for (const from of ["x", "-Infinity", "1e999", "140.5"]) expect((await seqs(`from=${from}`))[1]).toBe(550);
+  });
+
   it("flips Can make bots work through the local route and shows it on the room", async () => {
     saveJoined("r1", HOST, STATE.me, KEY);
     setJoinedState("r1", STATE);
@@ -548,6 +567,48 @@ describe("sync", () => {
     set("");
     await statusTail(c);
     expect(remote).toEqual([]);
+  });
+
+  it.each(["rejected", "lost"])("sends a finished bot's status again by itself when the first try is %s", async (how) => {
+    let remote: string[] = [];
+    let failures = 3;
+    const received: string[][] = [];
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      if (!ids.length && failures-- > 0) return how === "lost" ? void res.destroy() : reply(res, failures ? 503 : 429, { error: "rate-limited" });
+      remote = ids;
+      reply(res, 200, {});
+    });
+    set("tb-a");
+    await statusTail(c);
+    expect(remote).toEqual(["tb-a"]);
+    set("");
+    await until(() => remote.length === 0);
+    // each failure leaves one try behind, and a status that landed none
+    expect(received).toEqual([["tb-a"], [], [], [], []]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(received).toHaveLength(5);
+  });
+
+  it("tries only the newest status again, once, and never one the host refuses for good", async () => {
+    const received: string[][] = [];
+    let status = 503;
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      reply(res, status, {});
+    });
+    set("tb-a");
+    await statusTail(c);
+    set("tb-b");
+    await statusTail(c);
+    status = 200;
+    await until(() => received.length === 3);
+    expect(received).toEqual([["tb-a"], ["tb-b"], ["tb-b"]]);
+    status = 404;
+    set("");
+    await statusTail(c);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(received).toEqual([["tb-a"], ["tb-b"], ["tb-b"], []]);
   });
 
   it("discards a queued old working list after reconnecting with the same key", async () => {

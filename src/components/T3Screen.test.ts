@@ -10,6 +10,8 @@ import { BotChat } from "@/App";
 import { SKIN_CHANGE_EVENT } from "@/lib/skins";
 import { rainbowBoxMode, saveRainbowBox } from "@/lib/rainbow-box";
 import * as scenes from "@/scenes/scene-host";
+import { dropUpload, queueUpload } from "@/lib/big-upload";
+import { storedDraft } from "@/lib/drafts";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
 import { stayInThread, themeScreen } from "@/lib/t3-screen";
@@ -123,10 +125,12 @@ async function renderScreen(fetchScreen: () => Response | Promise<Response> = sc
   let steps!: (showToolCalls: boolean) => Promise<void>;
   let flush!: () => Promise<void>;
   let replacePeers!: (next: Bot[]) => Promise<void>;
+  let replaceAccounts!: (next: InstanceInfo[]) => Promise<void>;
   function Chat({ current }: { current: Bot }) {
     const { dispatch, flushBotPatches } = useStore();
     steps = showToolCalls => act(async () => { dispatch({ type: "configStatus", config: { features: { showToolCalls } } as never }); });
     flush = () => flushBotPatches(current.id);
+    replaceAccounts = next => act(async () => { dispatch({ type: "instances", instances: next }); });
     replacePeers = next => act(async () => {
       dispatch({ type: "hydrate", bots: [first, ...next], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
     });
@@ -140,7 +144,7 @@ async function renderScreen(fetchScreen: () => Response | Promise<Response> = sc
   const root = createRoot(host);
   const render = (current: Bot) => act(async () => root.render(createElement(StoreProvider, null, createElement(Chat, { current }))));
   await render(first);
-  return { host, render, patch, replacePeers, flush, steps, frame: () => host.querySelector("iframe"), unmount: () => act(async () => root.unmount()) };
+  return { host, render, patch, replacePeers, replaceAccounts, flush, steps, frame: () => host.querySelector("iframe"), unmount: () => act(async () => root.unmount()) };
 }
 
 // Give the frame a real document with the parts Wink looks for.
@@ -1675,4 +1679,167 @@ it.each(["", "Newer draft"])("opens an old unsent draft once with %j in the new 
     await chat.unmount();
     localStorage.removeItem("omb-drafts");
   }
+});
+
+function draftBox(doc: Document, text = "") {
+  const box = doc.createElement("div");
+  box.dataset.testid = "composer-editor";
+  box.textContent = text;
+  const pasted: File[] = [];
+  box.addEventListener("paste", event => {
+    event.preventDefault();
+    pasted.push(...event.clipboardData!.files);
+  });
+  const insertContentAt = vi.fn((_range, nodes: { text?: string }[]) => {
+    box.textContent = nodes.map(node => node.text ?? "").join("");
+    return true;
+  });
+  Object.assign(box, { editor: { get isEmpty() { return !box.textContent; }, commands: { insertContentAt } } });
+  return { box, pasted, insertContentAt };
+}
+
+it("leaves an unsent message with a picked name and a long paste in the older box", async () => {
+  const texts = { "bot:one:wink": { text: "@Two look", mentionIds: ["two"] } };
+  const attached = { "bot:one:wink": [{ kind: "paste", id: "c", text: "line one", size: 8, lines: 1 }] };
+  localStorage.setItem("omb-drafts", JSON.stringify(texts));
+  localStorage.setItem("omb-draft-attachments", JSON.stringify(attached));
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const { box, insertContentAt } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    expect(insertContentAt).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(texts);
+    expect(JSON.parse(localStorage.getItem("omb-draft-attachments")!)).toEqual(attached);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
+    localStorage.removeItem("omb-draft-attachments");
+  }
+});
+
+it.each(["", "Newer draft"])("brings a message typed while signed out, with its attachments, along after signing in to a box with %j", async current => {
+  const id = "bot:one:wink";
+  const picture = { kind: "image", id: "a", path: "C:\\home\\attachments\\shot-1.png", name: "shot.png", size: 2, mime: "image/png" };
+  const lost = { ...picture, id: "b", path: "C:\\home\\attachments\\gone-1.png", name: "gone.png" };
+  const paste = { kind: "paste", id: "c", text: "line one\nline two\n", size: 18, lines: 2, at: 6 };
+  const file = { kind: "file", id: "d", path: "C:\\Work files\\plan (1).md", name: "plan (1).md", size: 4 };
+  const upload = { kind: "upload", id: "e", name: "film.mp4", size: 9, type: "video/mp4", lastModified: 1, sent: 0, state: "repick" };
+  const texts = { [id]: "Check this", "bot:one:other": "elsewhere" };
+  const attached = { [id]: [picture, lost, paste, file, upload] };
+  localStorage.setItem("omb-drafts", JSON.stringify(texts));
+  localStorage.setItem("omb-draft-attachments", JSON.stringify(attached));
+  const account = (authenticated: boolean): InstanceInfo => ({ instanceId: "codex", driverKind: "codex", displayName: "Codex",
+    snapshot: { state: "available", authenticated }, models: { default: "first", options: [] }, capabilities: {} });
+  let signedIn = false;
+  const chat = await renderScreen(() => signedIn ? screenResponse() : Response.json({ unavailable: true }), bot, [account(false)]);
+  const answer = fetch;
+  let answered!: () => void;
+  const lastPicture = new Promise<void>(resolve => { answered = resolve; });
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    if (path === "/api/attachments/shot-1.png") return new Response("ok");
+    if (path !== "/api/attachments/gone-1.png") return answer(path, init);
+    answered();
+    return new Response(null, { status: 404 });
+  });
+  try {
+    await act(async () => vi.dynamicImportSettled());
+    expect(chat.host.querySelector("textarea")?.value).toBe("Check this");
+    signedIn = true;
+    await chat.replaceAccounts([account(true)]);
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const { box, pasted, insertContentAt } = draftBox(doc, current);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    await act(() => lastPicture);
+
+    const stored = (key: string) => JSON.parse(localStorage.getItem(key)!);
+    if (current) {
+      expect(box.textContent).toBe(current);
+      expect(pasted).toEqual([]);
+      expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([texts, attached]);
+      return;
+    }
+    const chip = (path: string, source: string) => [{ type: "composer-mention", attrs: { path, source } }, { type: "text", text: " " }];
+    expect(insertContentAt.mock.calls).toEqual([[{ from: 1, to: 1 }, [
+      { type: "text", text: "Check line one\nline two\nthis " },
+      ...chip(lost.path, "[gone.png](C:%5Chome%5Cattachments%5Cgone-1.png)"),
+      ...chip(file.path, "[plan (1).md](C:%5CWork%20files%5Cplan%20%281%29.md)"),
+    ]]]);
+    expect(pasted.map(({ name, type }) => [name, type])).toEqual([["shot.png", "image/png"]]);
+    // The unfinished upload has nothing to show yet, so it stays where it can still finish.
+    expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([{ "bot:one:other": "elsewhere" }, { [id]: [upload] }]);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
+    localStorage.removeItem("omb-draft-attachments");
+  }
+});
+
+it("waits for a file that is still uploading, then moves it along with its words", async () => {
+  const id = "bot:one:wink";
+  const file = { kind: "file", id: "film", path: "C:\\Work files\\film.mp4", name: "film.mp4", size: 4 };
+  const upload = { kind: "upload", id: "film", name: "film.mp4", size: 4, type: "video/mp4", lastModified: 1, sent: 0, state: "uploading" };
+  localStorage.setItem("omb-drafts", JSON.stringify({ [id]: "Review the file" }));
+  localStorage.setItem("omb-draft-attachments", JSON.stringify({ [id]: [upload] }));
+  let finish!: (done: { path: string; name: string; size: number; type: string }) => void;
+  const sent = new Promise<Parameters<typeof finish>[0]>(resolve => { finish = resolve; });
+  queueUpload("film", new File(["film"], "film.mp4"), undefined,
+    () => localStorage.setItem("omb-draft-attachments", JSON.stringify({ [id]: [file] })), false, () => sent);
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const { box, insertContentAt } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    expect(insertContentAt).not.toHaveBeenCalled();
+    expect(storedDraft(id)).toBe("Review the file");
+
+    await act(async () => finish({ path: file.path, name: file.name, size: 4, type: "video/mp4" }));
+    await vi.waitFor(() => expect(insertContentAt).toHaveBeenCalledOnce());
+    expect(box.textContent).toBe("Review the file  ");
+    expect(localStorage.getItem("omb-draft-attachments")).toBe("{}");
+  } finally {
+    dropUpload("film");
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
+    localStorage.removeItem("omb-draft-attachments");
+  }
+});
+
+it("leaves out a picture another window removed while the draft moved", async () => {
+  const id = "bot:one:wink";
+  const picture = { kind: "image", id: "a", path: "C:\\home\\attachments\\shot-1.png", name: "shot.png", size: 2, mime: "image/png" };
+  localStorage.setItem("omb-draft-attachments", JSON.stringify({ [id]: [picture] }));
+  const chat = await renderScreen();
+  const answer = fetch;
+  let read!: (response: Response) => void;
+  const reading = new Promise<Response>(resolve => { read = resolve; });
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => path === "/api/attachments/shot-1.png" ? reading : answer(path, init));
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const { box, pasted } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    localStorage.setItem("omb-draft-attachments", "{}");
+    await act(async () => read(new Response("ok")));
+    expect(pasted).toEqual([]);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-draft-attachments");
+  }
+});
+
+it.each(["codex", "claude"])("opens a %s chat again as soon as an account it can use is signed in", async engine => {
+  const account = (instanceId: string, authenticated: boolean): InstanceInfo => ({ instanceId, driverKind: engine, displayName: instanceId,
+    accountOf: engine, accountMain: instanceId === engine, snapshot: { state: "available", authenticated },
+    models: { default: "first", options: [] }, capabilities: {} });
+  // Codex answers only from Main. Claude can use another account.
+  const codex = engine === "codex";
+  let ready = false;
+  const chat = await renderScreen(() => ready ? screenResponse() : Response.json({ unavailable: true }),
+    { ...bot, modelSelection: { instanceId: engine, model: "first" } }, [account(engine, false), account("second", codex)]);
+  try {
+    expect(chat.frame()).toBeNull();
+    ready = true;
+    await chat.replaceAccounts([account(engine, codex), account("second", true)]);
+    expect(chat.frame()).toBeTruthy();
+  } finally { await chat.unmount(); }
 });

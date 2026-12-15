@@ -250,6 +250,31 @@ it("stops a stalled installer that ignores the first timeout and releases the en
   }
 });
 
+it("reports a Windows installer that never ends as failed and lets the waiting starts go", async () => {
+  // No pid: taskkill cannot end it either, and no close event ever comes.
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+  vi.useFakeTimers();
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  try {
+    const f = fixture();
+    f.install.mockImplementation(() => waitForInstaller(child as ChildProcess));
+    const done = vi.fn();
+    void f.service.check(row, true).then(done);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(f.service.pending(row.driverKind)).toBeDefined();
+    const started = vi.fn();
+    void f.service.pending(row.driverKind)!.then(started);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(done).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+    expect(started).toHaveBeenCalledOnce();
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.service.pending(row.driverKind)).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it("keeps another engine on the later PATH hit that answered while probing the updated one", async () => {
   const dirs = ["path-one", "path-two"].map((name) => join(testHome(), name));
   for (const [i, dir] of dirs.entries()) {

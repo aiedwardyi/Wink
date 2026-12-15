@@ -1,8 +1,9 @@
 // A shared bot group's runtime: what the answering bot is told about who
 // asked, and the one room entry each finished turn leaves for every viewer.
+import { rootForStart } from "../comms-root.ts";
 import { lineWords } from "../replies.ts";
 import type { Message, Store } from "../store.ts";
-import { askById, askRequests, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
+import { askById, askRequests, roomAsks, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { appendRoomEntry, committedRoomText, roomBotReplies, roomEntry, roomPeople } from "./db.ts";
 import { broadcastDoorEntry } from "./door-streams.ts";
 import { alertHostMention } from "./send.ts";
@@ -14,10 +15,24 @@ export function hostedTurnRoot(roomId: string, entryId: string): string | undefi
   return entry ? roomTurnRoot(entry, (id) => roomEntry(roomId, id)) : undefined;
 }
 
+/** One bot-turn budget per person's line, shared by every bot that answers it. A bot's line with no person behind it gets none. */
+export function askRoot(store: Pick<Store, "messagesFor">, ask: RoomAsk): string | undefined {
+  const line = hostedTurnRoot(ask.roomId, ask.entryId);
+  const author = line ? roomEntry(ask.roomId, line)?.author : undefined;
+  if (!line || !author || author.kind === "bot") return undefined;
+  // the host's own turn names its budget after its chat row
+  const row = author.kind === "host" ? store.messagesFor(ask.threadId).find((message) => message.roomEntryId === line) : undefined;
+  return rootForStart(ask.threadId, { kind: "human", messageKey: row?.sendId ?? row?.id ?? line }) ?? undefined;
+}
+
+/** One answer can take along several queued requests. Its line names them, but a read-only one names none, so each request's own ask says it too. */
 export function hostedBotAnswered(roomId: string, rootId: string, botId: string): boolean {
-  return roomBotReplies(roomId, botId, roomEntry(roomId, rootId)?.seq ?? 0).some((reply) =>
+  const root = roomEntry(roomId, rootId);
+  const asksRoot = (entryId: string) => hostedTurnRoot(roomId, entryId) === rootId;
+  return roomBotReplies(roomId, botId, root?.seq ?? 0).some((reply) =>
     (!reply.askId || reply.files?.length || askById(reply.askId)?.state === "done") &&
-    roomTurnRoot(reply, (id) => roomEntry(roomId, id)) === rootId);
+    (roomTurnRoot(reply, (id) => roomEntry(roomId, id)) === rootId || reply.requestIds?.some(asksRoot))) ||
+    roomAsks(roomId, ["done"]).some((ask) => ask.botId === botId && ask.at >= (root?.at ?? 0) && asksRoot(ask.entryId));
 }
 
 /** The turn's last line to the bot: the teammates and words it answers, in order, so a delayed turn never answers the host's task instead. */

@@ -29,8 +29,8 @@ function state(rows: Message[], projected?: Message[]) {
   return listedRuns(chip.runs, chip.livePanes, chip.paneLabels)[0]?.state;
 }
 
-function settled() {
-  const store = new Store(select);
+function settled(coalesceSaves = false) {
+  const store = new Store(select, { coalesceSaves });
   const { id, threadId } = store.createBot({}, { seedMessages: false });
   const stamp = Date.now() - 30_000;
   store.appendMessage(threadId, { role: "bot", kind: "launch", text: launch, at: stamp });
@@ -53,6 +53,21 @@ function settled() {
 }
 
 const snapshot = () => Response.json({ sessionId, label, panes: [{ sessionId, main: false }] });
+
+it("recovers a chat's first report when the app ends right after storing it", async () => {
+  const { store, id, threadId, post } = settled(true);
+  const append = store.appendMessage.bind(store);
+  let wakes: ReturnType<typeof bootPaneWakes> = [];
+  vi.spyOn(store, "appendMessage").mockImplementation((key, row) => {
+    const stored = append(key, row);
+    // What the next start would find on disk at this moment.
+    const reopened = new Store(select);
+    wakes = bootPaneWakes(paneWakeChats(reopened).filter(chat => chat.threadId === threadId), chat => reopened.activePath(chat).toReversed(), "local");
+    return stored;
+  });
+  expect((await post({ kind: "report", text: report })).status).toBe(200);
+  expect(wakes).toEqual([{ botId: id, threadId }]);
+});
 
 it("recovers a report received before the first turn settles", async () => {
   const { id, threadId, post } = settled();

@@ -144,6 +144,12 @@ export function deliverMailboxOutbox(profile, url, runs, { budgetMs = 10_000 } =
   return pending;
 }
 
+/** The pass made while the app runs. An empty outbox costs one folder read, not a worker. */
+export async function retryMailboxOutbox(profile, url, runs) {
+  const waiting = await fs.readdir(path.join(profile, "mailbox-outbox")).catch(() => []);
+  return waiting.length ? deliverMailboxOutbox(profile, url, runs) : undefined;
+}
+
 if (!isMainThread && workerData?.mailboxOutbox) {
   try { parentPort.postMessage(await drain(workerData.profile, workerData.url, workerData.budgetMs)); }
   finally { parentPort.close(); }

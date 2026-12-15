@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
+import { usageAccount } from "@/lib/accounts";
 import { syncChatLanguage } from "@/lib/chat-language";
 import { useChatResult } from "@/lib/chat-result";
 import { useI18n } from "@/lib/i18n";
@@ -88,9 +89,11 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const selection = bot.pendingModelSelection ?? bot.modelSelection;
   const engine = selection.instanceId === "claudeAgent" ? "claude" : selection.instanceId;
   const accounts = state.instances.filter(instance => instance.instanceId === engine || instance.accountOf === engine);
+  // Codex answers only from Main. Claude can use another account.
+  const usable = engine === "codex" ? accounts.filter(row => row === usageAccount(state.instances, engine)) : accounts;
   // The screen can open before the first account check rules out a free plan.
-  const connection = accounts.some(row => row.snapshot.authenticated && !needsPaidPlan(row.snapshot)) ? "connected"
-    : accounts.some(row => needsPaidPlan(row.snapshot)) ? "inactive_subscription" : "unknown";
+  const connection = usable.some(row => row.snapshot.authenticated && !needsPaidPlan(row.snapshot)) ? "connected"
+    : usable.some(row => needsPaidPlan(row.snapshot)) ? "inactive_subscription" : "unknown";
   // A busy bot can refuse the first request even after the window has heard that work ended.
   const wasBusy = useRef(bot.busy);
   const refused = useRef(false);

@@ -18,6 +18,7 @@ export function createApp(options: {
   writers?: Map<string, string>;
   retainAccount?: (id: string) => () => void;
   occupied?: (id: string, threadId: string) => boolean;
+  updating?: (instanceId: string) => Promise<unknown> | undefined;
   busyRejection?: (reason: string) => Error;
   media?: { save: (meta: { name: string; mimeType: string; sizeBytes: number }, bytes: Buffer) => string;
     picture: (name: string) => { bytes: Buffer; mime: string } | null };

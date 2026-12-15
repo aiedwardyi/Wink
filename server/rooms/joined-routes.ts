@@ -70,7 +70,7 @@ export async function joinedRoute(
   const [, roomId, action] = route as unknown as [string, string, "send" | "leave" | "rejoin" | "read" | "notice" | "older" | "stop" | undefined];
   if (!action) {
     if (method === "DELETE") return reply(await client.remove(roomId), "removed");
-    const room = method === "GET" ? client.room(roomId, Number(query.get("limit")) || undefined) : null;
+    const room = method === "GET" ? client.room(roomId, Number(query.get("limit")) || undefined, Number(query.get("from")) || undefined) : null;
     return room ? { status: 200, body: { room } } : notFound;
   }
   if (method !== "POST") return notFound;

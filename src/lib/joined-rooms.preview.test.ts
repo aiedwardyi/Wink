@@ -90,14 +90,15 @@ describe("joined room preview cache", () => {
   it("keeps the reader's place when an older page lands before a remount's first read", async () => {
     await render("room-a", false);
     firstPagePending = true;
-    const beforeOlder = { current: vi.fn() };
+    const commit = vi.fn();
+    const beforeOlder = { current: commit };
     const remount = (limit: number) => act(async () => root.render(createElement(View, { roomId: "room-a", limit, beforeOlder, key: "remount" })));
     await remount(200);
     expect(detail?.entries[0].seq).toBe(40);
     await remount(400);
     expect(requests.at(-1)).toBe("/api/joined/rooms/room-a?limit=400");
     expect(detail?.entries[0].seq).toBe(0);
-    expect(beforeOlder.current).toHaveBeenCalledTimes(1);
+    expect(commit).toHaveBeenCalledTimes(1);
   });
 
   it("ignores late reads across switches and a reconnect that changes membership", async () => {

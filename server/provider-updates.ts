@@ -174,7 +174,7 @@ export async function installProvider(kind: string, command: string) {
       ? { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop'; " + command] }
       : { command: "/bin/bash", args: ["-o", "pipefail", "-c", command] };
   // No interactive prompt or terminal. Keep the engine held until the
-  // installer exits, including when a timeout requires stopping its children.
+  // installer exits, or briefly after a timeout had to stop it and its children.
   await waitForInstaller(spawn(launch.command, launch.args, {
     env, cwd: homedir(), stdio: "ignore", windowsHide: true, detached: process.platform !== "win32",
   }));
@@ -185,9 +185,9 @@ export function waitForInstaller(child: ChildProcess) {
     let escalation: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       killCliTree(child);
-      if (process.platform === "win32") return;
+      // Windows can refuse to end an installer. Then no close event comes, and the starts must not wait for one.
       escalation = setTimeout(() => {
-        if (child.pid && child.exitCode === null && child.signalCode === null) {
+        if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null) {
           try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
         }
         reject(new Error("Provider installation timed out"));

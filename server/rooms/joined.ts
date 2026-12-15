@@ -178,6 +178,11 @@ function open(): DatabaseSync {
       PRIMARY KEY (room_id, id)
     );
     CREATE TABLE IF NOT EXISTS room_task_threads (thread_id TEXT PRIMARY KEY);
+    -- Requests one of this PC's bots is done with, answered or not. A line that comes again never wakes it twice.
+    CREATE TABLE IF NOT EXISTS finished_requests (
+      room_id TEXT NOT NULL, id TEXT NOT NULL, entry_id TEXT NOT NULL,
+      PRIMARY KEY (room_id, id, entry_id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pictures (
       room_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -286,6 +291,7 @@ export function saveJoined(roomId: string, relayHost: string, me: { id: string; 
     const before = database.prepare("SELECT person_id FROM joined WHERE room_id = ?").get(roomId) as { person_id: string } | undefined;
     if (before?.person_id !== me.id) {
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM finished_requests WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
     }
     database.prepare(`
@@ -557,6 +563,7 @@ export function removeJoined(roomId: string): boolean {
       database.prepare("DELETE FROM deleted_counts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM finished_requests WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
     }
     return removed;
@@ -588,6 +595,16 @@ export function saveMyRoomBot(roomId: string, id: string, botId: string): void {
 
 export function dropMyRoomBot(roomId: string, id: string): void {
   db().prepare("DELETE FROM my_room_bots WHERE room_id = ? AND id = ?").run(roomId, id);
+  db().prepare("DELETE FROM finished_requests WHERE room_id = ? AND id = ?").run(roomId, id);
+}
+
+/** The bot is done with the request: answered, refused, stopped or failed. */
+export function finishRequest(roomId: string, id: string, entryId: string): void {
+  db().prepare("INSERT OR IGNORE INTO finished_requests (room_id, id, entry_id) VALUES (?, ?, ?)").run(roomId, id, entryId);
+}
+
+export function requestFinished(roomId: string, id: string, entryId: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM finished_requests WHERE room_id = ? AND id = ? AND entry_id = ?").get(roomId, id, entryId));
 }
 
 export function setMyRoomBotTurn(roomId: string, id: string, threadId: string, seenSeq: number): void {

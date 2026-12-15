@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { latestTaskAsks } from "../shared/task-ask-list.ts";
 import { callTaskContext } from "./call-context.ts";
 import { DATA_DIR } from "./config.ts";
 import { createDreamLive } from "./dream-live.ts";
@@ -111,6 +112,28 @@ describe("two asks of one update whose words clip alike", () => {
     expect(french!.matchKey).toMatch(/^[0-9a-f]{64}$/);
     expect(german!.matchKey).toMatch(/^[0-9a-f]{64}$/);
     expect(french!.matchKey).not.toBe(german!.matchKey);
+  });
+
+  it("does the same for two promises filed from one turn", () => {
+    const seeded = seedTaskResumePacket({ botId: "fixture", threadId, text: "Check the notes", messageId: "m1", now: 1_000, turnsAtWrite: 0 });
+    const filed = fileLeftovers(seeded, ["French", "German"].map((language) => ({ ask: full(language), promise: true as const })), 1_000)!;
+    writeTaskResumePacket({ ...seeded, ...filed, updatedAt: 1_000 });
+    const record = readTaskResumePacket(threadId)!;
+    expect.soft(callTaskContext({ threadId, tasks: [] }, () => record)).toMatch(/ 2 active asks total,/);
+    const [french, german] = record.asks!;
+    expect([french!.at, french!.ask, french!.kind]).toEqual([german!.at, german!.ask, "promise"]);
+    expect.soft(french!.matchKey).toMatch(/^[0-9a-f]{64}$/);
+    expect.soft(german!.matchKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(french!.matchKey).not.toBe(german!.matchKey);
+  });
+
+  it("tells filed asks of an older record apart by their filing keys, one copy of each", () => {
+    const shown = { ask: "x".repeat(79) + "…", status: "open" as const, at: 10, changedAt: 10 };
+    const [first, second] = [{ ...shown, id: "A1", key: "a".repeat(64) }, { ...shown, id: "A2", key: "b".repeat(64) }];
+    const list = (...records: TaskAsk[][]) => latestTaskAsks(records.map((asks, updatedAt) => ({ updatedAt, asks })), (ask) => ask.ask);
+    expect(list([first, second], [{ ...second, status: "done" }]).map((ask) => [ask.id, ask.status])).toEqual([["A1", "open"], ["A2", "done"]]);
+    // a copy whose keys were lost still counts as the ask it shows
+    expect(list([first], [{ ...shown, id: "A1", status: "done" }]).map((ask) => ask.status)).toEqual(["done"]);
   });
 });
 

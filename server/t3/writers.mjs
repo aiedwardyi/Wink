@@ -2,9 +2,27 @@ import { Refusal } from "../../lab/t3/chat/chat.ts";
 
 // Hold the same bot across provider preparation, native queue pickup and Stop.
 // A bot frame can arrive before the send RPC returns, including on failure.
-export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
+export function chatWriters({ occupied, writers = new Map(), busyRejection, updating }) {
   const preparing = new Map();
   const native = new Set();
+  const waits = new Map();
+  // An engine cannot start while its update replaces it. The model picked for the next message decides which one that is.
+  async function updated(threadId, chat) {
+    for (;;) {
+      const { pendingModelSelection, modelSelection } = chat.snapshot().bots[0];
+      const update = updating((pendingModelSelection ?? modelSelection).instanceId);
+      if (!update) return;
+      const stop = Promise.withResolvers();
+      waits.set(threadId, () => stop.reject(Object.assign(new Refusal(409, "Stopped"), { stopped: true })));
+      try { await Promise.race([update.catch(() => {}), stop.promise]); } finally { waits.delete(threadId); }
+    }
+  }
+  // Takes back the message that still waits for an update, or every one when the app closes.
+  function stop(threadId) {
+    const held = threadId === undefined ? [...waits.values()] : [waits.get(threadId)].filter(Boolean);
+    for (const reject of held) reject();
+    return held.length > 0;
+  }
   function idle({ id, threadId }) {
     if (!native.has(threadId) && !preparing.has(id) && writers.get(id) === threadId) writers.delete(id);
   }
@@ -17,6 +35,7 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
     writers.set(id, threadId);
     preparing.set(id, (preparing.get(id) ?? 0) + 1);
     try {
+      if (updating) await updated(threadId, chat);
       return await work();
     } finally {
       const count = preparing.get(id) - 1;
@@ -87,5 +106,5 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
       },
     };
   }
-  return { write, page, idle, writer: id => writers.get(id) };
+  return { write, page, idle, stop, waiting: threadId => waits.has(threadId), writer: id => writers.get(id) };
 }

@@ -7,6 +7,7 @@ import { effortHeat } from "@/lib/effort-heat";
 import { DIAL_DIGITS, dialFind, dialPrice, dialRunCost, dialScore, dialShift, dialSource, dialStep, dialTier, type DialStat } from "@/lib/model-dial";
 import { formatUsd, pickerPrice } from "@/lib/model-index";
 import { MODEL_INDEX_AS_OF } from "../../shared/model-index-data.ts";
+import { needsPaidPlan } from "../../shared/model-selection.ts";
 import { engineBadgeText, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
@@ -640,7 +641,8 @@ export function ModelDial({ surface, rows, current, draft, canCommit, onDraft, o
           {labLocked && needsCli(rows[lab]!.instance)
             ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
             : labLocked && needsSignIn(rows[lab]!.instance)
-            ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" /></div>
+            ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta"
+                note={needsPaidPlan(rows[lab]!.instance.snapshot) && <span role="status">{t("engines.claudePaidPlan")}</span>} /></div>
             : !hidePick && <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
           <div className="dial-stat">
             <div className="dial-ring" data-none={intel == null || undefined}>

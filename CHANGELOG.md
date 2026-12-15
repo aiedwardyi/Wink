@@ -8,6 +8,8 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Helpers have their own chat. Open one from its message or the Workers tab. The number on a bot's picture shows how many are working.
 - Questions bots ask each other, their answers, and the pictures bots make or show appear in the chat.
 - Voice calls work in the new chat, with the call buttons next to the message box.
+- Routines can run every few minutes or hours.
+- Update your installed AI apps from Connections.
 
 ### Changed
 - The whole chat follows your theme: bubbles, message box and background, in groups too.
@@ -16,6 +18,8 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Long chats are summarized at 250,000 tokens and go on by themselves.
 - Phones can open the new chats, answer questions and stop a reply.
 - Chats you switch between stay ready. Drafts and your place in the chat survive a reload.
+- Bots set to Auto search your chats, start Agentic Mode, change routines and add teammates without asking first. Stop still stops them, and bots set to Ask still ask.
+- Large groups open at the newest messages and stay fast while bots work.
 
 ### Fixed
 - Chats open in the Windows and Mac app. They showed "Chat unavailable" for every model.
@@ -26,6 +30,11 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Sign Out waits for its own usage check, and says what it waits for when a bot or helper still uses the account.
 - Dragging in the Timeline is smooth on phones, and the Code tab loads changes as you scroll to them.
 - Text you typed into Import Memory stays when you switch bots.
+- Text you had not sent and messages that were waiting show in the new chat after an update.
+- A late Stop leaves the next reply alone, and a stopped bot in a group no longer stays on Working.
+- Helpers started in a group show in its Workers tab, and their results arrive even after a restart.
+- Questions that reach a group bot close together each get one answer.
+- Setup says when an account needs a paid plan and finds AI apps you already installed.
 
 ## [1.0.337] - 2026-12-15
 
@@ -38,7 +47,6 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 
 ### Added
 - Bot chats run on a new chat engine. Saved messages, model changes, queued messages and helpers carry over, and a chat recovers after a restart.
-- Fork a conversation from any message.
 - A Folders tab in the side pane: browse a bot's project folder, drop files in to copy them, and move, rename, delete or restore files.
 
 ### Changed

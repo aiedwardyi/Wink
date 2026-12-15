@@ -210,6 +210,8 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
     lastAskId += 1;
     // shown 0: no turn showed it yet, so the next one does, resumed or not
     const filed: TaskAsk = { id: `A${lastAskId}`, ask, status: "open", shown: 0, key, at: now, changedAt: now };
+    // the app's list knows only matchKey, and one turn's items share a time
+    if (clippedTitle.test(ask)) filed.matchKey = key;
     if (item.promise) filed.kind = "promise";
     if (item.note) filed.ref = clip(item.note, ASK_LIMITS.ref);
     asks.push(filed);

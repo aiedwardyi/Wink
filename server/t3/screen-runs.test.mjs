@@ -11,6 +11,7 @@ import { threadProjection } from "../../lab/t3/runtime/projection.mjs";
 import { createApp } from "./app.mjs";
 import { history } from "./history.ts";
 import { nativeTurns } from "./screen-turns.mjs";
+import { chatWriters } from "./writers.mjs";
 
 const modelSelection = { instanceId: "codex", model: "test" };
 const run = (id, status = "running") => ({ id, threadId: "native", userMessageId: "m" + id, rootNodeId: "root", modelSelection, status });
@@ -175,6 +176,57 @@ for (const started of [false, true]) test("another page cannot send during " + (
   assert.equal(failure.error.message, "Working in another chat");
   assert.equal(failure.error.commandType, "message.dispatch");
   assert.equal(f.app.writer("bot"), "first");
+});
+
+test("a page message waits for its engine's update, and Stop takes it back without an error", async t => {
+  const updates = new Map([["codex", Promise.withResolvers()]]);
+  const f = await setup(t, { updating: id => updates.get(id)?.promise });
+  const waiting = async () => { while (f.app.writer("bot") !== "first") await new Promise(setImmediate); await new Promise(setImmediate); };
+  const first = f.send("1");
+  await waiting();
+  assert.equal(f.commands.length, 0);
+  const { resolve } = updates.get("codex");
+  updates.delete("codex");
+  resolve();
+  await first;
+  assert.deepEqual(f.commands.map(c => c.payload.messageId), ["m1"]);
+  f.snapshot([run("1")]);
+  f.snapshot([run("1", "completed")], [input("1"), answer("1")]);
+  assert.equal(f.app.writer("bot"), undefined);
+
+  updates.set("codex", Promise.withResolvers());
+  const second = f.send("2");
+  await waiting();
+  const res = await f.request("/api/bots/bot/interrupt", { threadId: "first" });
+  assert.deepEqual([res.status, res.body], [200, { stopped: true, returned: [] }]);
+  await second;
+  assert.equal(f.commands.length, 1);
+  assert.equal(f.replies.at(-1).requestId, "2");
+  assert.equal(f.replies.at(-1).exit.cause[0]._tag, "Interrupt");
+  assert.equal(f.app.writer("bot"), undefined);
+
+  // The next message waits too. Stop does not wait behind it.
+  const third = f.send("3");
+  await waiting();
+  const fourth = f.send("4");
+  await new Promise(setImmediate);
+  const again = await f.request("/api/bots/bot/interrupt", { threadId: "first" });
+  assert.deepEqual([again.status, again.body], [200, { stopped: true, returned: [] }]);
+  await third;
+  assert.equal(f.commands.length, 1);
+  const update = updates.get("codex");
+  updates.delete("codex");
+  update.resolve();
+  await fourth;
+  assert.deepEqual(f.commands.map(c => c.payload.messageId), ["m1", "m4"]);
+});
+
+test("the wait follows the model picked for the next message", async () => {
+  const asked = [];
+  const { write } = chatWriters({ updating: id => { asked.push(id); } });
+  const chat = { snapshot: () => ({ bots: [{ busy: false, modelSelection: { instanceId: "codex" }, pendingModelSelection: { instanceId: "claudeAgent" } }] }) };
+  assert.equal(await write({ id: "bot", threadId: "first" }, chat, () => "sent"), "sent");
+  assert.deepEqual(asked, ["claudeAgent"]);
 });
 
 test("the page checks the shared busy guard before preparing a message", async t => {

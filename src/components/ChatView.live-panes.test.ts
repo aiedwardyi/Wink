@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { StoreProvider, type Message } from "@/state/store";
 import { useLivePanes } from "./ChatView";
+import { useChatWorkers } from "./T3ChatHeader";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -104,6 +106,34 @@ describe("useLivePanes", () => {
       expect(readBot).toHaveBeenCalledTimes(1);
     } finally {
       await probe.unmount();
+    }
+  });
+
+  it("shows a helper's current activity in the chat header's workers list", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const sessionId = "beefbeef-0000-4000-8000-000000000004";
+    const rows: Message[] = [{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }];
+    let state = "working";
+    const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerActivity: { state, at: 2 } }] }));
+    vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot } });
+    vi.stubGlobal("EventSource", undefined);
+    vi.stubGlobal("fetch", async () => Response.json({}, { status: 404 }));
+    const seen: string[] = [];
+    function Header() {
+      seen.push(useChatWorkers("header-bot", rows, undefined, true).workers[0]!.state);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(StoreProvider, null, createElement(Header))));
+    try {
+      expect(seen.at(-1)).toBe("working");
+      state = "waiting";
+      const reads = readBot.mock.calls.length;
+      await act(async () => { vi.advanceTimersByTime(3_000); });
+      expect(seen.at(-1)).toBe("waiting");
+      expect(readBot).toHaveBeenCalledTimes(reads + 1);
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 

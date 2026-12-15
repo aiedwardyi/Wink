@@ -485,6 +485,77 @@ describe("RoutineManager", () => {
     expect(h.taskActivations).toEqual([]);
   });
 
+  it("fires only the latest slot an interval reached while its bot was busy", async () => {
+    const start = new Date(2026, 7, 17, 8, 0, 0).getTime();
+    const h = harness(start);
+    const check = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } });
+    h.setNow(start + 60_000);
+    await h.manager.tick();
+    h.setBot("busy");
+    for (let minute = 2; minute <= 5; minute++) {
+      h.setNow(start + minute * 60_000);
+      await h.manager.tick();
+    }
+    const slots = () => h.manager.listRuns().map((run) => [(run.scheduledFor - start) / 60_000, run.status]);
+    expect(slots()).toEqual([[5, "queued"], [4, "cancelled"], [3, "cancelled"], [2, "cancelled"], [1, "running"]]);
+
+    h.setBot("ready");
+    await h.manager.tick();
+    expect(h.started.map((turn) => turn.prompt)).toEqual([
+      "[Routine] Check fired at 08:01 Mon Aug 17: Check now",
+      "[Routine] Check fired at 08:05 Mon Aug 17: Check now",
+    ]);
+    expect(h.failed).toEqual([]);
+    expect(h.changed.filter((run) => run.status === "cancelled").map((run) => run.routineId)).toEqual([check.id, check.id, check.id]);
+  });
+
+  it("keeps a run that waited with other work when its routine became an interval", async () => {
+    const start = new Date(2026, 7, 17, 8, 59, 0).getTime();
+    const h = harness(start);
+    const routine = h.manager.create({ name: "Check", prompt: "Daily now", botId: "b", schedule: { type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    h.setBot("busy");
+    h.setNow(start + 60_000);
+    await h.manager.tick();
+    h.manager.update(routine.id, { prompt: "Check now", schedule: { type: "interval", minutes: 1 } });
+    for (const minute of [2, 3]) {
+      h.setNow(start + minute * 60_000);
+      await h.manager.tick();
+    }
+    expect(h.manager.listRuns().map((run) => [run.prompt, run.status])).toEqual([
+      ["Check now", "queued"], ["Check now", "cancelled"], ["Daily now", "queued"],
+    ]);
+  });
+
+  it("keeps the latest slot of a saved interval queue at launch, and every manual, webhook and daily run", async () => {
+    const start = new Date(2026, 7, 17, 8, 0, 0).getTime();
+    const h = harness(start);
+    const check = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } });
+    const daily = h.manager.create({ name: "Daily", prompt: "Daily now", botId: "b", schedule: { type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
+    const saved = (id: string, routine: typeof check, minute: number, triggerSource = "schedule") => ({
+      id, routineId: routine.id, routineName: id, prompt: "Go", durationMinutes: 30, botId: "b", runOn: "maus", sourceThreadId: "chat",
+      scheduledFor: start + minute * 60_000, status: "queued", manual: triggerSource === "manual", triggerSource, createdAt: start,
+      ...(triggerSource === "webhook" ? { webhookId: "hook" } : {}),
+    });
+    disk.runs = [
+      saved("slot-1", check, 1), saved("slot-3", check, 3), saved("slot-2", check, 2),
+      saved("tapped", check, 1, "manual"), saved("hooked", check, 2, "webhook"),
+      saved("day-1", daily, -2_880), saved("day-2", daily, -1_440),
+    ];
+    disk.routines.find((routine: { id: string }) => routine.id === check.id).nextRunAt = start + 4 * 60_000;
+    writeFileSync(h.options.file!, JSON.stringify(disk));
+
+    h.setNow(start + 3.5 * 60_000);
+    const restored = new RoutineManager(h.options);
+    await restored.tick();
+    expect(Object.fromEntries(restored.listRuns().map((run) => [run.id, run.status]))).toEqual({
+      "slot-1": "cancelled", "slot-2": "cancelled", "slot-3": "running",
+      tapped: "running", hooked: "running", "day-1": "running", "day-2": "running",
+    });
+    expect(h.started).toHaveLength(5);
+    expect(JSON.parse(readFileSync(h.options.file!, "utf8")).runs.filter((run: { status: string }) => run.status === "cancelled")).toHaveLength(2);
+  });
+
   it("counts only running time, including a wait for approval, and ignores a late completion from the expired turn", async () => {
     const h = harness(0);
     const work = { name: "Brief", botId: "bot", prompt: "Review", durationMinutes: 1 };

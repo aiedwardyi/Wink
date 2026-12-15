@@ -146,6 +146,31 @@ describe("captured worker account projections", () => {
     assert.deepEqual(f.host.activeWorkerEngines(), []);
   });
 
+  test("a worker started by a pasted line counts as in use until it ends", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "paste" });
+    const child = f.children[0];
+    const send = (text) => f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text });
+    const paste = "\x1b[200~grok\x1b[201~\r";
+    await send(paste);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    assert.equal(child.writes.at(-1), paste, "the terminal still gets the paste as it was sent");
+    child.data(startedMark(pane, "grok"));
+    await send("\x1b[200~codex found two problems, fix both\x1b[201~\r");
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"], "a message pasted into the running worker starts nothing");
+    child.data(finishedMark(pane));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    await send("\x1b[200~muse --resume\x1b[201~");
+    await send("\r");
+    assert.deepEqual(f.host.activeWorkerEngines(), ["muse"], "Enter sent apart from the paste");
+    child.data(startedMark(pane, "muse --resume"));
+    child.data(finishedMark(pane, 2));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
   test("uses captured worker accounts in both account-runs and Panes", async (t) => {
     let main = { id: "claude.fixture", generation: 3 };
     let owner;

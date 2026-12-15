@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withAcceptedMessages } from "@/lib/send-accept";
 import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
-import { rememberQueuedDraft, takeQueuedDraft } from "@/lib/drafts";
+import { botDraftId, rememberQueuedDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { api, StoreProvider, useStore, type Bot, type Group, type Message, type OptionCardData } from "./store";
 
@@ -213,6 +213,17 @@ describe("send reject after the server accepted", () => {
     await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text: draft.text, sendId, onError }));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
     expect(takeQueuedDraft(sendId)).toBeUndefined();
+  });
+
+  it("puts a message back in its box when another window stopped it before it started", async () => {
+    await mount(() => Response.json({ messages: [], hasMore: false }),
+      async () => Response.json({ ok: true, cancelled: true, unsent: true, threadId: bot.threadId }));
+    const draftId = botDraftId(bot.id, bot.threadId);
+    rememberQueuedDraft("held", { text: "hello", attachments: [] });
+    await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text: "hello", sendId: "held", keep: { draftId, text: "hello" } }));
+    await vi.waitFor(() => expect(storedDraft(draftId)).toBe("hello"));
+    expect(store.state.acceptedSends[bot.threadId]).toBeUndefined();
+    expect(takeQueuedDraft("held")).toBeUndefined();
   });
 
   it("consumes a promoted receipt when accepted-send recovery finds its message", async () => {

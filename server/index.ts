@@ -5,6 +5,7 @@ import { chatRuntime } from "./t3/platform.ts";
 import { recoverChatRecords } from "./t3/history.ts";
 import { chatGuidance } from "./t3/guidance.ts";
 import { chatLifecycle, stageTaskInstruction, type ReplyEnd } from "./t3/lifecycle.ts";
+import { sharedIds } from "./t3/instance-ids.ts";
 import { saveUpload } from "./t3/screen-media.ts";
 import { chatBranch } from "./chat-branches.mjs";
 import { chatCards } from "./t3/cards.ts";
@@ -82,7 +83,7 @@ import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, la
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed, sharedTurn } from "./rooms/guards.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
-import { askAnswer, askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
+import { askAnswer, askNote, askRoot, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
@@ -240,7 +241,7 @@ import { createHeldSpawns } from "./held-spawns.ts";
 import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
 import { reactionToolGuidance } from "../shared/reactions.ts";
 import { CommsCallers } from "./comms-caller.ts";
-import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
+import { adoptHumanRoot, commit, release, ROOT_TURNS, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
 import { admitPaneWake, hasUnreadReplyWake, mailForTurn, markMailRead, markPaneMailRead, markSteeredMail, settleMail } from "./mail.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, type DelegatedTurn } from "./delegations.ts";
@@ -6221,11 +6222,13 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   }
   if (!lane) {
     clearUnattended(bot.id);
+    // a teammate's line in a joined room is not the owner's word: it never undoes their Stop
+    const typed = turnStartedByUser(opts) && !opts?.guest;
     if (routineTriggerIsUnattended(opts?.automationSource) || opts?.unattended) markUnattended(bot.id);
-    else if (turnStartedByUser(opts)) {
+    else if (typed) {
       resumePaneWakes(bot.id);
     }
-    keepGoing.turnStarted(bot.id, threadId, !opts?.unattended && turnStartedByUser(opts));
+    keepGoing.turnStarted(bot.id, threadId, !opts?.unattended && typed);
   }
   if (latencySendId) ensureChatLatency({ sendId: latencySendId, threadId });
   // Accepted: ownership and the task exist. Announce here so a busy peer
@@ -7559,7 +7562,20 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           return;
         }
       }
-      if (currentTurnEpoch(turnKey) !== epoch) return;
+      if (currentTurnEpoch(turnKey) !== epoch) {
+        // A joined room's Stop leaves the bot to this start, and no turn.completed follows it.
+        if (joinedRoomThreads.has(threadId)) {
+          if (store.bot(bot.id)?.activeThreadId === threadId) {
+            store.setActivity(bot.id, "idle");
+            clearSendRunning(bot.id);
+          }
+          opts?.onDispatchError?.("cancelled");
+          summaryBuild.onSettled(bot.id);
+          drainQueuedSends();
+          paneWake.settled();
+        }
+        return;
+      }
       if (!ownsSend() || (opts?.limitWaitId && !limitWaits.canDispatch(opts.limitWaitId, selection))) {
         store.setActivity(bot.id, "idle");
         summaryBuild.onSettled(bot.id);
@@ -8113,6 +8129,7 @@ configureRoomAsks({
   dispatch: (ask) => void enqueueDrainedRoomTurn(ask.botId, ask.threadId, {
     groupId: store.groupByThread(ask.threadId)?.id ?? "",
     hop: 0,
+    rootId: askRoot(store, ask),
     askId: ask.id,
     onDispatchError: () => void endAsk(ask.id, "failed", undefined, "start"),
   }),
@@ -8734,6 +8751,10 @@ async function runClaimedGroupMemberTurn(
     // No turn.completed follows a rejected room dispatch. Anything that was
     // queued while this bot briefly owned the room must be retried now.
     keepRoomTurnInstruction = false;
+    // someone lost the rights this prompt was prepared with: every request is still queued, so prepare this one again
+    if (authority && lead && works && !asksWork([lead, ...riders]) && askById(authority)?.state === "queued" && currentTurnEpoch(turnKey) === epoch && !isCancelled?.()) {
+      queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, dispatchedInstructionId, rootId, authority, hands, chainAsk, turnRootId);
+    }
     drainQueuedSends();
     paneWake.settled();
     drainConnectorResumes();
@@ -8749,6 +8770,8 @@ async function runClaimedGroupMemberTurn(
     for (const next of roomResponders(replyText, members, { kind: "mentions" })) {
       if (isCancelled?.()) return false;
       if (spoken.has(chainEdge(bot.id, next.id))) continue;
+      // every hand over since the line counts, side branches too. Not false: the bots the person asked still get their turn.
+      if (Math.max(hop, [...spoken].filter((key) => key.includes(">")).length) >= ROOT_TURNS) break;
       spoken.add(chainEdge(bot.id, next.id));
       if (!(await runGroupMemberTurn(groupId, threadId, next.id, hop + 1, spoken, undefined, undefined, isCancelled, dispatchedInstructionId, undefined, rootId, undefined, undefined, asked))) {
         return false;
@@ -9599,6 +9622,7 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
     schedule: threadId => { if (!threadSyncGate.enabled && threadSyncTarget(threadId)) scheduleThreadUpload(threadId); },
   },
   writers: privateWriters, occupied: botHasActiveTurn, busyRejection,
+  updating: id => providerUpdates.pending(registry.get(sharedIds.get(id) ?? id)?.driverKind ?? ""),
   retainAccount: id => registry.retainChatAccount(id),
   ...chatCards(store, approvalBus, resolveAndSendRoutine),
   mentions: chatMentions(() => store.bots),
