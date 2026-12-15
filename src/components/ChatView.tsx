@@ -23,6 +23,7 @@ import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 import {
   api,
   useStore,
+  useStoreDispatch,
   formatTime,
   openNotificationTarget,
   shownModelSelection,
@@ -32,7 +33,7 @@ import {
   type InstanceInfo,
   type Message,
 } from "@/state/store";
-import { CodexAstraUpdateNotice, EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
+import { CodexAstraUpdateNotice, EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { LinkedText } from "./LinkedText";
@@ -128,7 +129,7 @@ import { usageAccount } from "@/lib/accounts";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { providerDestination } from "../../shared/local-models";
-import { hasEngineAccess } from "../../shared/model-selection";
+import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { ChatReturn } from "./ChatReturn";
@@ -138,7 +139,8 @@ import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
 import { parsePaneNote } from "../../shared/pane-note";
 import { noteTitle } from "@/lib/pane-note";
-import { listedRuns, shownWorkers, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { activeWorker, finishedWorker, paneActivities, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
+import { listedRuns, shownWorkers, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
@@ -243,7 +245,7 @@ export function ErrorRow({
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
   const action = setupErrorAction(setupInstance, signIn);
-  if (setupInstance && (bound || !needsCli(setupInstance))) {
+  if (setupInstance && (bound || !engineOffline(setupInstance))) {
     return (
       <div className="flex max-w-[min(42rem,100%)] justify-start" title={message}>
         {bound ? <AccountSignInCard instance={setupInstance} onRetry={onRetry} />
@@ -411,20 +413,14 @@ const lastLabels = new Map<string, Map<string, string>>();
 const rememberLabels = (botId: string, panes: { sessionId: string; label?: string | null }[]) =>
   lastLabels.set(botId, new Map(panes.flatMap((p) => (p.label ? [[p.sessionId, p.label] as const] : []))));
 
-/** Each pane's last screen change as the host's stall watcher saw it. */
-const lastChanged = new Map<string, Map<string, number>>();
-
-const rememberChanges = (botId: string, panes: { sessionId: string; changedAt?: number }[]) =>
-  lastChanged.set(botId, new Map(panes.flatMap((p) => (p.changedAt ? [[p.sessionId, p.changedAt] as const] : []))));
-
-// No event says a pane moved on, so a run waiting on an alert is read again on this beat.
-const SCREEN_READ_MS = 15_000;
+/** What each pane's engine was doing at the last read. useLivePanes hands back a new set with every read, so key a memo on that. */
+export const lastActivities = new Map<string, Map<string, WorkerActivity>>();
 
 /** Drops every cached live set. Tests only. */
 export function clearLivePaneCache() {
   lastLive.clear();
   lastLabels.clear();
-  lastChanged.clear();
+  lastActivities.clear();
 }
 
 /** Bot-spawned pane ids still open, null until the bridge or the host first answers. A device read also refreshes this bot's badge. Exported for tests. */
@@ -437,7 +433,11 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
   if (paneKey !== keyed.current && paneKey !== wrote.current) keyed.current = paneKey;
   const readKey = keyed.current;
   const livePanes = live?.botId === botId ? live.ids : lastLive.get(botId) ?? null;
-  const watch = waitingOnScreen(runs, livePanes, lastChanged.get(botId));
+  const watch = runs.some(run => {
+    if (!run.sessionId || !livePanes?.has(run.sessionId) || finishedWorker(run.state)) return false;
+    const activity = lastActivities.get(botId)?.get(run.sessionId);
+    return activity ? !activity.unavailable : run.state === "starting";
+  });
   useEffect(() => {
     const bridge = window.ogb?.terminal;
     if (!bridge || !enabled) return;
@@ -451,13 +451,13 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
     const read = () => void Promise.resolve().then(() => bridge.readBot?.(botId, { panesOnly: true })).then((snapshot) => {
       if (!alive || !snapshot?.panes) return;
       rememberLabels(botId, snapshot.panes);
-      rememberChanges(botId, snapshot.panes);
+      lastActivities.set(botId, paneActivities(snapshot.panes));
       const ids = new Set(snapshot.panes.filter((p) => !p.main && !p.exited && !closed.has(p.sessionId)).map((p) => p.sessionId));
       for (const id of opened) if (!closed.has(id)) ids.add(id);
       save(ids);
     }).catch(() => {});
     read();
-    const poll = watch ? setInterval(read, SCREEN_READ_MS) : undefined;
+    const poll = watch ? setInterval(read, WORKER_READ_MS) : undefined;
     const offOpened = bridge.onOpened?.((event) => {
       if (event.botId !== botId) return;
       opened.add(event.id);
@@ -486,7 +486,6 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
   useEffect(() => {
     if (window.ogb || !enabled) return;
     let alive = true;
-    let latest = 0;
     let delay = 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pending = phoneRead.current;
@@ -496,7 +495,6 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
     };
     const read = () => {
       if (document.visibilityState === "hidden") return;
-      const call = ++latest;
       clearTimeout(timer);
       const run = () => {
         if (!alive || document.visibilityState === "hidden") return;
@@ -508,10 +506,10 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
         };
         api(`/api/bots/${encodeURIComponent(botId)}/terminal?panes=1`).then(
           (body) => {
-            if (!alive || call !== latest) return;
-            if (!Array.isArray(body?.panes)) { retry(); return; }
+            if (!alive) return;
+            if (!Array.isArray(body?.panes)) { if (!pending.next) retry(); return; }
             rememberLabels(botId, body.panes);
-            rememberChanges(botId, body.panes);
+            lastActivities.set(botId, paneActivities(body.panes));
             const open = body.panes.filter((p: { main?: boolean; exited?: boolean }) => !p.main && !p.exited);
             const labels = open.map((p: { label?: string | null }) => p.label ?? "");
             wrote.current = paneLabelsKey(labels);
@@ -520,7 +518,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
             delay = 1000;
           },
           (cause) => {
-            if (!alive || call !== latest) return;
+            if (!alive || pending.next) return;
             if (/unknown terminal/i.test(cause instanceof Error ? cause.message : "")) { wrote.current = paneLabelsKey([]); dispatch?.({ type: "setBotTerminalPanes", botId, labels: [] }); save(new Set()); delay = 1000; }
             else retry();
           },
@@ -534,7 +532,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
       run();
     };
     read();
-    const poll = watch ? setInterval(read, SCREEN_READ_MS) : undefined;
+    const poll = watch ? setInterval(read, WORKER_READ_MS) : undefined;
     const onVisible = () => {
       if (document.visibilityState === "visible") read();
     };
@@ -588,6 +586,123 @@ export function stampedReplyComm(message: Message): Message["comm"] {
   return message.role === "bot" && message.kind === "text" && !isVoiceLine(message) && isShownMessage(message) && message.text?.trim()
     ? message.comm
     : undefined;
+}
+
+export function ChatStart({ bot, transcript, emptyIntroRef }: { bot: Bot; transcript: Message[]; emptyIntroRef?: Ref<HTMLDivElement> }) {
+  const { t } = useI18n();
+  const dispatch = useStoreDispatch();
+  const idleAfterOnboarding = useMemo(() => transcriptIdleAfterOnboarding(transcript), [transcript]);
+  // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
+  const empty = useMemo(() => transcript.every(shouldHideOnboardingCard), [transcript]);
+  const importRow = useImportOffer(bot.id, empty);
+  return (
+    <>
+      {importRow.offer && (
+        <div data-import-row className="contents">
+          <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />
+          <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
+        </div>
+      )}
+      {idleAfterOnboarding && !bot.busy && importRow.offer === false && (
+        <div ref={emptyIntroRef} className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
+          <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
+          <RenameTitle singleClick
+            value={bot.name}
+            onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
+            className="text-[17px] font-semibold text-ink"
+            inputClassName="rounded bg-inset px-1.5 py-0.5 text-center text-[17px] font-semibold"
+          />
+          <div className="max-w-[360px] text-[14px] text-ink-secondary">
+            {bot.description || t("chat.startConversation")}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The plan windows of the account that answers, on top of the message box. */
+export function ChatUsage({ bot, hidden }: { bot: Bot; hidden?: boolean }) {
+  const { state, dispatch } = useStore();
+  const engine = usageAccount(state.instances, shownModelSelection(bot).instanceId);
+  return <ChatPlanMeters
+    identity={`${bot.id}:${bot.threadId}:${engine?.accountOf ?? engine?.instanceId}`}
+    hidden={hidden}
+    instanceId={engine?.instanceId}
+    windows={engine?.rateLimits?.windows}
+    driverKind={engine?.driverKind}
+    observedAt={engine?.rateLimits?.observedAt}
+    onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
+  />;
+}
+
+export function ChatAgenticMode({ bot }: { bot: Bot }) {
+  const { t } = useI18n();
+  const dispatch = useStoreDispatch();
+  const keepGoing = keepGoingMarkState(bot);
+  const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
+  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
+  const keepGoingAccent = useBotModel(bot)?.accent;
+  return keepGoing ? (
+  <button
+    type="button"
+    data-chat-keep-going={keepGoing}
+    onClick={() => dispatch({ type: "toggleSettings", open: true, keepGoing: true })}
+    aria-label={keepGoingLabel}
+    title={keepGoingLabel}
+    className="shrink-0 rounded-md p-2 hover:bg-control"
+  >
+    <KeepGoingMark
+      state={keepGoing}
+      size={14}
+      accent={keepGoingAccent}
+      surface="header"
+      burstKey={keepGoingIgnite.burstKey}
+      onBurstDone={keepGoingIgnite.clearBurst}
+    />
+  </button>
+  ) : null;
+}
+
+function signInSelection(bot: Bot, instances: InstanceInfo[], offline?: boolean) {
+  const selection = offline && bot.pendingModelSelection ? bot.pendingModelSelection : bot.modelSelection;
+  const engine = selection.instanceId === "claudeAgent" ? "claude" : selection.instanceId;
+  const account = usageAccount(instances, engine);
+  const planRequired = account && !providerDestination(account.driverKind, selection.model, account.models)?.kind && needsPaidPlan(account.snapshot);
+  return { account, planRequired, selection };
+}
+
+export function ChatSignIn({ bot, offline, retry }: { bot: Bot; offline?: boolean; retry?: () => void }) {
+  const { t } = useI18n();
+  const { state, refreshInstances } = useStore();
+  // Turns run on the routed Main account, so the base row's sign-in says nothing about this bot.
+  // An automatic bot created before any subscription is ready has no route yet.
+  // Offer a login without assigning that engine or bypassing dispatch verification.
+  const needsConnection = bot.modelSelection.mode === "automatic" && !bot.modelSelection.instanceId &&
+    !defaultModelSelection(state.instances);
+  const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
+    (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
+  const { account, planRequired, selection } = signInSelection(bot, state.instances, offline);
+  const signInEngine = connectEngine ? usageAccount(state.instances, connectEngine.instanceId) : account;
+  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
+    signInEngine.snapshot.state === "available" &&
+    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
+  const showSignIn = planRequired || (!offline && signInEngine && !providerDestination(signInEngine.driverKind, selection.model, signInEngine.models)?.kind &&
+    (needsConnection || unverified || signInEngine.snapshot.authenticated === false));
+  const canonicalMessages = visibleMessages(bot);
+  const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
+  const lastMessage = canonicalMessages.at(-1);
+  // the refused line is saved with the chat, so the key form still docks on it after a restart
+  const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
+  useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
+  return (
+    <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
+      {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
+        ? <GeminiKeyCard onSaved={keyRefusedRow ? retry : undefined} /> : <SignInCard instance={signInEngine}
+          title={planRequired ? t("engines.claudePaidPlan") : undefined} help={planRequired ? "" : t("chat.signInHelp", { name: bot.name })} />}</div>}
+    </DockCard>
+  );
 }
 
 const MessagesList = memo(function MessagesList({
@@ -700,7 +815,6 @@ const MessagesList = memo(function MessagesList({
   }, [transcript]);
   const streamedPeerReply = streamingMessage?.text?.trim() ? pendingPeerReply : undefined;
   const { pictured, tailPictures } = useMemo(() => picturedReplies(transcript), [transcript]);
-  const idleAfterOnboarding = useMemo(() => transcriptIdleAfterOnboarding(transcript), [transcript]);
   // the first user text after each bot reply, for its option chips
   const laterAnswers = useMemo(() => {
     const answers = new Map<string, string>();
@@ -714,9 +828,6 @@ const MessagesList = memo(function MessagesList({
     return answers;
   }, [transcript]);
   const importOffer = useMemo(() => importOfferId(transcript), [transcript]);
-  // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
-  const empty = useMemo(() => transcript.every(shouldHideOnboardingCard), [transcript]);
-  const importRow = useImportOffer(bot.id, empty);
   const bubble = bubbleBot(bot);
   const calls = useMemo(() => callRows(transcript, onCall), [transcript, onCall]);
   // A live call holds its first row; an ended one moves to its last spoken line, after what was sent during it.
@@ -739,26 +850,7 @@ const MessagesList = memo(function MessagesList({
   const slots = new Set<string>();
   return (
     <>
-      {importRow.offer && (
-        <div data-import-row className="contents">
-          <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />
-          <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
-        </div>
-      )}
-      {idleAfterOnboarding && !bot.busy && importRow.offer === false && (
-        <div ref={emptyIntroRef} className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
-          <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
-          <RenameTitle
-            value={bot.name}
-            onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
-            className="text-[17px] font-semibold text-ink"
-            inputClassName="rounded bg-inset px-1.5 py-0.5 text-center text-[17px] font-semibold"
-          />
-          <div className="max-w-[360px] text-[14px] text-ink-secondary">
-            {bot.description || t("chat.startConversation")}
-          </div>
-        </div>
-      )}
+      <ChatStart bot={bot} transcript={transcript} emptyIntroRef={emptyIntroRef} />
       {items.map((item, i) => {
         const { visible, newDay } = rows[i];
         const found = item.kind === "message"
@@ -992,7 +1084,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const phone = useIsPhone();
   const compactWindow = preview || phone;
   const { t } = useI18n();
-  const { state, dispatch, turnOrigin, refreshInstances } = useStore();
+  const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1011,20 +1103,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
-  const shownEngine = usageAccount(state.instances, shownModelSelection(bot).instanceId);
-  // Turns run on the routed Main account, so the base row's sign-in says nothing about this bot.
-  // An automatic bot created before any subscription is ready has no route yet.
-  // Offer a login without assigning that engine or bypassing dispatch verification.
-  const needsConnection = bot.modelSelection.mode === "automatic" && !bot.modelSelection.instanceId &&
-    !defaultModelSelection(state.instances);
-  const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
-    (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
-  const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
-  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
-    signInEngine.snapshot.state === "available" &&
-    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
-  const showSignIn = !offline && signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
-    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
+  const { planRequired } = signInSelection(bot, state.instances, offline);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
@@ -1070,8 +1149,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
-  const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
-  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
@@ -1090,8 +1167,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
-  const workers = useMemo(() => shownWorkers(runs, livePanes, lastChanged.get(bot.id)), [runs, livePanes, bot.id]);
-  const paneMap = listedRuns(workers, livePanes).some((shown) => shown.state === "working" || shown.state === "waiting") ? "live" : "idle";
+  const workers = useMemo(() => shownWorkers(runs, livePanes, lastActivities.get(bot.id)), [runs, livePanes, bot.id]);
+  const paneMap = listedRuns(workers, livePanes).some(({ state }) => activeWorker(state)) ? "live" : "idle";
   const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
   const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
   const paneWorkerTab = paneWorkers(paneSource);
@@ -1115,7 +1192,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       if (idle !== undefined) window.cancelIdleCallback(idle);
     };
   }, [bot.threadId, bot.busy, preview, hidden, paneMap, paneWorkerTab]);
-  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(messages, [...(bot.workerPermissions ?? []), ...jump.messages]), livePanes, lastChanged.get(bot.id)) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.workerPermissions]);
+  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(messages, [...(bot.workerPermissions ?? []), ...jump.messages]), livePanes, lastActivities.get(bot.id)) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.workerPermissions]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
@@ -1326,9 +1403,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
-  // the refused line is saved with the chat, so the key form still docks on it after a restart
-  const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
-  useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
   const whatsNewAnchor = useWhatsNewAnchor();
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
@@ -1668,10 +1742,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const latestShown = Boolean(jump.messages || laterCount > 0 || (!follow && newestBelow));
   // Long enough to need the timeline: three screens, or rows outside the mounted window.
   const railShown = tall || hiddenCount > 0 || Boolean(bot.hasMore) || Boolean(jump.messages);
-  const keepGoing = keepGoingMarkState(bot);
-  const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
-  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
-  const keepGoingAccent = useBotModel(bot)?.accent;
   const arcadeBanner = !preview && isArcadeSkin(skin);
   const arcadeBackdrop = arcadeBanner && (Boolean(bot.hasMore || streamingMessage) || !shown.every(shouldHideOnboardingCard));
 
@@ -1742,25 +1812,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         </div>
         <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 max-md:min-w-0 max-md:shrink max-md:flex-nowrap">
           <ChatPeekPart part="controls">
-          {keepGoing && (
-            <button
-              type="button"
-              data-chat-keep-going={keepGoing}
-              onClick={() => dispatch({ type: "toggleSettings", open: true, keepGoing: true })}
-              aria-label={keepGoingLabel}
-              title={keepGoingLabel}
-              className="shrink-0 rounded-md p-2 hover:bg-control"
-            >
-              <KeepGoingMark
-                state={keepGoing}
-                size={14}
-                accent={keepGoingAccent}
-                surface="header"
-                burstKey={keepGoingIgnite.burstKey}
-                onBurstDone={keepGoingIgnite.clearBurst}
-              />
-            </button>
-          )}
+            <ChatAgenticMode bot={bot} />
           <VerifyWatchIcon messages={messages} threadId={bot.threadId} />
           {showChatHeaderFind() && (
           <button
@@ -2016,10 +2068,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
-          {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
-        </DockCard>
+        <ChatSignIn bot={bot} offline={offline} retry={lastUserMessage ? retryLast : undefined} />
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}
           bot={bot}
@@ -2027,21 +2076,11 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
           busy={modelSwitch.active || bot.busy}
           turns={activeTask?.usage?.turns ?? 0}
         />
-        {!terminal && (
-          <ChatPlanMeters
-            identity={`${bot.id}:${bot.threadId}:${shownEngine?.accountOf ?? shownEngine?.instanceId}`}
-            hidden={hidden || preview}
-            instanceId={shownEngine?.instanceId}
-            windows={shownEngine?.rateLimits?.windows}
-            driverKind={shownEngine?.driverKind}
-            observedAt={shownEngine?.rateLimits?.observedAt}
-            onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
-          />
-        )}
+        {!terminal && <ChatUsage bot={bot} hidden={hidden || preview} />}
         <Composer
           key={bot.threadId}
           bot={bot}
-          needsConnection={offline}
+          needsConnection={planRequired ? "inactive_subscription" : offline}
           composerRef={composerInputRef}
           onSend={() => {
             jumpToLatest();

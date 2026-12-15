@@ -71,7 +71,7 @@ export function routeContinuations(source: EventSource, deps: {
       // running samples or share them with the active model on this thread.
       turn.usage = { input: event.input, output: event.output, cachedInput: event.cachedInput };
     } else if (event.type === "content.delta" && event.streamKind === "assistant_text") {
-      turn.delta += event.delta;
+      turn.delta = event.replace ? event.delta : turn.delta + event.delta;
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
       turn.text.push(event.text);
       turn.delta = "";

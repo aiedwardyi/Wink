@@ -247,11 +247,9 @@ describe("reaction plumbing", () => {
     expect(repliesSource).toContain("formatReactionAnnotation");
   });
 
-  it("injects current reactions and tone guidance on every 1:1 dispatch path", () => {
+  it("keeps reactions in conversation context without standing tone rules", () => {
     expect(indexSource).toContain("composeUserTurnPrompt");
-    expect(indexSource).toContain("reactionSystemGuidance");
-    expect(indexSource.match(/composeUserTurnPrompt/g)?.length).toBeGreaterThanOrEqual(3);
-    expect(indexSource.match(/reactionSystemGuidance/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(indexSource).not.toContain("reactionSystemGuidance");
   });
 
   it("marks reactions delivered only once the engine accepts the prompt", () => {
@@ -362,7 +360,7 @@ describe("bot self-reactions", () => {
   it("only tells a bot it can react when the agents integration is actually mounted", () => {
     expect(indexSource).toContain("reactionToolGuidance");
     expect(indexSource).toContain('const reactPrompt = canMessage ? ` ${reactionToolGuidance()}` : "";');
-    expect(indexSource).toContain("Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH && reactionToolGuidance()");
+    expect(indexSource).toContain("Boolean(integrations.agents) && reactionToolGuidance()");
   });
 
   it("tells a read-only room turn it can react, since react is mounted there and a reaction is not a write", () => {

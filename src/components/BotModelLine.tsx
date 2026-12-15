@@ -7,13 +7,12 @@ export function compactSidebarModelLabel(label: string): string {
   return label.replace(/\s+Contributor$/i, " Cont.");
 }
 
-export function useBotModel(bot: Pick<Bot, "modelSelection" | "pendingModelSelection">, chatThreadId?: string) {
+export function useBotModel(bot: Pick<Bot, "modelSelection" | "pendingModelSelection">) {
   const { t } = useI18n();
   const { state } = useStore();
-  const chat = chatThreadId ? state.t3SidebarModels?.[chatThreadId] : undefined;
-  const shown = chat?.selection ?? (bot.modelSelection && shownModelSelection(bot));
+  const shown = bot.modelSelection && shownModelSelection(bot);
   if (!shown) return null;
-  const engine = chat?.instance ?? state.instances.find((instance) => instance.instanceId === shown.instanceId);
+  const engine = state.instances.find((instance) => instance.instanceId === shown.instanceId);
   const label = engine ? modelChipText({ instance: engine, model: shown.model, effort: shown.effort }, t) : null;
   return { label, text: label && compactSidebarModelLabel(label), accent: modelFamilyAccent(engine?.driverKind) };
 }

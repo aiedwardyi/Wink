@@ -184,6 +184,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   const noop = () => {};
   const taskResumes = load("taskResumes", {
     TaskResumeScheduler: recovery.TaskResumeScheduler,
+    taskPacketForWrite: () => null,
     rootForStart,
     groupTaskResumes,
     botHasActiveTurn,

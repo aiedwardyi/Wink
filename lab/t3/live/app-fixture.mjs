@@ -88,7 +88,7 @@ async function provider(root) {
     }, 20);
     return;
   }`);
-  await writeFile(join(root, "codex.mjs"), replaced(source, "requestHash: hash(text),", "requestHash: hash(text), text, raw, cwd,"));
+  await writeFile(join(root, "codex.mjs"), replaced(source, "requestHash: hash(text),", "requestHash: hash(text), text, raw, cwd, instructions: params.developerInstructions,"));
 }
 
 const restored = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
@@ -161,11 +161,11 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
     const checking = catalog.then(refresh);
     // The host attaches its own handler first. The next one is a chat that waits for this check.
     let handlers = 0;
-    checking.catch = onRejected => {
+    const then = (...handler) => {
       if (handlers++) held.resolve();
-      return Promise.prototype.catch.call(checking, onRejected);
+      return checking.then(...handler);
     };
-    return checking;
+    return { then, catch: onRejected => then(undefined, onRejected) };
   });
   globalThis.winkTestFolderTaken = folderTaken;
   const app = createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},

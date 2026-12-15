@@ -1,10 +1,13 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { Phone } from "lucide-react";
 
 import { useStore, type Bot } from "@/state/store";
+import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { useChatPreview } from "@/lib/chat-preview";
 import { useI18n } from "@/lib/i18n";
 import { callsSupported, placeCall, showCallChat, useActiveCall, useCallNote, type ActiveCall } from "@/lib/live-call/active";
-import { callAudio } from "@/lib/live-call/warm-audio";
+import { callAudio, warmCallAudio } from "@/lib/live-call/warm-audio";
+import { CallGear } from "./CallSettings";
 import { lazyView } from "@/lib/stale-build";
 import { usePresence } from "@/lib/use-presence";
 import { CallButton } from "./CallView";
@@ -14,6 +17,20 @@ import { useDesktopCapabilities } from "./DesktopCapabilities";
 const LiveCallBar = lazyView(() => import("./LiveCallBar").then((m) => ({ default: m.LiveCallBar })));
 const LiveCallBox = lazyView(() => import("./LiveCallBox").then((m) => ({ default: m.LiveCallBox })));
 export const warmCallViews = () => Promise.all([LiveCallBar.preload(), LiveCallBox.preload()]);
+
+export function CallStart({ bot, onCall }: { bot: Bot; onCall: () => void }) {
+  const { t } = useI18n();
+  const title = t("composer.call", { name: bot.name });
+  return <>
+    <CallGear bot={bot} className="max-md:-my-1" />
+    <button type="button" onClick={onCall}
+      onPointerEnter={event => { if (event.pointerType === "mouse") warmCallAudio(); }}
+      onFocus={warmCallAudio} aria-label={title} title={title}
+      className={`flex size-8 shrink-0 items-center justify-center rounded-full ${PRIMARY_BUTTON}`}>
+      <Phone size={16} />
+    </button>
+  </>;
+}
 
 /** A room calls the caller's own lead bot, else the first visible one. */
 export const roomCallBot = (bots: readonly Bot[]): Bot | undefined => bots.find((bot) => bot.chiefOfStaff && !bot.hidden) ?? bots.find((bot) => !bot.hidden);
@@ -59,9 +76,8 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   }, [active, bot, on, place]);
   if (!bot || !voiceCalls) return { on: false, bar: null, composer: {} };
   const available = ready && capabilities.dictation.available && Boolean(window.ogb?.speechStart);
-  const statusBar = on
-    ? <Suspense fallback={null}><LiveCallBar bot={bot} /></Suspense>
-    : note?.botId === bot.id && <p role="alert" className="px-6 pb-2 text-xs text-ink-secondary max-md:px-4">{note.text}</p>;
+  const failure = note?.inChat && note.botId === bot.id && !hidden && !preview ? note : undefined;
+  const statusBar = (on || failure) && <Suspense fallback={null}><LiveCallBar bot={bot} failure={failure} /></Suspense>;
   const switchDialog = switchConfirm.value && (
     <ConfirmDialog
       closing={switchConfirm.closing}

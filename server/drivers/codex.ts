@@ -20,6 +20,8 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput } from "../auto-approve.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
+import { isWslCommand, wslProbeAllowed } from "../wsl-gate.ts";
+import { checkCliVersion } from "./cli-version.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
 import { startTurnTrace, traceHelperCall, traceRuntimeEvent } from "../turn-timing.ts";
@@ -35,7 +37,7 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { newEventId, newId } from "../contracts.ts";
 import type { JsonValue } from "../schema.ts";
 import {
   awaitDyingAppServers,
@@ -363,6 +365,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     };
     let models = STATIC_CODEX_MODELS;
     const refreshModels = async () => {
+      if (isWslCommand(config.cli) && !wslProbeAllowed()) return;
       try {
         const resolved = await readCodexModelCatalog(childEnv(), fetch, config.cli, {
           account: input.account,
@@ -588,6 +591,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       let abandoned = false;
       let showedWork = false;
+      let draftId: string | undefined;
       // no_reply_needed ended the turn; frames still in flight belong to nobody
       let ending = false;
       let initialized = false;
@@ -875,8 +879,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             if (delta) {
               showedWork = true;
               announceSession?.();
+              // A steer can abandon an item without sending its completion.
+              const replace = draftId !== undefined && typeof p.itemId === "string" && draftId !== p.itemId;
+              if (typeof p.itemId === "string") draftId = p.itemId;
               state.sawStreamDelta = true;
-              emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
+              emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta, ...(replace && { replace: true }) });
             }
             break;
           }
@@ -925,9 +932,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 showedWork = true;
                 announceSession?.();
                 if (item.phase !== "commentary") state.lastText = item.text;
-                if (!state.sawStreamDelta) {
-                  emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: item.text });
+                const replace = draftId !== undefined && typeof item.id === "string" && draftId !== item.id;
+                if (!state.sawStreamDelta || replace) {
+                  emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: item.text, ...(replace && { replace: true }) });
                 }
+                draftId = undefined;
                 state.sawStreamDelta = false;
                 emit({
                   ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: item.text,
@@ -1340,12 +1349,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   }));
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
     const env = childEnv();
-    const version = await new Promise<string | null>((resolve) => {
-      execCli(config.cli, ["--version"], { timeout: 8000, env, ...launchPolicy }, (err, stdout) =>
-        resolve(err ? null : stdout.trim()),
-      );
-    });
-    if (!version) return cliNotFound(config.cli);
+    const { version, failure } = await checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, opts?.rescan);
+    if (failure) return failure;
     observeAstraIdentity();
     observeVersion(version);
     const force = opts?.rescan || opts?.refresh;

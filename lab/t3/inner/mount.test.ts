@@ -6,6 +6,9 @@ test("only explicit loopback origins and thread paths are accepted", () => {
   const host = "http://127.0.0.1:51001";
   assert.equal(threadUrl(host, "env-id", "thread-1"), host + "/env-id/thread-1");
   assert.equal(threadUrl(host, "env-id", "thread:1"), host + "/env-id/thread%3A1");
+  assert.equal(threadUrl(host, "env-id", "thread:delegated-task:command%3Amcp%3A123"),
+    host + "/env-id/thread%3Adelegated-task%3Acommand%253Amcp%253A123");
+  assert.throws(() => threadUrl(host, "env%3Aid", "thread:1"));
   for (const origin of ["http://127.0.0.1", "http://localhost:51001", "https://example.invalid",
     host + "/extra", host + "?param=1", "http://x@127.0.0.1:51001"]) {
     assert.throws(() => threadUrl(origin, "env-id", "thread-1"));

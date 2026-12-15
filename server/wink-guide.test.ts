@@ -6,19 +6,18 @@ import { PACKAGED_FILES } from "./proxy-paths.ts";
 import { CREDENTIAL_PROMPT, loadCredentialPrompt } from "./wink-guide.ts";
 
 describe("wink guide", () => {
-  it("tries signed-in engines before asking for a key", () => {
-    expect(CREDENTIAL_PROMPT).toContain("Before asking for an API key, try a signed-in engine as a worker pane or teammate bot; if the one the job needs is signed out, say so. Use request_credential only when a job needs a provider's own API. Never ask the user to paste credentials into chat.");
+  it("names the credential tool", () => {
+    expect(CREDENTIAL_PROMPT).toContain("Use request_credential");
   });
 
   it("points to the packaged guide", () => {
-    expect(CREDENTIAL_PROMPT).toContain(`How Wink itself works (engines, keys, accounts, workers, routines, sync, phone): ${PACKAGED_FILES.winkGuide}. Read it for Wink questions or before asking for setup.`);
+    expect(CREDENTIAL_PROMPT).toContain(PACKAGED_FILES.winkGuide);
   });
 
-  it("keeps engine picks in the guide", () => {
+  it("describes how to launch workers without model recommendations", () => {
     const guide = readFileSync(PACKAGED_FILES.winkGuide, "utf8");
-    expect(guide).toContain("- Gemini 4 Hydrogen is the fast Gemini for everyday agentic work, like quick multi-step tasks.");
-    expect(guide).not.toContain("Argon");
-    expect(guide).toContain("- Coding fallback as engines run low:");
+    expect(guide).toContain("terminal_spawn");
+    expect(guide).not.toContain("Coding fallback as engines run low");
   });
 
   it("covers rooms, calls, side pane, to-do list and skills in a short read", () => {

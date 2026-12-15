@@ -15,6 +15,19 @@ import { chatFolder } from "./record-file.ts";
 export { chatFolder };
 type Frame = { kind: string; message?: Row; event?: { type: string; streamKind?: string; delta?: string } };
 
+// The screen folds reports into the launch row. Keep their original rows on the reply's branch.
+function linkWorkerNotes({ store, threadId }: Destination, row: Row) {
+  const head = store.activeLeaf(threadId);
+  if (!head || head === row.parentId || head === row.id) return;
+  for (const note of store.activePathBack(threadId)) {
+    if (note.kind !== "note" || !note.workerSessionId) return;
+    if (note.parentId === row.parentId) {
+      row.parentId = head;
+      return;
+    }
+  }
+}
+
 export async function recoverChatRecords(root: string, record: ChatRecord) {
   if (!existsSync(join(root, "chats"))) return;
   for (const bot of record.store.bots) {
@@ -53,7 +66,7 @@ export function history(root: string, destination?: Destination) {
 }
 
 function createHistory(root: string, destination?: Destination) {
-  const db = new DatabaseSync(join(root, "chat.sqlite"));
+  const db = new DatabaseSync(join(root, "chat.sqlite"), { timeout: 3000 });
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
@@ -72,9 +85,14 @@ function createHistory(root: string, destination?: Destination) {
     return row && JSON.parse(String(row.body));
   }
   function react(row: Row, emoji: string, by: string) {
-    const reactions = toggledReactions(row.reactions, emoji, by);
-    record({ kind: "message.patch", message: { ...row, reactions } });
-    row.reactions = reactions;
+    copy?.drain();
+    const current = destination ? destination.store.row(destination.threadId, row.id) : row;
+    if (!current) return false;
+    const shown = (destination?.clientMessage ?? redactBotAuthored)(current);
+    const reactions = toggledReactions(current.reactions, emoji, by);
+    record({ kind: "message.patch", message: { ...shown, reactions } });
+    Object.assign(row, shown, { reactions });
+    return true;
   }
   const read = (key: string) => JSON.parse(String(get.get(key)?.body ?? "null"));
   function rows(): Row[] {
@@ -84,6 +102,7 @@ function createHistory(root: string, destination?: Destination) {
     const { event, kind } = frame;
     if (frame.message && ["message", "message.patch", "message.deleted"].includes(kind)) {
       copy?.drain();
+      if (destination && kind === "message") linkWorkerNotes(destination, frame.message);
       if (copy && kind === "message" && frame.message.role === "user") {
         // A legacy queue can have recorded this line already. Its attachment,
         // timestamp and receipt belong in the native snapshot as well.
@@ -94,6 +113,10 @@ function createHistory(root: string, destination?: Destination) {
       const saved: Row = kind === "message.deleted"
         ? { id: frame.message.id, at: frame.message.at, parentId: frame.message.parentId, role: "bot", kind: "text", summarized: true }
         : redactBotAuthored(previous ? { ...previous, ...frame.message } : frame.message);
+      if (kind === "message" && saved.role === "bot" && saved.kind === "text" && !saved.pictures && destination?.pictures) {
+        const pictures = destination.pictures(destination.threadId, saved);
+        if (pictures) saved.pictures = pictures;
+      }
       frame.message = saved;
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -167,18 +190,40 @@ function createHistory(root: string, destination?: Destination) {
   function earlier(messages: Row[]) {
     if (!db.prepare("SELECT 1 FROM messages LIMIT 1").get()) return messages;
     db.exec("BEGIN");
-    try { return messages.filter(row => !local(row)); }
+    // A new folder starts a new engine thread, which knows none of the rows saved before it.
+    const { before = 0 } = read("binding") ?? {};
+    const old = db.prepare("SELECT 1 FROM messages WHERE id = ? AND rowid <= ?");
+    try { return messages.filter(row => !local(row) || old.get(row.id, before)); }
     finally { db.exec("COMMIT"); }
   }
+  const keep = (id: string, tag = "") => { put.run("file:" + id, JSON.stringify(tag)); };
+  const known = (id: string) => read("file:" + id) !== null;
   return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local, earlier,
     message, react, selection: () => read("selection"),
-    binding: () => read("binding"), bind: (value: { name?: string; cwd: string }) => put.run("binding", JSON.stringify(value)),
+    binding: () => read("binding"),
+    bind(value: { name?: string; cwd: string }) {
+      const saved = read("binding");
+      const before = saved && saved.name !== value.name
+        ? db.prepare("SELECT max(rowid) AS last FROM messages").get()?.last ?? undefined : saved?.before;
+      put.run("binding", JSON.stringify({ ...value, before }));
+    },
     meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),
-    trackNative(id: string, attached = "") {
-      // An edited or retried send has no uploads of its own. Keep the ones already recorded.
-      if (attached || !read("native:" + id)) put.run("native:" + id, JSON.stringify(attached || true));
+    trackNative(id: string, files?: { id: string }[]) {
+      if (!files && read("native:" + id)) return;
+      put.run("native:" + id, JSON.stringify(files?.map(file => read("file:" + file.id) ?? "") ?? true));
     },
     isNative: (id: string) => Boolean(read("native:" + id)),
-    attached: (id: string) => { const saved = read("native:" + id); return typeof saved === "string" ? saved : ""; },
+    attached(id: string) {
+      const saved = read("native:" + id);
+      return Array.isArray(saved) ? saved.filter(Boolean).join("\n") : typeof saved === "string" ? saved : "";
+    },
+    uploads: { keep, known,
+      /** The engine gives each file of an accepted message a new id and keeps their order. */
+      sent(messageId: string, files: { id: string }[]) {
+        const tags = read("native:" + messageId);
+        if (!Array.isArray(tags) || tags.length !== files.length) return;
+        for (const [at, file] of files.entries()) if (!known(file.id)) keep(file.id, tags[at]);
+      },
+    },
     select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
 }

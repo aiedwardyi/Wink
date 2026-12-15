@@ -135,10 +135,10 @@ describe.skipIf(process.platform !== "win32")("one mind between a room and its b
     expect((await echoes())[0].roomEcho.noted).toBe(true);
   }, 120_000);
 
-  it("never opens the owner's 1:1 search to a routine or a wake_me turn there", async () => {
+  it("keeps an Ask bot's 1:1 search closed on routine and wake_me turns", async () => {
     // SAFETY: POST /api/bots answers with the new bot record.
     const wren = (await api("POST", "/api/bots")).body.bot.id as string;
-    await api("PATCH", `/api/bots/${wren}`, { name: "Wren", notifications: false, modelSelection: { instanceId: "claude", model: "claude-fake" } });
+    await api("PATCH", `/api/bots/${wren}`, { name: "Wren", autoApprove: false, notifications: false, modelSelection: { instanceId: "claude", model: "claude-fake" } });
     // SAFETY: GET /api/bots lists the bot just made, with its 1:1 thread id.
     const chat = (await state()).bots.find((bot: any) => bot.id === wren).threadId as string;
     const idle = async () => !(await state()).bots.find((bot: any) => bot.id === wren).busy;

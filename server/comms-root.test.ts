@@ -52,7 +52,7 @@ function request(askBotAndWait = vi.fn(async (..._args: unknown[]) => ({ replied
   req.headers = { authorization: `Bearer ${callers.token(from.id, from.threadId)}` };
   let body = "";
   const res = { writeHead() {}, getHeader() {}, setHeader() {}, end(value: string) { body = value; } } as unknown as ServerResponse;
-  const routes = createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(), MAX_COMMS_DEPTH: 1,
+  const routes = createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(),
     connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
     askBotAndWait, resolveCommsCaller: (header: string | string[] | undefined) => callers.resolve(header),
   } as unknown as Parameters<typeof createInternalRoutes>[0]);
@@ -87,6 +87,14 @@ it.each([
 ])("an inline ask says whether the peer really replied (%s)", async (replied, text) => {
   start();
   expect(await send(request(vi.fn(async () => ({ replied, text }))))).toMatchObject({ text, replied });
+});
+
+it("lets a peer ask a third bot using the same human message budget", async () => {
+  const root = start("question", from.threadId, 1);
+  const ask = vi.fn(async (..._args: unknown[]) => ({ replied: true, text: "answer" }));
+  expect(await send(request(ask), "askBot", { depth: 0 })).toMatchObject({ replied: true });
+  expect(ask.mock.calls[0][2]).toBe(1);
+  expect(ask.mock.calls[0][4]).toMatchObject({ commsRoot: root, reservation: { rootId: root } });
 });
 
 it("keeps a receipt root across save and load", () => {

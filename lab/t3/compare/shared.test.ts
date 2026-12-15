@@ -33,6 +33,10 @@ test("shell snapshots, older rows and live changes stay on the assigned thread",
   assert.deepEqual(output.values[0].snapshot, { threads: [shown], archivedThreads: [], olderSettled: { counts: [] } });
   assert.deepEqual(output.values.slice(1, 4), [2, 3, 4].map(sequence => ({ kind: "cursor", sequence })));
   assert.deepEqual(output.values[4], chunk.values[4]);
+  const patch = { threadId: "printed", childThreadId: "a" };
+  const update = { kind: "thread.patched", threadId: "b", patch, sequence: 6 };
+  assert.deepEqual(read({ ...chunk, values: [update] }).values,
+    [{ ...update, patch: { threadId: "printed", childThreadId: null } }]);
   assert.throws(() => read({ ...chunk, values: [{ kind: "unknown", text: hidden }] }));
   assert.throws(() => read({ ...chunk, values: [{ kind: "snapshot", idTable: true, snapshot }] }));
   const exit = (value: unknown) => read({ _tag: "Exit", requestId: "7", exit: { _tag: "Success", value } });
@@ -67,7 +71,7 @@ test("browser access is opt-in, separate from observer and MCP and revoked on cl
     if (runtime.inner) await assert.rejects(runtime.inner.session());
     const db = new DatabaseSync(join(root, "t3/userdata/statev2.sqlite"), { readOnly: true });
     try {
-      const scopes = db.prepare("SELECT subject, scopes FROM auth_sessions ORDER BY issued_at").all();
+      const scopes = db.prepare("SELECT subject, scopes FROM auth_sessions ORDER BY subject").all();
       assert.deepEqual(scopes.map(s => [s.subject, JSON.parse(String(s.scopes))]), [
         ["cli-issued-session", [read]], ["mcp-client", [read, operate]],
         ...(browser ? [["trial-browser", [read, operate]]] : []),

@@ -1,6 +1,7 @@
 import { withActiveTurn } from "./active-turn.mjs";
 
 const confirmedSteer = Symbol("observed steer confirmation");
+const settled = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
 
 export function threadProjection(threadId) {
   const runs = new Map();
@@ -9,7 +10,7 @@ export function threadProjection(threadId) {
   const turns = new Map();
   const items = new Map();
   const subagents = new Map();
-  let workers;
+  let workers, model;
   let cursor = -1;
   const barriers = new Set();
   async function through(sequence) {
@@ -41,6 +42,7 @@ export function threadProjection(threadId) {
         const projection = frame.projection;
         if (projection.thread.id !== threadId) throw new Error("Unexpected T3 thread snapshot");
         cursor = frame.snapshotSequence;
+        model = projection.thread.modelSelection;
         for (const [table, entries] of [[runs, projection.runs], [attempts, projection.attempts],
           [nodes, projection.nodes], [turns, projection.providerTurns], [items, projection.turnItems],
           [subagents, projection.subagents ?? []]]) {
@@ -52,12 +54,13 @@ export function threadProjection(threadId) {
       if (frame.kind !== "event" || frame.sequence <= cursor || frame.event.threadId !== threadId) continue;
       cursor = frame.sequence;
       const { type, payload } = frame.event;
+      if (type.startsWith("thread.") && payload?.modelSelection) model = payload.modelSelection;
       if (!Object.hasOwn(tables, type)) continue;
       const table = tables[type];
       if (table === runs && frame.event.nodeId && frame.event.nodeId !== payload.rootNodeId) continue;
       if (table === subagents && ((frame.event.nodeId && frame.event.nodeId !== payload.id) ||
           (frame.event.runId && frame.event.runId !== payload.runId))) continue;
-      if (workers && (table === subagents || table === runs || table === items)) changed.push(frame);
+      if (workers && (table === subagents || table === runs || table === attempts || table === items)) changed.push(frame);
       // T3 initially records the user's steer as completed, before the adapter processes it.
       // Keep the subsequent pending-to-completed transition even if both arrive in one batch.
       if (table === items && payload.type === "user_message" && payload.inputIntent === "steer") {
@@ -112,8 +115,13 @@ export function threadProjection(threadId) {
     const delivery = run.status === "queued" ? "queued" : run.userMessageId !== messageId ? "steered" : "started";
     return { threadId, runId: run.id, messageId, delivery };
   }
-  return { update, read, through, sent, deliveryFor, watchWorkers, run: id => runs.get(id) };
+  return { update, read, through, sent, deliveryFor, watchWorkers, run: id => runs.get(id), model: () => model,
+    idle: () => runs.values().every(run => settled.has(run.status)) };
 }
+
+// An engine talks, uses a tool and talks on. The parts are separate on screen, so one saved text keeps them apart too.
+export const answerText = parts => parts.map(part => part.text ?? "").reduce((text, part) =>
+  text && part && !/\s/.test(text.at(-1) + part[0]) ? text + "\n\n" + part : text + part, "");
 
 export function observe(state, { run, attempt, items, usage }) {
   if (state.finished || run.threadId !== state.threadId || run.id !== state.runId) return [];
@@ -143,9 +151,8 @@ export function observe(state, { run, attempt, items, usage }) {
   }
   // A provider can finish one answer item and start another in the same attempt.
   // Keep the same ordered text for the live stream and the persisted final row.
-  const answer = current.filter(item => item.type === "assistant_message" &&
-    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal))
-    .map(item => item.text).join("");
+  const answer = answerText(current.filter(item => item.type === "assistant_message" &&
+    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal)));
   const prior = state.answer ?? "";
   if (answer.length > prior.length && answer.startsWith(prior)) {
     events.push({ type: "delta", text: answer.slice(prior.length) });
@@ -156,7 +163,7 @@ export function observe(state, { run, attempt, items, usage }) {
     events.push({ type: "waiting", text: prompt.questions?.[0]?.question ?? prompt.title ?? "" });
   }
   state.waiting = prompt?.requestId;
-  const terminal = ["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(run.status);
+  const terminal = settled.has(run.status);
   if (!terminal || (attempt && run.status !== "rolled_back" && attempt.status !== run.status)) return events;
   if (run.status === "completed") {
     events.push({ type: "done", text: answer });

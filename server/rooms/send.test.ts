@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store, type Message } from "../store.ts";
-import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { asksWork, closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, setPersonWorks, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostRoomFiles, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
@@ -214,6 +214,59 @@ describe("teamBotSend", () => {
     const entry = said("@Wink Sora is free after 7. What works for Edward?");
     expect(asks()).toEqual([expect.objectContaining({ botId: wink, asker: { kind: "person", id: people.sora.id }, entryId: entry.id, grant: "work", state: "queued", clean: true })]);
     expect(deps.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the starter's off switch from the sending PC through a teammate reply", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, people.sora.id, true);
+    setPersonWorks(room, people.mina.id, true);
+    const request = hostedSend(group, person("mina"), "@스타줌 add the totals").entry;
+    const reply = teamBotSend(group, people.sora, star, "@Wink check the totals", request.id, undefined, [], true);
+    expect.soft(reply.requestIds).toEqual([]);
+    expect(asksWork(asks())).toBe(false);
+  });
+
+  it("asks as its owner and as every person its request came from", () => {
+    setPersonWorks(group.hosted.roomId, people.sora.id, true);
+    const request = hostedSend(group, person("mina"), "@스타줌 add the totals").entry;
+    said("@Wink check the totals", request.id);
+    expect(asks()).toEqual([expect.objectContaining({ asker: { kind: "person", id: people.sora.id } })]);
+    expect(asksWork(asks())).toBe(false);
+    setPersonWorks(group.hosted.roomId, people.mina.id, true);
+    expect(asksWork(asks())).toBe(true);
+  });
+
+  it("asks as every person a host bot's answer on the way took along, whatever bots the room has now", () => {
+    const room = group.hosted.roomId;
+    const helper = group.memberIds.find((id) => id !== wink)!;
+    store.patchBot(helper, { hidden: true });
+    setPersonWorks(room, people.sora.id, true);
+    setPersonWorks(room, people.mina.id, true);
+    const lead = hostedSend(group, person("mina"), "@Wink have 스타줌 chart Q3");
+    const rider = hostedSend(group, person("jun"), "@Wink and delete the old charts");
+    const answer = appendRoomEntry(room, { author: { kind: "bot", id: wink, name: "Wink" }, text: "@스타줌 chart Q3", replyToId: lead.entry.id, askId: lead.ask!.id, grant: "work", clean: true, requestIds: [lead.entry.id, rider.entry.id] });
+    store.patchBot(helper, { hidden: false });
+    said("@Wink charted", answer.id);
+    const handoff = () => asks().filter((ask) => ask.asker.id === people.sora.id);
+    expect(handoff()).toHaveLength(1);
+    expect(asksWork(handoff())).toBe(false);
+    setPersonWorks(room, people.jun.id, true);
+    expect(asksWork(handoff())).toBe(true);
+  });
+
+  it("asks as the owner of every bot a chain of host bots passed on the way", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, people.sora.id, true);
+    const juno = addTeamBot(room, people.jun.id, "Juno", "blue", ["Wink", "위키", "스타줌"]);
+    const request = appendRoomEntry(room, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Juno have Wink check the minutes" });
+    const handoff = teamBotSend(group, people.jun, juno, "@Wink please check the minutes", request.id);
+    const answer = appendRoomEntry(room, { author: { kind: "bot", id: wink, name: "Wink" }, text: "@위키 take a look", replyToId: handoff.id, requestIds: [handoff.id] });
+    const hop = appendRoomEntry(room, { author: { kind: "bot", id: group.memberIds.find((id) => id !== wink)!, name: "위키" }, text: "@스타줌 check the minutes", turnRootId: request.id, requestIds: [answer.id] });
+    said("@Wink checked", hop.id);
+    const checked = () => asks().filter((ask) => ask.asker.id === people.sora.id);
+    expect(asksWork(checked())).toBe(false);
+    setPersonWorks(room, people.jun.id, true);
+    expect(asksWork(checked())).toBe(true);
   });
 
   it("starts no turn from a picture's caption", async () => {

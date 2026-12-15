@@ -254,5 +254,9 @@ export function createDevicePresence(request: typeof fetch = fetch, now = () => 
     }
     return rows(items, scope, localChecking);
   };
-  return Object.assign(read, { probe, barrier, allowsLoad, liveLoad, refreshLoads });
+  const answered = (item: DeviceListItem) => {
+    const peer = cachedPeer(item);
+    return !!peer?.online && !peer.timedOut && now() - peer.at <= CACHE_MS + TIMEOUT_MS;
+  };
+  return Object.assign(read, { probe, barrier, allowsLoad, liveLoad, refreshLoads, answered });
 }

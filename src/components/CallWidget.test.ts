@@ -182,7 +182,7 @@ describe("call follows you", () => {
     expect(button(widget()!, "Mute")).not.toBeNull();
   });
 
-  it("says a call that dropped in another chat failed and stops its clock", async () => {
+  it("leaves only a dismissible notice when a call drops in another chat", async () => {
     await mount(atlas);
     const engine = await call();
     await render(juno);
@@ -190,7 +190,12 @@ describe("call follows you", () => {
     const shown = widget()!;
     expect(shown.querySelector("[role=alert]")?.textContent).toBe("Call failed: The call dropped");
     expect(shown.textContent).not.toMatch(/\d:\d\d/);
-    expect(button(shown, "End")).not.toBeNull();
+    expect(engine.closed).toBe(true);
+    expect(button(shown, "End")).toBeNull();
+    await act(async () => button(shown, "Dismiss")!.click());
+    expect(widget()).toBeNull();
+    await render(atlas);
+    expect(host.querySelector("[role=alert]")).toBeNull();
   });
 
   it("a dropped call shows the words it never sent beside the failure", async () => {
@@ -204,8 +209,8 @@ describe("call follows you", () => {
 
   it("a server error that ends in a period gets no second one", () => {
     const notice = { kind: "notSent" as const, text: "Fix the login bug.", why: "call ended" };
-    expect(failedText({ status: "failed", muted: false, error: "Could not reach Google: fetch failed.", notice }, "en")).toBe("Call failed: Could not reach Google: fetch failed. Not sent: Fix the login bug. (call ended)");
-    expect(failedText({ status: "failed", muted: false, error: "The call dropped." }, "en")).toBe("Call failed: The call dropped");
+    expect(failedText({ error: "Could not reach Google: fetch failed.", notice }, "en")).toBe("Call failed: Could not reach Google: fetch failed. Not sent: Fix the login bug. (call ended)");
+    expect(failedText({ error: "The call dropped." }, "en")).toBe("Call failed: The call dropped");
   });
 
   it("opens the call's chat from the widget and hangs up from it", async () => {

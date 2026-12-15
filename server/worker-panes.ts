@@ -43,6 +43,21 @@ export async function liveWorkerRuns(access: TerminalBridgeAccess | null, filter
   return { known: false, reason: "error" };
 }
 
+/** Only a known idle engine is safe to update. Without a bridge there are no worker panes. */
+export async function workerEngineInUse(access: TerminalBridgeAccess | null, cli: string, fetchImpl: typeof fetch = fetch) {
+  if (!access) return false;
+  try {
+    const response = await fetchImpl(`${access.url}/v1/terminal/active-engines`, {
+      headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` }, redirect: "error", signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return true;
+    const { engines } = z.object({ engines: z.array(z.string()) }).parse(await response.json());
+    return engines.includes(cli);
+  } catch {
+    return true;
+  }
+}
+
 export async function workerLaunchResponse(access: TerminalBridgeAccess | null, token: unknown, input: unknown, prepare: ReturnType<typeof createWorkerLaunch>) {
   if (typeof token !== "string" || !access) return { status: 401, body: { error: "Unauthorized worker launch" } };
   const received = Buffer.from(token);

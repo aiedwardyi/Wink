@@ -18,7 +18,7 @@ import { createTerminalHost, paneProcesses, trustedTerminalSender } from "./term
 import { createPaneCleanupWorker } from "./pane-cleanup.mjs";
 import { resolveWorkerLaunch } from "./terminal-worker.mjs";
 import { installOrbitMsg, postPaneNote, readMailboxSecret } from "./terminal-mailbox.mjs";
-import { deliverMailboxOutbox } from "./mailbox-outbox.mjs";
+import { deliverMailboxOutbox, retryMailboxOutbox } from "./mailbox-outbox.mjs";
 import { publishTerminalDiscovery } from "./terminal-discovery.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
@@ -128,6 +128,10 @@ const { normalizeUnreadCount, parseWindowState, resolveWindowState } = require("
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const verifyProbe = process.env.OMB_VERIFY_PROBE_ROOT ? (await import("./verify-probe-bootstrap.mjs")).prepareVerifyProbe({ app, dialog }) : null;
+if (verifyProbe) {
+  app.setPath("downloads", path.join(verifyProbe.paths.home, "Downloads"));
+  process.env.ORBIT_REMOTE_AUTO = "0";
+}
 const verifyProbePort = verifyProbe ? await verifyProbe.allocatePort() : null;
 // release.yml bakes google-client.json into the package; self-built copies have none.
 const GOOGLE_CLIENT = googleClient(process.env, () => verifyProbe ? null : JSON.parse(fs.readFileSync(path.join(__dirname, "google-client.json"), "utf8")));
@@ -252,11 +256,16 @@ function applyUnreadBadge(win = mainWindow) {
   const count = normalizeUnreadCount(unreadCount);
   if (process.platform === "win32") {
     if (!win || win.isDestroyed()) return;
-    unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 });
-    win.setOverlayIcon(
-      count > 0 && !unreadOverlayIcon.isEmpty() ? unreadOverlayIcon : null,
-      count > 0 ? `${count} unread conversation${count === 1 ? "" : "s"}` : "No unread conversations",
-    );
+    // This runs between show() and the first loadURL(). A taskbar error must not abort startup.
+    try {
+      if (count > 0) unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 });
+      win.setOverlayIcon(
+        count > 0 && !unreadOverlayIcon.isEmpty() ? unreadOverlayIcon : null,
+        count > 0 ? `${count} unread conversation${count === 1 ? "" : "s"}` : "No unread conversations",
+      );
+    } catch (error) {
+      slog(`unread badge failed: ${error?.message ?? error}`);
+    }
     return;
   }
   if (process.platform === "darwin" || process.platform === "linux") app.setBadgeCount(count);
@@ -355,7 +364,7 @@ async function paneMailbox() {
   if (!token) return null;
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
   const binDir = await installOrbitMsg(path.join(app.getPath("home"), ".orbit", "bin"), process.platform, app.getPath("userData")).catch(() => null);
-  return { url: `http://127.0.0.1:${port}`, token, binDir };
+  return { url: `http://127.0.0.1:${port}`, token, binDir, profile: app.getPath("userData") };
 }
 async function paneBotNames() {
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
@@ -1654,6 +1663,7 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       preload: path.join(__dirname, "preload.cjs"),
+      ...(verifyProbe && { backgroundThrottling: false }),
     },
     ...verifyProbe?.windowOptions(),
   });
@@ -2398,8 +2408,13 @@ app.whenReady().then(async () => {
   if (!verifyProbe) {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
+    let outboxTimer;
     // Panes the worker host kept come back first, so a delivered report never closes the record of a pane that still runs.
     void adoptWorkers({ client: workerHost, runs: paneRuns, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
+      // A helper whose first delivery failed leaves its report here while the app runs, and nothing else asks for it.
+      outboxTimer ??= setInterval(() => {
+        if (serverReady && !quitting) void retryMailboxOutbox(app.getPath("userData"), app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : mailboxUrl, paneRuns).catch(slog);
+      }, 30_000).unref();
       // Queued reports reach their bots before any KEPT or RESTARTED note.
       const result = serverReady ? await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns).catch(slog) : undefined;
       const held = new Set();

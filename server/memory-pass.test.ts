@@ -3188,7 +3188,8 @@ describe("memory pass wiring", () => {
     expect(index).toContain("botAccounts.notes(bot, { limits: rateLimitsByInstance,");
     expect(index).toMatch(/createMemoryPass\(\{[\s\S]*?generate: noteHelper,[\s\S]*?botHasActiveTurn/);
     expect(index).toMatch(/createMemorySleep\(\{[\s\S]*?judges: \(\) => botAccounts\.dreamJudges\(\{ limits: rateLimitsByInstance,/);
-    expect(index).toMatch(/memoryPass\.onSettled\(bot\.id, event\.threadId, flushNotes\);\s*if \(!store\.groupByThread\(event\.threadId\)\)/);
+    expect(index).toMatch(/replySettled\(\{ \.\.\.completion, notesFor: bot\.id, flushNotes \}\);\s*if \(!store\.groupByThread\(event\.threadId\)\)/);
+    expect(index).toContain("memoryPass.onSettled(notesFor, turn.threadId, flushNotes)");
     expect(index).toContain("memoryPass.dispose();");
   });
 

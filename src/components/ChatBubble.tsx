@@ -9,7 +9,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import { AttachedImageGallery } from "./AttachmentPreview";
 import { FileAttachmentRows } from "./FileAttachmentRow";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { ReactionBar, ReactionChips } from "./Reactions";
+import { actionBounds, ReactionBar, ReactionChips } from "./Reactions";
 import { messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
 import { cn } from "@/lib/cn";
 import { useThreadMessage } from "@/lib/message-pages";
@@ -36,15 +36,45 @@ export function userTextFolds(text: string): boolean {
   return text.length > USER_COLLAPSE_CHARS || text.split("\n").length > USER_COLLAPSE_LINES;
 }
 
+export function bubbleBodyClass(user: boolean, actions = true) {
+  return cn("relative w-fit max-w-[min(42rem,78%)]", actions && "pb-8", !user && "max-sm:max-w-full!");
+}
+
+export function bubbleContentClass(side: "user" | "bot" | "peer", webhook = false) {
+  return cn(
+    "w-fit max-w-full rounded-2xl text-[15px] leading-relaxed break-words text-ink",
+    webhook
+      ? "overflow-hidden border border-accent/25 bg-card shadow-[0_10px_30px_rgba(0,0,0,0.18)]"
+      : ["px-4 py-2.5", side === "user" ? "bg-bubble-user" : "bg-card", side !== "bot" && "whitespace-pre-wrap"],
+  );
+}
+
+type CopyProps = {
+  onCopy?: () => Promise<boolean | "delegated">;
+  nativeCopied?: boolean;
+};
+
 /** Hover/focus-revealed copy control shared by user + bot bubbles. */
-export function CopyButton({ text, className }: { text: string; className?: string }) {
+export function CopyButton({ text, className, onCopy, nativeCopied }: CopyProps & { text: string; className?: string }) {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
+    let success = false;
     try {
-      await navigator.clipboard.writeText(text);
+      if (onCopy) {
+        const result = await onCopy();
+        if (result === "delegated") return;
+        success = result;
+      } else {
+        await navigator.clipboard.writeText(text);
+        success = true;
+      }
     } catch {
+      // A rejected write and a refused fallback share the same error.
+    }
+    if (!success) {
+      setCopied(false);
       dispatch?.({ type: "error", message: t("chat.copyFailed") });
       return;
     }
@@ -61,8 +91,48 @@ export function CopyButton({ text, className }: { text: string; className?: stri
         className,
       )}
     >
-      {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+      {copied || nativeCopied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
     </button>
+  );
+}
+
+type MessageActionsProps = CopyProps & {
+  threadId: string;
+  message: Message;
+  text: string;
+  user: boolean;
+  reactions?: boolean;
+  onEdit?: () => void;
+  onRegenerate?: () => void;
+  onReply?: () => void;
+};
+
+export function MessageActions({ threadId, message, text, user, reactions, onCopy, nativeCopied, onEdit, onRegenerate, onReply }: MessageActionsProps) {
+  const { t } = useI18n();
+  const button = "rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink";
+  return (
+    <div data-message-hover-actions className={cn(
+      "pointer-events-none absolute bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+      user ? "right-0" : "left-0 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100",
+    )}>
+      {onEdit && (
+        <button onClick={onEdit} aria-label={t("chat.editMessage")} title={t("chat.editMessage")} className={button}>
+          <Pencil size={14} />
+        </button>
+      )}
+      {reactions && <ReactionBar threadId={threadId} message={message} />}
+      <CopyButton text={text} className="opacity-100" onCopy={onCopy} nativeCopied={nativeCopied} />
+      {onRegenerate && (
+        <button onClick={onRegenerate} aria-label={t("chat.regenerate")} title={t("chat.regenerate")} className={button}>
+          <RefreshCw size={14} />
+        </button>
+      )}
+      {onReply && (
+        <button type="button" onClick={onReply} aria-label={t("chat.replyToMessage")} title={t("chat.replyToMessage")} className={button}>
+          <MessageSquareReply size={14} />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -179,7 +249,7 @@ export function TimestampLabel({ at, hidden = false }: { at: number; hidden?: bo
       return;
     }
     const place = () => {
-      const anchor = anchorRef.current?.getBoundingClientRect();
+      const anchor = actionBounds(anchorRef.current);
       const width = tipRef.current?.offsetWidth;
       const height = tipRef.current?.offsetHeight;
       if (!anchor || !width || !height) return;
@@ -193,7 +263,7 @@ export function TimestampLabel({ at, hidden = false }: { at: number; hidden?: bo
       );
     };
     place();
-    const transcript = anchorRef.current?.closest("[data-orbit-transcript]");
+    const transcript = anchorRef.current?.closest("[data-orbit-transcript], .messages-timeline-scroll");
     window.addEventListener("resize", place);
     transcript?.addEventListener("scroll", place);
     return () => {
@@ -420,53 +490,19 @@ const Bubble = memo(function Bubble({
       <div
         data-orbit-message-body
         data-strip={hasReactions || dockShown ? "" : undefined}
-        className={cn("relative w-fit max-w-[min(42rem,78%)] pb-8", !user && "max-sm:max-w-full!")}
+        className={bubbleBodyClass(user)}
         style={dock?.wrap && !hasReactions ? { paddingBottom: "2.5rem" } : undefined}
       >
         {!user && <div className="orbit-message-speaker hidden">{botName}</div>}
         {user && (
-          <div
-            data-message-hover-actions
-            className="pointer-events-none absolute right-0 bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
-          >
-            {/* editing rewinds the thread, so it waits for the turn to end -
-                same rule as the version switcher below */}
-            {message.kind === "text" && !webhookView && !busy && !message.placeholder && (
-              <button
-                onClick={() => onStartEdit(message.id)}
-                aria-label={t("chat.editMessage")}
-                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-                title={t("chat.editMessage")}
-              >
-                <Pencil size={14} />
-              </button>
-            )}
-            <CopyButton text={visibleText} className="opacity-100" />
-            {!message.placeholder && (
-              <button
-                type="button"
-                onClick={() => onReply(message)}
-                aria-label={t("chat.replyToMessage")}
-                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-                title={t("chat.replyToMessage")}
-              >
-                <MessageSquareReply size={14} />
-              </button>
-            )}
-
-          </div>
+          <MessageActions threadId={threadId} message={message} user text={visibleText}
+            onEdit={message.kind === "text" && !webhookView && !busy && !message.placeholder ? () => onStartEdit(message.id) : undefined}
+            onReply={message.placeholder ? undefined : () => onReply(message)} />
         )}
         {!choicesOnly && (
         <div
           data-orbit-message-content
-          className={cn(
-            "w-fit max-w-full rounded-2xl text-[15px] leading-relaxed break-words",
-            user && webhookView
-              ? "overflow-hidden border border-accent/25 bg-card text-ink shadow-[0_10px_30px_rgba(0,0,0,0.18)]"
-              : user
-                ? "bg-bubble-user px-4 py-2.5 whitespace-pre-wrap text-ink"
-                : "bg-card px-4 py-2.5 text-ink",
-          )}
+          className={bubbleContentClass(user ? "user" : "bot", user && Boolean(webhookView))}
         >
           {quoted && (
             <div className="mb-2">
@@ -522,37 +558,9 @@ const Bubble = memo(function Bubble({
         )}
         {dock && dockShown && <DockedPresence {...dock} className="absolute bottom-0 left-0 min-h-[26px]" />}
         {!user && !streaming && !dock?.live && (
-          <div
-            data-message-hover-actions
-            // left, not right: the row is wider than a short bot bubble, and
-            // the wrapper is w-fit, so right-0 would grow it off the left edge
-            className="pointer-events-none absolute bottom-0 left-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100"
-          >
-            {message.kind === "text" && <ReactionBar threadId={threadId} message={message} />}
-            <CopyButton text={text} className="opacity-100" />
-            {isLastBotText && !busy && onRegenerate && (
-              <button
-                onClick={onRegenerate}
-                aria-label={t("chat.regenerate")}
-                title={t("chat.regenerate")}
-                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-              >
-                <RefreshCw size={14} />
-              </button>
-            )}
-            {!quick && (
-              <button
-                type="button"
-                onClick={() => onReply(message)}
-                aria-label={t("chat.replyToMessage")}
-                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-                title={t("chat.replyToMessage")}
-              >
-                <MessageSquareReply size={14} />
-              </button>
-            )}
-
-          </div>
+          <MessageActions threadId={threadId} message={message} user={false} text={text} reactions={message.kind === "text"}
+            onRegenerate={isLastBotText && !busy ? onRegenerate : undefined}
+            onReply={quick ? undefined : () => onReply(message)} />
         )}
         {!message.placeholder && (
           <ReactionChips

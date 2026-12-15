@@ -452,6 +452,21 @@ describe("usage stats on a screen", () => {
     ]);
   });
 
+  it.each([true, false])("counts attached chat errors with capture %s and detaches cleanly", async capture => {
+    const { stats, events, tick } = await page({ capture });
+    const frame = new EventTarget();
+    const detach = stats.installUsageErrorStats(frame as Window);
+    const fail = () => frame.dispatchEvent(Object.assign(new Event("error"), { error: new Error(POISON[0]) }));
+    fail();
+    frame.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: POISON[1] }));
+    detach();
+    fail();
+    await settle();
+    await tick();
+    expect(events().map(event => event.site)).toEqual(capture ? ["rendererError", "rendererRejection"] : []);
+    expect(JSON.stringify(events())).not.toContain(POISON[1]);
+  });
+
   it("passes the cold-open record through as an open event", async () => {
     const { stats, events, tick } = await page();
     stats.trackOpen({ label: "notification", firstContentfulPaint: 320.4, mount: 500, hello: 640, chatPaint: 900, cache: { hit: true } });

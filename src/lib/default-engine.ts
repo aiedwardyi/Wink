@@ -2,10 +2,10 @@
 // snapshot the client already holds (GET /api/instances).
 import type { ModelCatalog, ModelSelection, RateLimitWindow } from "../../server/contracts.ts";
 import { providerDestination } from "../../shared/local-models.ts";
-import { hasEngineAccess, isRetiredEngineKind } from "../../shared/model-selection.ts";
+import { hasEngineAccess, isRetiredEngineKind, needsPaidPlan } from "../../shared/model-selection.ts";
 import { modelLimitReached } from "../../shared/usage-limits.ts";
 
-type EngineStatus = { state: string; authenticated?: boolean };
+type EngineStatus = { state: string; authenticated?: boolean; reason?: string };
 type DefaultEngineCandidate = {
   instanceId: string;
   driverKind: string;
@@ -35,7 +35,7 @@ export function defaultModelSelection(
     modelLimitReached(instance.rateLimits?.windows, (instance.pickerModels ?? instance.models).default, now);
   const connected = eligible.filter((instance) => {
     const snapshot = instance.pickerSnapshot ?? instance.snapshot;
-    return instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated: snapshot.authenticated });
+    return instance.loginState !== "pending" && !needsPaidPlan(snapshot) && hasEngineAccess({ ...instance, authenticated: snapshot.authenticated });
   });
   const pool = connected.length || connectedOnly ? connected : eligible.filter((instance) => {
     const catalog = instance.pickerModels ?? instance.models;

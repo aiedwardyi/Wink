@@ -1,25 +1,44 @@
 import { chatRoutes } from "../../lab/t3/inner/mount.ts";
-import { createNativeApproval } from "../../lab/t3/compare/native-approval.ts";
-import { permits } from "../../lab/t3/compare/native-commands.ts";
 import { checkThread } from "../../lab/t3/compare/native-history.ts";
 import { shellScope } from "../../lab/t3/compare/shell-scope.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
+import { offered, permits } from "./screen-commands.mjs";
+import { composerOptions } from "./screen-composer.mjs";
 import { readProjectFile, screenFiles } from "./screen-files.mjs";
+import { fillTalk, frameText, itemReader, presentPacket, talkHoles } from "./screen-talk.mjs";
 import { z } from "zod";
 
 const requestId = z.union([z.string().min(1).max(128), z.number().int().nonnegative()]);
 
-function deny(requestId) {
-  return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect: "Outside chat" }] } };
+// The page shows a plain defect to the user as it is.
+function deny(requestId, reason = "Outside chat") {
+  return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect: reason }] } };
 }
 
-function restrict(packet, tag, projectId, providers) {
+// The page only lists an engine its settings name. They carry the engine and nothing else about the account.
+function instances(providers = []) {
+  return Object.fromEntries(providers.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]));
+}
+
+// The page shows initials for these. T3Screen.css finds them by color and draws Wink's logos.
+const colors = { grokAgent: "#8b929c", gemini: "#aa7bfa" };
+
+function restrict(packet, tag, projectId, cwd) {
   function config(value) {
     if (!value) return;
+    value.providers = value.providers?.filter(p => p.enabled !== false).map(p => ({
+      ...p, ...composerOptions(p, cwd), accentColor: colors[p.instanceId], auth: { status: p.auth?.status }, accounts: undefined, config: undefined, usageLimits: undefined,
+      // Wink's saved copy of the chat only grows, so going back to an earlier message would leave the two apart.
+      supportsConversationRollback: false,
+      supportedRuntimeModes: ["approval-required", "full-access"].filter(mode =>
+        !p.supportedRuntimeModes || p.supportedRuntimeModes.includes(mode)),
+      runtimePaths: undefined, nativeSessions: undefined, message: undefined,
+    }));
     // The client hides the button for its default. Use an unlisted mode only
     // for this display comparison. The server sets the actual thread mode.
-    if (value.settings) value.settings = { defaultRuntimeMode: "auto" };
-    if (value.sparseSettings) value.sparseSettings = { defaultRuntimeMode: "auto" };
+    for (const key of ["settings", "sparseSettings"]) {
+      if (value[key]) value[key] = { defaultRuntimeMode: "auto", providerInstances: instances(value.providers) };
+    }
     for (const key of ["directEndpoints", "remoteOpenTargets", "availableEditors", "issues", "keybindings"]) {
       if (key in value) value[key] = [];
     }
@@ -27,12 +46,7 @@ function restrict(packet, tag, projectId, providers) {
       "managedPolicy", "environmentThemes", "hostPressure"]) delete value[key];
     if (value.observability) value.observability = { logsDirectoryPath: "chat", localTracingEnabled: false,
       otlpTracesEnabled: false, otlpMetricsEnabled: false, otlpLogsEnabled: false };
-    value.providers = value.providers?.filter(p => providers.some(row => row.instanceId === p.instanceId)).map(p => ({
-      ...p, auth: { status: p.auth?.status }, accounts: undefined, config: undefined, skills: [], usageLimits: undefined,
-      supportedRuntimeModes: ["approval-required", "full-access"].filter(mode =>
-        !p.supportedRuntimeModes || p.supportedRuntimeModes.includes(mode)),
-      runtimePaths: undefined, workspaceSnapshots: undefined, nativeSessions: undefined, message: undefined,
-    }));
+    offered(value.environment);
     for (const key of ["cwd", "hostname", "keybindingsConfigPath", "scratchWorkspaceRoot", "newProjectsRoot"]) {
       if (key in value) value[key] = "chat";
     }
@@ -48,6 +62,7 @@ function restrict(packet, tag, projectId, providers) {
       if (item.type === "welcome") {
         delete item.payload.bootstrapThreadId;
         delete item.payload.bootstrapProjectId;
+        offered(item.payload.environment);
       }
       if (item.kind === "snapshot") projects(item.snapshot);
       if (item.kind === "project.updated" && item.project.id !== projectId ||
@@ -62,91 +77,151 @@ function restrict(packet, tag, projectId, providers) {
   return packet;
 }
 
+/** What the page follows: the whole engine list, each time with the settings that make it show a new engine. */
+function engineUpdates(values) {
+  return values.flatMap(item => {
+    if (item === null || ["snapshot", "compactSnapshot"].includes(item.type)) return [item];
+    if (item.type !== "providerStatuses") return [];
+    return [{ version: 1, type: "settingsPatched",
+      payload: { set: { providerInstances: instances(item.payload.providers) } } }, item];
+  });
+}
+
 export function screenSocket(screen, res, query, dispose) {
   const { host, t3ThreadId: threadId, projectId, history, current, prepare } = screen;
   const url = new URL("/ws" + query, host.origin.replace("http:", "ws:"));
-  const batch = url.searchParams.getAll("ackWindow").join() || "1";
+  const ackWindow = url.searchParams.getAll("ackWindow").join() || "1";
   if (!chatRoutes(host.origin).socket(url) || url.searchParams.getAll("orchestrationProtocol").join() !== "2" ||
-      !["1", "4"].includes(batch)) throw new Refusal(403, "Invalid connection");
+      !["1", "4"].includes(ackWindow)) throw new Refusal(403, "Invalid connection");
   const scope = shellScope(threadId, history);
   const files = screen.files ??= screenFiles(screen);
   const pending = new Map();
   const uploads = new Map();
-  const approvals = createNativeApproval(threadId);
-  const socket = host.access.rpc();
+  // One confirmation from the page covers this many results, and the engine has to count the same way.
+  const socket = host.access.rpc(ackWindow);
   socket.binaryType = "arraybuffer";
-  let closed = false;
+  let closed = false, cancelRefresh;
   function close() {
     if (closed) return;
     closed = true;
+    cancelRefresh?.();
+    for (const request of pending.values()) request.cancel?.();
+    pending.clear();
     dispose();
-    approvals.close();
     socket.close();
-    res.end();
+    if (!res.destroyed && !res.writableEnded) res.end();
   }
+  // A new connection brings the page what its thread does not have. A command on its way is answered first.
+  let commands = 0, stale = false;
+  function refresh() {
+    stale = true;
+    if (commands) return;
+    if (screen.writer) cancelRefresh = screen.writer.afterReply(close);
+    else close();
+  }
+  function answered() {
+    commands--;
+    if (stale) refresh();
+  }
+  const ended = () => closed || res.destroyed || res.writableEnded;
+  res.on("error", error => {
+    console.warn("Chat page disconnected", error.name);
+    close();
+  });
   res.once("close", close);
   socket.onclose = socket.onerror = close;
   socket.onopen = () => {
+    if (ended()) return;
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     res.write(":open\n\n");
   };
   function write(packet) {
+    if (ended()) return;
     const frame = JSON.stringify(packet).replace(/\[wink:[a-f0-9-]{36}\]\\n/g, "");
     res.write("data:" + frame + "\n\n");
   }
+  // The shell scope only knows what the page asked for, and it closes the chat on any other answer.
+  const reader = itemReader(frame => socket.send(frame));
+  let waiting = 0, order = Promise.resolve();
   socket.onmessage = ({ data }) => {
+    if (ended()) return;
     try {
-      current();
-      const scoped = scope.response(data instanceof ArrayBuffer ? Buffer.from(data) : data);
-      const packet = JSON.parse(scoped.toString());
-      const tag = pending.get(packet.requestId);
-      if (tag === "orchestration.subscribeThread") approvals.observe(scoped);
-      restrict(packet, tag, projectId, host.providers);
+      const frame = frameText(data);
+      if (reader.take(frame)) return;
+      const packet = JSON.parse(scope.response(frame).toString());
+      if (!waiting && !talkHoles(packet).length) return forward(packet);
+      // A question can finish without its answer. Read it first, and let no later update pass it.
+      waiting++;
+      order = order.then(() => fillTalk(packet, reader)).then(() => {
+        waiting--;
+        forward(packet);
+      });
+    } catch (error) {
+      console.warn("Chat page closed:", error.message);
+      close();
+    }
+  };
+  function forward(packet) {
+    if (ended()) return;
+    try {
+      const bot = current();
+      const { tag, find, cancel } = pending.get(packet.requestId) ?? {};
+      restrict(packet, tag, projectId, bot.cwd);
+      if (find) {
+        if (packet._tag === "Chunk") packet.values.forEach(find);
+        if (packet.exit?._tag === "Success" && packet.exit.value) find(packet.exit.value);
+      }
       if (tag === "subscribeServerConfig" && packet._tag === "Chunk") {
-        packet.values = packet.values.filter(item => item === null ||
-          ["snapshot", "compactSnapshot", "providerStatuses"].includes(item.type));
+        packet.values = engineUpdates(packet.values);
         if (!packet.values.length) {
           socket.send(JSON.stringify({ _tag: "Ack", requestId: packet.requestId }));
           return;
         }
       }
       if (packet._tag === "Exit") {
+        if (packet.exit._tag !== "Success") cancel?.();
+        else cancel?.accepted?.(packet.exit.value?.sequence);
         pending.delete(packet.requestId);
         const upload = uploads.get(packet.requestId);
         uploads.delete(packet.requestId);
-        if (packet.exit._tag === "Failure") return write(deny(packet.requestId));
-        if (tag === "assets.createUrl" || tag === "attachments.createUploadUrl") {
-          files.rewrite(packet.exit.value, upload);
+        if (packet.exit._tag === "Success") {
+          const { value } = packet.exit;
+          if (tag === "assets.createUrl" || tag === "attachments.createUploadUrl") files.rewrite(value, upload);
+          if (tag === "assets.persistChatAttachments") files.persisted(upload.attachments, value.attachments);
         }
       }
-      checkThread(packet, threadId);
+      presentPacket(packet, screen);
       if (tag === "orchestration.subscribeThread") {
         for (const value of packet.values ?? []) {
           screen.saved?.prepend(value);
-          files.remember(value.projection?.turnItems);
-          files.remember(value.projection?.visibleTurnItems);
-          if (value.event?.type === "turn-item.updated") files.remember([value.event.payload]);
+          const { turnItems, visibleTurnItems, messages } = value.projection ?? {};
+          for (const rows of [turnItems, visibleTurnItems, messages, value.event && [value.event.payload]]) files.remember(rows);
         }
       }
       write(packet);
-    } catch {
+      if (packet._tag === "Exit" && tag === "orchestration.dispatchCommand") answered();
+    } catch (error) {
+      console.warn("Chat page closed:", error.message);
       close();
     }
   };
   async function send(raw) {
+    if (ended()) return;
     const packet = JSON.parse(raw);
     const { _tag, tag, id, payload } = packet;
     if (_tag !== "Request") {
       if (!["Ack", "Interrupt", "Ping", "Eof"].includes(_tag)) return close();
-      const count = _tag === "Ack" ? Number(batch) : 1;
-      for (let i = 0; i < count; i++) socket.send(JSON.stringify(packet));
+      socket.send(JSON.stringify(packet));
       return;
     }
     if (!requestId.safeParse(id).success) return close();
     if (pending.has(id)) return close();
+    let command = false, cancel;
     try {
       const bot = current();
       checkThread(payload, threadId);
+      if (screen.readOnly && (tag === "orchestration.dispatchCommand" || tag === "attachments.createUploadUrl" ||
+          tag === "assets.persistChatAttachments")) return write(deny(id));
       if (tag === "projects.readFile" || tag === "assets.createUrl" && payload.resource._tag !== "attachment") {
         const value = tag === "projects.readFile" ? await readProjectFile(payload, bot.cwd) : await files.project(payload.resource);
         current();
@@ -154,39 +229,65 @@ export function screenSocket(screen, res, query, dispose) {
       }
       const picture = tag === "assets.createUrl" && files.saved(payload.resource);
       if (picture) return write({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: picture } });
-      let command = raw;
-      if (tag === "orchestration.dispatchCommand" && (payload.modelSelection || payload.type === "message.dispatch")) {
-        await host.checking;
+      if (!permits(packet, threadId, screen) && !files.allow(packet)) return write(deny(id));
+      if (tag === "orchestration.dispatchCommand") {
+        commands++;
+        command = true;
+        const answers = Object.values(payload.attachmentsByQuestionId ?? {});
+        if (!files.attached([payload.attachments ?? [], ...answers].flat())) {
+          throw new Refusal(409, "This file is not in this chat. Attach it again.");
+        }
+        if (payload.type === "message.dispatch") Object.assign(payload, { createdBy: "user", creationSource: "web" });
+        // A model is checked against the full list, which a chat opened right after startup may still be waiting for.
+        if (payload.type === "message.dispatch" || payload.type === "queued-run.edit" || payload.modelSelection) {
+          await host.checking?.catch(error => console.warn("Engine list unavailable", error.name));
+        }
+        if (ended()) return;
+        const work = () => prepare?.(payload, res.req?.headers);
+        if (screen.writer && payload.type === "message.dispatch") cancel = await screen.writer.dispatch(payload, work);
+        else if (screen.writer && ["queue.resume", "queued-run.start", "prepared-run.retry"].includes(payload.type)) {
+          cancel = await screen.writer.resume(work, screen.through);
+        } else if (screen.writer && payload.type === "queued-run.edit") await screen.writer.run(work);
+        else await work();
       }
-      if (tag === "orchestration.dispatchCommand" && payload.attachments?.length && files.attached(payload.attachments)) {
-        const records = payload.context?.records?.filter(row => !["image", "file"].includes(row.kind) ||
-          !payload.attachments.some(file => file.id === row.attachmentId));
-        command = JSON.stringify({ ...packet, payload: { ...payload, attachments: [],
-          ...(records && { context: { ...payload.context, records } }) } });
-      }
-      if (tag === "server.getSettings" || (!permits(command, threadId, () => {}, host.providers) &&
-          !approvals.permits(raw) && !files.allow(packet))) return write(deny(id));
-      if (tag === "orchestration.dispatchCommand") await prepare(payload, files.tags(payload.attachments));
       current();
-    } catch {
-      return write(deny(id));
+    } catch (error) {
+      cancel?.();
+      if (command && error.status === 409 && error.message === "Working in another chat") {
+        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId,
+          commandType: payload.type, message: error.message, cause: { _tag: "OrchestratorCommandRejectedError" } };
+        write({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
+      // The person stopped it themselves, so the page gets the message back without an error.
+      } else if (error.stopped) write({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Interrupt", fiberId: 0 }] } });
+      else write(deny(id, error instanceof Refusal ? error.message : undefined));
+      return command && answered();
     }
+    if (ended()) return cancel?.();
     // Another mounted chat can have a cached shell at the same sequence but for a different project.
     if (tag === "orchestration.subscribeShell") {
       delete payload.afterSequence;
       delete payload.knownProjectIdentities;
       payload.omitOlderSettled = false;
     }
+    // Each update then brings the whole engine list, so nothing can be missed between two changes.
+    if (tag === "subscribeServerConfig") {
+      delete payload.providerStatusDeltas;
+      delete payload.checkStampDeltas;
+      delete payload.providerCatalogsOnDemand;
+      delete payload.providerCatalogDigests;
+    }
     scope.request(packet);
-    pending.set(id, tag);
-    if (tag === "attachments.createUploadUrl") uploads.set(id, payload);
+    const search = tag === "orchestration.searchThread" || tag === "orchestration.searchThreadStream";
+    pending.set(id, { tag, cancel, find: search && screen.saved?.find(payload) });
+    if (tag === "attachments.createUploadUrl" || tag === "assets.persistChatAttachments") uploads.set(id, payload);
     if (!closed) socket.send(JSON.stringify(packet));
   }
   return { async receive(frames) {
     try {
       for (const frame of frames) await send(frame);
-    } catch {
+    } catch (error) {
+      console.warn("Chat page request failed", error.name);
       close();
     }
-  }, close };
+  }, refresh, close };
 }

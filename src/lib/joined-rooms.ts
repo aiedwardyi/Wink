@@ -85,8 +85,8 @@ export function useLoadedJoinedRooms(): JoinedView[] {
   return useSyncExternalStore(watch, () => rooms);
 }
 
-/** undefined while loading, null once this PC no longer holds the room. `beforeOlder` runs just before a page of older rows lands. */
-export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObject<(() => void) | null>): JoinedRoomDetail | null | undefined {
+/** undefined while loading, null once this PC no longer holds the room. `beforeOlder` runs just before a page of older rows lands. While `atEnd` is false, a reload keeps every row the reader has open. */
+export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObject<(() => void) | null>, atEnd?: RefObject<boolean>): JoinedRoomDetail | null | undefined {
   const preview = useChatPreview();
   const summaries = useLoadedJoinedRooms();
   const summary = summaries.find((room) => room.roomId === roomId);
@@ -100,14 +100,23 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
     let shownHere = 0;
     const load = async () => {
       const load = ++loadsHere;
+      const query = new URLSearchParams();
+      if (limit !== 200) query.set("limit", String(limit));
+      if (atEnd?.current === false && oldest.current?.roomId === roomId && oldest.current.seq) {
+        // An older page is asked for by its place, so lines that land meanwhile cannot push it out.
+        query.set("from", String(Math.max(1, oldest.current.seq - (beforeOlder?.current ? 200 : 0))));
+      }
       try {
-        const { status, body } = await read(`/api/joined/rooms/${roomId}${limit === 200 ? "" : `?limit=${limit}`}`);
+        const { status, body } = await read(`/api/joined/rooms/${roomId}${String(query) && `?${query}`}`);
         if (!alive || load <= shownHere) return;
         shownHere = load;
         if (status === 200 && body?.room) {
           const entries: JoinedEntry[] = Array.isArray(body.room.entries) ? body.room.entries : [];
           const seq = entries[0]?.seq;
-          if (oldest.current?.roomId === roomId && seq !== undefined && seq < (oldest.current.seq ?? 0)) beforeOlder?.current?.();
+          if (beforeOlder?.current && oldest.current?.roomId === roomId && seq !== undefined && seq < (oldest.current.seq ?? 0)) {
+            beforeOlder.current();
+            beforeOlder.current = null;
+          }
           oldest.current = { roomId, seq };
           lastDetail = { roomId, detail: { ...body.room, entries: entries.slice(-200), hasMore: body.room.hasMore === true || entries.length > 200 } };
           setRoom({ roomId, detail: body.room });
@@ -127,6 +136,6 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
       alive = false;
       stop();
     };
-  }, [roomId, limit, beforeOlder, preview]);
+  }, [roomId, limit, beforeOlder, atEnd, preview]);
   return room?.roomId === roomId ? room.detail : preview ? empty : undefined;
 }

@@ -19,7 +19,7 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void
     observe(event: RuntimeEvent, cut: () => AskEnd | undefined) {
       if (event.type === "content.delta" && event.streamKind === "assistant_text") {
         const block = open.get(event.threadId);
-        if (block && block.turnId === event.turnId) block.text += event.delta;
+        if (block && block.turnId === event.turnId && !event.replace) block.text += event.delta;
         else open.set(event.threadId, { turnId: event.turnId, text: event.delta, engine: event.provider, turn: speaker(event.threadId) });
       } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
         open.delete(event.threadId);

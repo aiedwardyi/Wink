@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from "react";
 
 import { currentCall } from "./call";
 
-type ModifierEvent = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "code" | "repeat">;
+type ModifierEvent = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "code" | "repeat"> &
+  Partial<Pick<KeyboardEvent, "key" | "getModifierState">>;
+
+// AltGr can arrive as a synthetic Control followed by right Alt.
+export function isAltGraph(event: ModifierEvent) {
+  return event.key === "AltGraph" || (event.ctrlKey && event.getModifierState?.("AltGraph") === true);
+}
 
 export function isPushToTalkPress(event: ModifierEvent): boolean {
   const modifier =
@@ -10,7 +16,7 @@ export function isPushToTalkPress(event: ModifierEvent): boolean {
     event.code === "AltRight" ||
     event.code === "ControlLeft" ||
     event.code === "ControlRight";
-  return modifier && event.altKey && event.ctrlKey && !event.repeat;
+  return modifier && event.altKey && event.ctrlKey && !event.repeat && !isAltGraph(event);
 }
 
 /** Hold Control + Option to replace automatic endpointing with a manually

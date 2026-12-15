@@ -136,6 +136,21 @@ describe("a sign-in the install window already opened", () => {
     }
   });
 
+  it("keeps the Windows sign-in action and explains a free Claude plan", async () => {
+    const { host, cleanup } = await installThenSignInPending([], "win32");
+    try {
+      await act(async () => store.dispatch!({ type: "instances", instances: [
+        claude({ state: "available", authenticated: true, reason: "inactive_subscription" }),
+      ] }));
+      const row = host.querySelector('[data-engine-connect="claude"]');
+      expect(row?.textContent ?? "").toContain("This Claude account needs a paid plan.");
+      expect(row?.querySelector("[data-sign-in]")).toBeTruthy();
+      expect(host.textContent).not.toContain("Name your bot");
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("on Windows keeps the first bot's installed engine on Connect until sign-in is verified", async () => {
     const { host, cleanup } = await installThenSignInPending([], "win32");
     try {

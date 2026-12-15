@@ -344,6 +344,21 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(row.engine).toBe("codex");
   });
 
+  it("marks the first chunk of a replacement reply when a draft was abandoned", async () => {
+    await create({ mode: "steer" });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    await instance.adapter.sendTurn({ threadId: "t-rewrite", text: "first" });
+    await recorder.until(e => e.type === "content.delta");
+    const stdout = spawn.mock.results.at(-1)!.value.stdout;
+    for (const [itemId, delta] of [["a", "Apple"], ["a", "Ban"], ["b", "Pear"], ["b", "Plum"]]) {
+      stdout.emit("data", JSON.stringify({ method: "item/agentMessage/delta", params: { itemId, delta } }) + "\n");
+    }
+    const chunks = recorder.events.filter(e => e.type === "content.delta").slice(-4);
+    expect(chunks.map(chunk => "replace" in chunk && chunk.replace)).toEqual([false, false, true, false]);
+    await instance.adapter.steer!("t-rewrite", "finish");
+    await recorder.until(e => e.type === "turn.completed");
+  });
+
   it("steers the native running turn without starting another turn", async () => {
     await create({ mode: "steer" });
     expect(instance.adapter.capabilities.queueing).toBe(true);

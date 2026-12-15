@@ -146,6 +146,25 @@ describe("room codes", () => {
     expect((await joinedRoute("POST", "/api/joined/rooms/missing/read", c, async () => ({ seq: 0 })))?.status).toBe(404);
   });
 
+  it("answers with the newest page, and with every line since one a reader has open", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    addJoinedEntries("r1", Array.from({ length: 450 }, (_, index): JoinedEntry => ({ seq: index + 101, id: `e${index}`, at: 1, text: "Hi", author: { kind: "host", id: "host", name: "Edward" } })), 550);
+    const c = guest({ readOnly: true });
+    const seqs = async (query: string) => {
+      const { room } = (await joinedRoute("GET", "/api/joined/rooms/r1", c, async () => ({}), new URLSearchParams(query)))!.body as { room: { entries: JoinedEntry[] } };
+      return [room.entries[0]!.seq, room.entries.at(-1)!.seq, room.entries.length];
+    };
+    expect(await seqs("")).toEqual([351, 550, 200]);
+    expect(await seqs("from=140")).toEqual([140, 550, 411]);
+    expect(await seqs("limit=400&from=140")).toEqual([140, 550, 411]);
+    // An older page asks for more than the reader has open.
+    expect(await seqs("limit=420&from=140")).toEqual([131, 550, 420]);
+    // A room that started over holds nothing that old, or nothing that new.
+    expect(await seqs("from=3")).toEqual([101, 550, 450]);
+    expect(await seqs("from=9000")).toEqual([351, 550, 200]);
+    for (const from of ["x", "-Infinity", "1e999", "140.5"]) expect((await seqs(`from=${from}`))[1]).toBe(550);
+  });
+
   it("flips Can make bots work through the local route and shows it on the room", async () => {
     saveJoined("r1", HOST, STATE.me, KEY);
     setJoinedState("r1", STATE);
@@ -366,7 +385,95 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  it("assembles 221 active helpers and recent finishes without exposing a partial update", async () => {
+    let stream!: ServerResponse;
+    const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    const helpers = Array.from({ length: 241 }, (_, n) => ({
+      id: "job-" + n, botId: "pixel", pc: "Home", at: 100 + n, state: n < 221 ? "queued" : "done",
+    }));
+    const send = (offset: number, end: number) => stream.write(`data: ${JSON.stringify({
+      kind: "status", working: [], online: [], helpers: helpers.slice(offset, end), offset, more: end < helpers.length,
+    })}\n\n`);
+    send(0, 200);
+    const sync = () => (c as unknown as { syncs: Map<string, { partialHelpers?: unknown[] }> }).syncs.get("r1");
+    await until(() => sync()?.partialHelpers?.length === 200);
+    expect(c.room("r1")?.helpers).toBeUndefined();
+    send(200, 241);
+    await until(() => c.room("r1")?.helpers?.length === 241);
+    expect(c.room("r1")?.helpers).toEqual(helpers);
+  });
+
+  it("opens an ordinary Windows helper only on a confirmed older host", async () => {
+    const { callTool } = await import("../drivers/terminal-proxy.ts");
+    const { setMyRoomBotTurn } = await import("./joined.ts");
+    let stream!: ServerResponse;
+    let posted = 0;
+    const { c } = await liveRoom(res => { posted++; reply(res, 503, {}); }, (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    setJoinedState("r1", { ...STATE, teamBots: [{ id: "tb-a", name: "Helper", color: "blue", owner: STATE.me.id }] });
+    setMyRoomBotTurn("r1", "tb-a", "group-thread", 1);
+    const opens: unknown[] = [];
+    const config = { platform: "win32" as const, sharedRoom: true, botId: "a", host: "http://bridge", token: "test", harness: "http://fixture", commsToken: "scoped" };
+    const fetcher: typeof fetch = async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/helper-jobs")) {
+        const result = await c.helperPost("a", "group-thread", { ...body, pc: "Home" });
+        return result ? Response.json(result) : new Response(null, { status: 503 });
+      }
+      if (String(url).endsWith("/open")) {
+        opens.push(body);
+        return Response.json({ sessionId: "pane", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const input = { label: "review", command: "claude review" };
+    const spawn = (args = {}) => callTool("terminal_spawn", fetcher, config, { ...input, ...args });
+    const status = async (id: string, extra = {}) => {
+      stream.write(`data: ${JSON.stringify({ kind: "status", working: [], online: [id], ...extra })}\n\n`);
+      await vi.waitFor(() => expect(c.room("r1")?.online).toContain(id));
+    };
+    await status("legacy");
+    expect((await spawn()).isError).toBeUndefined();
+    expect(opens).toEqual([input]);
+    expect(posted).toBe(0);
+    expect((await spawn({ jobId: "explicit" })).isError).toBe(true);
+    await status("current", { helpers: [] });
+    expect((await spawn()).isError).toBe(true);
+    expect(posted).toBe(1);
+    expect(opens).toEqual([input]);
+  });
+
+  it("shows a remote finish and queued successor to the joined room and its own bot thread only", async () => {
+    const { setMyRoomBotTurn } = await import("./joined.ts");
+    let stream!: ServerResponse;
+    const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    const teamBots = [{ id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id }];
+    setJoinedState("r1", { ...STATE, teamBots });
+    setMyRoomBotTurn("r1", "tb-a", "group-thread", 1);
+    const helpers = [
+      { id: "one", botId: "pixel", pc: "Home", state: "done", at: 110 },
+      { id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120, after: "one" },
+    ];
+    stream.write(`data: ${JSON.stringify({ kind: "status", working: [], online: [], helpers })}\n\n`);
+    await until(() => c.room("r1")?.helpers?.length === 2);
+    expect(c.helperRows("a", "group-thread")).toEqual(helpers);
+    expect(c.helperRows("a", "private-thread")).toBeUndefined();
+    expect(c.helperRows("b", "group-thread")).toBeUndefined();
+    expect(c.room("other")).toBeNull();
+    endJoined("r1", "removed");
+    expect(c.helperRows("a", "group-thread")).toBeUndefined();
+  });
+
   const statusTail = (c: GuestClient) => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
+  const statusRetry = (c: GuestClient) => (c as unknown as { syncs: Map<string, { statusRetry?: unknown }> }).syncs.get("r1")!.statusRetry;
 
   async function liveRoom(onStatus: (res: ServerResponse, bots: string[]) => void, onStream = quietDoor) {
     let active = "";
@@ -461,6 +568,48 @@ describe("sync", () => {
     set("");
     await statusTail(c);
     expect(remote).toEqual([]);
+  });
+
+  it.each(["rejected", "lost"])("sends a finished bot's status again by itself when the first try is %s", async (how) => {
+    let remote: string[] = [];
+    let failures = 3;
+    const received: string[][] = [];
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      if (!ids.length && failures-- > 0) return how === "lost" ? void res.destroy() : reply(res, failures ? 503 : 429, { error: "rate-limited" });
+      remote = ids;
+      reply(res, 200, {});
+    });
+    set("tb-a");
+    await statusTail(c);
+    expect(remote).toEqual(["tb-a"]);
+    set("");
+    await until(() => remote.length === 0);
+    // each failure leaves one try behind, and a status that landed none
+    await statusTail(c);
+    expect(statusRetry(c)).toBeUndefined();
+    expect(received).toEqual([["tb-a"], [], [], [], []]);
+  });
+
+  it("tries only the newest status again, once, and never one the host refuses for good", async () => {
+    const received: string[][] = [];
+    let status = 503;
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      reply(res, status, {});
+    });
+    set("tb-a");
+    await statusTail(c);
+    set("tb-b");
+    await statusTail(c);
+    status = 200;
+    await until(() => received.length === 3);
+    expect(received).toEqual([["tb-a"], ["tb-b"], ["tb-b"]]);
+    status = 404;
+    set("");
+    await statusTail(c);
+    expect(statusRetry(c)).toBeUndefined();
+    expect(received).toEqual([["tb-a"], ["tb-b"], ["tb-b"], []]);
   });
 
   it("discards a queued old working list after reconnecting with the same key", async () => {

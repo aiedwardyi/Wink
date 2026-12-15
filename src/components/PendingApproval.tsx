@@ -7,7 +7,7 @@
 // the detail printed raw in a monospace block that is NEVER truncated
 // (it scrolls instead), and the buttons ordered least-destructive-last so
 // the primary action sits under your thumb.
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import { useStoreDispatch, type Bot, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
@@ -126,17 +126,26 @@ export function PendingApprovalActions({
   threadId,
   bot,
   onCancelTurn,
+  waitForAnswer = false,
 }: {
   pending: Pending;
   threadId: string;
   /** who asked — "always allow" is remembered against them */
   bot?: Bot;
   onCancelTurn: () => void;
+  waitForAnswer?: boolean;
 }) {
   const dispatch = useStoreDispatch();
   const terminal = isTerminalSkin(useSkin());
   const isRoutineRequest = isRoutineApproval(pending);
-  const decide = (behavior: "allow" | "deny", always = false) =>
+  const sent = useRef(false);
+  const [sending, setSending] = useState(false);
+  const decide = (behavior: "allow" | "deny", always = false) => {
+    if (sent.current) return;
+    if (waitForAnswer) {
+      sent.current = true;
+      setSending(true);
+    }
     dispatch({
       type: "decideRequest",
       threadId,
@@ -144,17 +153,20 @@ export function PendingApprovalActions({
       behavior,
       message: behavior === "deny" ? "Denied by the user." : undefined,
       alwaysAllow: always && bot && pending.allowKey ? { botId: bot.id, key: pending.allowKey } : undefined,
+      ...(waitForAnswer && { onError: () => { sent.current = false; setSending(false); } }),
     });
+  };
 
   const base = "rounded-full px-3.5 py-1.5 text-[13.5px] transition-colors";
   const choices = [
     !isRoutineRequest && (
-      <button key="cancel" onClick={onCancelTurn} className={cn(base, "text-ink-secondary hover:bg-control hover:text-ink")}>
+      <button key="cancel" disabled={sending} onClick={onCancelTurn} className={cn(base, "text-ink-secondary hover:bg-control hover:text-ink")}>
         {t("approval.cancelTurn")}
       </button>
     ),
     <button
       key="deny"
+      disabled={sending}
       onClick={() => decide("deny")}
       className={cn(base, "border border-danger/40 text-danger hover:bg-danger/10")}
     >
@@ -163,6 +175,7 @@ export function PendingApprovalActions({
     !isRoutineRequest && bot && pending.allowKey && (
       <button
         key="always"
+        disabled={sending}
         onClick={() => decide("allow", true)}
         title={t("approval.alwaysAllowTitle", { name: bot.name, key: pending.allowKey })}
         className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
@@ -172,6 +185,7 @@ export function PendingApprovalActions({
     ),
     <button
       key="allow"
+      disabled={sending}
       onClick={() => decide("allow")}
       className={cn(base, "bg-accent font-medium text-accent-ink hover:brightness-110")}
     >

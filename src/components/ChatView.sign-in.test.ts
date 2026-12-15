@@ -8,6 +8,7 @@ import { applySkin } from "@/lib/skins";
 import { StoreProvider, useStore, type Bot, type InstanceInfo } from "@/state/store";
 
 import { ChatView } from "./ChatView";
+import T3Screen from "./T3Screen";
 
 // SAFETY: React reads this flag off globalThis at act() time; the DOM lib does not declare it.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -80,10 +81,15 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function render(bot: Bot, instances: InstanceInfo[]) {
-  applyLocale("en");
+async function render(bot: Bot, instances: InstanceInfo[], { screen = false, locale = "en" }: { screen?: boolean; locale?: "en" | "ko" } = {}) {
+  applyLocale(locale);
   applySkin("precision");
-  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  let store: ReturnType<typeof useStore>;
+  vi.stubGlobal("fetch", vi.fn((path: string) => {
+    if (!path.startsWith("/api/t3/screen?")) return new Promise<Response>(() => {});
+    const unavailable = store.state.instances.some(row => row.snapshot.reason === "inactive_subscription");
+    return Promise.resolve(Response.json(unavailable ? { unavailable } : { url: "/api/t3/screen/a/one/", threadId: "one" }));
+  }));
   vi.stubGlobal("EventSource", class {
     close() {}
   });
@@ -93,13 +99,12 @@ async function render(bot: Bot, instances: InstanceInfo[]) {
     disconnect() {}
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  let store: ReturnType<typeof useStore>;
   function Harness() {
     store = useStore();
-    return createElement(ChatView, { bot });
+    return createElement(screen ? T3Screen : ChatView, { bot });
   }
   const host = document.createElement("div");
-  document.body.append(host);
+  if (!screen) document.body.append(host);
   const root = createRoot(host);
   unmount = async () => {
     await act(async () => root.unmount());
@@ -111,6 +116,34 @@ async function render(bot: Bot, instances: InstanceInfo[]) {
 }
 
 describe("ChatView sign-in card follows the account the bot runs on", () => {
+  it.each(["en", "ko"] as const)("keeps the first draft and shows one paid plan guide in T3 in %s", async locale => {
+    const free = { ...base, snapshot: { ...base.snapshot, authenticated: true, reason: "inactive_subscription" } };
+    const { host, dispatch } = await render({ ...bot, messages: [] }, [free], { screen: true, locale });
+    expect(host.querySelector("[data-sign-in-card]")).toBeTruthy();
+    const input = host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Hello");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const line = locale === "en" ? "This Claude account needs a paid plan." : "이 Claude 계정에는 유료 플랜이 필요해요.";
+    expect(host.querySelector("[data-sign-in-card]")?.textContent).toContain(line);
+    expect(host.querySelectorAll("[data-sign-in-card] [data-sign-in]")).toHaveLength(1);
+    expect(host.textContent!.split(line)).toHaveLength(2);
+    expect(host.textContent).not.toContain("unavailable or draining");
+    expect(input.value).toBe("Hello");
+    await act(async () => dispatch({ type: "instances", instances: [{ ...base, snapshot: main.snapshot }] }));
+    expect(host.querySelector("[data-sign-in-card]")).toBeNull();
+    expect(host.querySelector("iframe")?.getAttribute("src")).toBe("/api/t3/screen/a/one/");
+  });
+
+  it.each(["Network error", "HTTP 429 Too Many Requests"])("keeps the paid plan guide off a %s", async error => {
+    const { host } = await render({ ...bot, messages: [...bot.messages, {
+      id: "error", at: Date.now(), role: "bot", kind: "activity", tool: { name: "error: " + error, ok: false },
+    }] }, [{ ...base, snapshot: main.snapshot }]);
+    expect(host.textContent).not.toContain("This Claude account needs a paid plan.");
+  });
+
   it.each([true, false])("keeps the cloud sign-in card off a configured provider (loopback %s)", async (loopback) => {
     const model = "llamacpp::qwen";
     const codex = { ...base, instanceId: "codex", driverKind: "codex",

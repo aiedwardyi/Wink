@@ -960,6 +960,11 @@ describe("account removal drain", () => {
     expect(describe().find((row) => row.instanceId === main.instanceId)).toBe(main);
     f.registry.blockAccount(main.instanceId, true);
     expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot?.state).toBe("unavailable");
+    base.snapshot = { state: "unavailable", cliMissing: true };
+    for (const cliMissing of [true, false]) {
+      main.snapshot = { state: "unavailable", cliMissing, reason: "Version check failed" };
+      expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot).toEqual(main.snapshot);
+    }
   });
 
   it("projects Checking to the model picker while a saved Main account is blocked for restore", async () => {
@@ -981,13 +986,14 @@ describe("account removal drain", () => {
     f.deps.usage = createUsageRefresh({ rpc, accountBlocked: (id) => Boolean(f.accounts.drains[id]) });
     const options = { instanceId: f.added[0].id, account: f.added[0] };
     const reading = f.deps.usage("codex", options);
-    await f.controller.remove(f.added[0].id, f.added[2].id);
+    const press = f.controller.remove(f.added[0].id, f.added[2].id);
+    await vi.waitFor(() => expect(f.registry.accountBlocked(f.added[0].id)).toBe(true));
     expect(f.logout).not.toHaveBeenCalled();
     await f.deps.usage("codex", options);
     expect(rpc).toHaveBeenCalledTimes(1);
     finish({ account: { type: "chatgpt", email: "fixture@example.test" }, rateLimits: { primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: 2000000000 } } });
     await reading;
-    await f.controller.resumeDrains();
+    await press;
     expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.resolve().instanceId).toBe(f.added[2].id);
   });
@@ -1003,13 +1009,13 @@ describe("account removal drain", () => {
     else Object.assign(instance, { refreshModels: async () => { await work(); } });
     const probing = f.registry.describe({ refresh: true });
     await vi.waitFor(() => expect(work).toHaveBeenCalledTimes(1));
-    await f.controller.remove(f.added[0].id, f.added[2].id);
+    const press = f.controller.remove(f.added[0].id, f.added[2].id);
+    await vi.waitFor(() => expect(f.registry.accountBlocked(f.added[0].id)).toBe(true));
     expect(f.logout).not.toHaveBeenCalled();
     const polling = f.registry.describe({ refresh: true });
     expect(work).toHaveBeenCalledTimes(1);
     finish();
-    await Promise.all([probing, polling]);
-    await f.controller.resumeDrains();
+    await Promise.all([probing, polling, press]);
     expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
   });
 

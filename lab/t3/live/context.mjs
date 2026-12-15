@@ -35,8 +35,8 @@ function persona(bot, groupName, budget) {
   return result;
 }
 
-export function personalInstructions(bot, length) {
-  return persona(bot, undefined, maxMessage - reply.length - length);
+export function personalInstructions(bot) {
+  return persona(bot, undefined, maxMessage - reply.length);
 }
 
 function recall(rows, scope, budget) {

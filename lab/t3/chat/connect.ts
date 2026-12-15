@@ -86,7 +86,7 @@ export function createConnection(options: ConnectionOptions) {
   const pages = new Map<string, string>();
   const drafts = createDrafts({ root, parent: options.draftParent });
   const queued = new Map<string, { page: string; clientId: string; runId: string; text: string; internal?: boolean }>();
-  const sends = new Map<string, { page: string; input: Send; provider: string; prepared: boolean; scope?: Scope; root?: string;
+  const sends = new Map<string, { page: string; input: Send; provider: string; prepared: boolean; scope?: Scope; root?: string; answerMessageId?: string;
     blocked?: number }>();
   let runtime: Runtime | undefined;
   let opened = false;
@@ -209,6 +209,10 @@ export function createConnection(options: ConnectionOptions) {
       send.blocked = undefined;
       send.root = snapshot.run.rootNodeId;
       send.scope = scope;
+      if (send.input.spoken) {
+        const answer = snapshot.items.findLast(item => item.type === "assistant_message");
+        send.answerMessageId = typeof answer?.messageId === "string" ? answer.messageId : undefined;
+      }
       const provider = send.provider;
       onEvent({ ...scope, type: "projection", project(turnId, publish) {
         activities.observe(snapshot, Object.freeze({ ...scope, turnId, botId, requesterId: send.page,
@@ -228,7 +232,7 @@ export function createConnection(options: ConnectionOptions) {
       if (event.type === "error" && event.text && options.usageLimit) {
         event = { ...event, usageLimit: options.usageLimit(send.input.engine, event.text) };
       }
-      onEvent(event);
+      onEvent(event.type === "done" && send.answerMessageId ? { ...event, answerMessageId: send.answerMessageId } : event);
     }
 
     try {
@@ -254,7 +258,8 @@ export function createConnection(options: ConnectionOptions) {
             { sendId, text, replyToId: input.replyToId, runId: draftKey(receipt.runId), delivery: "queued" });
           queued.set(sendId, { page: page!, clientId, runId: receipt.runId, text, internal: input.internal });
         }
-        return options.route ? { ...receipt, providerInstanceId: input.engine } : receipt;
+        return options.route ? { ...receipt, providerInstanceId: input.engine,
+          ...(input.spoken && { userMessageId: host.scope(threadId, receipt.runId)?.t3MessageId }) } : receipt;
       };
       const stop: Runtime["stop"] = async (target, page) => {
         owner(page);

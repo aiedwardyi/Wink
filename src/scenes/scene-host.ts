@@ -101,8 +101,9 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
     rectIn(el) {
       const a = el.getBoundingClientRect();
       const b = layer.getBoundingClientRect();
-      const x = a.left - b.left;
-      const y = a.top - b.top;
+      const frame = el.ownerDocument !== layer.ownerDocument ? el.ownerDocument.defaultView?.frameElement?.getBoundingClientRect() : undefined;
+      const x = a.left + (frame?.left ?? 0) - b.left;
+      const y = a.top + (frame?.top ?? 0) - b.top;
       return { x, y, w: a.width, h: a.height, cx: x + a.width / 2, cy: y + a.height / 2 };
     },
     after(ms, fn) {

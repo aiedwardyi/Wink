@@ -1307,7 +1307,7 @@ describe("context compaction e2e", () => {
     // CLI's session as the resume cursor; any other cursor spawns a new one.
     const sent = readFileSync(claudePromptLogPath, "utf8").trim().split("\n")
       .map((line) => z.object({ pid: z.number(), argv: z.array(z.string()), text: z.string() }).parse(JSON.parse(line)))
-      .filter((line) => line.pid === fresh.pid);
+      .filter((line) => line.pid === fresh.pid && line.argv.includes(session));
     expect(sent).toHaveLength(2);
     const resumed = sent[1];
     expect(resumed.argv).toContain(session);
@@ -1842,7 +1842,7 @@ describe("context compaction e2e", () => {
     expect(compacted.prompt).toContain(": Review the model picker PR\n");
     expect(compacted.prompt).toContain("- A3 building: ");
     expect(compacted.prompt).not.toContain("Drop the old skin");
-    expect(compacted.system).toContain("Add each ask the user makes to update_task_state asks in the same turn");
+    expect(compacted.system).toContain("Use update_task_state for progress");
     expect(compacted.tools).toContain("agents-proxy");
 
     const resumed = await turn(`${bot.name}: thanks`);

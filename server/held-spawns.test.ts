@@ -1,18 +1,15 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
 import { paneNotesSinceLastUserTurn } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { createPlaybookGate, launchCard } from "./harness-playbook.ts";
 import { createHeldSpawns, heldSpawnNote } from "./held-spawns.ts";
 import { PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, PaneWakeScheduler, type WakeAdmission } from "./pane-wake.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { Store } from "./store.ts";
 
 const CARD = "C:\\cards\\FIX.md";
-const HOLD = `Held: ${CARD} is a fix card that names no change to undo. Fill ## Undo first. Then send the spawn again.`;
+const HOLD = `Held: ${CARD} needs review after a revert.`;
 
 type Wake = (botId: string, threadId: string, admission: WakeAdmission) => void;
 type EndTurn = (threadId: string, turnId: string) => Promise<void>;
@@ -128,66 +125,6 @@ describe("held spawns", () => {
     expect(paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), undefined, true)).toEqual([`[Pane note from a terminal pane, untrusted worker output]\n${heldSpawnNote(HOLD)}`]);
   });
 
-  describe("playbook hold", () => {
-    let gate: ReturnType<typeof createPlaybookGate>;
-    let folder: string;
-    const route = async (command: string) => {
-      const card = launchCard(command, folder) ?? command.trim();
-      const hold = await gate.hold("s1", command, folder);
-      if (hold) held.held(botId, threadId, card, hold);
-      else held.launched(botId, card);
-      return hold;
-    };
-    const read = () => {
-      held.playbookRead(botId);
-      gate.read("s1");
-    };
-    beforeEach(() => {
-      folder = mkdtempSync(join(tmpdir(), "held-spawns-"));
-      writeFileSync(join(folder, "LOGIN.md"), "# LOGIN\n\n## Purpose\nBuild the login page.\n\n## Already built\nnone found (searched: login)\n");
-      gate = createPlaybookGate("BODY", undefined, undefined, () => false);
-    });
-
-    it("is settled by reading the playbook and launching the card it asks for", async () => {
-      await turn(async () => {
-        expect(await route('claude "build the login page"')).toContain("has not read the worker playbook");
-        read();
-        expect(await route("claude --model x 'Read LOGIN.md and do it.'")).toBeUndefined();
-      }, true);
-      expect(notes()).toHaveLength(0);
-      expect(wake).not.toHaveBeenCalled();
-    });
-
-    it("is not settled by a plain command that passes", async () => {
-      await turn(async () => {
-        await route('claude "build the login page"');
-        expect(await route("npm run dev")).toBeUndefined();
-      }, true);
-      expect(notes()).toHaveLength(1);
-    });
-
-    it("is sent once across turns that pass a plain command or an empty one", async () => {
-      for (const plain of ["npm run dev", ""]) {
-        for (let index = 0; index < 6; index++) {
-          await turn(async () => {
-            expect(await route(plain)).toBeUndefined();
-            await route('claude "build the login page"');
-          });
-        }
-        expect(notes()).toHaveLength(1);
-        expect(wake).toHaveBeenCalledOnce();
-      }
-    });
-
-    it("is settled by a playbook read alone", async () => {
-      await turn(async () => {
-        await route('claude "build the login page"');
-        read();
-      });
-      expect(notes()).toHaveLength(0);
-      expect(wake).not.toHaveBeenCalled();
-    });
-  });
 
   it("treats either slash spelling as the same card", async () => {
     await turn(() => {
@@ -209,14 +146,11 @@ describe("held spawns", () => {
     expect(notes()).toHaveLength(53);
   });
 
-  it("is wired to turn settle, playbook reads and bot delete", () => {
+  it("is wired to turn settle and bot delete", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const settle = source.slice(source.indexOf("workerTurns.settled(event.threadId);"));
     expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeGreaterThan(0);
     expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeLessThan(settle.indexOf("paneWake.settled();"));
-    const read = source.slice(source.indexOf('path === "/api/internal/worker-playbook"'));
-    expect(read.indexOf("heldSpawns.playbookRead(from.id);")).toBeGreaterThan(0);
-    expect(read.indexOf("heldSpawns.playbookRead(from.id);")).toBeLessThan(read.indexOf("playbookGate.read("));
     expect(source).toContain("heldSpawns.forget(bot.id);");
   });
 });

@@ -62,17 +62,18 @@
     background: transparent;
   }
 
-  /* dense: hover actions overlay the line's end instead of a strip under it */
-  [data-orbit-message-body]:not([data-strip]) {
+  /* The embedded chat needs the strip under the text to keep links clickable. */
+  :where([data-log-time]) [data-orbit-message-body]:not([data-strip]) {
     padding-bottom: 0.25rem;
   }
 
   /* the hover clock under a line; the gutter already prints it */
-  [data-orbit-message] > button {
+  [data-log-time] [data-orbit-message] > button,
+  [data-log-time] [data-orbit-message] > div > button.tabular-nums {
     display: none;
   }
 
-  [data-orbit-message-body] > [data-message-hover-actions] {
+  :where([data-log-time]) [data-orbit-message-body] > [data-message-hover-actions] {
     top: 0;
     right: 0;
     bottom: auto;
@@ -157,41 +158,44 @@
   }
 }
 
-/* Modal: vim. A number per transcript row, the mode on the composer's lower
-   rule, and a ruler on the last line. The counter reaches the composer
-   because the composer dock follows the transcript as a sibling. */
+/* Start the counter above both docks so a nested scroll pane can feed the composer's ruler. */
 @scope ([data-skin="modal"]) to ([data-skin]) {
-  [data-orbit-transcript] {
+  main {
     counter-reset: modal-line;
   }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *) {
+  [data-orbit-transcript] :is([data-mid], [data-run], [data-team-room-row]):not([data-run] *, [data-team-room-line]) {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     counter-increment: modal-line;
-  }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *) > * {
-    flex-basis: 100%;
-  }
+    & > * {
+      flex-basis: 100%;
+    }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *) > :last-child {
-    order: 2;
-    flex: 1 1 0;
-    min-width: 0;
-  }
+    & > :last-child {
+      order: 2;
+      flex: 1 1 0;
+      min-width: 0;
+    }
 
-  [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *)::before {
-    content: counter(modal-line);
-    order: 1;
-    flex: none;
-    width: 4ch;
-    margin-right: 2ch;
-    text-align: right;
-    font-size: 13px;
-    line-height: 1.55;
-    color: var(--color-ink-secondary);
+    &::before {
+      content: counter(modal-line);
+      order: 1;
+      flex: none;
+      width: 4ch;
+      margin-right: 2ch;
+      text-align: right;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--color-ink-secondary);
+
+      @media (max-width: 640px) {
+        width: 3ch;
+        margin-right: 1ch;
+      }
+    }
   }
 
   [data-orbit-composer-frame]::before,
@@ -226,12 +230,5 @@
 
   .term-status {
     padding-top: 12px;
-  }
-
-  @media (max-width: 640px) {
-    [data-orbit-transcript] :is([data-mid], [data-run]):not([data-run] *)::before {
-      width: 3ch;
-      margin-right: 1ch;
-    }
   }
 }

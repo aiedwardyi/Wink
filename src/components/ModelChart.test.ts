@@ -33,13 +33,14 @@ function media() {
   }));
 }
 
-async function mount({ view = "chart", grokSignedIn = true, model = "claude-opus-5-5" } = {}) {
+async function mount({ view = "chart", grokSignedIn = true, slow = false, model = "claude-opus-5-5" } = {}) {
   localStorage.setItem("omb-model-picker-view", view);
   const instances = [
     engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
     engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]),
     engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn),
   ];
+  if (slow) instances[2]!.snapshot = { state: "unavailable", cliMissing: false };
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Chart", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
   const host = document.createElement("div");
   document.body.append(host);
@@ -165,6 +166,14 @@ describe("ModelChart", () => {
     expect(effort()).toBe("high");
     expect(stat("intelligence")).toBe("35.2");
     expect(document.querySelector("[data-chart-reticle]")?.hasAttribute("data-ghost")).toBe(false);
+  });
+
+  it("explains an unavailable engine without offering installation", async () => {
+    await mount({ slow: true });
+    await key("3");
+    expect(document.querySelector('[data-chart-lab="grok"]')?.getAttribute("aria-label")).toContain("Unavailable");
+    expect(document.querySelector('[role="status"]')?.textContent).toContain("Unavailable");
+    expect(document.querySelector<HTMLButtonElement>("[data-chart-pick]")?.disabled).toBe(true);
   });
 
   it("shows a signed-out lab locked and never picks it", async () => {

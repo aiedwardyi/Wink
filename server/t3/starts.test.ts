@@ -109,6 +109,125 @@ it("keeps internal wakes off the visible queue and reports a cancelled dispatch"
   await app.close();
 });
 
+it("starts a message only once its engine's update has ended, and Stop takes it back meanwhile", async () => {
+  const gate = () => {
+    let resolve!: () => void;
+    return { promise: new Promise<void>(done => { resolve = done; }), resolve: () => resolve() };
+  };
+  const updates = new Map([["codex", gate()]]);
+  const { app } = setup({ updating: (id: string) => updates.get(id)?.promise });
+  const starting = app.start("a", "after the update", {});
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(sent).toHaveLength(0);
+  const first = updates.get("codex")!;
+  updates.delete("codex");
+  first.resolve();
+  await starting;
+  expect(sent.map(input => input.text)).toEqual(["after the update"]);
+  finish(sent[0]);
+  expect(app.writer("a")).toBeUndefined();
+
+  updates.set("codex", gate());
+  const onDispatchError = vi.fn();
+  const stopped = app.start("a", "taken back", { onDispatchError });
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  expect(await app.interrupt("home", "another turn")).toBe(false);
+  expect(app.writer("a")).toBe("home");
+  expect(await app.interrupt("home")).toBe(true);
+  expect(await stopped).toEqual({ cancelled: true, unsent: true, threadId: "home" });
+  expect(onDispatchError).toHaveBeenCalledOnce();
+  expect(app.writer("a")).toBeUndefined();
+
+  const asked = app.ask("a", "question", null);
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  await app.interrupt("home");
+  expect((await asked).replied).toBe(false);
+  const closing = app.start("a", "quit meanwhile", {});
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  await app.close();
+  expect(await closing).toMatchObject({ cancelled: true });
+  expect(sent).toHaveLength(1);
+});
+
+it("answers Stop at once while a second message waits for the same update, and still starts that one", async () => {
+  let updated!: () => void;
+  let updating: Promise<void> | undefined = new Promise(resolve => { updated = resolve; });
+  const { app } = setup({ updating: () => updating });
+  const first = app.start("a", "taken back", { sendId: "one" });
+  await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+  const second = app.start("a", "stays", {});
+  await new Promise(resolve => setImmediate(resolve));
+  expect(await app.interrupt("home")).toBe(true);
+  expect(await first).toEqual({ cancelled: true, unsent: true, threadId: "home" });
+  expect(sent).toHaveLength(0);
+  updating = undefined;
+  updated();
+  await second;
+  // The same message once more, because its answer got lost on the way.
+  expect(await app.start("a", "taken back", { sendId: "one" })).toEqual(await first);
+  expect(sent.map(input => input.text)).toEqual(["stays"]);
+  finish(sent[0]);
+  expect(rows().map(row => row.text)).not.toContain("Stopped");
+  await app.close();
+});
+
+async function phone(app: ReturnType<typeof setup>["app"]) {
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), "desktop"));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/bots/a";
+  return {
+    async call(method: string, path: string, body: object = {}) {
+      const res = await fetch(base + path, { method, body: JSON.stringify(body) });
+      return { status: res.status, ...await res.json() as object };
+    },
+    async close() { http.close(); await app.close(); },
+  };
+}
+
+it("answers a repeat of a message the chat already has while the picked engine updates", async () => {
+  let updating: Promise<void> | undefined;
+  const { app } = setup({ updating: () => updating });
+  const { call, close } = await phone(app);
+  try {
+    await app.start("a", "running", {});
+    const press = { text: "next", sendId: "next", actedAt: 1, sendSeq: 1 };
+    const queued = await call("POST", "/messages", press);
+    expect(queued).toMatchObject({ queued: true, queueId: "next" });
+    updating = new Promise(() => {});
+    // The phone missed that answer and asks again.
+    expect(await call("POST", "/messages", press)).toEqual(queued);
+    expect(sent).toHaveLength(2);
+  } finally { await close(); }
+});
+
+it("gives a stopped message back while another one waits, and starts it on a new press of Send", async () => {
+  let updated!: () => void;
+  let updating: Promise<void> | undefined = new Promise(resolve => { updated = resolve; });
+  const { app } = setup({ updating: () => updating });
+  const { call, close } = await phone(app);
+  try {
+    const press = { text: "first", sendId: "first", actedAt: 1, sendSeq: 1 };
+    const first = call("POST", "/messages", press);
+    await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+    const second = app.start("a", "second", {});
+    expect(await app.interrupt("home")).toBe(true);
+    const back = await first;
+    expect(back).toMatchObject({ cancelled: true, unsent: true });
+    // The phone missed that answer. Its repeat does not wait behind the second message.
+    expect(await call("POST", "/messages", press)).toEqual(back);
+    expect(sent).toHaveLength(0);
+    updating = undefined;
+    updated();
+    await second;
+    finish(sent[0]);
+    expect(await call("POST", "/messages", { ...press, actedAt: 2, sendSeq: 3 })).toMatchObject({ message: { text: "first" } });
+    expect(sent.map(input => input.text)).toEqual(["second", "first"]);
+    finish(sent[1]);
+  } finally { await close(); }
+});
+
 it("does not turn a read-only borrowed reader into an ordinary tool user", async () => {
   const { app } = setup();
   await expect(app.start("a", "read", { webReader: true })).rejects.toThrow(/read.only/i);
@@ -204,6 +323,54 @@ it("accepts a phone POST without generated ids and ignores attempts to set inter
     expect(started.mock.calls[0][2]?.commsDepth).toBeFalsy();
     finish(sent[0]);
     expect(rows().map(m => m.text)).toEqual(["phone", "visible answer"]);
+  } finally {
+    http.close();
+    await app.close();
+  }
+});
+
+it("keeps both sides of a voice exchange once while a job is running", async () => {
+  let notify!: (change: object) => void;
+  const { app } = setup({ record: { store: { onChange(fn: typeof notify) { notify = fn; return () => {}; } } } });
+  try {
+    await app.start("a", "job");
+    for (const role of ["user", "bot"]) {
+      const message = { id: role, role, text: "spoken " + role, kind: "text", call: { id: "c-0123456789ab" } };
+      notify({ type: "message", threadId: "home", message });
+      notify({ type: "message", threadId: "home", message });
+    }
+    await Promise.resolve();
+    finish(sent[0]);
+    expect(rows().map(row => row.text)).toEqual(["job", "spoken user", "spoken bot", "visible answer"]);
+    expect(sent).toHaveLength(1);
+  } finally { await app.close(); }
+});
+
+it("keeps a spoken job on the ordinary bot turn with its call tag and one answer", async () => {
+  const { app, started } = setup();
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), "desktop"));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  try {
+    const url = "http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/bots/a/messages";
+    const call = { id: "c-0123456789ab", order: true };
+    const res = await fetch(url, { method: "POST", body: JSON.stringify({
+      text: "check the menu", call: { ...call, voice: true }, autoApprove: true, commsDepth: 3,
+    }) });
+    expect(res.ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ engine: "codex", model: "gpt-5.5", text: "check the menu" });
+    expect(sent[0]).not.toHaveProperty("internal");
+    expect(started.mock.calls[0][2]?.commsDepth).toBeFalsy();
+    finish(sent[0]);
+    expect(rows().map(row => row.text)).toEqual(["check the menu", "visible answer"]);
+    expect(rows()[0]).toMatchObject({ role: "user", call });
+    expect(rows()[0]).not.toHaveProperty("call.voice");
+    const sameBot = { id: "c-0123456789ab", sameBot: true };
+    const again = await fetch(url, { method: "POST", body: JSON.stringify({ text: "read it", call: sameBot }) });
+    expect(again.ok).toBe(true);
+    finish(sent[1]);
+    expect(rows().slice(2)).toMatchObject([{ role: "user", call: sameBot }, { role: "bot", call: sameBot }]);
   } finally {
     http.close();
     await app.close();

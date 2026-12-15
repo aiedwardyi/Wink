@@ -25,7 +25,7 @@ async function openWithLockedHistory(whileLocked?: (open: ReturnType<typeof open
   const path = join(root, "whats-new.json");
   const lock = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
     "$ErrorActionPreference='Stop'; $file=[IO.File]::Open($env:LOCK_TARGET,'Open','Read','None'); [Console]::WriteLine('held'); [void][Console]::ReadLine(); $file.Dispose()",
-  ], { env: { ...process.env, LOCK_TARGET: path }, windowsHide: true, timeout: 10_000 });
+  ], { env: { ...process.env, LOCK_TARGET: path }, windowsHide: true, timeout: 60_000 });
   const exited = once(lock, "exit");
   try {
     const [status] = await Promise.race([once(lock.stdout, "data"), exited]);
@@ -39,7 +39,8 @@ async function openWithLockedHistory(whileLocked?: (open: ReturnType<typeof open
   }
 }
 
-describe("whats new", () => {
+// PowerShell can need more than ten seconds to start on a slow machine.
+describe("whats new", { timeout: 60_000 }, () => {
   it("never shows on a fresh install, then offers the next update", () => {
     expect(openWhatsNew(root, "1.0.246").pending()).toBeNull();
     expect(seenFile()).toEqual({ seen: "1.0.246" });

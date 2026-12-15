@@ -205,14 +205,17 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
     if (closed) return;
     if (controller) return controller;
     const held = controller = issueController();
-    held.catch(() => { if (controller === held) controller = undefined; });
+    held.catch(error => {
+      if (controller === held) controller = undefined;
+      console.warn("Chat control unavailable", error.name);
+    });
     return held;
   }
   async function control(use) {
     if (closed) throw new Error("Trial closed");
     const held = prepareControl();
-    if (!await accepted(await held) && controller === held && !closed) controller = issueController();
-    const grant = await controller;
+    if (!await accepted(await held) && controller === held && !closed) controller = undefined;
+    const grant = await prepareControl();
     if (closed) throw new Error("Trial closed");
     return use(new WebSocket(origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2", {
       headers: { authorization: "Bearer " + grant.token },
@@ -240,9 +243,9 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
           JSON.stringify(state).includes(web.token)) throw new Error("Unexpected browser grant");
       return state;
     },
-    rpc() {
+    rpc(ackWindow) {
       // Node's WebSocket supports handshake headers. The page never gets a bearer or ticket.
-      return new WebSocket(origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2", {
+      return new WebSocket(origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2" + (ackWindow ? "&ackWindow=" + ackWindow : ""), {
         headers: authorization(),
       });
     },

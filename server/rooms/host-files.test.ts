@@ -192,6 +192,14 @@ describe("a host bot's picture in a room with people", () => {
     return { bot, status: res.writeHead.mock.calls[0]![0] as number, body: JSON.parse(res.end.mock.calls[0]![0]) };
   }
 
+  it("allows pictures outside the project on Auto and keeps Ask inside the project", async () => {
+    const id = group.memberIds[0]!;
+    store.patchBot(id, { cwd: undefined, autoApprove: false });
+    expect((await showCat()).status).toBe(403);
+    store.patchBot(id, { autoApprove: true });
+    expect((await showCat()).status).toBe(201);
+  });
+
   it("reaches teammates as a room file on the bot's own line, and stays inline on the host", async () => {
     mkdirSync(ATTACHMENTS_DIR, { recursive: true });
     const attachments = readdirSync(ATTACHMENTS_DIR);

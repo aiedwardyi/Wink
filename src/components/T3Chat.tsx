@@ -18,6 +18,7 @@ import { workerAnchors, listedSessionId } from "@/lib/worker-runs";
 import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { useT3Session, type T3Session } from "@/state/t3-session";
 import { SteerMarker, showSteer, useModelDividers } from "../../lab/t3/chat/view";
+import { ShownImage } from "./AttachmentPreview";
 import { ChatView, PinnedBanner } from "./ChatView";
 import { ChatReturn } from "./ChatReturn";
 import { MessageMenu, SelectionMenu, messageMenuProps, endSelectMode, type MessageMenuRequest } from "./MessageMenu";
@@ -68,9 +69,6 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const signIn = signedOut && selection && (usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId) ?? instance);
   const missing = selection && chat.picker.state.instances.length > 0 && !signedOut &&
     !instance?.models.options.some(row => row.id === selection.model && (!selection.effort || row.effortLevels?.includes(selection.effort)));
-  useLayoutEffect(() => {
-    if (selection && instance) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection, instance });
-  }, [bot.threadId, selection, instance, dispatch]);
   const divider = useModelDividers(rows, engine, chat.picker.state.instances);
   const scroll = useRef<HTMLDivElement>(null);
   const selectReply = useReplyFocus(chat.selectReply, scroll);
@@ -178,6 +176,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
                 {row === rows.at(-1) && last && !thread?.busy && <button className="ml-3 text-accent" disabled={chat.disabled} onClick={() => void chat.retry(last)}>Retry</button>}
               </div>;
             }
+            if (row.kind === "screen") return row.image ? <ShownImage key={row.id} name={row.image} caption={row.text} /> : null;
             if (row.kind !== "text" || (!row.text && !row.stopped) || row.quick) return null;
             const user = row.role === "user";
             const menuProps = messageMenuProps(row.text ? { threadId: bot.threadId, message: row, copyText: row.text,

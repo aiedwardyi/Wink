@@ -20,6 +20,30 @@ function compile(body: string, deps: Record<string, unknown>) {
   return new Function(...Object.keys(deps), `{${javascript}}`)(...Object.values(deps));
 }
 
+it("refreshes the stopped group member when the driver finally releases the thread", () => {
+  const start = source.indexOf('  if (event.type === "turn.completed") {', source.indexOf("const turnOwnerId = bot?.id"));
+  const settle = source.slice(start, source.indexOf("  const capturePictures =", start));
+  const bot = { id: "member", busy: false };
+  const dispatchedThreads = new Map([["member", "room"], ["other", "another-room"]]);
+  const broadcast = vi.fn();
+  const deps = {
+    event: { type: "turn.completed", threadId: "room", turnId: "turn" },
+    group: { id: "group", busyBotId: null }, turnOwnerId: undefined,
+    dispatchedThreads, peerReplyComm: new Map(), store: { bot: (id: string) => id === bot.id ? bot : undefined },
+    turnRegistry: { get: () => ({ botId: bot.id }) },
+    roomTurnLines: new Map([["room", { from: { botId: bot.id } }]]),
+    wireBot: () => ({ ...bot, busy: dispatchedThreads.has(bot.id) }), broadcast,
+  };
+  compile(settle, deps);
+  expect(broadcast).toHaveBeenCalledExactlyOnceWith({ kind: "bot", bot });
+  expect([...dispatchedThreads]).toEqual([["other", "another-room"]]);
+
+  dispatchedThreads.set(bot.id, "new-room");
+  compile(settle, deps);
+  expect(dispatchedThreads.get(bot.id)).toBe("new-room");
+  expect(broadcast).toHaveBeenCalledTimes(1);
+});
+
 function rig(target: "bot" | "group") {
   const messages: Message[] = [];
   const state = { unread: false, busyBotId: "bot-1" as string | null };
@@ -79,6 +103,8 @@ function rig(target: "bot" | "group") {
     pushMessage: (message: Omit<Message, "id" | "at">) => messages.push({ id: `message-${messages.length}`, at: 1, ...message }),
   };
   if (tracker) deps.unreadTurns = compile(`${tracker.getText(parsed)}\nreturn unreadTurns;`, deps);
+  const start = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "replyStarted")!;
+  deps.replyStarted = compile(`${start.getText(parsed)}\nreturn replyStarted;`, deps);
   let turn = 0;
   return {
     state,

@@ -15,6 +15,7 @@ let host: HTMLDivElement;
 let streamed = false;
 class Live { onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void; close() { streamed = false; } }
 let stream = new Live();
+let near = (_node: Element) => true;
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
   { id: "b", nick: "BETA", git: true, editedAt: 1, path: "b.ts", files: [{ path: "b.ts", added: 3, removed: 0 }] },
@@ -42,6 +43,8 @@ beforeEach(() => {
   root = createRoot(host);
   vi.stubGlobal("EventSource", vi.fn(function () { stream = new Live(); streamed = false; return stream; }));
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  near = () => true;
+  vi.stubGlobal("IntersectionObserver", class { call: IntersectionObserverCallback; constructor(call: IntersectionObserverCallback) { this.call = call; } observe(node: Element) { this.call([{ isIntersecting: near(node) } as IntersectionObserverEntry], this as unknown as IntersectionObserver); } disconnect() {} });
   vi.stubGlobal("Worker", class { postMessage() {} terminate() {} });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
@@ -398,7 +401,16 @@ it("keeps the new diff when a folder event restores the earlier edit time", asyn
   expect(asked().filter(url => url.includes("path=a.txt"))).toHaveLength(3);
 });
 
-it("re-reads every file after a helper edit and keeps the last diff up while it loads", async () => {
+it("reads only the diffs near the view, not every changed file", async () => {
+  const files = Array.from({ length: 40 }, (_, i) => ({ path: `f${i}.ts`, added: 1, removed: 0, editedAt: 1 }));
+  near = node => ["f0.ts", "f1.ts", "f2.ts"].includes(node.closest("[data-path]")?.getAttribute("data-path") ?? "");
+  await act(async () => root.render(createElement(CodePane, { botId: "near", threadId: "t1" })));
+  await emit([{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files }]);
+  expect(asked().flatMap(url => url.includes("/file?") ? [new URL(url, "http://x").searchParams.get("path")] : [])).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
+  expect(host.querySelectorAll(".map-code-row")).toHaveLength(3);
+});
+
+it("re-reads only the edited file after a helper edit and keeps its last diff up while it loads", async () => {
   const disk: Record<string, string> = { "a.ts": "A-v1", "b.ts": "B-v1" };
   const gate: Array<() => void> = [];
   let hold = false;
@@ -410,22 +422,156 @@ it("re-reads every file after a helper edit and keeps the last diff up while it 
     if (hold) await new Promise<void>(go => gate.push(go));
     return Response.json({ lines: [{ kind: "add", text, line: 1 }] });
   }) as typeof fetch);
-  const at = (path: string, editedAt: number): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt, path, files: [{ path: "a.ts", added: 1, removed: 0 }, { path: "b.ts", added: 1, removed: 0 }] }];
+  const at = (a: number, b: number): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: Math.max(a, b), files: [{ path: "a.ts", added: 1, removed: 0, editedAt: a }, { path: "b.ts", added: 1, removed: 0, editedAt: b }] }];
   const text = (path: string) => host.querySelector(`.code-stream-file[data-path="${path}"] .code-diff`)?.textContent;
+  const reads = () => ["a.ts", "b.ts"].map(path => asked().filter(url => url.includes("/file?") && new URL(url, "http://x").searchParams.get("path") === path).length);
   await act(async () => root.render(createElement(CodePane, { botId: "edits", threadId: "t1" })));
-  await emit(at("b.ts", 1));
+  await emit(at(1, 1));
   expect(text("a.ts")).toContain("A-v1");
   disk["a.ts"] = "A-v2";
-  await emit(at("a.ts", 2));
+  await emit(at(2, 1));
   expect(text("a.ts")).toContain("A-v2");
+  expect(reads()).toEqual([2, 1]);
   disk["b.ts"] = "B-v2";
   hold = true;
-  await emit(at("b.ts", 3));
-  expect(text("a.ts")).toContain("A-v2");
+  await emit(at(2, 3));
+  expect(text("b.ts")).toContain("B-v1");
   hold = false;
   while (gate.length) { gate.shift()!(); await settle(); }
   expect(text("a.ts")).toContain("A-v2");
   expect(text("b.ts")).toContain("B-v2");
+  expect(reads()).toEqual([2, 2]);
+});
+
+// A layout for happy-dom: each section is its header plus its rows, or a Loading line until read; the stream clamps its scroll like a browser.
+function fakeLayout(view = 700) {
+  const ROW = 20, HEAD = 38, LOADING = 110;
+  const diffHeight = (diff: Element | null) => !diff ? 0 : diff.querySelectorAll(".map-code-row").length * ROW || LOADING;
+  const sections = () => [...host.querySelectorAll<HTMLElement>(".code-stream > [data-path]")];
+  const height = (el: Element) => el.matches("[data-path]") ? HEAD + diffHeight(el.querySelector(".code-diff")) : el.matches(".code-diff") ? diffHeight(el) : 0;
+  const top = (el: Element): number => {
+    if (el.matches(".code-diff")) return top(el.closest("[data-path]")!) + HEAD;
+    let at = 0;
+    for (const section of sections()) { if (section === el) return at; at += height(section); }
+    return 0;
+  };
+  const full = () => sections().reduce((sum, section) => sum + height(section), 0);
+  const scrolls = new WeakMap<Element, number>();
+  const clamp = (value: number) => Math.max(0, Math.min(value, full() - view));
+  const proto = HTMLElement.prototype;
+  const saved = ["offsetTop", "scrollTop", "clientHeight", "scrollHeight"].map(name => [name, Object.getOwnPropertyDescriptor(proto, name)] as const);
+  Object.defineProperty(proto, "offsetTop", { configurable: true, get(this: HTMLElement) { return this.matches("[data-path], .code-diff") ? top(this) : 0; } });
+  Object.defineProperty(proto, "clientHeight", { configurable: true, get(this: HTMLElement) { return this.matches(".code-stream") ? view : 0; } });
+  Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: HTMLElement) { return this.matches(".code-stream") ? Math.max(view, full()) : 0; } });
+  Object.defineProperty(proto, "scrollTop", { configurable: true,
+    get(this: HTMLElement) { return scrolls.get(this) ?? 0; },
+    set(this: HTMLElement, value: number) {
+      const next = this.matches(".code-stream") ? clamp(value) : value;
+      if (next === (scrolls.get(this) ?? 0)) return;
+      scrolls.set(this, next);
+      queueMicrotask(() => this.dispatchEvent(new Event("scroll")));
+    } });
+  const seen: Array<{ call: IntersectionObserverCallback; node: Element; last?: boolean }> = [];
+  const sized: Array<{ call: ResizeObserverCallback; nodes: Map<Element, number | undefined> }> = [];
+  vi.stubGlobal("IntersectionObserver", class {
+    call: IntersectionObserverCallback;
+    constructor(call: IntersectionObserverCallback) { this.call = call; }
+    observe(node: Element) { seen.push({ call: this.call, node }); }
+    disconnect() { for (let i = seen.length - 1; i >= 0; i--) if (seen[i]!.call === this.call) seen.splice(i, 1); }
+  });
+  vi.stubGlobal("ResizeObserver", class {
+    entry: { call: ResizeObserverCallback; nodes: Map<Element, number | undefined> };
+    constructor(call: ResizeObserverCallback) { this.entry = { call, nodes: new Map() }; sized.push(this.entry); }
+    observe(node: Element) { this.entry.nodes.set(node, undefined); }
+    unobserve(node: Element) { this.entry.nodes.delete(node); }
+    disconnect() { this.entry.nodes.clear(); sized.splice(sized.indexOf(this.entry), 1); }
+  });
+  // One frame: settle the scroll to the content, then tell the observers what changed.
+  const frame = () => {
+    let fired = false;
+    const box = host.querySelector<HTMLElement>(".code-stream");
+    if (box && scrolls.has(box)) scrolls.set(box, clamp(scrolls.get(box)!));
+    const scrollTop = box ? box.scrollTop : 0;
+    for (const entry of [...sized]) {
+      const changed = [...entry.nodes].filter(([node, last]) => node.isConnected && height(node) !== last).map(([node]) => node);
+      if (!changed.length) continue;
+      for (const node of changed) entry.nodes.set(node, height(node));
+      fired = true;
+      entry.call(changed.map(target => ({ target }) as ResizeObserverEntry), entry as unknown as ResizeObserver);
+    }
+    for (const entry of [...seen]) {
+      if (!entry.node.isConnected) continue;
+      const at = top(entry.node) - (box ? box.scrollTop : scrollTop);
+      const near = at < view * 2 && at + height(entry.node) > 0;
+      if (near === entry.last) continue;
+      entry.last = near;
+      fired = true;
+      entry.call([{ isIntersecting: near, target: entry.node } as IntersectionObserverEntry], entry as unknown as IntersectionObserver);
+    }
+    return fired;
+  };
+  const run = async () => {
+    for (let quiet = 0, i = 0; quiet < 3 && i < 200; i++) {
+      let fired = false;
+      await act(async () => { fired = frame(); });
+      await settle();
+      quiet = fired ? 0 : quiet + 1;
+    }
+  };
+  onTestFinished(() => { for (const [name, descriptor] of saved) { if (descriptor) Object.defineProperty(proto, name, descriptor); else delete (proto as unknown as Record<string, unknown>)[name]; } });
+  const place = (path: string) => {
+    const box = host.querySelector<HTMLElement>(".code-stream")!;
+    const section = host.querySelector<HTMLElement>(`.code-stream [data-path="${path}"]`)!;
+    return { top: section.offsetTop - box.scrollTop, rows: section.querySelectorAll(".map-code-row").length };
+  };
+  return { run, place, view };
+}
+
+it("keeps a file picked in Files on top while the sections before it load", async () => {
+  const files = Array.from({ length: 30 }, (_, i) => ({ path: `f${String(i).padStart(2, "0")}.ts`, added: 25, removed: 0, editedAt: 1 }));
+  vi.mocked(fetch).mockImplementation((async (url: string) => {
+    const u = new URL(String(url), "http://x");
+    if (!u.pathname.endsWith("/file")) return Response.json(u.pathname.endsWith("/flow") ? null : {});
+    return Response.json({ lines: Array.from({ length: 25 }, (_, i) => ({ kind: "add", text: `${u.searchParams.get("path")} ${i}`, line: i + 1 })) });
+  }) as typeof fetch);
+  const layout = fakeLayout();
+  await act(async () => root.render(createElement(CodePane, { botId: "pick", threadId: "t1" })));
+  await emit([{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files }]);
+  await layout.run();
+  expect(layout.place("f15.ts").rows).toBe(0);
+  await click(filesToggle());
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="f27.ts"]'));
+  await layout.run();
+  expect(layout.place("f27.ts")).toEqual({ top: 0, rows: 25 });
+  expect(host.querySelector(".code-rail-file[aria-current]")?.getAttribute("title")).toBe("f27.ts");
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="f29.ts"]'));
+  await layout.run();
+  const last = layout.place("f29.ts");
+  expect(last.rows).toBe(25);
+  expect(last.top).toBeGreaterThanOrEqual(0);
+  expect(last.top).toBeLessThan(layout.view - 38);
+  // Once the person scrolls, the pick lets go: sections that load later do not pull the stream back.
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="f12.ts"]'));
+  const box = host.querySelector<HTMLElement>(".code-stream")!;
+  await act(async () => { box.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); box.scrollTop = 0; });
+  await layout.run();
+  expect(box.scrollTop).toBe(0);
+});
+
+it("reads a file's diff again when the compared commit moves under it", async () => {
+  let fork = "one";
+  vi.mocked(fetch).mockImplementation((async (url: string) => {
+    const u = new URL(String(url), "http://x");
+    if (!u.pathname.endsWith("/file")) return Response.json(u.pathname.endsWith("/flow") ? null : {});
+    return Response.json({ lines: [{ kind: "add", text: `against ${fork}`, line: 1 }] });
+  }) as typeof fetch);
+  const at = (): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: 1, fork, files: [{ path: "a.ts", added: 1, removed: 0, editedAt: 1 }] }];
+  await act(async () => root.render(createElement(CodePane, { botId: "fork", threadId: "t1" })));
+  await emit(at());
+  expect(host.querySelector(".code-diff")?.textContent).toContain("against one");
+  fork = "two";
+  await emit(at());
+  expect(host.querySelector(".code-diff")?.textContent).toContain("against two");
 });
 
 it("lets Back close the helper picker without closing the pane", async () => {

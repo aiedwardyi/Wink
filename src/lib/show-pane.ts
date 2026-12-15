@@ -485,10 +485,18 @@ export function useMapThread(): string | null {
   return useSyncExternalStore(subscribe, () => mapping, () => null);
 }
 
-function openWorkers(threadId: string) {
+let workerChild: string | null = null;
+
+export function useWorkerChild(threadId?: string) {
+  return useSyncExternalStore(subscribe, () => working === threadId ? workerChild : null, () => null);
+}
+
+function openWorkers(threadId: string, child: string | null = null) {
+  const changed = child !== workerChild;
+  workerChild = child;
   addTab(threadId, "workers");
   const lifted = clearPeople(threadId);
-  if (working === threadId) { if (lifted) emit(); return; }
+  if (working === threadId) { if (changed || lifted) emit(); return; }
   working = threadId;
   leaveFile(threadId);
   checking = null;
@@ -501,9 +509,9 @@ function openWorkers(threadId: string) {
   emit();
 }
 
-export function showWorkers(threadId: string) {
+export function showWorkers(threadId: string, child?: string) {
   pick(threadId, "workers");
-  openWorkers(threadId);
+  openWorkers(threadId, child);
 }
 
 /** The thread whose pane is on the Workers tab. */

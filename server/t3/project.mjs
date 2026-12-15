@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { ensureCatalog } from "./providers.mjs";
 import { openT3 } from "../../lab/t3/runtime.mjs";
 import { bindLive } from "../../lab/t3/live/bind.mjs";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
@@ -21,8 +22,8 @@ function handoff(messages) {
   return lines.length ? "\n\nEarlier conversation in another folder, for reference only. Use the current folder.\n" + JSON.stringify(lines) : "";
 }
 
-export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot }) {
-  let runtime, binding, cwd, hooks, transfer, verify, settled, owner, screenEngine;
+export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot, verifyWake, exited }) {
+  let watchedHost, runtime, binding, cwd, hooks, transfer, verify, settled, owner, screenEngine;
   const retained = new Map();
   function releaseAccounts() {
     for (const release of retained.values()) release();
@@ -34,6 +35,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     settled = undefined;
   }
   async function close() {
+    watchedHost = undefined;
     try { await runtime?.close(); } finally {
       runtime = undefined;
       binding?.close();
@@ -43,13 +45,18 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
   }
 
   async function attach(bot) {
-    if (runtime && cwd === bot.cwd) return;
-    if (runtime && snapshot().busy) throw new Refusal(409, "Chat changed");
+    if (runtime && !runtime.closed && cwd === bot.cwd) return;
+    if (runtime && cwd !== bot.cwd && snapshot().busy) throw new Refusal(409, "Chat changed");
     await close();
     cwd = bot.cwd;
     const { threadId } = bot;
+    let bound;
     function attachThread(scope, projection, policy) {
-      bind(scope.t3ThreadId, bot.id, threadId, policy?.depth);
+      // Resuming the same feed changes the projection, not the active turn's tool binding.
+      if (policy || bound !== scope.t3ThreadId) {
+        bind(scope.t3ThreadId, bot.id, threadId, policy?.depth);
+        bound = scope.t3ThreadId;
+      }
       workers.attach(projection, scope);
     }
     const saved = store.binding();
@@ -87,10 +94,19 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
         store.bind({ cwd, name });
       },
       onThread: attachThread,
+      isScreenInput: store.isNative,
       beforeSend: () => verify(),
       startServer: async () => server(host()),
     };
     function server(running) {
+      if (watchedHost !== running) {
+        watchedHost = running;
+        void running.closed?.then(() => {
+          if (watchedHost !== running) return;
+          watchedHost = undefined;
+          exited?.(running);
+        });
+      }
       return { ...running, cwd, spare: running.cwd, access: undefined, close: async () => {},
         async renew(requested) {
           const next = engine ? await engine(requested) : host();
@@ -108,18 +124,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     }
   }
 
-  async function send(input, page) {
-    await attach(current());
-    const { engine } = input;
-    const selected = host().providers.find(p => p.instanceId === engine);
-    verify = () => {
-      if (current().cwd !== cwd || !selected) throw new Refusal(409, "Chat changed");
-      const driver = selected.driverKind;
-      if (host().route && ["codex", "claudeAgent"].includes(driver) && host().route({ ...input, engine: driver }) !== engine) {
-        throw new Refusal(409, "This account is unavailable or draining. Sign in again in Settings > Connections");
-      }
-    };
-    verify();
+  function accountOwner() {
     const running = host();
     if (owner !== running) {
       releaseAccounts();
@@ -130,6 +135,23 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
         releaseAccounts();
       });
     }
+    return running;
+  }
+
+  async function send(input, page) {
+    await attach(current());
+    const { engine } = input;
+    const selected = host().providers.find(p => p.instanceId === engine);
+    verify = () => {
+      verifyWake?.();
+      if (current().cwd !== cwd || !selected) throw new Refusal(409, "Chat changed");
+      const driver = selected.driverKind;
+      if (host().route && ["codex", "claudeAgent"].includes(driver) && host().route({ ...input, engine: driver }) !== engine) {
+        throw new Refusal(409, "The selected account changed. Try again.");
+      }
+    };
+    verify();
+    const running = accountOwner();
     const release = running.retain?.(engine);
     try {
       const receipt = await runtime.send(input, page);
@@ -137,7 +159,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
         if (owner !== running || retained.has(engine)) release();
         else retained.set(engine, release);
       }
-      transfer = "";
+      if (!running.prepareTurn) transfer = "";
       return receipt;
     } catch (error) {
       release?.();
@@ -145,6 +167,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     }
   }
   return {
+    get closed() { return !runtime || runtime.closed; },
     waitForProject() {
       if (runtime && current().cwd !== cwd && snapshot().busy) return (settled ??= Promise.withResolvers()).promise;
     },
@@ -155,21 +178,27 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       await attach(bot);
       // A first open creates the native thread, so its model and effort need the
       // finished account check. A thread that already exists opens right away.
-      if (initial && !binding.resume.registry.lookup(threadId)) await host().checking?.catch(() => {});
+      const creating = initial && !binding.resume.registry.lookup(threadId);
+      if (creating || (!initial && !host().checking)) await ensureCatalog(host());
       const scope = await runtime.resume(threadId, initial);
       screenEngine = initial?.instanceId ?? screenEngine;
       await runtime.refreshRights?.(threadId, screenEngine);
       return scope;
     },
+    resumed(engine) {
+      const running = accountOwner();
+      if (!retained.has(engine) && running.retain) retained.set(engine, running.retain(engine));
+    },
     idle, context() {
       if (current().cwd !== cwd) throw new Refusal(409, "Chat changed");
       return transfer;
     },
-    transferred() { transfer = ""; },
+    transferred(previous) { if (transfer === previous) transfer = ""; },
     refreshRights(instanceId) {
       screenEngine = instanceId ?? screenEngine;
       return runtime?.refreshRights?.(current().threadId, screenEngine);
     },
+    setModel: selection => runtime?.setModel?.(current().threadId, selection),
     approve: (...args) => runtime.approve(...args),
     open(options) {
       hooks = options;

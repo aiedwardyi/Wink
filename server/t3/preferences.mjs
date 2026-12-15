@@ -1,7 +1,4 @@
-import { selectModel } from "../../lab/t3/live/models.mjs";
-
-const nativeIds = new Map([["claude", "claudeAgent"], ["grok", "grokAgent"], ["antigravity", "gemini"]]);
-const sharedIds = new Map([...nativeIds].map(([shared, native]) => [native, shared]));
+import { nativeIds, sharedIds } from "./instance-ids.ts";
 
 // Wink saves a Gemini model with its effort in the name. The engine lists the model and its efforts apart.
 const tier = /^(gemini-.+)-(low|medium|high|xhigh)$/;
@@ -26,12 +23,12 @@ export function chatPreferences(instances, current, store, pick) {
     const bot = current();
     const saved = bot.pendingModelSelection ?? store.selection() ?? bot.modelSelection;
     const requested = native(saved);
-    if (saved.mode !== "automatic") return requested;
-    const options = instances();
-    try { return selectModel(options, requested); } catch {
-      const profile = options.find(p => p.instanceId === requested.instanceId) ?? options[0];
-      return profile ? { instanceId: profile.instanceId, model: profile.models.default } : requested;
-    }
+    const profile = instances().find(p => p.instanceId === requested.instanceId);
+    const option = profile?.models.options.find(row => row.id === requested.model);
+    // Another engine never answers for this bot unless the person picks it.
+    if (!option) return saved.mode === "automatic" && profile ? { instanceId: profile.instanceId, model: profile.models.default } : requested;
+    const { effort, ...choice } = requested;
+    return option.effortLevels?.includes(effort) ? requested : choice;
   }
   return {
     instances, selection,

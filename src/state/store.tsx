@@ -24,7 +24,7 @@ import {
 import { sameModelSelection } from "../../shared/model-selection";
 import { isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
-import { canAnswerCard } from "@/lib/open-question";
+import { canAnswerCard, updateOpenRequests } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
 import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
@@ -102,7 +102,7 @@ import {
   type TurnStreamState,
 } from "@/lib/turn-stage";
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
-import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
+import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
@@ -668,11 +668,13 @@ export function reducer(state: AppState, action: Action): AppState {
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
         if (group.messages.some((m) => m.id === action.message.id)) return state;
+        const messages = [...group.messages, action.message];
+        updateOpenRequests(group.messages, messages, action.message);
         return {
           ...state,
           groups: state.groups.map((g) => {
             if (g.id !== group.id) return g;
-            const chat = { ...g, messages: [...g.messages, action.message] };
+            const chat = { ...g, messages };
             return workerEvent(action.message) ? withWorkerProjection(chat) : chat;
           }),
         };
@@ -725,7 +727,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...holdOlderPatch(state, group, action.message),
           groups: state.groups.map((g) =>
             g.id === group.id
-              ? patchMessage(g, action.message)
+              ? patchMessage({ ...g, messages: patchGroupMessage(g.messages, action.message.id, () => action.message) }, action.message)
               : g,
           ),
         };
@@ -752,12 +754,6 @@ export function reducer(state: AppState, action: Action): AppState {
         ...(action.on ? withMascotMotion(state, action.botId, "launch") : state),
         provisioning: { ...state.provisioning, [action.botId]: action.on },
       };
-    case "t3SidebarModel": {
-      const { threadId, selection, instance } = action;
-      const cached = state.t3SidebarModels?.[threadId];
-      if (cached?.instance === instance && sameModelSelection(cached.selection, selection)) return state;
-      return { ...state, t3SidebarModels: { ...state.t3SidebarModels, [threadId]: { selection, instance } } };
-    }
     case "setModel":
       return updateBot(state, action.botId, (b) =>
         b.busy
@@ -1700,14 +1696,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const pending: { stop?: Promise<{ removed: boolean; returned: boolean }> } = {};
           postingBotSends.current.set(sendId, pending);
           let retainDraft = false;
+          const putBack = () => returnSendsToComposer(botDraftId(action.botId, threadId!), threadId!, [
+            { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+          ]);
           const restoreStopped = async (cancelled: boolean) => {
             if (!pending.stop || typeof threadId !== "string") return false;
             const { removed, returned } = await pending.stop;
             if (returned) return true;
             if (!removed && !cancelled) return false;
-            returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
-              { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
-            ]);
+            putBack();
             return true;
           };
           const post = () =>
@@ -1715,6 +1712,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               method: "POST",
               body: JSON.stringify({
                 text: action.text,
+                call: newChat && action.callId ? { id: action.callId, sameBot: true } : undefined,
                 replyToId: action.replyToId,
                 threadId,
                 sendId,
@@ -1736,6 +1734,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (body?.message && typeof body.threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
+              } else if (body?.unsent) {
+                // It was stopped before it started, here or in another window. Only this one still has its words.
+                if (typeof threadId === "string" && (keep || pending.stop)) putBack();
               } else if (pending.stop) {
                 const deleted = body?.queued && typeof body.queueId === "string" &&
                   await api(`/api/bots/${action.botId}/queue/${body.queueId}`, { method: "DELETE" }).catch(() => null);
@@ -2812,6 +2813,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           if (event.type === "content.delta") {
             if (!isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId)) break;
+            if (event.replace && event.streamKind === "assistant_text") clearStream(event.threadId);
             // Batch token deltas per animation frame (t3code-style): a fast
             // stream dispatches once per frame instead of once per token, so
             // the app tree re-renders at most ~60x/s while streaming.

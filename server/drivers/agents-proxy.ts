@@ -10,7 +10,7 @@
 //                                          immediately, the peer runs after your
 //                                          current turn finishes, the user sees
 //                                          the peer's reply as its own turn
-//   create_bot(name, role, instructions) → Chiefs can add a specialist to
+//   create_bot(name, role, instructions) → add a specialist to
 //                                          their own section
 //   create_channel(name, member_ids, …)  → open a shared room with existing
 //                                          bots (self is added automatically)
@@ -24,8 +24,8 @@
 //   usage_status()                        → the Usage page's % left and resets, read-only
 //   pc_load()                             → each PC's CPU and memory load, read-only
 //   list_routines()                       → inspect this bot's scheduled work
-//   propose_routine(...)                  → show a confirmation card for a new routine
-//   propose_routine_action(...)           → show a confirmation card for a routine change
+//   propose_routine(...)                  → schedule work or ask for confirmation
+//   propose_routine_action(...)           → change a routine or ask for confirmation
 //   wake_me(at, note) / wake_me(cancel)   → one-off wake of this bot in this chat, no card
 //   update_task_state(...)                → save goal, progress, blockers, and next action
 //   set_keep_going(on, start_after?)      → approve this task or delay an already-on switch
@@ -42,15 +42,16 @@
 //   OMB_HARNESS_URL  base URL of the harness (http://127.0.0.1:8799)
 //   OMB_BOT_ID       the calling bot's id (excluded from list_bots; sender)
 //   OMB_COMMS_TOKEN  shared secret for the localhost-only internal endpoints
-//   OMB_TURN_DEPTH   this turn's comms depth (the harness refuses recursion)
+//   OMB_TURN_DEPTH   this turn's comms depth
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { TEAM_REPORT_TOOL } from "./team-report-tool.ts";
 
 import { FORUM_STUCK_RULE } from "../../shared/forum-rule.ts";
 import { CREDENTIAL_BROKER, CREDENTIAL_TARGETS, customCredentialId, isBrokeredCredentialId, isCredentialTargetId, parseCustomService } from "../../shared/credential-request.ts";
-import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
+import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
+import { intervalText } from "../routine-interval.ts";
 import { recordToolSchemas } from "../turn-timing.ts";
 import { createToolCatalog, deferOptional } from "./tool-catalog.ts";
 import { WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
@@ -63,7 +64,6 @@ const DEPTH = Number(process.env.OMB_TURN_DEPTH ?? "0") || 0;
 // Machine-wide mounts outside a bot turn have no identity and get no tools.
 const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
 // Routine inspection and delegation waits stay callable without proactive prompt guidance.
-const PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats"]);
 // A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
 export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
@@ -71,7 +71,7 @@ const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
 const verifyCalls = new Map<unknown, AbortController>();
 
 const VERIFY_SITE_TOOL = {
-  name: "verify_site",
+  name: VERIFY_TOOL,
   description: "After every change that renders in a browser, call verify_site before saying done, unless the user says not to. Checks static files in any folder or a local dev server, hidden in a real browser on desktop and phone. Fix reported problems in this turn, then recheck at most twice. Reports page errors, dead links, phone sideways scroll, missing phone menus and leftover copy, with locations and reproduction steps. Not checked means unverified; form delivery is never proved.",
   inputSchema: {
     type: "object",
@@ -101,13 +101,14 @@ const ROUTINE_SCHEDULE_SCHEMA = {
   type: "object",
   additionalProperties: false,
   description:
-    'Either {"type":"once","at":RFC3339} for one future run, {"type":"weekly","time":"HH:MM","weekdays":[...]} for chosen days, or {"type":"daily","time":"HH:MM"} to run every day. Sub-day intervals (every N minutes/hours) are not supported.',
+    'Use {"type":"interval","minutes":15} or {"type":"interval","hours":2} for repeats, {"type":"once","at":RFC3339} for one future run, {"type":"weekly","time":"HH:MM","weekdays":[...]} for chosen days, or {"type":"daily","time":"HH:MM"} for every day.',
   properties: {
     type: {
       type: "string",
-      enum: ["once", "weekly", "daily"],
-      description: "once = a single future run; weekly = chosen weekdays; daily = every day of the week.",
+      enum: ["once", "weekly", "daily", "interval"],
     },
+    minutes: { type: "integer", minimum: 1, description: "Interval in minutes. Choose minutes or hours." },
+    hours: { type: "integer", minimum: 1, description: "Interval in hours. Choose minutes or hours." },
     at: {
       type: "string",
       description:
@@ -141,7 +142,7 @@ const SHORT_WEEKDAYS = {
 
 const SUPPORTED_SCHEDULES =
   'Supported schedules: {"type":"once","at":"2026-09-01T09:00:00+05:30"} (future RFC3339 with explicit offset), ' +
-  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, or {"type":"daily","time":"09:00"} for every day.';
+  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"}, or {"type":"interval","minutes":15}.';
 
 /** The outcome of coercing a model-sent schedule: the harness-dialect
  * schedule, or a message telling the model exactly what to send instead. */
@@ -198,8 +199,12 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
     }
     return { schedule: { type: "weekly", time, weekdays: normalized } };
   }
-  if (type === "interval" || type === "cron" || type === "hourly" || type === "minutes") {
-    return { error: `Routines cannot run on sub-day intervals. ${SUPPORTED_SCHEDULES} Pick the closest daily or weekly time and tell the user about this limit.` };
+  if (type === "interval") {
+    const value = raw.minutes ?? raw.hours;
+    if ((raw.minutes != null && raw.hours != null) || typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+      return { error: "Choose one positive whole number of minutes or hours." };
+    }
+    return { schedule: { type, minutes: raw.minutes == null ? value * 60 : value } };
   }
   return { error: `Unknown schedule type "${type || "(missing)"}". ${SUPPORTED_SCHEDULES}` };
 }
@@ -282,10 +287,11 @@ const TOOLS = [
   ...BOARD_TOOLS,
   {
     name: "list_bots",
-    description: DEPTH > 0
-      ? "Inspect the other bots in your Wink workspace, your own section first, with their section, model and whether they're busy."
-      : "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability, not to survey the team before answering.",
-    inputSchema: { type: "object", properties: {} },
+    description: "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability.",
+    inputSchema: { type: "object", properties: {
+      groupJobs: { type: "boolean", description: "Only shared helper statuses in this group, without terminal content." },
+      jobId: { type: "string", description: "Look up one shared round by ID in this group." },
+    } },
   },
   {
     name: "update_task_state",
@@ -418,7 +424,7 @@ const TOOLS = [
   {
     name: "create_bot",
     description:
-      "Create a specialist bot in your section. Only a section's Chief of Staff may use this. The new bot runs on model and effort if given, else yours, copies your approval and connected-app settings, and can then receive work through delegate_bot. Create only the smallest useful team. If the user asked for a shared channel or two-bot room, call create_channel next with this bot in member_ids — do not leave them only in the new bot's 1:1.",
+      "Create a specialist bot in your section. Available to the section's Chief of Staff and bots on Auto working for their owner. The new bot runs on model and effort if given, else yours, copies your approval and connected-app settings, and can then receive work through delegate_bot. Create only the smallest useful team. If the user asked for a shared channel or two-bot room, call create_channel next with this bot in member_ids — do not leave them only in the new bot's 1:1.",
     inputSchema: {
       type: "object",
       properties: {
@@ -428,7 +434,7 @@ const TOOLS = [
         model: { type: "string", description: "Model picker id, any engine." },
         effort: { type: "string", description: "low, medium, high, ..." },
       },
-      required: ["name", "role", "instructions"],
+      required: ["name"],
     },
   },
   {
@@ -497,7 +503,7 @@ const TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
-        path: { type: "string", description: "Absolute path to the image file, inside your project or workspace folder." },
+        path: { type: "string", description: "Absolute path to a local image. In Ask mode, use your project or workspace folder." },
         caption: { type: "string", description: "Optional short caption." },
       },
       required: ["path"],
@@ -616,7 +622,7 @@ const TOOLS = [
   {
     name: "propose_routine",
     description:
-      "Prepare a new routine after the user explicitly asks to schedule recurring or future work. Call list_routines first for relative dates or times so you use its authoritative current time and timezone. This only creates a durable confirmation card; it does NOT enable the routine. Resolve ambiguous dates, times, timezone, destination, or instructions with the user first, and always give one-time schedules an explicit RFC3339 offset. After calling it, end the turn and do not claim the routine exists until the user confirms the card.",
+      "Schedule recurring or future work at the user's request. Use list_routines for relative dates and times. Resolve ambiguous details with the user and include an explicit RFC3339 offset for one-time schedules. Auto applies immediately. On Ask, wait for the user to confirm the card.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -627,7 +633,7 @@ const TOOLS = [
   {
     name: "propose_routine_action",
     description:
-      "Prepare a user-requested change to one of this bot's existing routines. This only creates a durable confirmation card; it does NOT apply the change. Use list_routines first to get the routine id. After calling it, end the turn and do not claim the action completed until the user confirms the card.",
+      "Change a routine at the user's request. Use list_routines to get the routine id. Auto applies immediately. On Ask, wait for the user to confirm the card.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -666,7 +672,7 @@ const TOOLS = [
   {
     name: "set_keep_going",
     description:
-      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. Turning on requires a user-typed turn; off works in any turn. start_after delays an already-on switch in any turn.",
+      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. On Auto you can start or retry after no progress in your own chat. On Ask or after the person stops you, wait for a message they type. You can turn it off in any turn. start_after delays an already-on switch in any turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -693,7 +699,7 @@ const TOOLS = [
   },
   {
     name: "no_reply_needed",
-    description: "Call once on a turn woken by an automated message (pane note, worker report, peer note) when the user needs nothing from it. After it returns, stop: no text, no more tool calls.",
+    description: "End a turn that needs no reply.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {
@@ -797,7 +803,7 @@ function jsonRecord(value: unknown): value is Json {
 
 function routineRow(routine: Json): string {
   const schedule = jsonRecord(routine.schedule) ? routine.schedule : {};
-  const when = schedule.type === "once"
+  const when = schedule.type === "interval" ? intervalText(Number(schedule.minutes)) : schedule.type === "once"
     ? `once ${String(schedule.at ?? "")}`
     : `${String(schedule.type ?? "weekly")} ${String(schedule.time ?? "")} ${Array.isArray(schedule.weekdays) ? schedule.weekdays.join(",") : ""}`.trimEnd();
   return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}`;
@@ -823,8 +829,9 @@ function routineFields(args: Json): { fields: Json; error?: string } {
   return { fields };
 }
 
-function confirmationResult(r: Json, fallback: string): { text: string } {
+function routineResult(r: Json, fallback: string): { text: string } {
   const summary = typeof r.summary === "string" && r.summary.trim() ? `\n\n${r.summary.trim()}` : "";
+  if (r.applied === true) return { text: `Applied ${fallback} (id: ${r.resultId}).${summary}` };
   return {
     text: `A confirmation card is now visible to the user for ${fallback}.${summary}\n\nThis change has not been applied yet. End this turn and wait for the user to confirm or deny the card; do not claim the routine was created or changed before confirmation.`,
   };
@@ -844,6 +851,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: JSON.stringify(r), ...(r.error ? { isError: true } : {}) };
   }
   if (name === "list_bots") {
+    if (args.groupJobs === true || args.jobId !== undefined) {
+      const result = await api("/api/internal/helper-jobs", { method: "POST", body: JSON.stringify({ lookup: args.jobId }) });
+      return { text: JSON.stringify(result.helpers ?? []) };
+    }
     const r = await api(`/api/internal/agents?self=${encodeURIComponent(BOT_ID)}`);
     const bots = (r.bots as Array<Json>) ?? [];
     if (!bots.length) return { text: "No other bots yet." };
@@ -852,7 +863,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       const about = b.description ? ` (${String(b.description).slice(0, 120)})` : "";
       return `- ${b.name}${role}${about} [id: ${b.id}${b.section ? `, section: ${b.section}` : ""}, model: ${b.model}${b.busy ? ", busy" : ""}]`;
     });
-    const heading = DEPTH > 0 ? "Other bots in your Wink workspace:" : "Other bots you can message with ask_bot:";
+    const heading = "Other bots you can message with ask_bot:";
     return { text: `${heading}\n${lines.join("\n")}` };
   }
   if (name === "update_task_state") {
@@ -964,19 +975,15 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   }
   if (name === "create_bot") {
     const botName = String(args.name ?? "").trim();
-    const role = String(args.role ?? "").trim();
-    const instructions = String(args.instructions ?? "").trim();
-    if (!botName || !role || !instructions) {
-      return { text: "create_bot needs name, role, and instructions.", isError: true };
-    }
+    if (!botName) return { text: "create_bot needs a name.", isError: true };
     const r = await api(`/api/internal/create-bot`, {
       method: "POST",
       body: JSON.stringify({
         fromBotId: BOT_ID,
         fromThreadId: THREAD_ID,
         name: botName,
-        role,
-        instructions,
+        role: args.role,
+        instructions: args.instructions,
         model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
         effort: typeof args.effort === "string" && args.effort.trim() ? args.effort.trim() : undefined,
       }),
@@ -1174,7 +1181,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
         routine,
       }),
     });
-    return confirmationResult(r, `the new routine “${routine.name}”`);
+    return routineResult(r, `the new routine “${routine.name}”`);
   }
   if (name === "propose_routine_action") {
     const routineId = String(args.routine_id ?? "").trim();
@@ -1205,7 +1212,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       method: "POST",
       body: JSON.stringify(body),
     });
-    return confirmationResult(r, `${action.replace("_", " ")} on routine ${routineId}`);
+    return routineResult(r, `${action.replace("_", " ")} on routine ${routineId}`);
   }
   if (name === "wake_me") {
     if (typeof args.cancel === "string" && args.cancel.trim()) {
@@ -1265,7 +1272,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   return { text: `Unknown tool: ${name}`, isError: true };
 }
 
-const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => (DEPTH === 0 || PEER_TOOLS.has(tool.name)) && (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
+const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
 const catalog = process.env.OMB_WINK_TOOL_CATALOG === "1" ? createToolCatalog(eligibleTools) : undefined;
 const listedTools = catalog?.tools ?? (process.env.OMB_WINK_TOOL_DEFER === "1" ? deferOptional(eligibleTools) : eligibleTools);
 
@@ -1310,7 +1317,6 @@ export async function handle(msg: Json) {
         args = call.arguments as Json;
       }
       if (!TOOLS_ENABLED || !TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
-      if (DEPTH > 0 && !PEER_TOOLS.has(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
       if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, `${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`, true);
       const verify = name === VERIFY_SITE_TOOL.name ? new AbortController() : null;
       if (verify) verifyCalls.set(id, verify);

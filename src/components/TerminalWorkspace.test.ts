@@ -1668,7 +1668,12 @@ it("keeps a worker pane selected and listed and shows the error when Close pane 
 it("keeps an exited pane listed as an ended row that still opens until the host closes it", async () => {
   const f = paneFixture();
   f.snapshot.panes[0].exited = true;
-  await f.render();
+  const messages: Message[] = [
+    { id: "first", at: 1, role: "bot", kind: "launch", text: "Launched one\nSession: pane-one" },
+    { id: "second", at: 2, role: "bot", kind: "launch", text: "Launched two\nSession: pane-two" },
+  ];
+  const bot = { ...f.props.bot, messages };
+  await f.render({ ...f.props, bot });
   expect((await paneRows()).map(({ nick, state }) => [nick, state])).toEqual([["two", "working"], ["one", "ended"]]);
   await act(async () => { f.exit({ id: "pane-two", exitCode: 0 }); });
   expect((await paneRows()).map(({ nick, state }) => [nick, state])).toEqual([["one", "ended"], ["two", "ended"]]);

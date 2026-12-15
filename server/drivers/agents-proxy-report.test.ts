@@ -36,7 +36,7 @@ it.each([0, 1])("replays recorded agent requests at depth %s", async (depth) => 
   const list = await rpc(reply.list, handle);
   const names = list.result.tools.map((tool: { name: string }) => tool.name);
   expect(names).toContain("check_delegation");
-  expect(names.includes("ask_bot")).toBe(depth === 0);
+  expect(names).toContain("ask_bot");
   const fetch = vi.fn(async () => new Response(JSON.stringify({ status: "done", toBotName: "Helper", result: "All done." })));
   vi.stubGlobal("fetch", fetch);
   const result = await rpc({ jsonrpc: "2.0", id: delegation.call.id, method: "tools/call", params: {
@@ -53,17 +53,11 @@ it.each([0, 1])("replays recorded agent requests at depth %s", async (depth) => 
   const ask = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {
     name: "ask_bot", arguments: { bot_id: "helper", message: "hello" },
   } }, handle);
-  expect(ask).toMatchObject({ id: 3, result: { isError: depth > 0, content: [{ type: "text", text: depth > 0
-    ? "ask_bot is unavailable in peer turns."
-    : "Helper replied:\nhi from helper" }] } });
-  if (depth > 0) {
-    expect(fetch).not.toHaveBeenCalled();
-  } else {
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:8799/api/internal/ask-bot", expect.objectContaining({
-      method: "POST", body: JSON.stringify({ fromBotId: "fixture-bot", fromThreadId: "fixture-thread", toBotId: "helper", message: "hello", depth: 0 }),
-    }));
-  }
+  expect(ask).toMatchObject({ id: 3, result: { isError: false, content: [{ type: "text", text: "Helper replied:\nhi from helper" }] } });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:8799/api/internal/ask-bot", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ fromBotId: "fixture-bot", fromThreadId: "fixture-thread", toBotId: "helper", message: "hello", depth }),
+  }));
 });
 
 it.each([0, 1, 2])("describes the bot roster at depth %s", async (depth) => {
@@ -79,14 +73,8 @@ it.each([0, 1, 2])("describes the bot roster at depth %s", async (depth) => {
   expect(result.result.isError).toBe(false);
   expect(result.result.content[0].text).toContain("Helper");
   expect(result.result.content[0].text).toContain("section: Work");
-  if (depth === 0) {
-    expect(tool.description).toContain("you can message");
-    expect(result.result.content[0].text).toContain("message with ask_bot");
-  } else {
-    expect(tool.description).not.toContain("you can message");
-    expect(tool.description).not.toContain("ask_bot");
-    expect(result.result.content[0].text).not.toContain("ask_bot");
-  }
+  expect(tool.description).toContain("you can message");
+  expect(result.result.content[0].text).toContain("message with ask_bot");
 });
 
 describe("recorded team report MCP requests", () => {

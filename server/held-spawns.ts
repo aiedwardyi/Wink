@@ -1,6 +1,5 @@
 // quiet-end cuts a turn at no_reply_needed before the model reads a sibling terminal_spawn's hold,
 // so a hold still open when its turn settles comes back to the bot as one note and a wake.
-import { PLAYBOOK_HOLD } from "./harness-playbook.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 
@@ -8,10 +7,8 @@ import type { Message } from "./store.ts";
 interface Hold { botId: string; turnThread: string; card: string; text: string }
 type Sent = { threadId: string; id: string };
 
-// The playbook hold asks for a different command, so only a playbook read settles it.
-const PLAYBOOK = "\0playbook";
 const SENT_PER_BOT = 50;
-const holdKey = (card: string, text: string) => text === PLAYBOOK_HOLD ? PLAYBOOK : card.replace(/\\/g, "/");
+const holdKey = (card: string) => card.replace(/\\/g, "/");
 
 export const heldSpawnNote = (text: string) => `[Wink note, automated, not from the person. Your terminal_spawn was not sent: ${text}]`;
 
@@ -52,15 +49,12 @@ export function createHeldSpawns(deps: {
   };
   return {
     held(botId: string, turnThread: string, card: string, text: string): void {
-      const hold = { botId, turnThread, card: holdKey(card, text), text };
+      const hold = { botId, turnThread, card: holdKey(card), text };
       if (deps.live(botId, turnThread)) open.set(`${botId}\0${hold.card}`, hold);
       else flush(hold);
     },
     launched(botId: string, card: string): void {
-      clear(botId, holdKey(card, ""));
-    },
-    playbookRead(botId: string): void {
-      clear(botId, PLAYBOOK);
+      clear(botId, holdKey(card));
     },
     forget(botId: string): void {
       sent.delete(botId);

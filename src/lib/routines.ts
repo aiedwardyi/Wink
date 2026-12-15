@@ -1,6 +1,4 @@
-type RoutineSchedule =
-  | { type: "once"; at: number }
-  | { type: "daily"; time: string; weekdays: number[] };
+import type { RoutineRequestSchedule as RoutineSchedule } from "../../shared/routine-request";
 
 type RoutineRunOn = "maus" | "cloud";
 

@@ -50,6 +50,8 @@ interface WatchedPane {
   running: boolean;
   dirty: boolean;
   path?: string;
+  /** When the watcher last named each changed file; the next stream for this pane keeps it, so a reopen keeps the stamps. */
+  heard: Map<string, number>;
 }
 
 export interface MapPaneDeps {
@@ -107,6 +109,7 @@ export function createMapPane(deps: MapPaneDeps) {
       if (closed || !record.watcher || panes.get(record.pane.sessionId) !== record) return;
       if (record.running) { record.dirty = true; return; }
       record.running = true;
+      const started = Date.now();
       try {
         if (!record.base) {
           // A folder that becomes a repo later turns to git here; until then Map lists the folder again on each edit.
@@ -123,12 +126,15 @@ export function createMapPane(deps: MapPaneDeps) {
         const common = [...panes.values()].find(value => value.base)?.base ?? undefined;
         const { files, more, repoRevision } = await mapFiles(record.root, fork, common, pane.self);
         if (closed || !record.watcher) return;
-        const latest = record.path && files.some(file => file.path === record.path)
-          ? { path: record.path, at: Date.now() } : await latestMapFile(record.root, files);
+        const newest = await latestMapFile(record.root, files, record.heard);
+        const listed = new Set(files.map(file => file.path));
+        for (const [path, at] of record.heard) if (at < started && !listed.has(path)) record.heard.delete(path);
+        const latest = record.path && listed.has(record.path)
+          ? { path: record.path, at: Date.now() } : newest;
         const reason = await deps.reason?.(botId, pane, latest.at);
         if (closed || !record.watcher || record.pane !== pane) return;
         record.fork = fork;
-        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), repoRevision, editedAt: latest.at, path: latest.path, reason };
+        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), repoRevision, fork, editedAt: latest.at, path: latest.path, reason };
         record.path = undefined;
         if (!quiet) send();
       } catch {
@@ -142,7 +148,7 @@ export function createMapPane(deps: MapPaneDeps) {
     };
     const schedule = (record: WatchedPane, path?: string) => {
       if (closed) return;
-      if (path) record.path = path;
+      if (path) { record.path = path; record.heard.set(path, Date.now()); }
       clearTimeout(record.timer);
       record.timer = setTimeout(() => { record.timer = undefined; void refresh(record); }, 65);
     };
@@ -191,15 +197,16 @@ export function createMapPane(deps: MapPaneDeps) {
         const records = await Promise.all(fresh.map(async (pane): Promise<WatchedPane> => {
           const key = `${botId}:${pane.sessionId}`;
           const worker: MapWorker = { id: pane.sessionId, nick: pane.label?.split("|")[0].trim() || pane.sessionId.slice(0, 8), git: false, files: [], editedAt: 0 };
+          const heard = known.get(botId)?.get(pane.sessionId)?.heard ?? new Map<string, number>();
           // A remote pane's folder is on its host: the path here is only where its ssh runs.
-          if (pane.host) return { pane, root: "", base: null, running: false, dirty: false, worker };
+          if (pane.host) return { pane, root: "", base: null, running: false, dirty: false, heard, worker };
           try {
             let base = pane.baseHead && /^[a-f0-9]{40,64}$/.test(pane.baseHead) ? pane.baseHead : fallback.get(key);
             // Only a found base is kept: a folder can become a repo while Map is closed.
             if (!base) { base = await mapHead(pane.cwd); if (base) fallback.set(key, base); }
             const root = base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
-            return { pane, root, base, running: false, dirty: false, worker: { ...worker, git: base !== null } };
-          } catch { return { pane, root: "", base: null, running: false, dirty: false, worker: { ...worker, error: true } }; }
+            return { pane, root, base, running: false, dirty: false, heard, worker: { ...worker, git: base !== null } };
+          } catch { return { pane, root: "", base: null, running: false, dirty: false, heard, worker: { ...worker, error: true } }; }
         }));
         if (closed) return;
         for (const record of records) {

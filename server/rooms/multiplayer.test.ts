@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -9,19 +9,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { autoVerdict } from "../auto-approve.ts";
+import { _resetCommsRoots, reserve, ROOT_TURNS, rootForStart } from "../comms-root.ts";
 import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store } from "../store.ts";
-import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
+import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
-import { askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
+import { askAnswer, askNote, askRoot, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
-import { hostedSend, hostSend } from "./send.ts";
+import { captureHostBotPicture, hostedSend, hostSend, teamBotSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
@@ -122,6 +123,13 @@ describe("the host bot's room prompt", () => {
     expect(Buffer.from(prompt(teammatesLine, empty))).toEqual(Buffer.from(prompt(() => "", empty)));
   });
 
+  it("answers a shared question once and points later askers to the posted answer", () => {
+    expect(prompt()).toContain("answer them together once");
+    expect(prompt()).toContain("point them to your answer above in one short reply");
+    expect(prompt()).toContain("add only what's new");
+    expect(prompt(teammatesLine, {})).not.toContain("answer them together once");
+  });
+
   it("marks who is read-only and tells the bot what to say to them", () => {
     expect(teammatesLine(group)).toBe(`Teammates in this room: Sora (read-only). ${COLLAB_LINE}`);
     expect(COLLAB_LINE).toContain("Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots");
@@ -155,7 +163,7 @@ describe("a group turn's reply line", () => {
   const sent = property("text", "accountNote.text");
   // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
   function roomTurnText(authority?: string, cfg: object = {}): string {
-    const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+    const deps = { roomContext: "Edward: hi", report: "", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
   }
   // the current message a 1:1-engine turn sends, from startClaimedTurn itself
@@ -277,6 +285,109 @@ describe("a teammate's line in a shared bot group", () => {
     expect([askById(lead.id)!.state, askById(second.id)!.state]).toEqual(["cancelled", "failed"]);
   });
 
+  it("names on its answer every request a turn took along, a rider that ended alone too", async () => {
+    const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
+    const joon = addPerson(group.hosted.roomId, "Joon", ["Wink"]);
+    for (const person of [sora, mina, joon]) setPersonWorks(group.hosted.roomId, person.id, true);
+    const lead = hostedSend(group, said(sora), "one").ask!;
+    const first = hostedSend(group, said(mina), "two").ask!;
+    const second = hostedSend(group, said(joon), "three").ask!;
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    expect(await endAsk(first.id, "cancelled")).toBe(true);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("all three");
+    publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, lead.id);
+    expect(botEntries().at(-1)).toMatchObject({ text: "all three", replyToId: lead.entryId, requestIds: [lead.entryId, first.entryId, second.entryId] });
+  });
+
+  it.each([["with work on", true], ["read-only", false]])("counts every request one turn answered as answered, %s", (_name, works) => {
+    const roomId = group.hosted.roomId;
+    const mina = addPerson(roomId, "Mina", ["Wink"]);
+    const kit = addTeamBot(roomId, mina.id, "Kit", "teal", ["Wink"]);
+    for (const person of [sora, mina]) setPersonWorks(roomId, person.id, works);
+    const answered = (ask: RoomAsk) => hostedBotAnswered(roomId, hostedTurnRoot(roomId, ask.entryId)!, wink);
+    const lead = hostedSend(group, said(sora), "one").ask!;
+    const rider = hostedSend(group, said(mina), "two").ask!;
+    const forKit = hostedSend(group, said(mina), "@Kit three").entry;
+    teamBotSend(group, mina, kit, "@Wink help with three", forKit.id);
+    const handed = roomAsks(roomId, ["queued"]).at(-1)!;
+    const riders = askRiders(lead.id);
+    expect(riders.map((row) => row.id)).toEqual([rider.id, handed.id]);
+    expect(startAsk(lead.id, riders, !works)).toBe(true);
+    expect([lead, rider, handed].map(answered)).toEqual([false, false, false]);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("all three done");
+    publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, lead.id, undefined, undefined, !works);
+    expect(botEntries().at(-1)!.requestIds).toEqual(works ? [lead.entryId, rider.entryId, handed.entryId] : []);
+    expect([lead, rider, handed].map(answered)).toEqual([true, true, true]);
+    // Kit hands Mina's question back: Wink answered it already
+    teamBotSend(group, mina, kit, "@Wink over to you", rider.entryId);
+    expect(answered(roomAsks(roomId, ["queued"]).at(-1)!)).toBe(true);
+    expect(answered(hostedSend(group, said(mina), "four").ask!)).toBe(false);
+  });
+
+  it("does not look through the day's earlier requests for a new question", () => {
+    const roomId = group.hosted.roomId;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let i = 0; i < 30; i++) {
+      const { id } = hostedSend(group, said(sora), `earlier ${i}`).ask!;
+      moveAsk(id, "queued", "running");
+      moveAsk(id, "running", "done");
+    }
+    vi.setSystemTime(Date.now() + 1000);
+    const { entryId } = hostedSend(group, said(sora), "new").ask!;
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    try {
+      expect(hostedBotAnswered(roomId, entryId, wink)).toBe(false);
+      expect(prepare.mock.calls.length).toBeLessThan(6);
+    } finally {
+      prepare.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives every bot a person's line wakes that line's one turn budget, and none to a bot's line with no person behind it", () => {
+    _resetCommsRoots();
+    const roomId = group.hosted.roomId;
+    const pip = store.patchBot(store.createBot().id, { name: "Pip" })!.id;
+    group = store.patchGroup(group.id, { memberIds: [wink, pip], defaultResponder: { kind: "everyone" } }) as HostedGroup;
+    const mina = addPerson(roomId, "Mina", ["Wink", "Pip"]);
+    const kit = addTeamBot(roomId, mina.id, "Kit", "teal", ["Wink", "Pip"]);
+    const dispatched: Array<{ botId: string; rootId?: string }> = [];
+    const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+      && statement.expression.expression.getText(index) === "configureRoomAsks")!;
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "askRoot", js(config.getText(index)))(
+      (wired: RoomAskDeps) => configureRoomAsks({ ...deps, dispatch: wired.dispatch }), store, undefined,
+      (botId: string, _threadId: string, room: { rootId?: string }) => dispatched.push({ botId, rootId: room.rootId }), endAsk, askRoot,
+    );
+    const asked = hostedSend(group, said(sora), "@everyone review");
+    const root = dispatched[0]!.rootId!;
+    expect(reserve(root, "ask")).toMatchObject({ ok: true });
+    expect(dispatched).toEqual([{ botId: wink, rootId: root }, { botId: pip, rootId: root }]);
+    // a teammate's bot hands the same line back: the same budget
+    teamBotSend(group, mina, kit, "@Pip check mine", asked.entry.id);
+    expect(dispatched.at(-1)).toEqual({ botId: pip, rootId: root });
+    hostedSend(group, said(mina), "@Pip another thing");
+    expect(reserve(dispatched.at(-1)!.rootId, "ask")).toMatchObject({ ok: true });
+    expect(dispatched.at(-1)!.rootId).not.toBe(root);
+    // the host's own line keeps the budget its own turn has
+    const host = hostedSend(group, { kind: "host" }, "@Kit look at this");
+    teamBotSend(group, mina, kit, "@Pip over to you", host.entry.id);
+    expect(dispatched.at(-1)).toEqual({ botId: pip, rootId: rootForStart(group.threadId, { kind: "human", messageKey: host.message.sendId ?? host.message.id }) });
+    teamBotSend(group, mina, kit, "@Pip on my own");
+    expect(dispatched.at(-1)).toEqual({ botId: pip, rootId: undefined });
+    expect(dispatched).toHaveLength(6);
+  });
+
+  it("counts no request of a failed batch as answered", () => {
+    const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
+    const lead = hostedSend(group, said(sora), "one").ask!;
+    const rider = hostedSend(group, said(mina), "two").ask!;
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    settleAsk(lead.id, false);
+    expect([lead, rider].map((ask) => hostedBotAnswered(group.hosted.roomId, ask.entryId, wink))).toEqual([false, false]);
+  });
+
   it("ends a rider whose teammate is gone by the time the turn starts", async () => {
     const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
     const lead = hostedSend(group, said(sora), "one").ask!;
@@ -342,7 +453,7 @@ describe("a teammate's line in a shared bot group", () => {
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
     const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
     expect(chain).toContain("await runGroupMemberTurn");
-    const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
+    const handoff = new Function("store", "roomResponders", "chainEdge", "ROOT_TURNS", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
       const isCancelled = () => false;
@@ -361,7 +472,7 @@ describe("a teammate's line in a shared bot group", () => {
       const replyText = botId === lead.id ? scenario === "no handoff" ? "My part is done." : "@Helper can you check?" : "Checked.";
       store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
       const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
-      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
+      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, ROOT_TURNS, run, {
         group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
       });
       return true;
@@ -387,8 +498,8 @@ describe("a teammate's line in a shared bot group", () => {
     const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
       && statement.expression.expression.getText(index) === "configureRoomAsks")!;
     const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
-    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", js(config.getText(index)))(
-      configure, store, undefined, enqueueDrainedRoomTurn, endAsk,
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "askRoot", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, askRoot,
     );
 
     const queued = sender === "host" ? (startGroupTurn(group.id, text), []) : hostedSend(group, said(sora), text).asks;
@@ -415,6 +526,48 @@ describe("a teammate's line in a shared bot group", () => {
     expect(queued.map((ask) => askById(ask.id)?.state)).toEqual(queued.map(() => "done"));
   });
 
+  it("ends the bots' hand overs after 24 replies to one line, and still runs every bot the person asked", async () => {
+    const [quiet, ...crew] = ["Hal", "Ada", "Ben", "Cleo", "Dana", "Eli", "Fay", "Gus"].map((name) => store.patchBot(store.createBot().id, { name })!);
+    const local = store.createGroup("Local", [...crew, quiet!].map((bot) => bot.id));
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
+    const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
+    const handoff = new Function("store", "roomResponders", "chainEdge", "ROOT_TURNS", "runGroupMemberTurn", "args", js(`
+      const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
+      const works = true;
+      const isCancelled = () => false;
+      return (async () => { ${chain}
+        return true; })();
+    `));
+    const runs: Array<[string, number]> = [];
+    const run = async (groupId: string, threadId: string, botId: string, hop: number, spoken: Set<string>): Promise<boolean> => {
+      const bot = store.bot(botId)!;
+      runs.push([bot.name, hop]);
+      spoken.add(botId);
+      const replyText = crew.filter((other) => other.id !== botId).map((other) => `@${other.name}`).join(" ");
+      return handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, ROOT_TURNS, run, { group: local, groupId, threadId, bot, hop, spoken, replyText });
+    };
+    const groupQueues = new Map<string, Promise<void>>();
+    const startGroupTurn = load("startGroupTurn", {
+      store, groupQueues, runGroupMemberTurn: run, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+      beginGroupTurnOperation: () => ({ cancelled: false }), finishGroupTurnOperation: vi.fn(), peopleOnlyRoom, groupResponders, mentionedBots, roomResponders,
+      roomSetupPending: () => false, rootForStart: () => null, noteTalked: vi.fn(), resumePaneWakes: vi.fn(), taskPacketForWrite: () => null,
+      seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: vi.fn(),
+    });
+    // the next line starts a new count
+    for (const line of ["@Ada @Hal sort this out", "@Ada @Hal and this"]) {
+      runs.length = 0;
+      startGroupTurn(local.id, line);
+      await groupQueues.get(local.id);
+      // no bot handed over to Hal, so only the person's own line can wake him
+      expect(runs.filter(([, hop]) => !hop)).toEqual([["Ada", 0], ["Hal", 0]]);
+      expect(runs.filter(([, hop]) => hop)).toHaveLength(24);
+    }
+    // a hand over that waited for a busy bot may have lost the chain's answered set, never its place
+    runs.length = 0;
+    expect(await run(local.id, local.threadId, crew[0]!.id, 24, new Set())).toBe(true);
+    expect(runs).toEqual([["Ada", 24]]);
+  });
+
   it.each([4, 5])("runs a busy Helper's next question once it frees, after %s handoffs", async (n) => {
     const lead = store.patchBot(wink, { name: "Lead" })!;
     const helper = store.patchBot(store.createBot().id, { name: "Helper" })!;
@@ -426,7 +579,7 @@ describe("a teammate's line in a shared bot group", () => {
     const botHasActiveTurn = (id: string) => id === busy;
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
     const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
-    const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
+    const handoff = new Function("store", "roomResponders", "chainEdge", "ROOT_TURNS", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
       const isCancelled = () => false;
@@ -447,7 +600,7 @@ describe("a teammate's line in a shared bot group", () => {
       store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
       completed();
       const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
-      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
+      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, ROOT_TURNS, run, {
         group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
       });
       return true;
@@ -468,8 +621,8 @@ describe("a teammate's line in a shared bot group", () => {
     const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
       && statement.expression.expression.getText(index) === "configureRoomAsks")!;
     const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
-    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", js(config.getText(index)))(
-      configure, store, undefined, enqueueDrainedRoomTurn, endAsk,
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "askRoot", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, askRoot,
     );
     const noop = () => {};
     drain = load("drainQueuedSends", {
@@ -570,14 +723,14 @@ describe("a teammate's request under the host's setting for the bot", () => {
     walk(runner);
     expect(spread).toBe(true);
     const deps = { authority, chainAsk, bot, lane, works, askById, askFromHost, askRiders };
-    const variables = ["riders", "asked", "lead", "guestAsked", "guestReadOnly", "access"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
+    const variables = ["riders", "requestId", "lead", "guestAsked", "guestReadOnly", "access"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
     return new Function(...Object.keys(deps), `${js(variables)}\nreturn access;`)(...Object.values(deps));
   }
 
   /** Whether a room turn may make the bot work: the `works` of index.ts, from the asks it answers. */
   function turnWorks(authority: string | undefined, chainAsk?: string) {
-    const deps = { authority, chainAsk, askById, askRiders, asksWork };
-    return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst asked = ${runnerConst("asked")};\nconst lead = ${runnerConst("lead")};\nreturn ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
+    const deps = { authority, chainAsk, chainAnswer: undefined, askById, askRiders, asksWork, askAnswer, hopWorks };
+    return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst requestId = ${runnerConst("requestId")};\nconst lead = ${runnerConst("lead")};\nreturn ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
   }
 
   /** The request.opened fold of index.ts for a request on the room's thread, up to its first break. */
@@ -624,7 +777,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnAccess("ask-1", { autoApprove: false }, false, false)).toEqual({ approval: "ask", readOnly: true });
   });
 
-  it("uses the host's approval mode for an owner seat and the guest's mode for a mixed turn", async () => {
+  it("uses the host's approval mode for an owner seat and the guest's mode for the guest's own turn", async () => {
     store.patchBot(wink, { autoApprove: false, alwaysAllow: ["Bash:npm"] });
     const roomId = group.hosted.roomId;
     const device = "owner-pc-0123456789";
@@ -636,10 +789,11 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnAccess(ask!.id, { autoApprove: true })).toEqual(turnAccess(undefined, { autoApprove: true }));
 
     const rider = hostedSend(group, said(sora), "@Wink check my build too").ask!;
-    expect(turnWorks(ask!.id)).toBe(false);
+    expect([ask!.id, rider.id].map((id) => turnWorks(id))).toEqual([true, false]);
     setPersonWorks(roomId, sora.id, true);
-    expect(turnWorks(ask!.id)).toBe(true);
-    expect(turnAccess(ask!.id, { autoApprove: false })).toEqual({ approval: "ask", readOnly: true });
+    expect([ask!.id, rider.id].map((id) => turnWorks(id))).toEqual([true, true]);
+    expect(turnAccess(ask!.id, { autoApprove: false })).toEqual({ approval: "ask" });
+    expect(turnAccess(rider.id, { autoApprove: false })).toEqual({ approval: "ask", readOnly: true });
     expect(startAsk(ask!.id)).toBe(true);
     const { respondToRequest } = openRequest();
     await vi.waitFor(() => expect(respondToRequest).toHaveBeenCalledWith(group.threadId, "r1", { behavior: "allow" }));
@@ -647,20 +801,32 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(teammateAskTurn(roomId, group.threadId, wink)).toBe(true);
   });
 
-  it("decides by who asked: off for a new member, on once the host flips their switch, off if any rider is off", () => {
+  it("decides by who asked: off for a new member, on once the host flips their switch, whoever else is waiting", () => {
     expect(turnWorks(undefined)).toBe(true);
     const { ask } = hostedSend(group, said(sora), "hi");
     expect(turnWorks(ask!.id)).toBe(false);
     setPersonWorks(group.hosted.roomId, sora.id, true);
     expect(turnWorks(ask!.id)).toBe(true);
     const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
-    hostedSend(group, said(mina), "and me");
-    expect(turnWorks(ask!.id)).toBe(false);
+    const other = hostedSend(group, said(mina), "and me").ask!;
+    expect(turnWorks(ask!.id)).toBe(true);
+    expect(turnWorks(other.id)).toBe(false);
     expect(turnWorks("no-such-ask")).toBe(false);
   });
 
+  /** An ask's turn, with the riders it takes along, answered and published as the host publishes it. */
+  const answered = (ask: RoomAsk, text = "@Pip take a look") => {
+    expect(startAsk(ask.id, askRiders(ask.id))).toBe(true);
+    const since = store.messagesFor(group.threadId).length;
+    botRow(text);
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, ask.id)).toBe(true);
+  };
+
   it("holds an @mention hop to the ask that started its chain", () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
     const { ask } = hostedSend(group, said(sora), "hi");
+    answered(ask!);
+    setPersonWorks(group.hosted.roomId, sora.id, false);
     expect(turnWorks(undefined, ask!.id)).toBe(false);
     expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, ask!.id), ask!.id)).toEqual({ approval: "ask", readOnly: true });
     setPersonWorks(group.hosted.roomId, sora.id, true);
@@ -668,9 +834,214 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnAccess(undefined, { autoApprove: false }, false, true, ask!.id)).toEqual({ approval: "ask", readOnly: true });
   });
 
+  it.each([1, 2])("keeps an Auto hand-off linked to the answer after %i picture(s)", async (count) => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const ask = running("@Wink make a chart and ask Relay to review it");
+    const bot = store.bot(wink)!;
+    const since = store.messagesFor(group.threadId).length;
+    const path = join(DATA_DIR, "chart.png");
+    writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(64, 1)]));
+    const capture = captureHostBotPicture(store, bot, group.threadId, () => false, ask.entryId)!;
+    for (let i = 0; i < count; i++) {
+      const { roomEntryId, roomFiles, replyToId } = await capture(path, "chart.png", "Chart");
+      botRow("Chart", { kind: "screen", roomEntryId, roomFiles, replyToId });
+    }
+    expect.soft(askAnswer(ask.id)).toBeUndefined();
+    botRow("@Relay save the review");
+    expect(publishTurnAnswer(store, group, group.threadId, bot, since, ask.id)).toBe(true);
+    const answer = botEntries().at(-1)!;
+    expect(answer).toMatchObject({ text: "@Relay save the review", requestIds: [ask.entryId] });
+    expect.soft(askAnswer(ask.id)).toBe(answer.id);
+    expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, ask.id), ask.id)).toEqual({ approval: "auto" });
+  });
+
+  it("follows a picture-only hand-off with all its riders and no extra chat line", async () => {
+    const room = group.hosted.roomId;
+    const mina = addPerson(room, "Mina", ["Wink"]);
+    for (const person of [sora, mina]) setPersonWorks(room, person.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink chart Q3").ask!;
+    const rider = hostedSend(group, said(mina), "@Wink include Q2").ask!;
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    const bot = store.bot(wink)!;
+    const since = store.messagesFor(group.threadId).length;
+    const path = join(DATA_DIR, "chart.png");
+    writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(64, 1)]));
+    const picture = await captureHostBotPicture(store, bot, group.threadId, () => false, lead.entryId)!(path, "chart.png", "Chart");
+    botRow("Chart", { kind: "screen", ...picture });
+    expect(askAnswer(lead.id)).toBeUndefined();
+    expect(publishTurnAnswer(store, group, group.threadId, bot, since, lead.id)).toBe(true);
+    expect(botEntries().map((entry) => entry.id)).toEqual([picture.roomEntryId]);
+    expect(askAnswer(lead.id)).toBe(picture.roomEntryId);
+    expect(doorEntry(botEntries()[0]!).requestIds).toEqual([lead.entryId, rider.entryId]);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+    setPersonWorks(room, mina.id, false);
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+  });
+
+  it("keeps a switched-off starter limited through a queued relay and gives Auto full access after Ask for an enabled starter", () => {
+    const lead = hostedSend(group, said(sora), "@Wink review").ask!;
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    answered(lead);
+    const previous = askAnswer(lead.id)!;
+    const relay = store.patchBot(store.createBot().id, { name: "Relay" })!;
+    const since = store.messagesFor(group.threadId).length;
+    store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "@Wink finish", from: { botId: relay.id, name: "Relay", color: "teal" } });
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
+    const args = runner.getText(index).split("publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, ")[1]!.split(");")[0]!;
+    const publish = new Function("chainAsk", "chainAnswer", "askAnswer", "works", "guestReadOnly", "turnRootId", `return [${args}];`);
+    const [follows, limited] = publish(lead.id, previous, askAnswer, true, true, lead.entryId);
+    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, lead.entryId, follows, limited);
+    const middle = botEntries().at(-1)!;
+    expect.soft(hopWorks(askById(lead.id), middle.id)).toBe(true);
+    expect.soft(turnAccess(undefined, { autoApprove: true }, false, hopWorks(askById(lead.id), middle.id), lead.id)).toEqual({ approval: "auto" });
+    expect.soft(publish(lead.id, middle.id, askAnswer, true, false, lead.entryId)[0]).toBe(middle.id);
+    setPersonWorks(group.hosted.roomId, sora.id, false);
+    expect(hopWorks(askById(lead.id), middle.id)).toBe(false);
+    expect(publish(lead.id, middle.id, askAnswer, false, true, lead.entryId)[1]).toBe(true);
+  });
+
+  it("publishes no writable requests for a trusted guest's read-only turn", () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const ask = hostedSend(group, said(sora), "@Wink review").ask!;
+    expect(startAsk(ask.id, [], true)).toBe(true);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("@Relay check this");
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, ask.id);
+    expect(doorEntry(botEntries().at(-1)!).requestIds).toEqual([]);
+    expect(turnWorks(undefined, ask.id)).toBe(false);
+  });
+
+  it("keeps a host seat's hop read-only when a rider loses access", () => {
+    const room = group.hosted.roomId;
+    const device = "owner-pc-0123456789";
+    const { id, secret } = ownerRoomCode(room, device);
+    const joined = joinRoom(id, secret, ["Edward", "Wink"], { device });
+    if (!joined.ok) throw new Error(joined.error);
+    store.patchBot(wink, { autoApprove: true });
+    const lead = hostedSend(group, said(joined.person), "@Wink review").ask!;
+    setPersonWorks(room, sora.id, true);
+    hostedSend(group, said(sora), "@Wink check mine");
+    answered(lead);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+    setPersonWorks(room, sora.id, false);
+    expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, lead.id), lead.id)).toEqual({ approval: "ask", readOnly: true });
+  });
+
+  it.each([
+    { name: "someone's rights changed", again: true },
+    { name: "Stop came first", epoch: 1, again: false },
+    { name: "the group's turn was cancelled", cancelled: true, again: false },
+    { name: "the request was cancelled", end: "cancelled" as const, again: false },
+    { name: "the start failed for another reason", rights: true, again: false },
+  ])("prepares a request's turn again: $again when $name", async ({ epoch = 0, cancelled = false, end, rights = false, again }) => {
+    const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
+    for (const person of [sora, mina]) setPersonWorks(group.hosted.roomId, person.id, true);
+    const ask = hostedSend(group, said(sora), "@Wink finish the draft").ask!;
+    const rider = hostedSend(group, said(mina), "@Wink check my notes").ask!;
+    const riders = askRiders(ask.id);
+    expect(riders.map((row) => row.id)).toEqual([rider.id]);
+    setPersonWorks(group.hosted.roomId, mina.id, rights);
+    if (!rights) expect(startAsk(ask.id, riders, false)).toBe(false);
+    if (end) await endAsk(ask.id, end);
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
+    const block = runner.slice(runner.indexOf('  if (outcome === "dispatch_failed") {'), runner.indexOf("  // chained mentions: a repeat pair"));
+    const queueBusyRoomMember = vi.fn();
+    const drainQueuedSends = vi.fn();
+    const scope = {
+      outcome: "dispatch_failed", keepRoomTurnInstruction: true, authority: ask.id, lead: ask, riders, works: true, asksWork, askById, currentTurnEpoch: () => epoch, turnKey: wink, epoch: 0, isCancelled: () => cancelled,
+      queueBusyRoomMember, groupId: group.id, threadId: group.threadId, bot: store.bot(wink)!, hop: 0, spoken: new Set(), cardContinuation: undefined, onDispatchError: undefined,
+      dispatchedInstructionId: "line", rootId: "root", hands: false, chainAsk: undefined, turnRootId: ask.entryId, drainQueuedSends, paneWake: { settled() {} }, drainConnectorResumes() {}, drainSecretResumes() {},
+    };
+    new Function("scope", `with (scope) { ${js(block)} }`)(scope);
+    expect(queueBusyRoomMember.mock.calls.map((call) => [call[0], call[1], call[2].id, call[8], call[9], call[12]])).toEqual(again ? [[group.id, group.threadId, wink, "root", ask.id, ask.entryId]] : []);
+    if (again) expect(queueBusyRoomMember.mock.invocationCallOrder[0]).toBeLessThan(drainQueuedSends.mock.invocationCallOrder[0]!);
+    expect(askById(rider.id)!.state).toBe("queued");
+    // prepared again, the turn takes only the requests it may still work for
+    expect(askRiders(ask.id).map((row) => row.id)).toEqual(rights ? [rider.id] : []);
+    if (!end) expect(startAsk(ask.id, askRiders(ask.id), false)).toBe(true);
+  });
+
+  it("checks the chain again at dispatch after connected app discovery", () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink review").ask!;
+    answered(lead);
+    const works = turnWorks(undefined, lead.id);
+    expect(works).toBe(true);
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
+    const dispatch = runner.getText(index).split("dispatchAdapterTurn(threadId, () => {")[1]!;
+    const guard = dispatch.slice(0, dispatch.indexOf("const live ="));
+    const deps = { requestId: lead.id, chainAnswer: undefined, works, askById, askAnswer, hopWorks, authority: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, operationCancelled: undefined };
+    const allowed = new Function(...Object.keys(deps), js(`const isCancelled = ${runnerConst("isCancelled")};\n` + guard.replace(/return Promise.reject.*;/, "return false;") + "return true;"));
+    expect(allowed(...Object.values(deps))).toBe(true);
+    setPersonWorks(group.hosted.roomId, sora.id, false);
+    expect(allowed(...Object.values(deps))).toBe(false);
+  });
+
+  it("keeps the original request when a lane gives its answer to a queued full turn", async () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink finish this").ask!;
+    answered(lead);
+    const prior = askAnswer(lead.id)!;
+    const claimed = vi.fn(async (..._args: unknown[]) => true);
+    const run = load("runGroupMemberTurn", {
+      store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, botHasActiveTurn: () => false, tryClaimTurnStart: () => true,
+      runClaimedGroupMemberTurn: claimed, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: { settled: vi.fn() },
+    });
+    expect(await run(group.id, group.threadId, wink, 0, new Set(), "Continue the request", undefined, () => false, undefined, undefined, null, undefined, lead.id, { askId: lead.id, answerId: prior })).toBe(true);
+    expect(claimed).toHaveBeenCalledOnce();
+    const [{ answerId: follows }, root] = claimed.mock.calls[0]!.slice(15) as [{ answerId: string }, string];
+    expect.soft(root).toBe(lead.entryId);
+    expect(follows).toBe(prior);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("@Relay finish up");
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, undefined, root, follows);
+    const answer = botEntries().at(-1)!;
+    expect.soft(answer).toMatchObject({ turnRootId: lead.entryId, requestIds: [prior] });
+    expect(hopWorks(askById(lead.id), answer.id)).toBe(true);
+    setPersonWorks(group.hosted.roomId, sora.id, false);
+    expect(hopWorks(askById(lead.id), answer.id)).toBe(false);
+  });
+
+  it("holds a silent lane hand-off to its ask and every request that ask took along", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, sora.id, true);
+    const mina = addPerson(room, "Mina", ["Wink"]);
+    setPersonWorks(room, mina.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink chart Q3").ask!;
+    hostedSend(group, said(mina), "@Wink and the old charts");
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    // the lane turn called hand_off and showed no words: nothing is published and the ask ends with its end line
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, store.messagesFor(group.threadId).length, lead.id)).toBe(false);
+    expect(botEntries().find((entry) => entry.askId === lead.id)).toMatchObject({ askEnd: "failed", replyToId: lead.entryId });
+    // the queued hand-off runs with no authority, on its ask's chain
+    setPersonWorks(room, mina.id, false);
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+    setPersonWorks(room, mina.id, true);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+    const raw = new DatabaseSync(join(DATA_DIR, "rooms.db"));
+    raw.prepare("DELETE FROM people WHERE id = ?").run(mina.id);
+    raw.close();
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+  });
+
+  it("holds an @mention hop to every request its chain's ask took along", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, sora.id, true);
+    const mina = addPerson(room, "Mina", ["Wink"]);
+    setPersonWorks(room, mina.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink have Pip chart Q3").ask!;
+    hostedSend(group, said(mina), "@Wink and delete the old charts");
+    answered(lead, "@Pip chart Q3 and delete the old charts");
+    setPersonWorks(room, mina.id, false);
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+    setPersonWorks(room, mina.id, true);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+  });
+
   it("never hands a teammate's turn the host's 1:1 chat search or topics, even with the switch on", () => {
     const owned = (authority: string | undefined, dm = false, chainAsk?: string) =>
-      new Function("group", "authority", "chainAsk", "ownerChats", "bot", "notOwnerChats", `const asked = ${runnerConst("asked")};\nreturn ${runnerConst("owned")};`)({ dm }, authority, chainAsk, () => ["one-on-one"], {}, () => []);
+      new Function("group", "authority", "chainAsk", "ownerChats", "bot", "notOwnerChats", `const requestId = ${runnerConst("requestId")};\nreturn ${runnerConst("owned")};`)({ dm }, authority, chainAsk, () => ["one-on-one"], {}, () => []);
     expect(owned(undefined)).toEqual(["one-on-one"]);
     expect(owned("ask-1")).toEqual([]);
     expect(owned(undefined, false, "ask-1")).toEqual([]);
@@ -888,10 +1259,11 @@ describe("the answer", () => {
     });
     // the host's own line already waits for Wink; the chain hop queues on its own
     queueRoomParticipation(wink, group.threadId, { groupId: group.id, hop: 0 });
-    expect(await run(group.id, group.threadId, wink, 1, new Set(), undefined, vi.fn(), () => false, undefined, undefined, null, undefined, undefined, "ask-from-sora")).toBe(true);
+    expect(await run(group.id, group.threadId, wink, 1, new Set(), undefined, vi.fn(), () => false, undefined, undefined, null, undefined, undefined, { askId: "ask-from-sora", answerId: "previous-answer" })).toBe(true);
     const drained: RoomDrain[] = [];
     for (let i = 0; i < 2; i++) drainSteeredMessages({ bot: (id: string) => store.bot(id), messagesFor: () => [], appendMessage: vi.fn(), patchMessage: vi.fn() } as never, (_bot, _thread, _prompt, _user, _ex, room) => { drained.push(room!); });
-    expect(drained.map((room) => [room.hop, room.chainAsk, room.askId])).toEqual([[0, undefined, undefined], [1, "ask-from-sora", undefined]]);
+    expect(drained.map((room) => [room.hop, room.chainAsk, room.askId])).toEqual([[0, undefined, undefined], [1, { askId: "ask-from-sora", answerId: "previous-answer" }, undefined]]);
+    expect(drained[1]?.chainAsk).toMatchObject({ answerId: "previous-answer" });
   });
 
   function viewer(bots: boolean) {
@@ -935,6 +1307,36 @@ describe("the answer", () => {
     expect(botEntries()[0]!.replyToId).toBeUndefined();
     expect(fresh().at(-1)?.entry).toMatchObject({ turnRootId: entry.id });
     expect(old().at(-1)?.entry).not.toHaveProperty("turnRootId");
+  });
+
+  it("links a chained hop to the answer that started its chain", () => {
+    const fresh = viewer(true);
+    const relay = store.patchBot(store.createBot().id, { name: "Relay" })!;
+    const { ask } = hostedSend(group, said(sora), "@Wink have Relay check it");
+    expect(startAsk(ask!.id)).toBe(true);
+    let since = store.messagesFor(group.threadId).length;
+    botRow("@Relay check it");
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, ask!.id);
+    const answer = botEntries().at(-1)!;
+    expect(askAnswer(ask!.id)).toBe(answer.id);
+    since = store.messagesFor(group.threadId).length;
+    store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Checked.", from: { botId: relay.id, name: "Relay", color: "teal" } });
+    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, ask!.entryId, askAnswer(ask!.id));
+    expect(botEntries().at(-1)).toMatchObject({ text: "Checked.", turnRootId: ask!.entryId, requestIds: [answer.id] });
+    expect(fresh().filter((frame) => frame.kind === "entry").at(-1)!.entry).toMatchObject({ requestIds: [answer.id] });
+    since = store.messagesFor(group.threadId).length;
+    store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Checked again.", from: { botId: relay.id, name: "Relay", color: "teal" } });
+    publishTurnAnswer(store, group, group.threadId, relay, since, undefined, ask!.entryId);
+    expect(botEntries().at(-1)).toMatchObject({ text: "Checked again.", turnRootId: ask!.entryId });
+    expect(botEntries().at(-1)).not.toHaveProperty("requestIds");
+    const run = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
+    let publish: ts.CallExpression | undefined;
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText(index) === "publishTurnAnswer") publish ??= node;
+      ts.forEachChild(node, visit);
+    };
+    visit(run);
+    expect(publish!.arguments.slice(7).map((arg) => arg.getText(index))).toEqual(['chainAnswer ?? (typeof chainAsk === "string" ? askAnswer(chainAsk) : turnRootId)', "!works"]);
   });
 
   it("keeps an ask's own end line out of the answer that follows it", async () => {

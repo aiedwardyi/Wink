@@ -116,13 +116,15 @@ export function liveBotChain(group: HostedGroup): number {
 }
 
 /** A teammate's bot answer from its owner's PC: counted as the owner's line, with `fileIds` the owner uploaded. Its @ to a host bot asks under the owner. */
-export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = []): RoomEntry {
+export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], starterLimited?: boolean): RoomEntry {
   const roomId = group.hosted.roomId;
   const quote = replyToId === undefined ? null : roomEntry(roomId, replyToId);
   if (replyToId !== undefined && !quote) throw new RoomError(404, "no such message in this room");
   const files = fileIds.length ? ownRoomFiles(roomId, owner.id, fileIds) : [];
   const author: RoomAuthor = { kind: "bot", id: bot.id, name: bot.name, owner: owner.id };
-  const { entry } = writeRoomEntry(roomAskDeps().store, group, { author, text, ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}) }, sendId);
+  // Only the room can name the prior line. The sending PC can limit it.
+  const requestIds = starterLimited === undefined ? undefined : starterLimited || !quote ? [] : [quote.id];
+  const { entry } = writeRoomEntry(roomAskDeps().store, group, { author, text, requestIds, ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}) }, sendId);
   const people = roomPeople(roomId);
   const bots = groupBots(group);
   const tagged = handoffTarget(entry, [...bots, ...teamBots(roomId)], [roomAskDeps().hostName(), ...people.map((person) => person.name)]);
@@ -210,7 +212,7 @@ export async function hostRoomFiles(group: HostedGroup, text: string, sendId?: s
   return ids;
 }
 
-export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "messagesFor">, bot: BotRecord, threadId: string, interrupted: () => boolean, turnRootId?: string) {
+export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "messagesFor">, bot: BotRecord, threadId: string, interrupted: () => boolean, turnRootId?: string, follows?: string) {
   const group = store.groupByThread(threadId);
   if (!group?.hosted || group.threadId !== threadId || !roomById(group.hosted.roomId) || peopleOnlyRoom(group.hosted.roomId)) return null;
   const roomId = group.hosted.roomId;
@@ -226,7 +228,7 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
       check();
       const entry = appendRoomEntry(roomId, {
         author: { kind: "bot", id: bot.id, name: bot.name }, text: caption, files: [file],
-        ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: ask.grant, clean: ask.clean } : { turnRootId }),
+        ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: ask.grant, clean: ask.clean } : { turnRootId, requestIds: follows ? [follows] : turnRootId ? [turnRootId] : undefined }),
       });
       broadcastDoorEntry(roomId, entry);
       const replyToId = ask ? store.messagesFor(threadId).find((message) => message.roomEntryId === ask.entryId)?.id : undefined;

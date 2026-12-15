@@ -86,7 +86,8 @@ test("queued edits keep each version visible across reconnect, projection, detai
     exit(projection(newer)));
   assert.equal(persona.response(socket("getTurnItem").response(exit({ item: item(wrap(newer)) }))),
     exit({ item: item(newer) }));
-  const page = (text: string) => ({ snapshotSequence: 7, items: [visible(text)], messages: [message(text)],
+  const page = (text: string) => ({ snapshotSequence: 7, items: [visible(text)],
+    messages: [{ ...message(text), output: { threadId: "printed" } }],
     nextCursor: null, hasMoreHistory: false });
   const history = historyScope(threadId, async () => page(wrap(ask)));
   history.remember("older", []);
@@ -151,7 +152,8 @@ test("only assigned plain sends are prepared and unrelated frames retain their o
     { kind: "text-delta", target: "message", id: "reply", offset: 0, chunk: ask }));
   assert.equal(persona.response(frame), frame);
   assert.throws(() => persona.history({ messages: [{ ...message(wrap(ask)), threadId: "test:a" }] }));
-  assert.throws(() => persona.response(chunk(event("message.updated", { ...message(wrap(ask)), threadId: "test:a" }))));
+  const update = (text: string) => chunk(event("message.updated", { ...message(text), threadId: "test:a" }));
+  assert.equal(persona.response(socket().response(update(wrap(ask)))), update(ask));
 });
 
 test("preparation failures leave drafts intact, expose no notes and allow explicit retry", async () => {

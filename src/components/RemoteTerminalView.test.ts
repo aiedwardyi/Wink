@@ -739,7 +739,9 @@ describe("RemoteTerminalView", () => {
         { sessionId: "live", label: "run", main: false, exited: false },
       ],
     });
-    const { host, root } = await renderView();
+    const { host, root } = await renderView(true, [
+      { id: "launch", at: 1, role: "bot", kind: "launch", text: "Launched run\nSession: live" },
+    ]);
     try {
       const listed = await openList(host);
       expect(listed.map(nickOf)).toEqual(["run", "build"]);

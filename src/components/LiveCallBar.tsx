@@ -6,11 +6,12 @@ import { useJoinedRoom } from "@/lib/joined-rooms";
 import { hostLines, isTeamRoom, joinedLines, roomTeamBots, type RoomLine } from "@/lib/team-rooms";
 import { fetchResponse, responseBody } from "@/lib/api-request";
 import { endCall, startCall, useOnCall } from "@/lib/call";
+import { isPushToTalkPress } from "@/lib/push-to-talk";
 import { lazyView } from "@/lib/stale-build";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocaleId } from "@/lib/i18n";
-import { dropCall, onQueueCancelled, switchAnswer, useActiveCall, type ActiveCall } from "@/lib/live-call/active";
+import { dismissCallNote, dropCall, onQueueCancelled, switchAnswer, useActiveCall, type ActiveCall, type CallNote } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
 import { LiveCall, MIC_BLOCKED, MIC_BUSY, MIC_MISSING, VOICE_OUT, type CallState, type CallStatus, type Posted } from "@/lib/live-call/controller";
 import { GeminiLive } from "@/lib/live-call/gemini";
@@ -20,6 +21,7 @@ import { usePresence } from "@/lib/use-presence";
 import { firstNeed } from "../../shared/call-status";
 import { ORDER_EXPIRY_MS } from "../../shared/live-call";
 import { CallIntro, seenIntro } from "./CallIntro";
+import { DismissButton } from "./DismissButton";
 import { Fold } from "./Fold";
 
 const PRIVACY_SEEN = "wink.liveCall.privacyNote";
@@ -109,10 +111,29 @@ export function noticeText(notice: NonNullable<CallState["notice"]>, locale: Loc
 }
 
 /** "Call failed: X. Not sent: Y"; a server error may bring its own period. */
-export function failedText(snap: CallState, locale: LocaleId): string {
+export function failedText(snap: Pick<CallState, "error" | "notice">, locale: LocaleId): string {
   const words = WORDS[locale] ?? WORDS.en;
+  if (snap.error === MIC_MISSING) return words.micMissing;
+  if (snap.error === MIC_BUSY) return words.micBusy;
+  if (snap.error === MIC_BLOCKED) return words.micBlocked;
+  if (snap.error === VOICE_OUT) return words.voiceOut;
   const error = snap.error?.endsWith(".") ? snap.error.slice(0, -1) : snap.error;
   return [error ? `${words.failed}: ${error}` : words.failed, ...(snap.notice ? [noticeText(snap.notice, locale)] : [])].join(". ");
+}
+
+export function CallFailure({ note }: { note: CallNote }) {
+  const { locale } = useI18n();
+  return (
+    <p role="alert" className="flex items-start gap-2 text-xs text-ink-secondary">
+      <span className="min-w-0 flex-1 break-words">
+        {failedText(note, locale)}
+        {note.error === MIC_BLOCKED && window.ogb?.permOpenSettings && (
+          <button type="button" onClick={() => void window.ogb?.permOpenSettings("mic")} className="ml-2 font-medium text-accent hover:underline">{WORDS[locale].openSettings}</button>
+        )}
+      </span>
+      <DismissButton onClick={dismissCallNote} />
+    </p>
+  );
 }
 
 export async function post(path: string, body: object): Promise<Posted> {
@@ -140,6 +161,8 @@ const SameBotSession = lazyView(() => import("./SameBotSession").then((m) => ({ 
 
 // The box controls live in the composer, which remounts on a task switch; the call must not.
 const lives = new Map<string, Live>();
+// A press overrides mute for this session, not the one that takes over.
+const temporarilyUnmuted = new WeakSet<object>();
 const watchers = new Set<() => void>();
 
 export function publish(botId: string, live: Live | undefined) {
@@ -190,18 +213,30 @@ export function useAnswerSwitch(active: ActiveCall, call: { idle(): boolean }, a
   useEffect(() => {
     picked.current ||= want !== placed;
     if (moved.current || !picked.current || want === (active.answer ?? "gemini") || !call.idle()) return;
-    if (!switchAnswer(active, want, { audio, muted: snap.muted })) return;
+    if (!switchAnswer(active, want, { audio, muted: snap.muted || temporarilyUnmuted.has(call) })) return;
     moved.current = true;
     audio.handOver();
   }, [active, audio, call, placed, snap, want]);
   return moved;
 }
 
+export function useCallEnd(active: ActiveCall, snap: CallState) {
+  const owner = useOnCall();
+  const owned = useRef(false);
+  const onEnd = useCallback(() => dropCall(active), [active]);
+  // The first render still reads the call it replaces as owner; only a later switch hangs this one up.
+  useEffect(() => {
+    if (owner === active.botId) owned.current = true;
+    const replaced = owned.current && owner !== null && owner !== active.botId;
+    if (!replaced && snap.status !== "failed" && snap.status !== "ended") return;
+    endCall(active.botId);
+    dropCall(active, snap.status === "failed" ? snap : undefined);
+  }, [active, owner, snap]);
+  return onEnd;
+}
+
 function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
   const { state } = useStore();
-  const { locale } = useI18n();
-  const words = WORDS[locale] ?? WORDS.en;
-  const onEnd = useCallback((note?: string) => dropCall(active, note), [active]);
   const [live] = useState(() => {
     const audio = active.handoff?.audio ?? new CallAudio(active.sound);
     const call = new LiveCall({
@@ -222,7 +257,7 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
   const { call } = live;
   const snap = useSyncExternalStore(call.subscribe, call.state, call.state);
   const moved = useAnswerSwitch(active, call, live.audio, snap);
-  const owner = useOnCall();
+  const onEnd = useCallEnd(active, snap);
   const mounted = useRef(false);
   const kicked = useRef(false);
   const configured = Boolean(state.config?.gemini?.configured);
@@ -262,23 +297,6 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
       });
     };
   }, [bot.id, call, moved, onEnd]);
-
-  // The first render still reads the call it replaces as owner; only a later switch hangs this one up.
-  const owned = useRef(false);
-  useEffect(() => {
-    if (owner === bot.id) owned.current = true;
-    if (snap.status !== "ended" && (owner === null || owner === bot.id || !owned.current)) return;
-    endCall(bot.id);
-    onEnd();
-  }, [bot.id, onEnd, owner, snap.status]);
-
-  // Nothing to fix in settings: hang up and leave only the line.
-  const quietEnd = snap.status === "failed" && (snap.error === MIC_MISSING || snap.error === MIC_BUSY || snap.error === VOICE_OUT);
-  useEffect(() => {
-    if (!quietEnd) return;
-    endCall(bot.id);
-    onEnd(snap.error === MIC_MISSING ? words.micMissing : snap.error === VOICE_OUT ? words.voiceOut : words.micBusy);
-  }, [bot.id, quietEnd, onEnd, snap.error, words]);
 
   useEffect(() => {
     call.observe({ busy: Boolean(bot.busy), messages, threadId: bot.threadId, needs: firstNeed(messages) });
@@ -386,12 +404,58 @@ export function SoundPill({ bot, live }: { bot: Bot; live: Live }) {
 }
 
 /** The call's notes and order card in its own chat or the team room it was placed from. */
-export function LiveCallBar({ bot }: { bot: Bot }) {
+export function LiveCallBar({ bot, failure }: { bot: Bot; failure?: CallNote }) {
   const live = useLive(bot.id);
+  if (failure) return <div className="px-6 pb-2 max-md:px-4"><CallFailure note={failure} /></div>;
   return live ? <Bar bot={bot} live={live} /> : null;
 }
 
 function Bar({ bot, live }: { bot: Bot; live: Live }) {
+  useEffect(() => {
+    const { call } = live;
+    let held = false, muted = false;
+    let source: Window | null = null;
+    const press = (event: KeyboardEvent) => {
+      if (held || event.defaultPrevented || !isPushToTalkPress(event) || call.state().status !== "listening") return;
+      event.preventDefault();
+      held = true;
+      muted = call.state().muted;
+      // Forwarded key events target the iframe. Its window, not the host,
+      // gets blur if another app takes focus while the editor is active.
+      source = event.target instanceof HTMLIFrameElement ? event.target.contentWindow : null;
+      source?.addEventListener("blur", finish);
+      if (muted) {
+        temporarilyUnmuted.add(call);
+        call.mute(false);
+      }
+    };
+    const finish = () => {
+      if (!held) return;
+      held = false;
+      source?.removeEventListener("blur", finish);
+      source = null;
+      temporarilyUnmuted.delete(call);
+      if (call.state().muted) return;
+      // Both voices close the current audio stream on mute. Leave hands-free
+      // listening enabled if that was how the call started the hold.
+      call.mute(true);
+      if (!muted) call.mute(false);
+    };
+    const release = (event: KeyboardEvent) => {
+      if (!held || (event.ctrlKey && event.altKey)) return;
+      event.preventDefault();
+      finish();
+    };
+    window.addEventListener("keydown", press);
+    window.addEventListener("keyup", release);
+    window.addEventListener("blur", finish);
+    return () => {
+      window.removeEventListener("keydown", press);
+      window.removeEventListener("keyup", release);
+      window.removeEventListener("blur", finish);
+      finish();
+    };
+  }, [live]);
   const dispatch = useStoreDispatch();
   const room = useActiveCall()?.room;
   const { locale } = useI18n();
@@ -399,8 +463,7 @@ function Bar({ bot, live }: { bot: Bot; live: Live }) {
   const snap = useSyncExternalStore(live.call.subscribe, live.call.state, live.call.state);
   const [privacy] = useState(() => !seenPrivacy());
   const [roomPrivacy] = useState(() => Boolean(room) && !seenPrivacy(ROOM_PRIVACY_SEEN));
-  const micBlocked = snap.status === "failed" && snap.error === MIC_BLOCKED;
-  const note = snap.status === "needsKey" ? words.needsKey : micBlocked ? words.micBlocked : snap.status === "failed" ? failedText(snap, locale) : snap.notice ? noticeText(snap.notice, locale) : privacy ? words.privacy : "";
+  const note = snap.status === "needsKey" ? words.needsKey : snap.notice ? noticeText(snap.notice, locale) : privacy ? words.privacy : "";
 
   // Marked once shown, not at mount: a restarted render would hide it before anyone saw it.
   useEffect(() => {
@@ -432,13 +495,10 @@ function Bar({ bot, live }: { bot: Bot; live: Live }) {
       </Fold>
       {snap.status === "paused" && !snap.noSound && <ResumeButton live={live} />}
       {note && (
-        <p data-live-call-notice={snap.notice?.kind} role={snap.status === "failed" ? "alert" : snap.notice ? "status" : undefined} className="px-1 pb-2 text-xs text-ink-secondary">
+        <p data-live-call-notice={snap.notice?.kind} role={snap.notice ? "status" : undefined} className="px-1 pb-2 text-xs text-ink-secondary">
           {room && snap.status === "needsKey"
             ? <button type="button" onClick={() => dispatch({ type: "select", id: bot.id })} className="text-left text-accent hover:underline">{words.keyChat.replace("{bot}", () => bot.name)}</button>
             : note}
-          {micBlocked && window.ogb?.permOpenSettings && (
-            <button type="button" onClick={() => void window.ogb?.permOpenSettings("mic")} className="ml-2 font-medium text-accent hover:underline">{words.openSettings}</button>
-          )}
         </p>
       )}
     </div>

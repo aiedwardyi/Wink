@@ -21,6 +21,7 @@ export const KEPT_LIMITS: Limits = {
   "electron/terminal-bridge.mjs": { MAX_SEND_BODY: BODY, MAX_INPUT_BODY: BODY },
   "electron/terminal-screen.mjs": { MAX_ROWS: FILE, MAX_COLS: FILE, MAX_CELL_TEXT: FILE, MAX_SCREEN_RUNS: FILE },
   "electron/update-trace.mjs": { MAX_BYTES: STATE },
+  "electron/worker-activity.mjs": { MAX_BYTES: "Crash: a large transcript must not allocate its entire unread history in the terminal host." },
   "electron/worker-host-client.mjs": { MAX_PANES: "Crash: each hosted pane holds a terminal thread and output buffers.", MAX_OTHER_HOSTS: "Runaway loop: updates must not leave an unbounded number of live background hosts." },
   "electron/worker-host-entry.mjs": { MAX_PANES: "Crash: each hosted pane holds a terminal thread and output buffers.", MAX_UNAUTHENTICATED: OUTSIDER },
   "electron/worker-host-protocol.mjs": { MAX_FRAME: BODY, MAX_CHUNK: "Crash: UTF-8 expansion must fit the protocol frame.", MAX_BACKLOG: "Crash: a stalled pipe reader must not accumulate unbounded buffered output." },
@@ -54,12 +55,10 @@ export const KEPT_LIMITS: Limits = {
   },
   "server/import-memory-pin.ts": { MAX_PINS: STATE },
   "server/index.ts": {
-    MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard; a peer turn cannot ask or delegate another hop.",
     "voice utterances are limited to": BODY,
   },
   "server/installed-playbooks.ts": { MAX_SELECTED: TOKENS, MAX_RENDERED_CHARS: TOKENS },
   "server/internal-routes.ts": {
-    "message chains are limited to one hop": "Runaway loop: the bot-to-bot reply-loop guard (MAX_COMMS_DEPTH).",
     "setup.bulletin must be at most": BODY,
     "channel name must be at most": BODY,
   },
@@ -97,11 +96,12 @@ export const KEPT_LIMITS: Limits = {
     MAX_CHARS: "Data loss: the quick side answer runs beside the live turn; HANDOFF gives the full turn.",
   },
   "server/summary-build.ts": { MAX_BUILD_RUNS: AUTO },
-  "server/summary-repair.ts": { MAX_REPAIR_RUNS: AUTO, MAX_REPAIR_BATCHES: AUTO },
+  "server/summary-repair.ts": { MAX_REPAIR_RUNS: AUTO },
   "server/task-asks.ts": {
     MAX_STATUS_ASKS_BYTES: "Crash: bots see every open ask, so the turn must still fit the model's input; past this size the least recently shown go first and the header counts the rest for the next turn. Nothing is refused or dropped.",
     MAX_LISTED_PROMISES: "Runaway loop: every open row rides each later turn and asks the engine to check it, so a narrated turn's 60 \"I'll\" lines would add 60 rows to every turn. Past it the rest ride as their IDs on one line; each keeps its own row, and a status question lists them all.",
     MAX_LISTED_WAITING: "Runaway loop: a waiting ask needs the user, so 30 of them would put 30 rows on every turn and ask about each; past it the rest ride as one count line, and a status question lists them all.",
+    MAX_LISTED_BUILDING: "Runaway loop: the sprint rides every typed message, so a growing list would repeat every job on every turn. Show the newest jobs and count the rest. A status question lists them all.",
   },
   "server/team-library.ts": { MAX_CATALOG_BYTES: OUTSIDER, MAX_MANIFEST_BYTES: OUTSIDER },
   "server/thread-events.ts": { MAX_LIMIT: FILE, MAX_TAIL_BYTES: FILE },
@@ -154,7 +154,6 @@ export const PROMPT_WORDING: Limits = {
     "points to, at most 80 characters": TOKENS,
   },
   "server/drivers/team-report-tool.ts": { "at most eight": PROMPT },
-  "server/index.ts": { "at most one short activity line": PROMPT },
   "server/live-call.ts": { "two at most": PROMPT, "in at most two short sentences": PROMPT },
   "server/memory-file.ts": { "in at most ": PROMPT },
   "server/side-chat.ts": { "at most 3 Read, Glob or Grep": PROMPT },
@@ -167,17 +166,8 @@ export const PROMPT_WORDING: Limits = {
 
 /** Limits other cards own or a follow-up removes; delete the entry with the limit. */
 export const PENDING_LIMITS: Limits = {
-  "server/bot-routes.ts": { "this workspace is limited to": "Owned by CREATE-BOT-OPEN (workspace bot cap)." },
-  "server/index.ts": { MAX_WORKSPACE_BOTS: "Owned by CREATE-BOT-OPEN (workspace bot cap)." },
-  "server/internal-routes.ts": {
-    "this workspace is limited to": "Owned by CREATE-BOT-OPEN (workspace bot cap).",
-    "name must be at most 80": "Owned by CREATE-BOT-OPEN (create-bot route).",
-    "role must be at most 120": "Owned by CREATE-BOT-OPEN (create-bot route).",
-    "instructions must be at most 1000": "Owned by CREATE-BOT-OPEN (create-bot route).",
-  },
   "server/rooms/files.ts": { MAX_MESSAGE_FILES: "Follow-up after ROOM-COLLAB-OPEN: 50 files per room message.", "at most ": "Follow-up after ROOM-COLLAB-OPEN: MAX_MESSAGE_FILES refusal." },
   "server/rooms/send.ts": { "at most ": "Follow-up after ROOM-COLLAB-OPEN: MAX_MESSAGE_FILES refusal for the host's attached files." },
-  "server/rooms/guest-client.ts": { MAX_VIEW_ENTRIES: "Parked for Edward: caps the user's own view of a joined room at 10,000 local rows; not host input." },
   "server/rooms/upload-timeouts.ts": { MAX_UPLOAD_BYTES: "Follow-up after ROOM-COLLAB-OPEN: mirrors the 1 GB room file cap." },
   "server/team-manifest.ts": {
     MAX_TEAM_MEMBERS: "Owned by CREATE-BOT-OPEN (bot count from an imported team).",
@@ -193,10 +183,8 @@ export const NAMED_GUARDS: Limits = {
   "server/terminal-snapshot.ts": { "Ctrl+C is not allowed": "Never interrupts a running worker: the remote terminal box cannot paste Ctrl+C into a live pane." },
   "server/index.ts": {
     chainEdge: "Runaway loop: the room reply-loop guard; each bot-to-bot mention pair runs once per human message.",
-    MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard.",
   },
   "server/comms-root.ts": { ROOT_TURNS: "Runaway loop: bot-to-bot turns after one human message; resets on the next one." },
-  "server/web-read.ts": { READ_STOP_TOKENS: "Runaway loop: web text one bot reply pulls in (a bot paging a 2 MB page from cache never meets the site limit); resets on the next reply, and the user can ask it to keep reading." },
   "server/drivers/claude.ts": {
     NATIVE_IMAGE_MAX_COUNT: "Crash: past 20 image blocks the Claude API rejects the request on its many-image dimension limit (vision docs); later images stay path tags the bot can Read.",
   },

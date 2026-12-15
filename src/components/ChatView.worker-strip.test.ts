@@ -17,12 +17,12 @@ class FakeEventSource {
 }
 
 const launch = (i: number): Message => ({ id: `launch-${i}`, at: i + 1, role: "bot", kind: "launch", text: `Launched W${i} | Opus 5.5 | high\nSession: ${i}0000000-1` });
-const blocked: Message = { id: "blocked", at: 20, role: "bot", kind: "note", text: "[pane 00000000] [W0 | Opus 5.5 | high] from Ada (ada): BLOCKED W0 branch=x sha=y dirty=no" };
+const request: Message = { id: "request", workerPermission: "open", workerSessionId: "00000000-1", at: 20, role: "bot", kind: "note", text: "[pane 00000000] [W0 | Opus 5.5 | high] from Ada (ada): PERMISSION: Review" };
 
 const bot = (workers: number): Bot => ({
   id: "ada", threadId: "thread-ada", name: "Ada", title: "", description: "", notifications: false, color: "iris", unread: false,
   modelSelection: { instanceId: "inst", model: "m" },
-  messages: [{ id: "u", at: 0, role: "user", kind: "text", text: "go" }, ...Array.from({ length: workers }, (_, i) => launch(i)), ...(workers ? [blocked] : [])],
+  messages: [{ id: "u", at: 0, role: "user", kind: "text", text: "go" }, ...Array.from({ length: workers }, (_, i) => launch(i)), ...(workers ? [request] : [])],
 } as unknown as Bot);
 
 async function mount(workers: number, phone: boolean) {
@@ -66,7 +66,7 @@ describe("chat header worker badge", () => {
       const button = header.querySelector("[data-show-pane-button]")!;
       expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("7");
       expect(button.querySelector("[data-worker-badge]")?.classList.contains("bg-warning")).toBe(true);
-      expect(button.getAttribute("aria-label")).toBe("6 working, 1 waiting, 0 failed, 0 done. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 Waiting, 6 Starting. Show workers");
     } finally { await unmount(); }
   });
 
@@ -92,7 +92,7 @@ describe("chat header worker badge", () => {
     applyLocale("ko");
     const { header, unmount } = await mount(7, false);
     try {
-      expect(header.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("작업 중 6개, 대기 중 1개, 실패 0개, 완료 0개. 작업자 보기");
+      expect(header.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("대기 중 1개, 시작 중 6개. 작업자 보기");
     } finally { await unmount(); }
   });
 });

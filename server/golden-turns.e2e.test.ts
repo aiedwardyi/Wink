@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -15,7 +14,6 @@ const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const HOOK = join(SERVER_DIR, "testing", "golden-hook.ts");
-const RECORDED_PICKS = join(SERVER_DIR, "testing", "golden", "model-picks.md");
 const GOLDEN = join(SERVER_DIR, "testing", "golden", "turns-no-rooms.json");
 const ECHO_GOLDEN = join(SERVER_DIR, "testing", "golden", "turn-one-echo.json");
 const FIRST_PORT = 18800 + Math.floor(Math.random() * 10_000);
@@ -73,16 +71,6 @@ it("preserves distinct authored dates in 1:1 inputs", () => {
   const [, first, second] = normalize([{ kind: "fixture", name: "1:1 cold" }, monday, tuesday], tmpdir(), FIRST_PORT);
 
   expect(first).not.toEqual(second);
-});
-
-it("keeps the recorded fast and mechanical picks with the new Astra defaults", () => {
-  const recorded = modelPicksPrompt(loadHarnessPlaybook(RECORDED_PICKS));
-  expect(recorded).toContain("Code and security audits: GPT-6.2 Astra");
-  const start = "Fast work (quick answers";
-  expect(modelPicksPrompt()).toContain("Builds and bug fixes use GPT-6.3 Astra at high effort.");
-  expect(modelPicksPrompt()).toContain("Code and security audits use GPT-6.3 Astra at max effort.");
-  expect(modelPicksPrompt()).toContain("Design and UI use GPT-6.3 Astra at max effort.");
-  expect(modelPicksPrompt().endsWith(recorded.slice(recorded.indexOf(start)))).toBe(true);
 });
 
 const WORLDS = ["no team room", "a plain room", "an active team room"] as const;
@@ -179,7 +167,6 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
         OMB_PORT: String(PORT),
         OMB_EXTRA_PATH: cliDir,
         GOLDEN_LOG: log,
-        ...(world === "no team room" ? { GOLDEN_PLAYBOOK: RECORDED_PICKS } : {}),
       },
     });
     child.stderr!.on("data", (c) => (stderr += c));
@@ -249,7 +236,7 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
     if (world !== "no team room") {
       const prompts = all.filter((line) => line.kind === "sendTurn" && line.input.system);
       expect(prompts).toHaveLength(5);
-      for (const line of prompts) expect(line.input.system).toContain(modelPicksPrompt());
+      for (const line of prompts) expect(line.input.system).toContain("Prove a fix by running it");
     }
     captured.set(world, actual);
     if (world === "a plain room") return;

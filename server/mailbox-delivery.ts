@@ -9,7 +9,7 @@ type Scope = { pane: string; bot: string; teacher: string };
 type Kind = "report" | "auto" | "stall" | undefined;
 type Dependencies = {
   secret: string;
-  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf">;
+  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf" | "markPaneNotesDelivered" | "flushSaves">;
   receipts: ReturnType<typeof createMailboxReceipts>;
   origin: string;
   label: (scope: Scope) => Promise<string | null>;
@@ -83,6 +83,12 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     // Closing a permission wait updates the same row without a second wake or ping.
     if (input.permission) row.workerPermission = input.permission;
     if (input.permission === "closed") row.quiet = true;
+    // Boot checks only chats with a delivery cursor, even during the first turn. Save it first:
+    // a stored report whose chat has no cursor on disk would never wake the bot after a crash.
+    if (input.kind === "report") {
+      deps.store.markPaneNotesDelivered(source.id, source.threadId, undefined);
+      deps.store.flushSaves();
+    }
     const message = deps.store.appendMessage(source.threadId, row);
     accepted = !row.quiet;
     return { ok: true, id: message.id };

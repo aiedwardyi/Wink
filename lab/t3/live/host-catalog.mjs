@@ -42,7 +42,7 @@ export async function hostCatalog(server, read = readSnapshot) {
   const timeout = setTimeout(() => result.reject(new Error("T3 host catalog timed out")), 60000);
   const fail = () => result.reject(invalid());
   let ready = false;
-  let current;
+  let current, profiles;
 
   function request(id, tag, payload) {
     socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
@@ -60,9 +60,11 @@ export async function hostCatalog(server, read = readSnapshot) {
 
   function config(event) {
     if (event.type === "snapshot" || event.type === "compactSnapshot") {
+      profiles = event.config.modelCapabilityProfiles;
       current = read(event.config, current?.instanceId);
     } else if (event.type === "providerStatuses" && current) {
-      current = read(event.payload, current.instanceId);
+      profiles = event.payload.modelCapabilityProfiles ?? profiles;
+      current = read({ ...event.payload, modelCapabilityProfiles: profiles }, current.instanceId);
     } else if (read !== readSnapshot && current) {
       return;
     } else {

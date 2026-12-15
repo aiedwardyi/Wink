@@ -6,7 +6,7 @@ import { DATA_DIR } from "../config.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "../steer-queue.ts";
 import { Store } from "../store.ts";
 import {
-  admitAsk, askAllowsRequest, askById, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, handOffRefused, hostedTurnRefused,
+  admitAsk, askAllowsRequest, askById, askRequests, askRiders, asksWork, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, handOffRefused, hostedTurnRefused,
   finishEnd, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
 } from "./asks.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
@@ -66,6 +66,38 @@ afterEach(() => {
 });
 
 describe("ask states", () => {
+  it("puts only requests with the same rights in one turn", () => {
+    setPersonWorks(group.hosted.roomId, mina.id, true);
+    const [works, readOnly, host, worksToo, readOnlyToo] = [ask(mina), ask(jun), ask("host"), ask(mina), ask(jun)];
+    const riders = (lead: RoomAsk) => askRiders(lead.id).map((row) => row.id);
+    store.patchBot(botId, { autoApprove: false });
+    expect([works, readOnly, host].map(riders)).toEqual([[worksToo.id], [readOnlyToo.id], []]);
+    // an Auto bot runs a teammate with work on as it runs the host
+    store.patchBot(botId, { autoApprove: true });
+    expect([works, readOnly, host].map(riders)).toEqual([[host.id, worksToo.id], [readOnlyToo.id], [works.id, worksToo.id]]);
+  });
+
+  it.each(["lead", "rider"])("starts nothing if the %s loses work access, and keeps both requests for turns with their own rights", revoked => {
+    for (const person of [mina, jun]) setPersonWorks(group.hosted.roomId, person.id, true);
+    const lead = ask(mina);
+    const rider = ask(jun);
+    const riders = askRiders(lead.id);
+    const works = asksWork([lead, ...riders]);
+    expect(works).toBe(true);
+    setPersonWorks(group.hosted.roomId, revoked === "lead" ? mina.id : jun.id, false);
+    expect(startAsk(lead.id, riders, !works)).toBe(false);
+    expect(askRequests(lead)).toEqual([]);
+    expect([lead, rider].map(row => askById(row.id)?.state)).toEqual(["queued", "queued"]);
+    expect(terminal()).toEqual([]);
+    const [kept, sentBack] = revoked === "lead" ? [rider, lead] : [lead, rider];
+    expect([kept, sentBack].map(row => askRiders(row.id))).toEqual([[], []]);
+    expect(startAsk(kept.id, [], !asksWork([kept]))).toBe(true);
+    expect(askRequests(kept)).toEqual([kept.entryId]);
+    settleAsk(kept.id, true);
+    expect(startAsk(sentBack.id, [], !asksWork([sentBack]))).toBe(true);
+    expect(askRequests(sentBack)).toEqual([]);
+  });
+
   it("starts held without a grant and queued with one", () => {
     expect(ask(mina, "held").state).toBe("held");
     expect(ask(mina).state).toBe("queued");

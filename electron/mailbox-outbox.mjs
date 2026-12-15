@@ -52,11 +52,15 @@ async function snapshot(profile, deadline) {
 function valid(entry) {
   const payload = entry?.payload;
   const headers = entry?.headers;
-  if (!payload || typeof payload.text !== "string" || !/^[a-f0-9-]{36}$/.test(payload.messageId)
-    || !Number.isSafeInteger(payload.sentAt) || payload.sentAt < Date.now() - WEEK || payload.queued !== true) return false;
   if (!headers || typeof (headers.Authorization ?? headers.authorization) !== "string") return false;
   const lower = Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
-  return ["x-orbit-pane", "x-orbit-bot", "x-orbit-teacher"].every(key => id(lower[key]));
+  if (!["x-orbit-pane", "x-orbit-bot", "x-orbit-teacher"].every(key => id(lower[key]))) return false;
+  if (lower["x-orbit-helper"] === "1") {
+    return localUrl(entry.url) && payload?.event === "exit" && Number.isSafeInteger(payload.code)
+      && /^[a-f0-9-]{36}$/.test(payload.run) && Object.keys(payload).length === 3;
+  }
+  return typeof payload?.text === "string" && /^[a-f0-9-]{36}$/.test(payload.messageId)
+    && Number.isSafeInteger(payload.sentAt) && payload.sentAt >= Date.now() - WEEK && payload.queued === true;
 }
 
 async function drain(profile, url, budgetMs) {
@@ -87,12 +91,19 @@ async function drain(profile, url, budgetMs) {
   for (const { file, entry, report } of entries) {
     if (Date.now() >= deadline) break;
     try {
-      const response = await fetch(`${url}/api/mailbox`, {
-        method: "POST", headers: { ...entry.headers, "content-type": "application/json" },
-        body: JSON.stringify(entry.payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-      });
-      await response.arrayBuffer();
-      if (!response.ok) continue;
+      const post = async payload => {
+        const response = await fetch(`${url}/api/mailbox`, {
+          method: "POST", headers: { ...entry.headers, "content-type": "application/json" },
+          body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        });
+        await response.arrayBuffer();
+        return response.ok;
+      };
+      // Keep both receipts together until the exit is acknowledged. Either reply may have been lost.
+      if (entry.retryStart === true && entry.payload.event === "exit" && entry.headers["X-Orbit-Helper"] === "1") {
+        await post({ run: entry.payload.run, event: "start" }).catch(() => false);
+      }
+      if (!await post(entry.payload)) continue;
       if (report) {
         const retired = await new Promise(resolve => {
           parentPort.once("message", resolve);
@@ -131,6 +142,12 @@ export function deliverMailboxOutbox(profile, url, runs, { budgetMs = 10_000 } =
   }).finally(() => active.delete(key));
   active.set(key, pending);
   return pending;
+}
+
+/** The pass made while the app runs. An empty outbox costs one folder read, not a worker. */
+export async function retryMailboxOutbox(profile, url, runs) {
+  const waiting = await fs.readdir(path.join(profile, "mailbox-outbox")).catch(() => []);
+  return waiting.length ? deliverMailboxOutbox(profile, url, runs) : undefined;
 }
 
 if (!isMainThread && workerData?.mailboxOutbox) {

@@ -12,6 +12,8 @@ import { useJoinedRoom } from "@/lib/joined-rooms";
 import { takeNoteHome } from "@/lib/notes-home";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
+import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { joinedJobLines, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
 import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice, workingLine } from "@/lib/team-rooms";
@@ -28,6 +30,7 @@ import { ShowPaneButton } from "./ShowPaneButton";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { TeamRoomTranscript } from "./TeamRoomRow";
+import { RoomWindow } from "./GroupPeople";
 import { TurnPresence } from "./TurnPresence";
 import type { ShownRun } from "./WorkerRows";
 
@@ -42,7 +45,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const [limit, setLimit] = useState(PAGE);
   const beforeOlder = useRef<(() => void) | null>(null);
   const paging = useRef<number | null>(null);
-  const room = useJoinedRoom(roomId, limit, beforeOlder);
+  const atEnd = useRef(true);
+  const room = useJoinedRoom(roomId, limit, beforeOlder, atEnd);
   const entries = room?.entries;
   const hostBots = room?.state?.bots;
   const teamBots = room?.state?.teamBots;
@@ -50,6 +54,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const bots = useMemo(() => (teamBots?.length ? [...(hostBots ?? []), ...teamBots] : hostBots), [hostBots, teamBots]);
   const myBots = room?.myBots;
   const first = entries?.[0]?.seq;
+  const count = entries?.length ?? 0;
   const loadOlder = useCallback((beforeCommit: () => void) => {
     // Held per oldest row, so a scroll before the bigger page lands asks once; nothing more stops it.
     if (first === undefined || paging.current === first) return;
@@ -58,10 +63,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       .then(({ more }) => {
         if (!more) return;
         beforeOlder.current = beforeCommit;
-        setLimit((shown) => shown + PAGE);
+        setLimit((shown) => Math.max(shown, count) + PAGE);
       })
       .catch(() => { paging.current = null; });
-  }, [roomId, first]);
+  }, [roomId, first, count]);
   const meId = room?.me.id;
   const meHost = room?.me.host;
   const people = room?.state?.people;
@@ -96,14 +101,16 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
-  const others = (status === null ? room?.working ?? [] : []).flatMap((work) => {
-    const bot = bots?.find((candidate) => candidate.id === work.id);
+  const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
+    const bot = all.findIndex((each) => each.id === work.id) === at ? bots?.find((candidate) => candidate.id === work.id) : undefined;
     const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
     return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, portrait: bot.portrait, label: workingLine(bot.name, asker, work.step) }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string) => void) | null>(null);
-  const live = phase === "live";
+  const offline = useOfflineJobs(room);
+  // Until the host confirms its status, work remembered from before stays unreachable in People as in Workers.
+  const live = phase === "live" && (!offline?.length || Boolean(room && hasRoomPresence(room)));
   // An older host sends no list, and an offline one says nothing about who is here.
   const online = live && room?.online?.length ? room.online : undefined;
   const readMembers = useCallback(() => ({
@@ -114,21 +121,24 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     here: new Set((myBots ?? []).map((bot) => bot.id)),
     working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
     online,
-    live,
-  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live]);
+    live, needs: new Set(room?.waiting),
+  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live, room?.waiting]);
+  const helpers = useHelperReceipts(room?.helpers, room ? `${room.roomId}:${room.me.id}` : undefined);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     lines: joinedJobLines(entries ?? []),
-    needs: new Set(room?.waiting),
+    offline,
+    helpers,
     heard: entries?.at(-1)?.at,
-  }), [readMembers, entries, room?.waiting]);
+  }), [readMembers, entries, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: readMembers().working.map(bot => bot.id), waitingIds: room?.waiting,
     name, face, leadId, members: bots, people, host, meId, meHost, live, online, localBots: myBots, directory: state.bots, instances: state.instances, t,
-  }), [name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
+  }), [readMembers, room?.waiting, name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const hasRoom = Boolean(room);
   const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs, face, readRoster: hasRoom ? readRoster : undefined, rosterIdentity: hasRoom ? rosterIdentity : undefined }), [name, jobs, face, hasRoom, readRoster, rosterIdentity]);
@@ -153,7 +163,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   }, [base, roomId, room?.unread, seq, state.selectedId, state.workspaceOpen, state.appSettingsOpen, state.pluginsOpen, preview]);
   return (
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={myTurns.some((bot) => bot.working) || Boolean(chain)} threadId={base} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={myTurns.some((bot) => bot.working) || others.length > 0 || Boolean(chain)} threadId={base} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex min-h-[3.25rem] items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
         <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} disabled={!room?.state} />
         {room && joined && (
@@ -167,6 +177,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       <TeamRoomTranscript
         key={base}
         jumpRef={jumpRef}
+        atEndRef={atEnd}
         lines={lines}
         loading={room === undefined}
         hasMore={Boolean(room?.hasMore)}
@@ -229,6 +240,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               readOnly={readOnly}
               call={call}
             />
+            <RoomWindow name={name} />
           </>
         ) : <TeamRoomStatus text={status ?? ""} />}
       </div>

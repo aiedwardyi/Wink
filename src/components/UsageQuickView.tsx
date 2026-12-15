@@ -17,6 +17,7 @@ import { useVisibleClock } from "@/lib/use-visible-clock";
 import { useStore } from "@/state/store";
 import { refreshUsage, useAutoRefresh, useRefreshKey, useRefreshPending } from "@/lib/usage-auto-refresh";
 import { ProviderBrandMark } from "./ProviderIcons";
+import { rectToHost } from "./select-handles";
 import { AccountGroup, AccountRow, ENGINE_DRIVER, engineName, Hero, mainFailedText, OrderFailed, type Clock } from "./UsageDesk";
 import { usageAccounts } from "./usage-layout";
 import "./UsageDesk.css";
@@ -38,7 +39,22 @@ const ROOMY = 600;
 type Spot = { left: number; bottom: number; width: number; maxHeight: number; dimBottom: number };
 
 /** Where the view may start: 48 px into the last message showing in the transcript (all of it when shorter). */
-function keptTop(floor: number) {
+function keptTop(floor: number, page: Document, meterTop: number) {
+  if (page !== document) {
+    const list = page.querySelector<HTMLElement>(".messages-timeline-scroll");
+    if (!list) return floor + MESSAGE_KEPT;
+    const box = rectOf(list);
+    const top = Math.max(floor, box.top);
+    // Virtual rows can be out of order and extend behind the composer.
+    let kept = top;
+    for (const row of list.querySelectorAll<HTMLElement>("[data-message-role][data-message-id]")) {
+      const rect = rectOf(row);
+      const from = Math.max(rect.top, top);
+      const to = Math.min(rect.bottom, box.bottom, meterTop);
+      if (to > from) kept = Math.max(kept, Math.min(to, from + MESSAGE_KEPT));
+    }
+    return kept > top ? kept : top + MESSAGE_KEPT;
+  }
   const transcript = document.querySelector("[data-orbit-transcript]");
   const box = transcript?.getBoundingClientRect();
   const top = Math.max(box?.top ?? floor, floor);
@@ -57,11 +73,17 @@ function keptTop(floor: number) {
   return top + MESSAGE_KEPT;
 }
 
+/** A line inside the chat page knows its place in that page only. */
+function rectOf(line: HTMLElement) {
+  const rect = line.getBoundingClientRect();
+  return line.ownerDocument === document ? rect : rectToHost(rect, line.ownerDocument);
+}
+
 /** Phone: at most 60% of the visual viewport, chrome included, with the last message still showing above it. */
 function place(anchor: HTMLElement, phone: boolean, terminal: boolean): Spot {
   // Terminal skins seat the view flat on the whole status line, not on the ticker inside it.
   const seat = (terminal && anchor.closest<HTMLElement>(".term-status")) || anchor;
-  const rect = seat.getBoundingClientRect();
+  const rect = rectOf(seat);
   const gap = terminal ? 0 : GAP;
   const viewport = window.visualViewport;
   const top = viewport?.offsetTop ?? 0;
@@ -69,14 +91,14 @@ function place(anchor: HTMLElement, phone: boolean, terminal: boolean): Spot {
   const bottom = window.innerHeight - rect.top + gap;
   if (phone) {
     const cap = height * 0.6;
-    const room = rect.top - gap - (height >= ROOMY ? top : keptTop(top));
+    const room = rect.top - gap - (height >= ROOMY ? top : keptTop(top, anchor.ownerDocument, rect.top));
     const maxHeight = Math.max(FOOTER_KEPT, Math.floor(Math.min(cap, room)));
     const edge = terminal ? 0 : 16;
     const width = Math.min(PHONE_SHEET_MAX, window.innerWidth - 2 * edge);
     return { left: (window.innerWidth - width) / 2, bottom, width, maxHeight, dimBottom: window.innerHeight - rect.top };
   }
   const width = Math.min(380, window.innerWidth - 24);
-  const left = Math.max(12, Math.min(anchor.getBoundingClientRect().left - 4, window.innerWidth - width - 12));
+  const left = Math.max(12, Math.min(rectOf(anchor).left - 4, window.innerWidth - width - 12));
   return { left, bottom, width, maxHeight: Math.max(0, Math.floor(rect.top - gap - top - 12)), dimBottom: 0 };
 }
 
@@ -137,12 +159,15 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
     window.addEventListener("resize", update);
     viewport?.addEventListener("resize", update);
     viewport?.addEventListener("scroll", update);
+    const page = anchor.current?.ownerDocument;
     document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    if (page && page !== document) page.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => {
       window.removeEventListener("resize", update);
       viewport?.removeEventListener("resize", update);
       viewport?.removeEventListener("scroll", update);
       document.removeEventListener("scroll", scrolled, { capture: true });
+      if (page && page !== document) page.removeEventListener("scroll", scrolled, { capture: true });
     };
   }, [anchor, phone, terminal]);
 
@@ -154,8 +179,12 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
   useEffect(() => {
     if (closing) return;
     let pressedClose = false;
+    // The page a line lies in hears its own presses and keys. It also repeats a press on its frame, which says less.
+    const page = anchor.current?.ownerDocument;
+    const frame = page?.defaultView?.frameElement;
     const away = (event: PointerEvent) => {
       const target = event.target as Node;
+      if (target === frame) return;
       pressedClose = event.pointerType === "touch" && Boolean(box.current?.querySelector("[data-quick-close]")?.contains(target));
       if (box.current?.contains(target) || anchor.current?.contains(target)) return;
       // An open account menu inside the view is the top layer; its own listener closes it.
@@ -183,12 +212,18 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
     document.addEventListener("pointercancel", cancelled, true);
     document.addEventListener("click", tapped, true);
     document.addEventListener("keydown", key);
+    if (frame) {
+      page!.addEventListener("pointerdown", away, true);
+      page!.addEventListener("keydown", key);
+    }
     return () => {
       window.removeEventListener("orbit:close-usage-quick", layoutChanged);
       document.removeEventListener("pointerdown", away, true);
       document.removeEventListener("pointercancel", cancelled, true);
       document.removeEventListener("click", tapped, true);
       document.removeEventListener("keydown", key);
+      page?.removeEventListener("pointerdown", away, true);
+      page?.removeEventListener("keydown", key);
     };
   }, [anchor, closing]);
 

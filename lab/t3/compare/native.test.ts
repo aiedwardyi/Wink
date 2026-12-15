@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { permits } from "./shared.ts";
+import { checkThread } from "./native-history.ts";
 import { shellScope } from "./shell-scope.ts";
 
 const threadId = "test:b";
@@ -102,7 +103,8 @@ test("native stream, tool detail and model changes stay on the requested project
   }), { kind: "text-delta", sequence: 7, target: "message", id: "m", offset: 3, chunk: " next" });
   assert.equal(scope.response(frame), frame);
   assert.throws(() => scope.response(stream({ kind: "snapshot", projection: { thread: { id: "test:a" } } })));
-  assert.throws(() => scope.response(stream(update("turn-item.updated", { ...item, threadId: "test:a" }))));
+  const printed = stream(update("turn-item.updated", { ...item, threadId: "test:a" }));
+  assert.equal(scope.response(printed), printed);
   assert.throws(() => scope.response(stream({ kind: "event", event: { threadId: "test:a" } })));
   const result = (id: string, value: object) => JSON.stringify({
     _tag: "Exit", requestId: id, exit: { _tag: "Success", value },
@@ -118,6 +120,35 @@ test("native stream, tool detail and model changes stay on the requested project
     assert.ok(allowed("orchestration." + tag, { threadId, itemId: "tool" }));
     assert.ok(!allowed("orchestration." + tag, { threadId: "test:a", itemId: "tool" }));
   }
+});
+
+test("only a helper link is cleared in snapshots, events, projections and item details", () => {
+  const scope = shellScope(threadId);
+  const detail = { threadId: "printed", targetThreadId: "target", childThreadId: "helper", text: '{"threadId":"printed"}' };
+  const row = { threadId, output: [detail, { childThreadId: threadId }] };
+  const shown = { ...row, output: [{ ...detail, childThreadId: null }, { childThreadId: threadId }] };
+  const projection = (item: object) => ({ thread: { id: threadId }, turnItems: [item] });
+  const values = (item: object) => [
+    { kind: "snapshot", projection: projection(item) },
+    { kind: "event", event: { threadId, type: "turn-item.updated", payload: item } },
+  ];
+  const exit = (value: object) => ({ _tag: "Exit", requestId: "id", exit: { _tag: "Success", value } });
+  const packet = (tag: string, item: object) => tag === "subscribeThread"
+    ? { _tag: "Chunk", requestId: "id", values: values(item) }
+    : exit(tag === "getThreadProjection" ? projection(item) : { item });
+  for (const tag of ["getThreadProjection", "getTurnItem", "subscribeThread"]) {
+    scope.request({ _tag: "Request", id: "id", tag: "orchestration." + tag, payload: { threadId } });
+    const json = JSON.stringify(packet(tag, row));
+    const binary = tag !== "getTurnItem";
+    const result = scope.response(binary ? Buffer.from(json) : json);
+    assert.equal(Buffer.isBuffer(result), binary);
+    const delivered = JSON.parse(result.toString());
+    checkThread(delivered, threadId);
+    assert.deepEqual(delivered, packet(tag, shown));
+  }
+  assert.throws(() => checkThread({ threadId, context: { records: [detail] } }, threadId), /Foreign/);
+  assert.throws(() => checkThread({ threadId, data: packet("subscribeThread", row) }, threadId), /Foreign/);
+  assert.throws(() => checkThread({ threadId, ...packet("subscribeThread", row) }, threadId), /Foreign/);
 });
 
 test("expanded commands receive T3 output only on their own thread", () => {

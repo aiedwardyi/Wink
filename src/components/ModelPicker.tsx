@@ -18,7 +18,7 @@ import { useBackLayer } from "@/lib/use-back-layer";
 import { noReplySource, switchFromNoReply } from "@/lib/no-reply-switch";
 import type { AcceptedSend } from "@/lib/send-accept";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { EngineSetup, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, engineBadge, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { modelDialEnabled } from "@/lib/feature-flags";
@@ -54,7 +54,7 @@ type ModelPickerProps = {
 type PickerStore = {
   state: Pick<ReturnType<typeof useStore>["state"], "instances" | "selectedId"> & Partial<Pick<ReturnType<typeof useStore>["state"], "pendingQueued">>;
   dispatch: ReturnType<typeof useStore>["dispatch"];
-  refreshInstances: () => Promise<void>;
+  refreshInstances: (mode?: "passive") => Promise<void>;
 };
 
 function EngineBadge({ instances, instance, model, custom }: {
@@ -69,11 +69,11 @@ function EngineBadge({ instances, instance, model, custom }: {
   // A saved board can still name the previous Main until the first live read.
   const windows = account && (status === "ready" || account.id === main?.instanceId)
     ? account.windows : main?.rateLimits?.windows;
-  const kind = engineChecking(instance) ? "checking" : needsCli(instance) ? "not-installed" : needsSignIn(instance) ? "sign-in"
-    : !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : "ready";
+  const badge = engineBadge(instance);
+  const kind = badge === "ready" && !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : badge;
   const color = kind === "checking" ? "bg-control text-ink-secondary" : kind === "limit" ? "bg-danger/10 text-danger"
-    : kind === "not-installed" || (kind === "sign-in" && !custom) ? "bg-warning/10 text-warning" : "bg-success/10 text-success";
-  return <span className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
+    : kind === "unavailable" || kind === "not-installed" || (kind === "sign-in" && !custom) ? "bg-warning/10 text-warning" : "bg-success/10 text-success";
+  return <span title={kind === "unavailable" ? instance.snapshot.reason : undefined} className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
 }
 
 export function ModelPicker(props: ModelPickerProps) {
@@ -170,13 +170,13 @@ export function ModelPickerControl({
   const cell = row?.cells[column];
   const instance = row?.instance;
   const isCustom = instance?.models.options.some((option) => option.id === draft.model && option.custom);
-  const blocked = Boolean(instance && (needsCli(instance) || (!isCustom && needsSignIn(instance))));
+  const blocked = Boolean(instance && (engineOffline(instance) || (!isCustom && needsSignIn(instance))));
   const canCommit = (candidate: ModelSelection) => {
-    if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return true;
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
-    if (!target) return false;
+    if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return !engineOffline(target ?? active);
+    if (!target || engineOffline(target)) return false;
     const customOption = target.models.options.some((option) => option.id === candidate.model && option.custom);
-    if (needsCli(target) || (!customOption && needsSignIn(target))) return false;
+    if (!customOption && needsSignIn(target)) return false;
     return target.models.options.some((option) => option.id === candidate.model);
   };
   const canSave = canCommit(draft);
@@ -324,7 +324,7 @@ export function ModelPickerControl({
 
   useEffect(() => {
     if (!open || quickView) return;
-    void refreshInstances();
+    void refreshInstances("passive");
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : triggerRef.current;
     previousFocusRef.current = previous;
     dialogRef.current?.focus();
@@ -453,7 +453,8 @@ export function ModelPickerControl({
   );
 
   const setup = <>
-    {blocked && instance && !engineChecking(instance) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
+    {chartView && instance && engineBadge(instance) === "unavailable" && <span role="status" title={instance.snapshot.reason}>{t("engines.unavailable")}</span>}
+    {blocked && instance && (needsCli(instance) || needsSignIn(instance)) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
     {custom.length > 0 && <button type="button" className="text-xs text-ink-secondary hover:text-ink" aria-expanded={customOpen} onClick={() => setCustomOpen(!customOpen)}>{t("model.useLocalCount", { count: custom.length })}</button>}
     {customOpen && instance && <div className="model-cross-custom">
       <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("model.searchLocal")} placeholder={t("model.searchLocal")} className="w-full rounded-lg bg-inset px-3 py-2 text-base sm:text-sm text-ink" />
@@ -556,7 +557,7 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
-        {dialView ? <ModelDial surface={dialSurface} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+        {dialView ? <ModelDial surface={dialSurface} rows={rows} current={selection} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
           <div className="model-cross-plane" style={planeStyle}>
@@ -692,7 +693,6 @@ export function ModelPickerControl({
             {stripShown && (
               <div
                 className="picker-style-host"
-                data-native-catalog={active?.models.nativeCatalog || undefined}
                 data-look={look} data-skin={pickerLookSkin(skin, look)}
                 data-light={light || undefined}
                 style={stripHostStyle}
@@ -732,7 +732,7 @@ export function ModelPickerControl({
       {warmDial && !presence.mounted && createPortal(
         <div className="model-cross-backdrop" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={light || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
           <div className="model-cross-dialog">
-            <ModelDial surface={dialSurface} rows={rows} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
+            <ModelDial surface={dialSurface} rows={rows} current={selection} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
           </div>
         </div>,
         document.body,

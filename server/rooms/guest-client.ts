@@ -65,7 +65,6 @@ const REPLY_BYTES = 32 * 1024 * 1024;
 const FRAME_BYTES = 256 * 1024;
 const SEND_TRIES = 2;
 const VIEW_ENTRIES = 200;
-const MAX_VIEW_ENTRIES = 10_000;
 const UPLOAD_MS = 10 * 60_000;
 /** About 1 Mbps, the slowest uplink an upload may average before it is cut. */
 const UPLOAD_BYTES_PER_MS = 125;
@@ -75,6 +74,13 @@ const MAX_FILES = MAX_MESSAGE_FILES;
 export const uploadDeadline = (length?: string) => UPLOAD_MS + Math.ceil((Number(length) || DOCUMENT_MAX_BYTES) / UPLOAD_BYTES_PER_MS);
 
 const id = z.string().regex(/^[\w-]{1,64}$/);
+const jobId = z.string().regex(/^[\w-]{1,128}$/);
+const helperStatus = z.object({
+  id: jobId, botId: id, pc: z.string().min(1).max(80), at: z.number().int().nonnegative(),
+  state: z.enum(["queued", "working", "done", "failed", "cancelled", "unreachable"]),
+  after: jobId.optional(),
+});
+type Helper = z.infer<typeof helperStatus>;
 const name = z.string().max(200);
 const personSchema = z.object({ id, name });
 const meSchema = personSchema.extend({ host: z.literal(true).optional() });
@@ -95,6 +101,7 @@ const entrySchema = z.object({
   text: z.string().max(20_000),
   replyToId: id.optional(),
   turnRootId: id.optional(),
+  requestIds: z.array(id).max(1_000).optional().catch(undefined),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
   askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
@@ -126,7 +133,8 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
   // whose ask and the step are fixed words; anything else drops, so no tool name or path ever shows
-  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
+  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional(),
+    helpers: z.array(helperStatus).max(200).optional(), offset: z.number().int().nonnegative().optional(), more: z.boolean().optional() }),
 ]);
 
 /** `offline` covers a host that is off, unreachable or answering with errors. */
@@ -152,6 +160,7 @@ export interface JoinedView {
   online: string[];
   /** Host bots waiting on a person's answer or approval; only while live. */
   waiting: string[];
+  helpers?: Helper[];
   /** Bot lines in a live handoff, for the strip. */
   botChain: number;
   /** The host answered Leave with 404: the room was deleted. */
@@ -225,8 +234,13 @@ interface Sync {
   undropped: boolean;
   /** The host's last status frame on this stream. */
   status?: { working: Array<{ id: string; since: number; asker?: string; step?: ToolStep }>; online: string[]; waiting?: string[] };
+  helpers?: Helper[];
+  partialHelpers?: Helper[];
   statusConfirmed?: { stream: ClientRequest; working: string };
   statusQueued?: string;
+  /** The one pending try after a status the host did not take, and how many failed in a row. */
+  statusRetry?: NodeJS.Timeout;
+  statusTries?: number;
 }
 
 export class GuestClient {
@@ -269,13 +283,15 @@ export class GuestClient {
     return joinedRooms().map((room) => this.view(room));
   }
 
-  /** Held rows only, contiguous from the oldest held to the newest, so `hasMore` is the oldest seq past 1. */
-  room(roomId: string, limit = VIEW_ENTRIES): (JoinedView & { entries: JoinedEntry[]; hasMore: boolean; noticeEntry?: JoinedEntry }) | null {
+  /** Held rows only, contiguous from the oldest held to the newest, so `hasMore` is the oldest seq past 1. `from` reaches back to a row a reader has open. */
+  room(roomId: string, limit = VIEW_ENTRIES, from = Infinity): (JoinedView & { entries: JoinedEntry[]; hasMore: boolean; noticeEntry?: JoinedEntry }) | null {
     const room = joinedRoom(roomId);
     if (!room) return null;
     const notice = room.state?.notice && joinedEntry(roomId, room.state.notice.entryId);
-    const entries = joinedEntries(roomId, Math.min(Math.max(1, Math.trunc(limit) || VIEW_ENTRIES), MAX_VIEW_ENTRIES));
-    return { ...this.view(room), entries, hasMore: entries.length < MAX_VIEW_ENTRIES && (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
+    const open = Math.trunc((joinedEntries(roomId, 1)[0]?.seq ?? 0) - from) + 1;
+    const count = Math.max(1, Math.trunc(limit) || VIEW_ENTRIES, open);
+    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? count : VIEW_ENTRIES);
+    return { ...this.view(room), entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
   }
 
   /** Local rows first; else the host's page before `before`. False when nothing older can be had. */
@@ -569,13 +585,13 @@ export class GuestClient {
   }
 
   /** Posts this PC's bot answer under the bot's room name. */
-  botSend(roomId: string, id: string, text: string, replyToId?: string): Promise<GuestResult<JoinedEntry>> {
-    const body = JSON.stringify({ botId: id, text: text.slice(0, 20_000), ...(replyToId ? { replyToId } : {}), sendId: randomBytes(18).toString("base64url") });
+  botSend(roomId: string, id: string, text: string, replyToId?: string, starterLimited?: boolean): Promise<GuestResult<JoinedEntry>> {
+    const body = JSON.stringify({ botId: id, text: text.slice(0, 20_000), ...(replyToId ? { replyToId } : {}), starterLimited, sendId: randomBytes(18).toString("base64url") });
     return this.sendBotEntry(roomId, "bot-send", body);
   }
 
-  botPicture(roomId: string, id: string, text: string, replyToId: string, name: string, bytes: Buffer, signal: AbortSignal): Promise<GuestResult<JoinedEntry>> {
-    const metadata = Buffer.from(JSON.stringify({ botId: id, text: text.slice(0, 500), replyToId, name: name.slice(0, 200), sendId: randomBytes(18).toString("base64url") })).toString("base64url");
+  botPicture(roomId: string, id: string, text: string, replyToId: string, name: string, bytes: Buffer, signal: AbortSignal, starterLimited?: boolean): Promise<GuestResult<JoinedEntry>> {
+    const metadata = Buffer.from(JSON.stringify({ botId: id, text: text.slice(0, 500), replyToId, starterLimited, name: name.slice(0, 200), sendId: randomBytes(18).toString("base64url") })).toString("base64url");
     return this.sendBotEntry(roomId, "bot-picture", bytes, { metadata, signal });
   }
 
@@ -739,6 +755,43 @@ export class GuestClient {
     }
   }
 
+  private helperSeat(botId: string, threadId: string) {
+    for (const room of joinedRooms()) {
+      if (room.status !== "joined") continue;
+      const own = myRoomBots(room.roomId).find(bot => bot.botId === botId && bot.threadId === threadId);
+      if (!own || !room.state?.teamBots?.some(bot => bot.id === own.id && bot.owner === room.me.id)) continue;
+      return { room, own };
+    }
+    return undefined;
+  }
+
+  helperRows(botId: string, threadId: string) {
+    const seat = this.helperSeat(botId, threadId);
+    return seat ? this.view(seat.room).helpers ?? [] : undefined;
+  }
+
+  async helperPost(botId: string, threadId: string, update: object) {
+    const seat = this.helperSeat(botId, threadId);
+    if (!seat) return;
+    const roomId = seat.room.roomId;
+    const creds = joinedKey(roomId);
+    if (!creds || this.deps.readOnly) return;
+    if ("pc" in update) {
+      const sync = this.syncs.get(roomId);
+      if (!sync?.status) return;
+      if (!sync.helpers) {
+        if ("automatic" in update && update.automatic === true) return { ordinary: true } as const;
+        return;
+      }
+    }
+    const body = JSON.stringify({ helper: { ...update, automatic: undefined, botId: seat.own.id } });
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, body);
+    const current = this.helperSeat(botId, threadId);
+    if (!reply.ok || current?.room.roomId !== roomId || current.own.id !== seat.own.id || joinedKey(roomId)?.key !== creds.key) return;
+    const result = z.union([z.object({ run: z.string().uuid() }), z.object({ helpers: z.array(helperStatus).max(1) }), z.object({ ok: z.literal(true) })]).safeParse(reply.value);
+    if (result.success) return result.data;
+  }
+
   private view(room: JoinedRoom): JoinedView {
     const link = room.status === "joined" ? (this.syncs.get(room.roomId)?.link ?? "offline") : null;
     const sync = this.syncs.get(room.roomId);
@@ -748,7 +801,9 @@ export class GuestClient {
       : [];
     const status = link === "live" ? sync?.status : undefined;
     const working = status?.working.filter((bot) => !listed.has(bot.id)) ?? [];
-    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], waiting: status?.waiting ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
+    const helpers = room.status === "joined" ? sync?.helpers?.map(job => !status && (job.state === "working" || job.state === "queued")
+      ? { ...job, state: "unreachable" as const } : job) : undefined;
+    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], waiting: status?.waiting ?? [], ...(helpers?.length ? { helpers } : {}), botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
   }
 
   private alertLine(roomId: string, entry: JoinedEntry): void {
@@ -778,6 +833,7 @@ export class GuestClient {
     if (!sync) return;
     sync.stopped = true;
     if (sync.timer) clearTimeout(sync.timer);
+    clearTimeout(sync.statusRetry);
     sync.req?.destroy();
     this.syncs.delete(roomId);
   }
@@ -792,8 +848,12 @@ export class GuestClient {
   private setLink(roomId: string, sync: Sync, link: JoinedLink): void {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
+    sync.partialHelpers = undefined;
     sync.status = undefined;
     sync.statusQueued = undefined;
+    clearTimeout(sync.statusRetry);
+    sync.statusRetry = undefined;
+    sync.statusTries = 0;
     // The host clears working bots on stream open. A late POST can overwrite that reset,
     // so a POST with no reply keeps the list unknown until a later POST confirms it.
     if (link !== "live" && sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
@@ -817,6 +877,7 @@ export class GuestClient {
     };
     if (queued === wanted || (!previous && isConfirmed())) return;
     sync.statusQueued = wanted;
+    let again = false;
     // Each POST replaces this PC's whole working list.
     const next = (previous ?? Promise.resolve()).then(async () => {
       if (sync.stopped || sync.req !== stream || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
@@ -826,12 +887,29 @@ export class GuestClient {
       const result = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
       const current = this.syncs.get(roomId);
       if (result.ok && current && joinedKey(roomId)?.key === creds.key) current.statusConfirmed = { stream, working: wanted };
+      if (result.ok) sync.statusTries = 0;
+      // any other refusal would only be repeated
+      else again = result.status >= 500 || result.status === 429;
     }).catch(() => {}).finally(() => {
       if (this.statusPosts.get(roomId) !== next) return;
       this.statusPosts.delete(roomId);
       sync.statusQueued = undefined;
+      if (again) this.retryStatus(roomId, sync, stream);
     });
     this.statusPosts.set(roomId, next);
+  }
+
+  /** The host keeps a finished bot on Working until a status lands, so whatever is newest goes again while this stream lives. */
+  private retryStatus(roomId: string, sync: Sync, stream: ClientRequest): void {
+    if (sync.statusRetry || sync.stopped || sync.req !== stream || sync.link !== "live") return;
+    const { retryMs = 1_000, maxRetryMs = 60_000 } = this.deps.timing ?? {};
+    const tries = sync.statusTries ?? 0;
+    sync.statusTries = tries + 1;
+    sync.statusRetry = setTimeout(() => {
+      sync.statusRetry = undefined;
+      this.botsWorking(roomId);
+    }, Math.min(maxRetryMs, retryMs * 2 ** Math.min(tries, 16)));
+    sync.statusRetry.unref();
   }
 
   private retry(roomId: string, sync: Sync): void {
@@ -981,6 +1059,20 @@ export class GuestClient {
     } else if (parsed.kind === "ended") {
       this.end(roomId, key);
     } else if (parsed.kind === "status") {
+      if (parsed.offset === undefined) {
+        sync.partialHelpers = undefined;
+        sync.helpers = parsed.helpers;
+      } else {
+        if (parsed.offset === 0) sync.partialHelpers = [];
+        if (!parsed.helpers?.length || sync.partialHelpers?.length !== parsed.offset) {
+          sync.partialHelpers = undefined;
+          return;
+        }
+        sync.partialHelpers.push(...parsed.helpers);
+        if (parsed.more) return;
+        sync.helpers = sync.partialHelpers;
+        sync.partialHelpers = undefined;
+      }
       sync.status = { working: parsed.working, online: parsed.online, ...(parsed.waiting ? { waiting: parsed.waiting } : {}) };
       this.changed(roomId);
     } else if (!sync.snapshotting) {

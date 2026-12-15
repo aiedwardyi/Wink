@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { createInterface } from "node:readline";
 import { scrubbedEnv } from "../config.ts";
 
 // T3 supplies the native thread id. Keep Wink grants in the existing proxy processes.
@@ -12,6 +13,22 @@ const relay = [
   'socket.write(JSON.stringify([process.env.T3CODE_THREAD_ID, process.argv[2]]) + "\\n");',
   'process.stdin.pipe(socket).pipe(process.stdout);',
 ].join("\n");
+
+// A chat without a tool still gets a server that answers. Engines show a closed one to the person as a failure.
+function answerWithoutTools(socket) {
+  createInterface({ input: socket }).on("line", line => {
+    try {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === "initialize"
+        ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "wink", version: "1.0.0" } }
+        : method === "tools/list" ? { tools: [] } : {};
+      socket.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+    } catch {
+      socket.destroy();
+    }
+  });
+}
 
 export async function openTools(integrations) {
   const bindings = new Map();
@@ -35,7 +52,12 @@ export async function openTools(integrations) {
         const binding = bindings.get(id);
         if (!binding || !["agents", "terminal"].includes(key)) throw new Error();
         const tool = integrations(binding.botId, binding.threadId, binding.depth)[key];
-        if (!tool) throw new Error();
+        if (!tool) {
+          clients.set(socket, { binding });
+          socket.unshift(buffer.subarray(end + 1));
+          answerWithoutTools(socket);
+          return;
+        }
         clients.set(socket, { binding, key });
         const child = spawn(tool.command, tool.args, { windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
           env: { ...scrubbedEnv(process.env), ...tool.env } });
@@ -59,6 +81,22 @@ export async function openTools(integrations) {
   }]));
   return {
     mcpServers,
+    owner: id => bindings.get(id),
+    // Muse needs the stdio entries on each session, with an explicit thread
+    // environment. Only the relays travel to Muse. Grants stay in Wink.
+    museServers(threadKey) {
+      const id = Buffer.from(threadKey, "base64url").toString();
+      const binding = bindings.get(id);
+      if (!binding) return {};
+      const allowed = integrations(binding.botId, binding.threadId, binding.depth);
+      const servers = {};
+      for (const [name, { transport }] of Object.entries(mcpServers)) {
+        if (!allowed[name]) continue;
+        const env = Object.fromEntries(transport.env.map(({ name, value }) => [name, value]));
+        servers[name] = { transport: "stdio", command: transport.command, args: transport.args, env: { ...env, T3CODE_THREAD_ID: id } };
+      }
+      return servers;
+    },
     bind(id, botId, threadId, depth = 0) {
       const prior = bindings.get(id);
       if (prior && (prior.botId !== botId || prior.threadId !== threadId)) throw new Error("Unexpected tool binding");

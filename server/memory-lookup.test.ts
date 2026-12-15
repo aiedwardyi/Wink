@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
-import { turnStartedByUser } from "./turn-context.ts";
+import { autoOwnerTurn, turnStartedByUser } from "./turn-context.ts";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -674,7 +674,7 @@ describe("send path wiring", () => {
   const turn = (opts: object | undefined, driverKind = "claudeAgent", notOwner: string[] = [], extra: object = {}) => {
     const take = vi.fn((): string[] => ["[recall]"]);
     const scope = {
-      opts, memoryLookup: { take }, notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent",
+      opts, autoOwnerTurn, memoryLookup: { take }, notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
       threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra,
@@ -694,10 +694,21 @@ describe("send path wiring", () => {
     ["peer", { commsDepth: 1 }],
     ["webhook", { automationSource: "webhook" }],
     ["schedule", { automationSource: "schedule" }],
-  ])("skips a %s turn", (_name, opts) => {
+  ])("skips a %s turn on Ask", (_name, opts) => {
     const { prompt, take } = turn(opts);
     expect(take).not.toHaveBeenCalled();
     expect(prompt).toBe("hello");
+  });
+
+  it.each([
+    ["wake", { cardContinuation: true, keepGoingWake: true }, true],
+    ["helper report", { cardContinuation: true, paneNoteWake: true }, true],
+    ["peer", { commsDepth: 1 }, false],
+    ["guest wake", { cardContinuation: true, guest: {} }, false],
+    ["read-only wake", { cardContinuation: true, readOnly: true }, false],
+  ] as const)("checks recall on Auto for a %s", (_, opts, open) => {
+    const { prompt } = turn(opts, "codex", [], { bot: { id: "b1", autoApprove: true } });
+    expect(prompt.includes("[recall]")).toBe(open);
   });
 
   it("skips an engine with no workspace", () => {
@@ -754,7 +765,7 @@ describe("send path wiring", () => {
   });
 
   it("gives rows back on every path that stops before the provider", () => {
-    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "if (currentTurnEpoch(turnKey) !== epoch) return;");
+    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "\n      if (currentTurnEpoch(turnKey) !== epoch) {");
     expect(failed).toContain("memoryLookup.release(bot.id, threadId)");
     const stopped = section("  // hang the HTTP request\n", "      // a rewound turn never resumes");
     expect(stopped.match(/if \(!ownsSend\(\)\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/g)).toHaveLength(2);
@@ -770,6 +781,6 @@ describe("send path wiring", () => {
 
   it("builds after a reply settles, never at send", () => {
     expect(section("  const recallNotes =", "\n  const syncNotes")).not.toMatch(/await|refresh/);
-    expect(section("memoryPass.onSettled(bot.id, event.threadId, flushNotes);", "memoryHealthCheck.settled")).toContain("memoryLookup.settled(bot.id, event.threadId, cursor)");
+    expect(section("replySettled({ ...completion, notesFor: bot.id, flushNotes });", "memoryHealthCheck.settled")).toContain("memoryLookup.settled(bot.id, event.threadId, cursor)");
   });
 });

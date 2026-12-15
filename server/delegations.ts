@@ -34,7 +34,7 @@ export interface DelegationItem {
   toBotId: string;
   message: string;
   reason?: string;
-  /** The source depth; the peer runs at depth + 1 and cannot delegate again. */
+  /** The source depth; the peer runs at depth + 1. */
   depth: number;
   root?: string;
 }

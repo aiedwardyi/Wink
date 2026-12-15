@@ -12,7 +12,7 @@ import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
-import { hasEngineAccess } from "../../shared/model-selection.ts";
+import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection.ts";
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { SignInActions, SignInStep, SETUP_ACTION } from "./SignInStep";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
@@ -37,14 +37,14 @@ export function installCommandFor(install: EngineInstall | undefined, host?: Pla
 
 export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
-/** Installed but missing the cloud account session. */
+/** Installed but missing a cloud account session that can answer. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
+  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot));
 }
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
   const { state, authenticated } = instance.snapshot;
-  return state === "available" && instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated });
+  return state === "available" && instance.loginState !== "pending" && !needsPaidPlan(instance.snapshot) && hasEngineAccess({ ...instance, authenticated });
 }
 
 /** The first engine check has not answered yet. */
@@ -52,10 +52,23 @@ export function engineChecking(instance: Pick<InstanceInfo, "snapshot"> | undefi
   return instance?.snapshot.state === "checking";
 }
 
-/** The agent CLI itself is absent. Local-model injection needs the CLI but
- * does not need its cloud account to be signed in. */
-export function needsCli(instance: InstanceInfo | undefined): boolean {
+/** Not usable yet: still checking, not answering, or not installed. */
+export function engineOffline(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state !== "available";
+}
+
+/** Older snapshots can lack the flag and still need setup. */
+export function needsCli(instance: InstanceInfo | undefined): boolean {
+  return instance?.snapshot.cliMissing ?? (instance?.snapshot.state === "unavailable" && Boolean(instance.install));
+}
+
+export type EngineBadge = "checking" | "not-installed" | "unavailable" | "sign-in" | "ready";
+
+export function engineBadge(instance: InstanceInfo): EngineBadge {
+  if (engineChecking(instance)) return "checking";
+  if (needsCli(instance)) return "not-installed";
+  if (engineOffline(instance)) return "unavailable";
+  return needsSignIn(instance) ? "sign-in" : "ready";
 }
 
 /** Open a terminal with the install command, falling back to the clipboard.
@@ -209,7 +222,7 @@ export function setupErrorAction(
   instance: InstanceInfo | undefined,
   signIn?: boolean,
 ): "cli" | "retry" {
-  if (instance && needsCli(instance)) return "cli";
+  if (instance && engineOffline(instance)) return needsCli(instance) ? "cli" : "retry";
   // Gemini's driver publishes each turn's sign-in answer, so a Gemini sign-in error on an engine that reads signed in by now is ready to retry.
   if (instance && (needsSignIn(instance) || (signIn && !(instance.driverKind === "antigravityAgent" && accountReady(instance))))) return "cli";
   return "retry";
@@ -389,7 +402,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const submitting = useRef(false);
   const reading = useRef<number | null>(null);
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
-  const connected = current.loginState !== "pending" && accountReady(current);
+  const planRequired = needsPaidPlan(current.snapshot);
+  const connected = current.loginState !== "pending" && accountReady(current) && !planRequired;
   const path = `/api/instances/${encodeURIComponent(instance.instanceId)}/sign-in`;
   // Shared rows never carry a sign-in's link, code or paste prompt: the server hands them only to the tab that started it.
   const loadCapture = () => {
@@ -519,7 +533,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const loading = !waiting && current.snapshot.authenticated === undefined && !current.snapshot.authChecked && !current.loginState;
   const instruction: MessageKey = capture.phase === "starting" ? "engines.checking" : capture.phase === "verifying" ? "accounts.verifying"
     : capture.code ? "engines.enterCode" : "engines.finishInBrowser";
-  return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, instruction, busy, start, cancel, submitCode };
+  return { connected, planRequired, loading, computerOnly, deviceFlow, waiting, failed, capture, instruction, busy, start, cancel, submitCode };
 }
 
 export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onUpdated?: (instance: InstanceInfo) => void; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
@@ -544,7 +558,7 @@ export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName
         {!row && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
       </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => void start()} className={buttonClassName ?? SETUP_ACTION}>{buttonLabel ?? t("engines.signIn")}</button>}
       {failed && <span role="alert" className="text-danger">{t(failed)}</span>}
-      {!waiting && note}
+      {!waiting && (row && signIn.planRequired ? <span role="status">{t("engines.claudePaidPlan")}</span> : note)}
     </div>
   );
 }
@@ -578,7 +592,7 @@ export function EngineSetup({
     ? t("engine.signInTo", { name: instance.displayName })
     : t("engine.installName", { name: instance.displayName });
   const description = oneClick
-    ? t("engines.notSignedIn")
+    ? t(needsPaidPlan(instance.snapshot) ? "engines.claudePaidPlan" : "engines.notSignedIn")
     : signInOnly
       ? t("engine.signInBody")
       : intent === "inject"

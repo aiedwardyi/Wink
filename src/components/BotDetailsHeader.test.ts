@@ -99,7 +99,7 @@ describe("QA 17 one Bot-details header entry", () => {
 
   it("gives every header icon button the same soft hover fill", () => {
     const hover = (source: string, marker: string) => headerBlock(source, marker, "/>").match(/hover:bg-[\w-]+/g);
-    expect(hover(chatHeader, "data-chat-keep-going")).toEqual(["hover:bg-control"]);
+    expect(hover(chatView, "data-chat-keep-going")).toEqual(["hover:bg-control"]);
     expect(hover(chatHeader, "onClick={() => find.toggleFind()}")).toEqual(["hover:bg-control"]);
     expect(hover(verifyCard, "data-verify-watch-icon")).toEqual(["hover:bg-control"]);
   });

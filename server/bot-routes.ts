@@ -34,7 +34,6 @@ type BotRouteDeps = {
   cfg: AppConfig;
   registry: ProviderRegistry;
   accountBots?: BotAccounts;
-  MAX_WORKSPACE_BOTS: number;
   defaultSelection: (current?: ModelSelection) => Promise<ModelSelection>;
   botJobSchema: z.ZodString;
   checkedModelSelection: (raw: unknown, existing?: boolean, requireAvailableModel?: boolean) => { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string };
@@ -59,7 +58,6 @@ export function createBotRoutes(deps: BotRouteDeps) {
   const {
     cfg,
     registry,
-    MAX_WORKSPACE_BOTS,
     defaultSelection,
     botJobSchema,
     checkedModelSelection,
@@ -139,11 +137,6 @@ export function createBotRoutes(deps: BotRouteDeps) {
         const checked = checkedModelSelection(body.modelSelection, false, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
         selection = checked.selection.mode === "automatic" ? await defaultSelection(checked.selection) : checked.selection;
-      }
-      // Keep the capacity check immediately beside the synchronous write.
-      // Awaiting provider discovery before this point cannot race the cap.
-      if (store.bots.length >= MAX_WORKSPACE_BOTS) {
-        return json(res, 409, { error: `this workspace is limited to ${MAX_WORKSPACE_BOTS} bots` });
       }
       const palette = [
         "green",
@@ -243,7 +236,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (body.on) {
         resumePaneWakes(bot.id);
         keepGoing.enable(bot.id, bot.threadId, taskPacketForWrite(bot.threadId));
-      } else keepGoing.disable(bot.id);
+      } else keepGoing.disable(bot.id, true);
       const visible = wireBot(bot);
       broadcast({ kind: "bot", bot: visible });
       return json(res, 200, { bot: visible });

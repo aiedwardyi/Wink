@@ -237,6 +237,7 @@ export interface Group {
   /** True while a member turn or queued room operation is in flight. */
   working?: boolean;
   waitingBotIds?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
   workerPermissions?: Message[];
@@ -518,6 +519,8 @@ export interface InstanceInfo {
     version?: string | null;
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
+    /** False when the launcher exists but failed the version check. */
+    cliMissing?: boolean;
   };
   models: Omit<ModelCatalog, "options"> & {
     nativeCatalog?: boolean | "thread";
@@ -573,8 +576,6 @@ export type AppSettingsSection =
   | "sync";
 
 export interface AppState {
-  /** Live chat selections are separate from the models used in groups. */
-  t3SidebarModels?: Record<string, { selection: ModelSelection; instance: InstanceInfo }>;
   bots: Bot[];
   groups: Group[];
   instances: InstanceInfo[];
@@ -746,6 +747,7 @@ export type Action =
       type: "send";
       botId: string;
       text: string;
+      callId?: string;
       sendId?: string;
       replyToId?: string;
       threadId?: string;
@@ -823,7 +825,6 @@ export type Action =
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
-  | { type: "t3SidebarModel"; threadId: string; selection: ModelSelection; instance: InstanceInfo }
   | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; onApplied?: (bot: Bot) => void; onFailure?: () => void }
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }

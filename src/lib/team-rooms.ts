@@ -111,6 +111,7 @@ export interface JoinedView {
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */
   waiting?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }
@@ -251,7 +252,7 @@ export async function inviteToRoom(roomId: string, joined = false): Promise<Room
   }
 }
 
-/** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
+/** Invite's one tap: turns on Connect from my devices, as its Settings switch does. False when this PC has to be set up there first. */
 export async function turnOnPhoneAccess(): Promise<boolean> {
   try {
     const res = await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) });

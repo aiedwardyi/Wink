@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
+import { personMessage } from "./pickup.mjs";
 
 const autoModes = ["full-access", "auto", "auto-accept-edits"];
 
@@ -7,6 +8,7 @@ const autoModes = ["full-access", "auto", "auto-accept-edits"];
 // when a queued prompt arrives. Never accept a turn source from the HTTP body.
 export function threadStarts(bot, options, stream) {
   const pending = new Map();
+  const native = new Map();
   const dispatchModes = new Map();
   const internal = randomUUID();
   let active, currentModel;
@@ -21,6 +23,15 @@ export function threadStarts(bot, options, stream) {
     const runtimeMode = mode || "approval-required";
     if (id) dispatchModes.set(id, runtimeMode);
     return { depth, runtimeMode };
+  }
+
+  function joined() {
+    if (active?.source.commsDepth && active.resolve) {
+      const text = active.answer?.text?.trim() || active.partial?.trim();
+      active.resolve({ replied: !!text, text: text || bot.name + " is now helping their person." });
+      active.resolve = undefined;
+    }
+    options.screenJoined?.({ id: bot.id, threadId: bot.threadId });
   }
 
   function checkPeer() {
@@ -44,14 +55,20 @@ export function threadStarts(bot, options, stream) {
     item.source.onDispatchError?.(reason);
   }
 
-  function emit(frame, page) {
+  function emit(frame, page, runId) {
     const event = frame.event;
+    if (frame.native && event?.type === "turn.started") {
+      if (native.has(event.turnId)) return;
+      const entry = { id: event.turnId, original: event.turnId, registryId: randomUUID(), source: {}, requests: new Set() };
+      native.set(event.turnId, entry);
+      options.started(bot, entry.registryId, entry.source, event, frame.model, frame.runtimeMode);
+    }
     const decision = event?.type === "request.opened" || event?.type === "request.resolved";
     if (frame.kind === "bot") currentModel = frame.bot.modelSelection;
-    if (event?.type === "turn.started") {
+    if (!frame.native && event?.type === "turn.started") {
       if (active?.retrying) {
         // Provider retries are one dispatch for permissions, receipts and usage.
-        active = { ...active, id: event.turnId, retrying: false, answer: undefined, error: undefined };
+        active = { ...active, id: event.turnId, retrying: false, partial: undefined, answer: undefined, error: undefined };
       } else {
         const item = pending.get(event.turnId);
         pending.delete(event.turnId);
@@ -66,25 +83,42 @@ export function threadStarts(bot, options, stream) {
     if (frame.kind === "queue.cancelled") {
       for (const { sendId } of frame.sends) cancel(sendId, "The queued turn was cancelled.");
     }
-    if (active && frame.kind === "message" && frame.message.role === "bot" && !frame.message.from) {
-      if (frame.message.kind === "text") active.answer = frame.message;
-      if (frame.message.kind === "activity" && frame.message.tool?.ok === false) active.error = frame.message;
+    const turn = frame.native ? native.get(event.turnId) : runId ? native.get(runId) : active;
+    if (turn && frame.kind === "message" && frame.message.role === "bot" && !frame.message.from) {
+      if (frame.message.kind === "text") turn.answer = frame.message;
+      if (frame.message.kind === "activity" && frame.message.tool?.ok === false) turn.error = frame.message;
     }
-    if (active && event?.turnId === active.id) {
-      if (event.type === "turn.completed") requests.clear();
-      if (frame.retrying) active.retrying = true;
-      else if (event.type === "turn.completed") {
-        const answer = event.ok && active.answer?.text;
-        active.resolve?.({ replied: Boolean(answer), text: answer || "The bot did not reply." });
-        options.settled(bot, active.registryId, event.ok, active.source, active.answer, { ...event, turnId: active.original }, active.error);
-        active = undefined;
-      } else if (decision) {
-        active.requester = page;
-        if (event.type === "request.opened") requests.add(event.requestId);
-        else requests.delete(event.requestId);
-        checkPeer();
-        options.request?.(bot, { ...event, turnId: active.original }, active.source);
+    if (turn && event?.turnId === turn.id) {
+      if (turn.resolve && event.type === "content.delta" && event.streamKind === "assistant_text") {
+        turn.partial = (turn.partial ?? "") + event.delta;
       }
+      const open = turn.requests ?? requests;
+      if (event.type === "turn.completed") open.clear();
+      if (frame.retrying) turn.retrying = true;
+      else if (event.type === "turn.completed") {
+        if (frame.native) native.delete(turn.id);
+        else active = undefined;
+        const answer = event.ok && turn.answer?.text;
+        turn.resolve?.({ replied: Boolean(answer), text: answer || "The bot did not reply." });
+        // A limit can leave a partial transcript without the user having pressed Stop.
+        const reply = frame.native && turn.error?.tool?.usageLimit && turn.answer?.stopped ? undefined : turn.answer;
+        options.settled(bot, turn.registryId, event.ok, turn.source, reply, { ...event, turnId: turn.original }, turn.error, frame.inputId);
+      } else if (event.itemType === "tool" && (event.type === "item.started" || event.type === "item.completed")) {
+        options.tool?.({ ...event, threadId: bot.threadId, turnId: turn.registryId });
+      } else if (decision) {
+        turn.requester = page;
+        if (event.type === "request.opened") open.add(event.requestId);
+        else open.delete(event.requestId);
+        if (!frame.native) checkPeer();
+        if (frame.native && event.type === "request.resolved" && open.size) return;
+        options.request?.(bot, { ...event, turnId: turn.original }, turn.source);
+      }
+    }
+    // The screen owns its prompts and tools. Written paths stay on the server.
+    if (frame.native && (decision || event?.itemType === "tool")) return;
+    if (event?.writes) {
+      const { writes, ...visible } = event;
+      frame = { ...frame, event: visible };
     }
     stream.emit(frame, decision || page === internal ? undefined : page);
     if (frame.kind === "message" || frame.kind === "message.patch" ||
@@ -93,7 +127,7 @@ export function threadStarts(bot, options, stream) {
     }
   }
 
-  async function send(chat, body, page, source, resolve) {
+  async function send(chat, body, page, source, resolve, call) {
     const sendId = body.sendId;
     const selection = chat.snapshot().bots[0];
     const model = selection.pendingModelSelection ?? selection.modelSelection;
@@ -101,7 +135,11 @@ export function threadStarts(bot, options, stream) {
     if (!source) {
       let receipt;
       try {
-        receipt = await chat.send(active?.internal ? { ...body, deliver: "after" } : body, page);
+        // A peer turn started on the service page. Steer through that same owner.
+        const takeover = active?.source.commsDepth && !body.deliver;
+        if (takeover) joined();
+        const input = active?.internal && !takeover ? { ...body, deliver: "after" } : body;
+        receipt = await chat.send(input, takeover ? internal : page, call ? { call } : undefined);
         return receipt;
       } finally {
         if (!receipt?.queued) dispatchModes.delete(sendId);
@@ -109,7 +147,9 @@ export function threadStarts(bot, options, stream) {
     }
     if (pending.has(sendId) || active?.id === sendId) throw new Refusal(409, "Message already running");
     const visible = source.userMessage?.text ?? source.transcriptText ?? body.text;
-    const display = { hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
+    // Words a person typed that waited through a restart. They go out unchanged, so the page can show them.
+    const typed = !input && !source.cardContinuation && personMessage(source) && source.userMessage?.text === body.text;
+    const display = { typed, hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
       from: source.peerSender, comm: source.peerComm, call: source.call };
     pending.set(sendId, { source, resolve, accepted: input?.accepted });
     try {
@@ -124,9 +164,11 @@ export function threadStarts(bot, options, stream) {
   }
 
   return {
-    emit, send, rights, checkPeer,
+    emit, send, rights, checkPeer, joined,
     requester: page => active?.requester ?? (active?.internal ? internal : page),
+    nativeRun: () => [...native.keys()].at(-1),
     async interrupt(chat, turnId) {
+      if (native.size && await chat.interruptNative(turnId)) return true;
       if (!active || (turnId && active.original !== turnId)) return false;
       const id = chat.snapshot().bots[0].trialMessage;
       if (!id) return false;

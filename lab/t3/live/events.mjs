@@ -12,6 +12,7 @@ const tools = new Map([
   ["todo_list", { title: "Plan" }],
   ["proposed_plan", { title: "Proposed plan" }],
 ]);
+export const isToolItem = item => tools.has(item.type);
 
 const id = value => typeof value === "string" && value.trim().length > 0;
 const label = value => redactRoomMemory(value.replace(/[\p{Cc}\p{Cf}]/gu, " ")).trim().slice(0, 120);
@@ -51,6 +52,19 @@ function progress(item) {
   return `${completed} of ${total} steps complete`;
 }
 
+// Only successful file edits supply paths. Shell commands and opaque tools
+// leave discovery to the existing scan of the bot's output folders.
+function toolWrites(item) {
+  if (item.type === "file_change") {
+    if (!item.changes?.length) return [item.fileName].filter(id);
+    return item.changes.filter(change => change.operation !== "delete").map(change => change.path).filter(id);
+  }
+  if (item.type === "dynamic_tool" && /^(?:write|edit|multiedit|notebookedit|write_file|edit_file|replace)(?:\s|$)/i.test(item.toolName)) {
+    const input = item.input;
+    return [input?.file_path ?? input?.notebook_path ?? input?.path ?? input?.filePath].filter(id);
+  }
+}
+
 export function createEvents({ publish, onHelper, onConsent }) {
   if (![publish, onHelper, onConsent].every(fn => typeof fn === "function")) {
     throw new TypeError("Missing T3 activity callback");
@@ -87,8 +101,9 @@ export function createEvents({ publish, onHelper, onConsent }) {
     const durationMs = Date.parse(item.completedAt) - Date.parse(item.startedAt);
     const ok = item.status === "completed" && !item.toolNonExecutionKind &&
       !item.outputIndicatesFailure && (item.exitCode == null || item.exitCode === 0);
+    const writes = ok && toolWrites(item);
     emit(state, row, {
-      type: "item.completed", itemType: "tool", ok, ...(summary ? { summary } : {}),
+      type: "item.completed", itemType: "tool", ok, ...(writes?.length && { writes }), ...(summary ? { summary } : {}),
       ...(durationMs >= 0 ? { durationMs } : {}),
     }, item.completedAt ?? item.updatedAt);
   }

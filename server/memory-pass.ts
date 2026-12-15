@@ -108,6 +108,7 @@ export interface MemoryPassDeps {
 export interface MemoryPass {
   /** Call when a 1:1 turn settles; `flush` runs the pass now, before the engine compacts. */
   onSettled(botId: string, threadId: string, flush?: boolean): void;
+  onMessage(threadId: string, message: Message): void;
   onTurn(botId: string): void;
   /** Call after a config change: bots switched off drop pending ids and any running pass. */
   onConfigChanged(): void;
@@ -1285,7 +1286,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }
   };
 
-  const unsubscribe = deps.store.onChange((change: StoreChange) => {
+  const observe = (change: StoreChange) => {
     if (disposed) return;
     if (change.type === "bot.deleted" || (change.type === "bot" && !deps.enabled(change.botId))) return stop();
     const targetsOf = (threadId: string) => {
@@ -1317,7 +1318,8 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       queued = true;
     }
     if (queued) saveSoon();
-  });
+  };
+  const unsubscribe = deps.store.onChange(observe);
 
   const stop = () => {
     const off = (threadId: string) => {
@@ -1348,6 +1350,9 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
   }
 
   return {
+    onMessage(threadId, message) {
+      observe({ type: "message", threadId, message });
+    },
     onSettled(botId, threadId, flush) {
       const group = deps.store.groupByThread(threadId);
       const targets = group ? (group.memberIds ?? []).map((id) => ({ botId: id, key: roomKey(id, threadId) })) : [{ botId, key: threadId }];

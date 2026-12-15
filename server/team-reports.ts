@@ -7,7 +7,7 @@ import type { PhoneRelayStatus } from "../shared/relay-protocol.ts";
 import { REPORT_ID, teamReportSchema, type ReportReceipt, type TeamReport } from "../shared/team-report.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { collectReport, REPORT_CHECKLIST, reportText } from "./team-report-evidence.ts";
-import { reportIntent, teamReportPrompt, TEAM_REPORT_RULE } from "./team-report-intent.ts";
+import { reportIntent, reportOwnerConnected, TEAM_REPORT_RULE } from "./team-report-intent.ts";
 import { ReportRefusal } from "./team-report-transport.ts";
 import type { Store } from "./store.ts";
 
@@ -39,10 +39,10 @@ export class TeamReports {
 
   constructor(options: TeamReportsOptions) { this.options = options; }
 
-  prompt(): string {
+  member(): boolean {
     const o = this.options;
-    const rule = teamReportPrompt(o.status(), o.owner);
-    if (rule && o.enrolled()) {
+    const status = o.status();
+    if (reportOwnerConnected(status, o.owner) && o.enrolled()) {
       try {
         mkdirSync(o.dir, { recursive: true, mode: 0o700 });
         const file = join(o.dir, "membership.json");
@@ -50,19 +50,20 @@ export class TeamReports {
         try { saved = JSON.parse(readFileSync(file, "utf8")).owner; } catch {}
         if (saved !== o.owner) writeFileAtomic(file, JSON.stringify({ owner: o.owner }), { mode: 0o600 });
       } catch {}
-      return rule;
+      return true;
     }
-    return o.status().state !== "connected" && this.canDraft() ? TEAM_REPORT_RULE : "";
+    return status.state !== "connected" && this.canDraft();
   }
 
-  /** Enrolled on the team relay: the one test for team-only features (voice calls). */
-  member(): boolean { return this.prompt() !== ""; }
+  turnNote(text: string): string {
+    return reportIntent(text) === "send" && this.member() ? TEAM_REPORT_RULE : "";
+  }
 
   private canDraft(): boolean {
     const o = this.options;
     const status = o.status();
     if (!o.enrolled() || status.state === "rejected" || (status.reportOwner && status.reportOwner !== o.owner)) return false;
-    if (teamReportPrompt(status, o.owner)) return true;
+    if (reportOwnerConnected(status, o.owner)) return true;
     try { return JSON.parse(readFileSync(join(o.dir, "membership.json"), "utf8")).owner === o.owner && Boolean(o.owner); } catch { return false; }
   }
 
@@ -73,7 +74,7 @@ export class TeamReports {
     const o = this.options;
     const bot = o.store.bot(body.fromBotId);
     if (!bot || !o.store.conversationForBot(bot.id, body.fromThreadId)) return { error: "Report conversation does not belong to sender." };
-    this.prompt();
+    this.member();
     if (!this.canDraft()) return { error: "Authenticated team reporting unavailable. No report sent." };
     const path = o.store.activePath(body.fromThreadId);
     const request = path.findLast((message) => message.role === "user" && message.kind === "text");
@@ -116,6 +117,7 @@ export class TeamReports {
         excludeImageMessageIds: body.exclude_image_message_ids,
         attachmentsDir: o.attachmentsDir, roots: o.roots(bot.id, body.fromThreadId), current: o.current(bot.id) });
     } catch (error) { return { error: (error as Error).message }; }
+    if (this.sending.has(report.id)) return { id: report.id, state: "unsent", text: "Submission pending. Retry this same report ID for a receipt." };
     const file = join(o.dir, `${report.id}.json`);
     if (!previous) { try { previous = JSON.parse(readFileSync(file, "utf8")); } catch {} }
     if (body.action === "retry" && !previous) return { error: "Saved report unavailable; collect this incident first." };
@@ -143,10 +145,9 @@ export class TeamReports {
         recentAnswers: path.slice(0, path.indexOf(request)).filter((message) => message.role === "bot" && message.kind === "text" && !message.comm && !isVoiceLine(message)).slice(-8).map((message) => ({ id: message.id, text: reportText(message.text ?? "").slice(0, 360) })),
         report: { ...report, images: report.images.map(({ base64, ...image }) => ({ ...image, bytes: Buffer.from(base64, "base64").length })) } };
     }
-    if (!teamReportPrompt(o.status(), o.owner)) return previous?.receipt
+    if (!reportOwnerConnected(o.status(), o.owner)) return previous?.receipt
       ? { ...previous.receipt, text: `${receiptText(previous.receipt)} Relay unavailable for a receipt refresh.` }
       : { id: report.id, state: "unsent", text: "Relay offline or reporting unsupported. A private local draft is saved; no confirmed delivery." };
-    if (this.sending.has(report.id)) return { id: report.id, state: "unsent", text: "Submission pending. Retry this same report ID for a receipt." };
     this.sending.add(report.id);
     try {
       const receipt = await o.send(report);

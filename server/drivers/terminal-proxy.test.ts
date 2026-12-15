@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { PLAYBOOK_HOLD, createPlaybookGate } from "../harness-playbook.ts";
+import { createPlaybookGate } from "../harness-playbook.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { STATIC_GROK_MODELS } from "./acp/grok.ts";
 import { STATIC_CLAUDE_MODELS } from "./claude.ts";
@@ -92,7 +92,7 @@ describe("terminal proxy", () => {
   it("exposes a read-only read tool and destructive send, spawn and close tools, all bot-scoped", () => {
     expect(TOOLS.map((tool) => tool.name)).toEqual(["terminal_read", "terminal_send", "terminal_spawn", "terminal_close", "terminal_playbook"]);
     expect(TOOLS[0]).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false } });
-    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "waitFor", "timeoutMs"]);
+    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "waitFor", "groupJobs", "jobId", "timeoutMs"]);
     expect(TOOLS[1]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId", "generation"] } });
     expect(Object.keys(TOOLS[1].inputSchema.properties)).not.toContain("botId");
     expect(TOOLS[1].description).toContain("End with a newline to submit the line.");
@@ -100,21 +100,33 @@ describe("terminal proxy", () => {
     expect(TOOLS[1].description).toContain("esc interrupts a running Claude turn, so it is refused while the pane shows Claude: busy.");
     expect(TOOLS[0].description).toContain("\"Claude: busy\" while its spinner line says a turn is running");
     expect(TOOLS[2]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["label"], additionalProperties: false } });
-    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["label", "cwd", "command", "host"]);
+    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["label", "cwd", "command", "host", "jobId", "after"]);
     expect(TOOLS[3]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId"], additionalProperties: false } });
   });
 
+  it("reads status without opening a terminal and stops a denied or replayed launch before the bridge", async () => {
+    const config = { harness: "http://fixture", commsToken: "test" };
+    const fetcher = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
+      if (String(url).endsWith("/spawn-usage")) return Response.json({});
+      return Response.json({ helpers: [{ id: "two", state: "queued" }] });
+    });
+    const jobs = await callTool("terminal_read", fetcher, config, { groupJobs: true });
+    expect(jobs.content[0].text).toContain("queued");
+    const args = { label: "test", command: "codex test", jobId: "two", after: "one", host: "Home" };
+    expect((await callTool("terminal_spawn", fetcher, config, args)).content[0].text).toContain("No new launch");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["http://fixture/api/internal/helper-jobs", "http://fixture/api/internal/spawn-usage", "http://fixture/api/internal/helper-jobs"]);
+    const denied = await callTool("terminal_spawn", async () => new Response(null, { status: 403 }), config, args);
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain("403");
+  });
+
   it("carries the worker spawn recipe in the tool descriptions", () => {
-    expect(WORKER_LAUNCH_TEXT).toContain(`claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${workerReportText(process.platform).claude}'Read <card path> and do it.'`);
+    expect(WORKER_LAUNCH_TEXT).toContain(`claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${workerReportText(process.platform).claude}'<prompt>'`);
     expect(WORKER_LAUNCH_TEXT).toContain(`${workerReportText(process.platform).env}${workerReportText(process.platform).notify}'<prompt>'`);
     expect(WORKER_LAUNCH_TEXT).not.toContain("--dangerously-bypass-approvals-and-sandbox");
     expect(WORKER_LAUNCH_TEXT).toContain(workerReportText(process.platform).spawn);
     expect(TOOLS[0].description).toContain(workerReportText(process.platform).read);
-    expect(WORKER_LAUNCH_TEXT).toContain("NICKNAME | MODEL | EFFORT");
-    expect(WORKER_LAUNCH_TEXT).toContain("git worktree");
-    expect(WORKER_LAUNCH_TEXT).toMatch(/read-only review of a plain folder runs in a scratch copy of it, never in place/);
-    expect(WORKER_LAUNCH_TEXT).toContain("one editing worker in place for a plain folder or a checkout with uncommitted changes, after a safety copy");
-    expect(WORKER_LAUNCH_TEXT).toContain("Never send /effort in a pane");
+    expect(WORKER_LAUNCH_TEXT).not.toContain("Read <card path>");
     expect(TOOLS[1].description).not.toContain("/effort <level>");
     expect(TOOLS[1].description).toContain("Text sent while a Claude worker is busy queues for its next step");
   });
@@ -205,6 +217,120 @@ describe("terminal proxy", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ label: "Opus 5.5 | high | ORCH", command: "claude" });
   });
 
+  it.each([
+    ["darwin", true, false], ["linux", true, false], ["win32", false, false], ["win32", true, true],
+  ] as const)("automatic registration on %s with sharedRoom=%s preserves ordinary calls", async (platform, sharedRoom, tracked) => {
+    const config = { platform, sharedRoom, requestId: 42, host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const opens: unknown[] = [];
+    const ids: string[] = [];
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/helper-jobs")) {
+        expect(init?.headers).toMatchObject({ authorization: "Bearer scoped" });
+        expect(body).toEqual({ jobId: expect.any(String), attempt: expect.any(String), automatic: true });
+        const duplicate = ids.includes(body.jobId);
+        ids.push(body.jobId);
+        return Response.json(duplicate ? { helpers: [] } : { run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens.push(body);
+        return Response.json({ sessionId: "p", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const input = { label: "round", command: "codex 'Read card.md'" };
+    expect((await callTool("terminal_spawn", fetcher, config, input)).isError).toBeUndefined();
+    if (!tracked) {
+      expect(ids).toEqual([]);
+      expect(opens).toEqual([input]);
+      return;
+    }
+    expect(opens).toEqual([{ ...input, helperRun: "a".repeat(36) }]);
+    await callTool("terminal_spawn", fetcher, config, input);
+    expect(opens).toHaveLength(1);
+    await callTool("terminal_spawn", fetcher, { ...config, requestId: 43 }, input);
+    expect(opens).toHaveLength(2);
+    expect(ids[0]).toMatch(/^[\w-]{16,128}$/);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("recovers a lost reservation by job ID and consumes the attempt before opening", async () => {
+    const config = { ...CONFIG, platform: "win32" as const, sharedRoom: true, requestId: "recover", harness: "http://fixture", commsToken: "scoped" };
+    const calls: { jobId: string; attempt: string }[] = [];
+    let opens = 0;
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(url).endsWith("/helper-jobs")) {
+        const body = JSON.parse(String(init?.body));
+        calls.push(body);
+        if (calls.length === 1) throw new Error("lost reply");
+        return Response.json(body.attempt === calls[0].attempt ? { run: "a".repeat(36) } : { helpers: [] });
+      }
+      if (String(url).endsWith("/open")) {
+        opens++;
+        throw new Error("unconfirmed open");
+      }
+      return Response.json({});
+    };
+    const input = { label: "round", command: "claude review" };
+    const failed = await callTool("terminal_spawn", fetcher, config, input);
+    const { jobId, attempt } = calls[0];
+    expect(failed.content[0].text).toContain(jobId);
+    expect(opens).toBe(0);
+    expect(attempt).toBeTruthy();
+    const retry = () => callTool("terminal_spawn", fetcher, config, { ...input, jobId });
+    expect((await retry()).content[0].text).toContain("launch unconfirmed");
+    expect(calls[1].attempt).toBe(attempt);
+    expect((await retry()).content[0].text).toContain("No new launch");
+    expect(calls[2].attempt).not.toBe(attempt);
+    expect(opens).toBe(1);
+  });
+
+  it("sends one reservation and one open for simultaneous retries of a round", async () => {
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "scoped" };
+    let reservations = 0;
+    let opens = 0;
+    const fetcher: typeof fetch = async url => {
+      if (String(url).endsWith("/helper-jobs")) {
+        reservations++;
+        return Response.json({ run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens++;
+        return Response.json({ sessionId: "pane", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const launch = () => callTool("terminal_spawn", fetcher, config, { label: "round", command: "claude review", jobId: "concurrent" });
+    await Promise.all([launch(), launch()]);
+    expect(reservations).toBe(1);
+    expect(opens).toBe(1);
+  });
+
+  it("keeps the generated round identity after a lost bridge reply and never retries a claimed launch", async () => {
+    const config = { platform: "win32" as const, sharedRoom: true, requestId: "rpc-1", host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const ids = new Set<string>();
+    let opens = 0;
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(url).endsWith("/helper-jobs")) {
+        const { jobId } = JSON.parse(String(init?.body));
+        if (ids.has(jobId)) return Response.json({ helpers: [{ id: jobId, state: "unreachable" }] });
+        ids.add(jobId);
+        return Response.json({ run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens++;
+        throw new Error("reply lost");
+      }
+      return Response.json({});
+    };
+    const input = { label: "first", command: "claude 'Review card'", host: "Home" };
+    expect((await callTool("terminal_spawn", fetcher, config, input)).isError).toBe(true);
+    const retry = await callTool("terminal_spawn", fetcher, config, input);
+    expect(retry.content[0].text).toContain("unreachable");
+    expect(opens).toBe(1);
+  });
+
   it("passes a terminal_spawn host through to the open route", async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
       new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 }));
@@ -236,7 +362,7 @@ describe("terminal proxy", () => {
 
   it("posts no launch note when the spawn fails, and a failed note never fails the spawn", async () => {
     const config = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1", harness: "http://127.0.0.1:2", commsToken: "comms" };
-    const refused = vi.fn(async () => new Response(JSON.stringify({ error: "Not enough free memory for another terminal (0.1 GB free, 0.6 GB needed)." }), { status: 400 }));
+    const refused = vi.fn(async () => new Response(JSON.stringify({ error: "Terminal folder is unavailable." }), { status: 400 }));
     expect((await callTool("terminal_spawn", refused, config, { label: "worker" })).isError).toBe(true);
     expect(refused).toHaveBeenCalledTimes(1);
     const harnessDown = vi.fn(async (url: string | URL | Request) => {
@@ -272,7 +398,7 @@ describe("terminal proxy", () => {
   });
 
   it("returns a spawn hold as a plain result and opens no pane", async () => {
-    const hold = "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
+    const hold = "Held: review a previous revert.";
     const fetchImpl = vi.fn(async (url: string | URL | Request, _init?: RequestInit) =>
       new Response(JSON.stringify(String(url).includes("/spawn-usage") ? { hold } : { sessionId: "p1", generation: 1 }), { status: 200 }));
     const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
@@ -283,6 +409,14 @@ describe("terminal proxy", () => {
     expect(url).toBe("http://127.0.0.1:2/api/internal/spawn-usage");
     expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });
     expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", ...args });
+  });
+
+  it("returns a low memory warning alongside usage and the opened pane", async () => {
+    const warning = "Low memory (0.1 GB free, 0.6 GB needed).";
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => Response.json(
+      String(url).endsWith("/spawn-usage") ? { line: "Usage left: 72%" } : { sessionId: "p1", generation: 1, warning }));
+    const result = await callTool("terminal_spawn", fetchImpl, { ...CONFIG, harness: "http://fixture", commsToken: "fixture" }, { label: "task", command: "echo ready" });
+    expect(result.content[0].text.split("\n")).toEqual([expect.stringContaining("Opened pane"), "Usage left: 72%", warning]);
   });
 
   it("adds the usage line to an opened pane, and opens without one when the harness has no answer", async () => {
@@ -306,22 +440,22 @@ describe("terminal proxy", () => {
   });
 
   it("keeps the launch recipes out of the spawn description and points at the playbook", () => {
-    expect(TOOLS[2].description).toContain("To run a worker, call terminal_playbook first");
-    expect(TOOLS[2].description).toContain("Max 128 live panes per bot");
+    expect(TOOLS[2].description).toContain("terminal_playbook");
+    expect(TOOLS[2].description).toContain("Low memory adds a warning");
     expect(TOOLS[2].description).not.toContain("--dangerously-skip-permissions");
     expect(TOOLS[2].description).not.toContain(workerModelsText());
     expect(TOOLS.map((tool) => tool.description).join("\n")).not.toContain("muse-ember-1.0");
     expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
   });
 
-  it("holds a launch line sent into a bare pane until the playbook is read, and leaves shell text alone", async () => {
+  it("sends a launch immediately and attaches the playbook once", async () => {
     const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const path = String(url);
       if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
       if (path.endsWith("/spawn-usage")) {
         const { fromBotId, command } = JSON.parse(String(init?.body));
-        return Response.json({ hold: await gate.hold(fromBotId, command) });
+        return Response.json({ hold: await gate.hold(fromBotId, command), playbook: gate.firstLaunch(fromBotId, command) });
       }
       return Response.json({ sessionId: "p1", generation: 1, screenText: "PS> " });
     });
@@ -341,21 +475,22 @@ describe("terminal proxy", () => {
 
     expect(await callTool("terminal_spawn", fetchImpl, config, { label: "EVAL-V4 | OPUS | MAX" })).toMatchObject({ content: [{ text: expect.stringContaining("Opened pane") }] });
     for (const launch of ["claude --model claude-opus-5-5 --effort max 'Read D:/cards/EVAL-V4.md and do it.'\n", "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy -i 'go'\n", "& 'C:\\tools\\codex.exe' 'go'"]) {
-      expect(await typed(launch)).toBe(PLAYBOOK_HOLD);
+      const result = await typed(launch);
+      expect(result).toContain("Terminal session");
+      expect(result.includes("## Cards")).toBe(checked() === 1);
     }
-    expect(sentLines()).toEqual([]);
+    expect(sentLines()).toHaveLength(3);
 
     for (const shell of ["git log --grep claude\n", "echo ok\n", "y\n"]) await typed(shell);
     expect(checked()).toBe(3);
-    expect(sentLines()).toEqual(["git log --grep claude", "echo ok", "y"]);
+    expect(sentLines().slice(-3)).toEqual(["git log --grep claude", "echo ok", "y"]);
 
     await callTool("terminal_playbook", fetchImpl, config);
     expect(await typed("claude --model claude-opus-5-5 'Read D:/cards/EVAL-V4.md and do it.'\n")).toContain("Terminal session");
-    expect(sentLines()).toHaveLength(4);
+    expect(sentLines()).toHaveLength(7);
   });
 
-  it("holds a launch only in a bare pane, and sends shell lines and worker follow-ups that name an engine", async () => {
-    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+  it("checks launches only in a bare pane, leaving shell lines and worker follow-ups alone", async () => {
     const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "g1", generation: 1, label: "gemini" }, { sessionId: "g2", generation: 1, label: "gemini" }, { sessionId: "p1", generation: 1, label: "bare" }];
     const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["g1", { screenText: AGY_SCREEN, cwd: "D:/wt/g1" }], ["g2", { screenText: AGY_WORKING, cwd: "D:/wt/g2" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
     screens.set("py", { screenText: "Python 3.13.0\n>>> ", cwd: "D:/wt/py" });
@@ -365,7 +500,7 @@ describe("terminal proxy", () => {
       if (path.endsWith("/spawn-usage")) {
         const body = JSON.parse(String(init?.body));
         usage.push(body);
-        return Response.json({ hold: await gate.hold(body.fromBotId, body.command, body.cwd) });
+        return Response.json({ hold: "Held for review" });
       }
       const sessionId = init?.method === "POST" ? JSON.parse(String(init.body)).sessionId : new URL(path).searchParams.get("sessionId");
       return Response.json({ sessionId, generation: 1, panes, ...screens.get(sessionId) });
@@ -393,77 +528,19 @@ describe("terminal proxy", () => {
     expect(await typed("p1", "claude --version\n")).toContain("Terminal session: p1");
     expect(usage).toEqual([]);
 
-    expect(await typed("p1", "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n")).toBe(PLAYBOOK_HOLD);
+    expect(await typed("p1", "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n")).toBe("Held for review");
     expect(usage).toEqual([expect.objectContaining({ command: "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n", cwd: "D:/wt/p1" })]);
   });
 
-  it("publishes the same card rules the launch gate enforces", async () => {
-    let card = "";
-    const gate = createPlaybookGate("## Cards", () => card, undefined, () => false);
-    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      const path = String(url);
-      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
-      if (path.endsWith("/spawn-usage")) {
-        const { fromBotId, command } = JSON.parse(String(init?.body));
-        return Response.json({ hold: await gate.hold(fromBotId, command) });
-      }
-      return Response.json({ sessionId: "p1", generation: 1 });
-    });
-    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
-    const result = await callTool("terminal_playbook", fetchImpl, config);
-    const rules = TOOLS[2].description.split("\n").slice(1).join("\n");
-    expect(result.content[0].text?.endsWith(rules)).toBe(true);
-
-    const launch = async (purpose: string, sections = "", title = "TASK | FRESH", instruction = "Read <path>.md and do it.") => {
-      card = `# ${title}\n## Purpose\n${purpose}\n${sections}`;
-      const command = `codex "${instruction.replace("<path>.md", "C:/cards/TASK.md")}"`;
-      return (await callTool("terminal_spawn", fetchImpl, config, { label: "worker", command })).content[0].text;
-    };
-    expect(await launch("Fix the header.", "", "TASK | FRESH", "CARD: Fix the header.")).toContain("Opened pane");
-    expect(await launch("Fix the header.")).toContain("Fill ## Already built");
-
-    const quoted = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
-    const lines = rules.split("\n");
-    const [scope, fixes, reviews] = lines.map(quoted);
-    const [instruction, built] = scope;
-    const words = fixes.slice(0, -3);
-    const undo = fixes.slice(-3);
-    const openings = reviews.slice(0, 4);
-    const exemptions = reviews.slice(4);
-    expect(scope).toEqual(["Read <path>.md and do it.", "none found (searched: <terms>)"]);
-    expect(words).toEqual(["fix", "fixed", "fixes", "fixing", "bug", "bugs", "broke", "broken", "regression", "regressed"]);
-    expect(openings).toEqual(["read-only", "read only", "review-only", "review only"]);
-    expect(exemptions).toEqual(["audit", "gate", "review", "vote", "triage", "take", "check", "critique", "consult", "opinion", "talk"]);
-
-    const priorHeading = lines[0].match(/\bfill (## .+?) with /i)?.[1];
-    const undoHeading = lines[1].match(/\bfill (## .+?) with /i)?.[1];
-    const prior = `${priorHeading}\n${built}`;
-    expect(await launch("Read-only review of the fix.", "", "TASK", instruction)).toContain("Fill ## Already built");
-    for (const opening of openings) {
-      expect(await launch("Review the bug.", prior, `TASK | ${opening}`)).toContain("Opened pane");
-      for (const noun of exemptions) {
-        for (const suffix of ["", "s"]) {
-          const purpose = `${opening} ${noun}${suffix} of the fix.`;
-          expect(await launch(purpose, prior), purpose).toContain("Opened pane");
-        }
-      }
-    }
-    for (const word of words) {
-      expect(await launch(`Check what ${word} means.`, prior), word).toContain("Fill ## Undo first");
-    }
-    expect(await launch("Prevent regressions.", prior)).toContain("Opened pane");
-    expect(await launch("Read-only. Review the fix.", prior, "Read-only | TASK")).toContain("Fill ## Undo first");
-    for (const form of undo) {
-      const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
-      expect(await launch("Fix the header.", `${prior}\n${undoHeading}\n${evidence}`), form).toContain("Opened pane");
-    }
+  it("omits required card sections from the launch instructions", () => {
+    expect(TOOLS[2].description).not.toMatch(/Already built|Undo first/);
   });
 
   it("fetches the on-demand playbook from the harness as this bot", async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ text: "## Cards" }), { status: 200 }));
     const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
     const result = await callTool("terminal_playbook", fetchImpl, config, {});
-    expect(result.content[0].text?.startsWith(`## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n`)).toBe(true);
+    expect(result.content[0].text).toBe(`## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}`);
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe("http://127.0.0.1:2/api/internal/worker-playbook");
     expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });
@@ -599,7 +676,7 @@ describe("terminal proxy", () => {
     const snapshot = { sessionId: "s1", generation: 2, screenText: `${rows.join("\n")}\n\n\n`, recentText: "old scrollback", panes: [{ sessionId: "s1", generation: 2, label: "worker" }] };
     const sent = (await send(scripted(snapshot), { text: "x", sessionId: "s1", generation: 2 })).content[0].text;
     expect(sent).toContain("Terminal session: s1 (generation 2)\n");
-    expect(sent).toContain("State: running\n");
+    expect(sent).toContain("State: shell open (worker status unconfirmed)\n");
     expect(sent.endsWith(`\n\nCurrent screen (last 30 lines):\n${rows.slice(-30).join("\n")}\n\nPanes:\n- worker: sessionId s1 (generation 2)`)).toBe(true);
     const short = { ...snapshot, screenText: "PS> echo ok\n\n" };
     expect((await send(scripted(short), { text: "x", sessionId: "s1", generation: 2 })).content[0].text).toContain("\n\nCurrent screen:\nPS> echo ok\n\nPanes:");
@@ -803,7 +880,7 @@ describe("terminal proxy", () => {
     const fetchImpl = async () => new Response(JSON.stringify({ botId: "bot-1", sessionId: "s1", generation: 2, capturedAt, exited: false, screenText: "ok" }), { status: 200 });
     const result = await send(fetchImpl, { text: "x", sessionId: "s1", generation: 2 });
     expect(result.content[0].text).toContain("Captured at: 2026-09-21T01:02:03.000Z");
-    expect(result.content[0].text).toContain("State: running");
+    expect(result.content[0].text).toContain("State: shell open (worker status unconfirmed)");
   });
 
   it("surfaces bridge send errors as tool errors", async () => {

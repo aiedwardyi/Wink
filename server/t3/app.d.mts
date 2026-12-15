@@ -16,7 +16,9 @@ export function createApp(options: {
   root: string;
   record?: ChatRecord;
   writers?: Map<string, string>;
+  retainAccount?: (id: string) => () => void;
   occupied?: (id: string, threadId: string) => boolean;
+  updating?: (instanceId: string) => Promise<unknown> | undefined;
   busyRejection?: (reason: string) => Error;
   media?: { save: (meta: { name: string; mimeType: string; sizeBytes: number }, bytes: Buffer) => string;
     picture: (name: string) => { bytes: Buffer; mime: string } | null };
@@ -26,7 +28,9 @@ export function createApp(options: {
   pick: (id: string, selection: ModelSelection) => void;
   copiedHistory?: (threadId: string) => Message[];
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;
+  mentions?: (bot: ChatBot, text: string) => string;
   context: (bot: ChatBot) => string;
+  skills?: (text: string) => string;
   pin: (bot: ChatBot) => void;
   integrations: (botId: string, threadId: string, depth: number) => { agents: object; terminal: object | null };
   sent: (req: IncomingMessage, threadId: string) => void;

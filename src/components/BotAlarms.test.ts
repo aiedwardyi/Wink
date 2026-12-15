@@ -47,6 +47,15 @@ afterEach(() => {
 });
 
 describe("Alarms line in Bot details", () => {
+  it.each(["en", "ko"] as const)("shows minute and hour intervals in %s", locale => {
+    render([1, 15, 60, 120].map(minutes => routine({ id: String(minutes), schedule: { type: "interval", minutes } })), locale);
+    act(() => toggle()!.click());
+    const labels = locale === "ko" ? ["1분마다", "15분마다", "1시간마다", "2시간마다"]
+      : ["Every minute", "Every 15 minutes", "Every hour", "Every 2 hours"];
+    const rows = host.querySelectorAll("[data-alarm]");
+    labels.forEach((label, i) => expect(rows[i]?.textContent).toContain(label));
+  });
+
   it("shows nothing when the bot has no routines", () => {
     render([]);
     expect(host.textContent).toBe("");

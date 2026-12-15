@@ -310,10 +310,22 @@ it("disables actions while signing out and shows a retryable failure", async () 
   expect(buttons("Sign Out").every((button) => button.disabled)).toBe(true);
   expect(buttons("Add Account")[0]!.disabled).toBe(true);
   await act(async () => reject(new Error("")));
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Didn't finish");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Couldn't sign out. Try again.");
   expect(buttons("Sign Out")[1]!.disabled).toBe(false);
   await act(async () => buttons("Sign Out")[1]!.click());
   expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it.each(["en", "ko"] as const)("names an open helper in %s", async (locale) => {
+  persistPreference(locale);
+  await render();
+  state.instances = state.instances.map((account) => ({ ...account, displayName: "Gemini (Antigravity)" }));
+  await update();
+  request.mockRejectedValueOnce(Object.assign(new Error("held"), { code: "helper-open" }));
+  await act(async () => buttons(locale === "en" ? "Sign Out" : "로그아웃")[1]!.click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(locale === "en"
+    ? "A Gemini helper is still open. Close it in Workers first."
+    : "Gemini 작업자가 아직 열려 있어요. 작업자에서 먼저 닫아 주세요.");
 });
 
 it.each(["en", "ko"] as const)("shows account refusal messages in %s", async (locale) => {

@@ -141,6 +141,8 @@ describe("createSpawnUsage", () => {
   it("is wired to the bot's own spawn-usage route", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const route = source.slice(source.indexOf('path === "/api/internal/spawn-usage"'));
-    expect(route.slice(0, route.indexOf("\n      }\n"))).toContain("spawnUsage(String(body.command ?? \"\"))");
+    const handler = route.slice(0, route.indexOf("\n      }\n"));
+    expect(handler).toContain('const command = String(body.command ?? "");');
+    expect(handler).toContain("accounts.snapshot.length ? {} : await spawnUsage(command)");
   });
 });

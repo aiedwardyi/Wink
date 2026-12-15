@@ -18,6 +18,8 @@ export interface JoinedEntry {
   text: string;
   replyToId?: string;
   turnRootId?: string;
+  /** Every request a host bot's line answers; an older host sends none. */
+  requestIds?: string[];
   files?: JoinedFile[];
   /** From a host that shows an unshared file by name; an older host sends none. */
   typed?: string;
@@ -100,6 +102,7 @@ function open(): DatabaseSync {
   db.exec("PRAGMA synchronous = NORMAL");
   const upgrade = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'people_works'").get();
   const unmarked = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'left_rooms'").get();
+  const indexFiles = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_files'").get();
   db.exec(`
     CREATE TABLE IF NOT EXISTS joined (
       room_id TEXT PRIMARY KEY,
@@ -136,6 +139,20 @@ function open(): DatabaseSync {
       count INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS entries_id ON entries(room_id, json_extract(body, '$.id'));
+    CREATE TABLE IF NOT EXISTS unread_counts (
+      room_id TEXT PRIMARY KEY, through_seq INTEGER NOT NULL, own_kind TEXT NOT NULL, own_id TEXT NOT NULL, unread INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS entries_count AFTER INSERT ON entries
+    BEGIN
+      UPDATE unread_counts SET unread = unread + 1
+      WHERE room_id = NEW.room_id AND through_seq < NEW.seq
+        AND NOT (json_extract(NEW.body, '$.author.kind') = own_kind AND json_extract(NEW.body, '$.author.id') = own_id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS entries_recount AFTER UPDATE OF body ON entries
+    WHEN json_extract(NEW.body, '$.author') IS NOT json_extract(OLD.body, '$.author')
+    BEGIN DELETE FROM unread_counts WHERE room_id = OLD.room_id; END;
+    CREATE TRIGGER IF NOT EXISTS entries_uncount AFTER DELETE ON entries
+    BEGIN DELETE FROM unread_counts WHERE room_id = OLD.room_id; END;
     CREATE TABLE IF NOT EXISTS translations (
       room_id TEXT NOT NULL,
       entry_id TEXT NOT NULL,
@@ -161,6 +178,11 @@ function open(): DatabaseSync {
       PRIMARY KEY (room_id, id)
     );
     CREATE TABLE IF NOT EXISTS room_task_threads (thread_id TEXT PRIMARY KEY);
+    -- Requests one of this PC's bots is done with, answered or not. A line that comes again never wakes it twice.
+    CREATE TABLE IF NOT EXISTS finished_requests (
+      room_id TEXT NOT NULL, id TEXT NOT NULL, entry_id TEXT NOT NULL,
+      PRIMARY KEY (room_id, id, entry_id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pictures (
       room_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -175,6 +197,28 @@ function open(): DatabaseSync {
     );
     -- rooms the user left by hand; kept after Remove, so sync never seats this PC there again
     CREATE TABLE IF NOT EXISTS left_rooms (room_id TEXT PRIMARY KEY);
+  `);
+  // Index only references. The entry remains authoritative for deleted files.
+  // Install and backfill together so an interrupted upgrade cannot hide pictures.
+  if (indexFiles) db.exec(`
+    BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS entry_files (
+      room_id TEXT NOT NULL, file_id TEXT NOT NULL, seq INTEGER NOT NULL,
+      PRIMARY KEY (room_id, file_id, seq)
+    ) WITHOUT ROWID;
+    INSERT OR IGNORE INTO entry_files
+      SELECT room_id, json_extract(file.value, '$.id'), seq FROM entries, json_each(body, '$.files') AS file;
+    CREATE TRIGGER IF NOT EXISTS entries_files_insert AFTER INSERT ON entries
+    BEGIN
+      INSERT OR IGNORE INTO entry_files
+        SELECT NEW.room_id, json_extract(value, '$.id'), NEW.seq FROM json_each(NEW.body, '$.files');
+    END;
+    CREATE TRIGGER IF NOT EXISTS entries_files_delete AFTER DELETE ON entries
+    BEGIN
+      DELETE FROM entry_files WHERE room_id = OLD.room_id AND seq = OLD.seq
+        AND file_id IN (SELECT json_extract(value, '$.id') FROM json_each(OLD.body, '$.files'));
+    END;
+    COMMIT;
   `);
   if (unmarked) db.exec("INSERT OR IGNORE INTO left_rooms (room_id) SELECT room_id FROM joined WHERE status = 'left'");
   // Everyone already in a joined room keeps full power with this PC's bots; anyone seen later starts off.
@@ -247,6 +291,7 @@ export function saveJoined(roomId: string, relayHost: string, me: { id: string; 
     const before = database.prepare("SELECT person_id FROM joined WHERE room_id = ?").get(roomId) as { person_id: string } | undefined;
     if (before?.person_id !== me.id) {
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM finished_requests WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
     }
     database.prepare(`
@@ -317,9 +362,10 @@ export function markJoinedFilesDeleted(roomId: string, ids: readonly string[]): 
   const gone = new Set(ids);
   return transaction((database) => {
     const rows = database.prepare(`
-      SELECT DISTINCT entries.seq, entries.body FROM entries, json_each(entries.body, '$.files') AS file
-      WHERE entries.room_id = ? AND json_extract(file.value, '$.id') IN (SELECT value FROM json_each(?))
-    `).all(roomId, JSON.stringify(ids)) as Array<{ seq: number; body: string }>;
+      SELECT seq, body FROM entries WHERE room_id = ? AND seq IN (
+        SELECT seq FROM entry_files WHERE room_id = ? AND file_id IN (SELECT value FROM json_each(?))
+      )
+    `).all(roomId, roomId, JSON.stringify(ids)) as Array<{ seq: number; body: string }>;
     const update = database.prepare("UPDATE entries SET body = ? WHERE room_id = ? AND seq = ?");
     let changed = 0;
     for (const row of rows) {
@@ -373,11 +419,22 @@ function botLine(entry: JoinedEntry): JoinedEntry {
 }
 
 export function joinedSummary(room: JoinedRoom): { unread: number; lastEntry?: JoinedEntry } {
-  const { unread } = db().prepare(`
-    SELECT COUNT(*) AS unread FROM entries
-    WHERE room_id = ? AND seq > COALESCE((SELECT seq FROM room_reads WHERE room_id = ?), 0)
-      AND NOT (json_extract(body, '$.author.kind') = ? AND json_extract(body, '$.author.id') = ?)
-  `).get(room.roomId, room.roomId, room.me.host ? "host" : "person", room.me.host ? "host" : room.me.id) as { unread: number };
+  // A read marker or seat change starts a new count. Between them the insert
+  // trigger counts exactly the rows SQLite accepts, including late history.
+  const database = db();
+  const kind = room.me.host ? "host" : "person";
+  const id = room.me.host ? "host" : room.me.id;
+  const cached = database.prepare(`
+    SELECT unread FROM unread_counts WHERE room_id = ? AND own_kind = ? AND own_id = ?
+      AND through_seq = COALESCE((SELECT seq FROM room_reads WHERE room_id = ?), 0)
+  `).get(room.roomId, kind, id, room.roomId);
+  const { unread } = (cached ?? database.prepare(`
+    INSERT OR REPLACE INTO unread_counts (room_id, through_seq, own_kind, own_id, unread)
+    SELECT ?, marker, ?, ?, (SELECT COUNT(*) FROM entries WHERE room_id = ? AND seq > marker
+      AND NOT (json_extract(body, '$.author.kind') = ? AND json_extract(body, '$.author.id') = ?))
+    FROM (SELECT COALESCE((SELECT seq FROM room_reads WHERE room_id = ?), 0) AS marker)
+    RETURNING unread
+  `).get(room.roomId, kind, id, room.roomId, kind, id, room.roomId)) as { unread: number };
   const lastEntry = joinedEntries(room.roomId, 1)[0];
   return { unread, ...(lastEntry ? { lastEntry } : {}) };
 }
@@ -415,8 +472,10 @@ export function saveJoinedTranslation(roomId: string, entryId: string, lang: str
 /** A file some held entry of this room carries; nothing else can be fetched. */
 export function joinedFile(roomId: string, fileId: string): JoinedFile | null {
   const row = db().prepare(`
-    SELECT file.value AS file FROM entries, json_each(entries.body, '$.files') AS file
-    WHERE entries.room_id = ? AND json_extract(file.value, '$.id') = ? LIMIT 1
+    SELECT file.value AS file FROM entry_files AS ref
+    CROSS JOIN entries ON entries.room_id = ref.room_id AND entries.seq = ref.seq
+    JOIN json_each(entries.body, '$.files') AS file
+    WHERE ref.room_id = ? AND ref.file_id = ? AND json_extract(file.value, '$.id') = ref.file_id LIMIT 1
   `).get(roomId, fileId) as { file: string } | undefined;
   const file = row ? (JSON.parse(row.file) as JoinedFile) : null;
   return file?.deleted ? null : file;
@@ -504,6 +563,7 @@ export function removeJoined(roomId: string): boolean {
       database.prepare("DELETE FROM deleted_counts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM finished_requests WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
     }
     return removed;
@@ -535,6 +595,16 @@ export function saveMyRoomBot(roomId: string, id: string, botId: string): void {
 
 export function dropMyRoomBot(roomId: string, id: string): void {
   db().prepare("DELETE FROM my_room_bots WHERE room_id = ? AND id = ?").run(roomId, id);
+  db().prepare("DELETE FROM finished_requests WHERE room_id = ? AND id = ?").run(roomId, id);
+}
+
+/** The bot is done with the request: answered, refused, stopped or failed. */
+export function finishRequest(roomId: string, id: string, entryId: string): void {
+  db().prepare("INSERT OR IGNORE INTO finished_requests (room_id, id, entry_id) VALUES (?, ?, ?)").run(roomId, id, entryId);
+}
+
+export function requestFinished(roomId: string, id: string, entryId: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM finished_requests WHERE room_id = ? AND id = ? AND entry_id = ?").get(roomId, id, entryId));
 }
 
 export function setMyRoomBotTurn(roomId: string, id: string, threadId: string, seenSeq: number): void {

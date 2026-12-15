@@ -109,6 +109,27 @@ afterAll(async () => {
 });
 
 describe("POST /api/internal/create-bot", () => {
+  it("uses the same profile limits as a person creating a bot", async () => {
+    const name = "N".repeat(100);
+    const role = "R".repeat(200);
+    const instructions = "I".repeat(4000);
+    const created = await createBot(name, { role, instructions });
+    expect(created.status).toBe(201);
+    expect(await listedBot(created.body.id!)).toMatchObject({ name, title: role, description: instructions });
+    expect((await createBot(name + "!", {})).status).toBe(400);
+    expect((await createBot("Long title", { role: role + "!" })).status).toBe(400);
+    expect((await createBot("Long instructions", { instructions: instructions + "!" })).status).toBe(400);
+  });
+
+  it("lets both people and bots create beyond 100 bots", async () => {
+    const { bots } = z.object({ bots: z.array(z.unknown()) }).parse((await api("GET", "/api/bots?messages=0")).body);
+    for (let i = bots.length; i < 100; i++) {
+      expect((await api("POST", "/api/bots", { name: "Member " + i })).status).toBe(201);
+    }
+    expect((await createBot("Another specialist")).status).toBe(201);
+    expect((await api("POST", "/api/bots", { name: "Another member" })).status).toBe(201);
+  }, 30_000);
+
   it("starts the bot on the named model and effort of another engine", async () => {
     const created = await createBot("Grok Operator", { model: "grok-4.7", effort: "xhigh" });
     expect(created.status).toBe(201);

@@ -4,14 +4,49 @@ import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
-import { DOCUMENT_MAX_BYTES } from "../attachments.ts";
+import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES, sniffImageMime } from "../attachments.ts";
 import { pictureName } from "./screen-media.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 
 const denied = () => new Refusal(403, "File unavailable");
 const headers = { "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" };
 const types = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-  ".gif": "image/gif", ".pdf": "application/pdf", ".txt": "text/plain", ".mp4": "video/mp4", ".mp3": "audio/mpeg" };
+  ".gif": "image/gif", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".txt": "text/plain", ".mp4": "video/mp4", ".mp3": "audio/mpeg" };
+
+function looksLikeSvg(bytes) {
+  let text = bytes.toString("utf8");
+  if (text.includes("\0")) return false;
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  text = text.trimStart();
+  if (text.startsWith("<?xml")) {
+    const end = text.indexOf("?>");
+    if (end < 0) return false;
+    text = text.slice(end + 2).trimStart();
+  }
+  if (/^<!DOCTYPE\s+svg\b/i.test(text)) {
+    const end = text.indexOf(">");
+    if (end < 0) return false;
+    text = text.slice(end + 1).trimStart();
+  }
+  return /^<svg[\s>/]/i.test(text);
+}
+
+async function mediaMime(file) {
+  const info = await stat(file);
+  if (info.size < 1 || info.size > IMAGE_MAX_BYTES) throw denied();
+  const handle = await open(file, "r");
+  try {
+    const buffer = Buffer.alloc(Math.min(info.size, 4096));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const head = buffer.subarray(0, bytesRead);
+    const sniffed = sniffImageMime(head);
+    if (sniffed) return sniffed;
+    if (extname(file).toLowerCase() === ".svg" && looksLikeSvg(head)) return "image/svg+xml";
+    throw denied();
+  } finally {
+    await handle.close();
+  }
+}
 
 async function projectFile(cwd, path) {
   if (!z.string().min(1).max(4096).safeParse(path).success || path.includes("\0")) throw denied();
@@ -43,34 +78,57 @@ export async function readProjectFile({ cwd, relativePath }, root) {
 // T3 signs asset and upload URLs. Only the host follows them. The page gets an ordinary
 // resource name that still requires the Wink owner and the assigned thread on every read.
 export function screenFiles(screen) {
-  const { t3ThreadId, current, media } = screen;
+  const { t3ThreadId, current, media, uploads } = screen;
   const links = new Map();
+  let nextSweep = 0;
+  function putLink(name, link) {
+    const now = Date.now();
+    if (now >= nextSweep) {
+      for (const [key, entry] of links) if (entry.expiresAt <= now) links.delete(key);
+      nextSweep = now + 60_000;
+    }
+    links.set(name, link);
+  }
   const attachments = new Set();
-  const tags = new Map();
   function remember(items) {
     for (const item of items ?? []) {
-      const row = item.item ?? item;
-      if (row.threadId !== t3ThreadId || row.type !== "user_message") continue;
-      for (const attachment of row.attachments ?? []) attachments.add(attachment.id);
+      const row = item?.item ?? item;
+      if (row?.threadId !== t3ThreadId || !row.attachments?.length) continue;
+      if (row.attachments.some(file => !attachments.has(file.id))) uploads?.sent(row.messageId ?? row.id, row.attachments);
+      for (const { id } of row.attachments) attachments.add(id);
     }
   }
-  function attached(rows) {
-    return rows.length <= 100 && rows.every(row => attachments.has(row.id) &&
-      ["image", "file"].includes(row.type) && Object.keys(row).every(key =>
-        ["type", "id", "name", "mimeType", "sizeBytes"].includes(key)));
-  }
+  // A file uploaded before a restart can be sent after it.
+  const known = id => attachments.has(id) || Boolean(uploads?.known(id));
+  const attached = rows => rows.length <= 100 && rows.every(row => known(row.id));
   function allow({ tag, payload }) {
     const resource = payload.resource;
     return tag === "attachments.createUploadUrl" || (tag === "assets.createUrl" && resource._tag === "attachment" &&
-      attachments.has(resource.attachmentId) && !resource.renderIntent);
+      known(resource.attachmentId) && !resource.renderIntent);
+  }
+  function attachmentLink(path) {
+    const name = /^\/api\/attachments\/([A-Za-z0-9-]+\.(?:png|jpg|jpeg|gif|webp))$/.exec(String(path).replaceAll("\\", "/"))?.[1];
+    if (!name) throw denied();
+    let found;
+    try { found = media?.picture(name); } catch { throw denied(); }
+    if (!found) throw denied();
+    const relativeUrl = "/api/assets/" + createHash("sha256").update("attachment:" + name).digest("hex") + "/" + encodeURIComponent(name);
+    const expiresAt = Date.now() + 600000;
+    putLink(relativeUrl, { picture: name, expiresAt });
+    return { relativeUrl, expiresAt };
   }
   async function project(resource) {
     if (resource.threadId !== t3ThreadId || !["workspace-file", "media-file"].includes(resource._tag)) throw denied();
+    // A leading /api path is a chat URL, not a file on the drive root.
+    if (resource._tag === "media-file" && typeof resource.path === "string" && (resource.path.startsWith("/api/") || resource.path.startsWith("\\api\\"))) {
+      return attachmentLink(resource.path);
+    }
     const file = await projectFile(current().cwd, resource.path);
+    const mime = resource._tag === "media-file" ? await mediaMime(file) : undefined;
     const id = createHash("sha256").update(file).digest("hex");
     const relativeUrl = "/api/assets/" + id + "/" + encodeURIComponent(basename(file));
     const expiresAt = Date.now() + 600000;
-    links.set(relativeUrl, { file, expiresAt });
+    putLink(relativeUrl, { file, expiresAt, mime });
     return { relativeUrl, expiresAt };
   }
   /** A picture from Wink's own history. The engine has never seen it, so Wink serves it. */
@@ -79,8 +137,26 @@ export function screenFiles(screen) {
     if (!picture || !media) return;
     const relativeUrl = "/api/assets/" + createHash("sha256").update(attachmentId).digest("hex") + "/" + picture;
     const expiresAt = Date.now() + 600000;
-    links.set(relativeUrl, { picture, expiresAt });
+    putLink(relativeUrl, { picture, expiresAt });
     return { relativeUrl, expiresAt };
+  }
+  function keep(id, upload, bytes) {
+    attachments.add(id);
+    let tag;
+    try {
+      if (media && bytes.length) tag = media.save(upload, bytes);
+    } catch (error) {
+      console.warn("Chat attachment was not copied", error.name);
+    }
+    uploads?.keep(id, tag);
+  }
+  /** A picture added to a message that still waits comes whole, without an upload. */
+  function persisted(files, saved) {
+    for (const [at, { id }] of saved.entries()) {
+      const { name, mimeType, dataUrl } = files[at];
+      const bytes = Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64");
+      keep(id, { name, mimeType }, bytes.length <= DOCUMENT_MAX_BYTES ? bytes : "");
+    }
   }
   /** Copies an upload on its way to the engine. Past Wink's own limit only the engine keeps it. */
   async function* copied(body, chunks) {
@@ -96,10 +172,9 @@ export function screenFiles(screen) {
     const { relativeUrl, attachmentId, expiresAt } = value;
     if (upload ? !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl) || !/^[\w-]+$/.test(attachmentId)
       : !/^\/api\/assets\/[\w.-]+\/[^/?#\\]+$/.test(relativeUrl)) throw denied();
-    for (const [key, link] of links) if (link.expiresAt <= Date.now()) links.delete(key);
     const id = createHash("sha256").update(relativeUrl).digest("hex");
     const name = upload ? "/api/attachments/upload/" + attachmentId : "/api/assets/" + id + "/" + basename(relativeUrl);
-    links.set(name, { relativeUrl, attachmentId, expiresAt, upload });
+    putLink(name, { relativeUrl, attachmentId, expiresAt, upload });
     value.relativeUrl = name;
   }
   async function serve(req, res, path) {
@@ -113,7 +188,7 @@ export function screenFiles(screen) {
     }
     if (link.file) {
       const file = await open(await projectFile(current().cwd, link.file), "r");
-      const type = types[extname(link.file).toLowerCase()] ?? "application/octet-stream";
+      const type = link.mime ?? types[extname(link.file).toLowerCase()] ?? "application/octet-stream";
       res.writeHead(200, { ...headers, "content-type": type });
       return pipeline(file.createReadStream(), res);
     }
@@ -130,13 +205,8 @@ export function screenFiles(screen) {
       throw denied();
     }
     if (link.upload) {
-      attachments.add(link.attachmentId);
       links.delete(path);
-      try {
-        if (media && chunks.length) tags.set(link.attachmentId, media.save(link.upload, Buffer.concat(chunks)));
-      } catch (error) {
-        console.warn("Chat attachment was not copied", error.name);
-      }
+      keep(link.attachmentId, link.upload, Buffer.concat(chunks));
       await response.body?.cancel();
       res.writeHead(204);
       return res.end();
@@ -144,6 +214,5 @@ export function screenFiles(screen) {
     res.writeHead(200, { ...headers, "content-type": response.headers.get("content-type") ?? "application/octet-stream" });
     await pipeline(Readable.fromWeb(response.body), res);
   }
-  return { remember, attached, allow, project, saved, rewrite, serve,
-    tags: rows => (rows ?? []).map(row => tags.get(row.id)).filter(Boolean).join("\n") };
+  return { remember, attached, allow, project, saved, persisted, rewrite, serve };
 }

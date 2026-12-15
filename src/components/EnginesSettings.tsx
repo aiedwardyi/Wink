@@ -5,13 +5,15 @@ import { EngineMark } from "./EngineMark";
 import { AccountConnections, AccountHead, ConnectionRow, SignInRow } from "./AccountConnections";
 import { SETUP_ACTION } from "./SignInStep";
 import { ROW_BUTTON } from "./SettingsPrimitives";
+import { ProviderUpdateAction } from "./ProviderUpdateAction";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { HOST_OS_NAME, engineChecking, guidedInstall, installCommandFor, installSignsIn, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
+import { HOST_OS_NAME, engineChecking, guidedInstall, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
+import { signOutRefusal } from "@/lib/sign-out-reason";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useEngineInstall } from "@/lib/use-engine-install";
 import { shownLogin } from "../../shared/usage-identity";
@@ -25,10 +27,11 @@ export function isEngineConnected(instance: Pick<InstanceInfo, "snapshot">): boo
 }
 
 export function EngineRow({
-  instance, onConnected, onUpdated, onInstallAttempt, onInstalling, onInstallFailed, installPending, primaryInstall,
+  instance, update, onConnected, onUpdated, onInstallAttempt, onInstalling, onInstallFailed, installPending, primaryInstall,
   retryInstall = false, showInstallGuide = false, keyMode = false, savedKey = false,
 }: {
   instance: InstanceInfo;
+  update?: React.ReactNode;
   onConnected?: () => void;
   onUpdated?: (instance: InstanceInfo) => void;
   onInstallAttempt?: () => void;
@@ -49,7 +52,7 @@ export function EngineRow({
   const terminal = isTerminalSkin(useSkin());
   const [current, setCurrent] = useState(instance);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<boolean | string>(false);
   const [lastInstall, setInstallStatus] = useState<"running" | "opened" | "copied" | "failed" | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
@@ -58,10 +61,12 @@ export function EngineRow({
     if (busy) return;
     setBusy(true);
     setError(false);
+    let failed = false;
+    let code: unknown;
     try {
       let changed = false;
-      const failed = await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/sign-out`, { method: "POST", body: JSON.stringify({ login: shownLogin(current.snapshot) }) })
-        .then(() => false, (error) => { changed = (error as { code?: string }).code === "login-changed"; return true; });
+      failed = await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/sign-out`, { method: "POST", body: JSON.stringify({ login: shownLogin(current.snapshot) }) })
+        .then(() => false, (failure) => { code = (failure as { code?: string }).code; changed = code === "login-changed"; return true; });
       if (!failed) {
         // A done sign-out was checked signed out on the server, which pushes the full row to every device.
         const next = { ...current, snapshot: { ...current.snapshot, authenticated: false, account: undefined, accountIdentity: undefined } };
@@ -75,8 +80,8 @@ export function EngineRow({
       const next = (instances as InstanceInfo[]).find((row) => row.instanceId === instance.instanceId);
       if (next) { setCurrent(next); onUpdated?.(next); }
       // Another client changed this sign-in since the row was drawn: the row redraws, nothing was signed out.
-      if (!changed) setError(true);
-    } catch { setError(true); }
+      if (!changed) setError(signOutRefusal(code, current.displayName, t) ?? t("engines.signOutFailed"));
+    } catch { setError(failed ? t("engines.signOutFailed") : true); }
     finally { setBusy(false); }
   };
   const canSignOut = Boolean(current.install?.logout) && !keyMode;
@@ -92,7 +97,7 @@ export function EngineRow({
       return false;
     }
   };
-  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install, current.installHost) : null;
+  const installCommand = needsCli(current) ? installCommandFor(current.install, current.installHost) : null;
   const macInstall = window.ogb?.platform === "darwin" && Boolean(window.ogb.openEngineInstall);
   const installStatus = macInstall && pasteOwner !== pasteId && (lastInstall === "opened" || lastInstall === "copied") ? null : lastInstall;
   const guided = guidedInstall(current);
@@ -133,7 +138,8 @@ export function EngineRow({
   const addKey = (label: "connections.addKey" | "connections.replaceKey") => <button type="button" data-add-key="" aria-expanded={addingKey} onClick={() => setAddingKey(!addingKey)}
     className={cn(ROW_BUTTON, "text-ink")}>{t(label)}</button>;
   const mark = <EngineMark instance={current} size={16} />;
-  const name = <span className="min-w-0 break-words text-[14px] font-semibold text-ink">{current.displayName}</span>;
+  const name = <><span className="min-w-0 break-words text-[14px] font-semibold text-ink">{current.displayName}</span>
+    {update}</>;
   if (guided && installCommand && !engineChecking(current)) {
     const retry = retryInstall || installStatus === "failed" || installStatus === "copied";
     const hint = installStatus === "copied" ? "engine.commandCopied" : retry ? "engines.installFailed"
@@ -157,7 +163,7 @@ export function EngineRow({
   return (
     <div data-engine-row={current.instanceId} className="min-w-0">
       {engineChecking(current) ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
-      : current.snapshot.state !== "available" ? (
+      : needsCli(current) ? (
         <ConnectionRow mark={mark} label={name} actions={
           <div className="flex flex-wrap items-center justify-end gap-x-3">
             <span aria-live="polite">{installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
@@ -174,7 +180,8 @@ export function EngineRow({
               <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.needsNode")}</p>
             )}
           </div>} />
-      ) : isEngineConnected(current) ? <>
+      ) : current.snapshot.state !== "available" ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite" title={current.snapshot.reason}>{t("engines.unavailable")}</span>} />
+      : isEngineConnected(current) ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>
           <div data-account-row={current.instanceId} data-key-wrap={phone && keyMode ? "" : undefined} className={ACCOUNT_ROW}>
@@ -186,7 +193,7 @@ export function EngineRow({
           </div>
         </AccountGroup>
         {keyMode && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
-        {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
+        {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{typeof error === "string" ? error : t("engines.didntFinish")}</div>}
       </> : (
         <>
           <SignInRow instance={current} mark={mark} name={name} beforeSignIn={keyMode ? () => chatOn("login") : undefined} onUpdated={(next) => {
@@ -195,7 +202,7 @@ export function EngineRow({
           }} extra={gemini && (savedKey && !keyMode ? <button type="button" onClick={() => void chatOn("key")} className={cn(ROW_BUTTON, "text-ink")}>{t("connections.useSavedKey")}</button>
             : addKey("connections.addKey"))} />
           {gemini && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
-          {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
+          {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{typeof error === "string" ? error : t("engines.didntFinish")}</div>}
         </>
       )}
     </div>
@@ -245,7 +252,7 @@ export function EnginesSettings() {
   const installed = rows.filter((row) => row.snapshot.state !== "unavailable");
   const missing = rows.filter((row) => row.snapshot.state === "unavailable");
   const macInstall = window.ogb?.platform === "darwin" && Boolean(window.ogb.openEngineInstall);
-  const guideRow = macInstall && missing.find((row) => !tried[row.instanceId] && installCommandFor(row.install, row.installHost));
+  const guideRow = macInstall && missing.find((row) => needsCli(row) && !tried[row.instanceId] && installCommandFor(row.install, row.installHost));
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {/* No instances yet means the first scan has not answered, not that nothing is installed. */}
@@ -254,8 +261,9 @@ export function EnginesSettings() {
         : rows.length === 0 && <p className="text-[13px] text-ink-secondary">{t("engines.none")}</p>}
       {installed.map((instance) => {
         const accounts = groups.find((group) => group[0] === instance)!;
-        return ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind) && !engineChecking(instance) ? <AccountConnections key={instance.instanceId} accounts={accounts} reload={reload} />
-          : <EngineRow key={instance.instanceId} instance={instance} keyMode={instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"}
+        const update = <ProviderUpdateAction instance={instance} reload={() => refreshInstances(true)} />;
+        return ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind) && !engineChecking(instance) ? <AccountConnections key={instance.instanceId} accounts={accounts} reload={reload} update={update} />
+          : <EngineRow key={instance.instanceId} instance={instance} update={update} keyMode={instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"}
             savedKey={instance.driverKind === "antigravityAgent" && state.config?.gemini?.configured} />;
       })}
       {missing.length > 0 && <>

@@ -5,9 +5,6 @@
 - Local bots and workers use CLI sign-ins: Claude Code, Codex, Grok, Antigravity (Gemini, `agy`) and Meta Muse. They need no API key.
 - The user picks each bot's engine, model and effort in the model picker (Alt+M, or the model chip in the chat header). Switching keeps the chat: the new engine gets the conversation so far.
 - Picker views: List (models up/down, effort left/right, Enter saves) for everyone. Team members also get Dial and Chart (smarter up, pricier right, 1-5 jumps to a lab). Switch with Settings > Themes > Model Picker Style (Dial, List, Chart) or the List View / Dial View button in the picker. Touch tablets always get List.
-- Gemini 4 Carbon is the strongest Gemini, for hard reasoning and complex software work.
-- Gemini 4 Hydrogen is the fast Gemini for everyday agentic work, like quick multi-step tasks.
-- Coding fallback as engines run low: Opus 5.5, GPT-6.2 Sol, Sonnet 5.5, GPT-6.1 Terra, then Grok 4.7 extra high or GPT-6 Luna max. Grok also suits writing, X news.
 - Saved keys have separate uses:
   - xAI, Gemini, Claude and Vertex AI keys: `call_api` to that provider's own API.
   - OpenAI key: `generate_image`, bot avatars and `call_api` to `api.openai.com` (for example `/v1/responses`), subject to the key's access. Codex workers use the Codex sign-in, or this key's API credit with the `$env:CODEX_HOME='OpenAI credit';` prefix.
@@ -21,9 +18,8 @@
 
 ## Workers and teammates
 
-- Worker panes: a bot with terminal tools starts engine CLIs in panes. The harness playbook covers how.
-- Codex worker models include GPT-6.3 Astra (`gpt-6.3-astra`), GPT-6.2 Sol (`gpt-6.2-sol`), GPT-6.1 Terra (`gpt-6.1-terra`) and GPT-6 Luna (`gpt-6-luna`).
-- Teammate bots: `list_bots` finds them. `ask_bot` waits up to 4 minutes, then returns a task ID for `wait_delegation` if still running. `delegate_bot` queues work until your turn ends; use `ask_bot` for replies needed this turn.
+- Worker panes: a bot with terminal tools starts engine CLIs in panes. Use terminal_spawn with a label and a command. The first launch includes the playbook, also available with terminal_playbook.
+- Teammate bots: `list_bots` finds them. `ask_bot` waits up to 4 minutes, then returns a task ID for `wait_delegation` if still running. `delegate_bot` queues work until your turn ends. A teammate can ask another bot. They share 24 bot turns per human message.
 - Sections group bots (Move to section in a bot's menu). Each has at most one Chief of Staff (Make Chief of Staff in that menu), who coordinates and can create specialists.
 
 ## Groups and team rooms

@@ -6,11 +6,26 @@ import { freePort, launchConfigured } from "../../lab/t3/runtime/host.mjs";
 import { verify } from "../../lab/t3/runtime/release.mjs";
 import { chatRuntime } from "./platform.ts";
 import { writeFileAtomic } from "../atomic.ts";
-import { providerId, providerSettings } from "./providers.mjs";
+import { reason } from "./reason.mjs";
+import { geminiShrinkEnvironment, grokShrinkEnvironment } from "./shrink.cjs";
+import { ensureCatalog, providerId, providerSettings } from "./providers.mjs";
 import { chatUsageLimit, exhaustedWindow } from "../drivers/rate-limits.ts";
 
 const enabled = ["codex", "claudeAgent", "muse"];
 const disabled = ["fx", "opencode", "kiro", "pi", "acpRegistry", "cursor", "antigravity"];
+
+// What the engine and the programs it starts see of this computer.
+export function engineEnv(source, home, port) {
+  return {
+    ...Object.fromEntries(Object.entries(source).filter(([key]) =>
+      /^(SystemRoot|windir|ComSpec|PATH|PATHEXT|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|ProgramData|ProgramFiles(?:\(x86\))?|TEMP|TMP|USERNAME|CODEX_HOME|CLAUDE_CONFIG_DIR|GROK_HOME)$/i.test(key))),
+    T3CODE_HOME: home, T3CODE_NO_BROWSER: "true", T3CODE_TELEMETRY_ENABLED: "false",
+    T3CODE_PORT_DISCOVERY: "0", T3CODE_HOST: "127.0.0.1", T3CODE_PORT: String(port),
+    DO_NOT_TRACK: "1", NO_COLOR: "1", DISABLE_AUTOUPDATER: "1",
+    // Wink's synced memory is the bot's memory, and Wink shows live activity itself.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_SILENT_TURN_REMINDER: "0",
+  };
+}
 
 // Prepare the verified binary and local sessions alongside account discovery.
 // The serving process still waits for this profile's tools and account settings.
@@ -48,7 +63,8 @@ async function launchHost(root, request) {
     const file = process.platform === "win32" ? binary + ".exe" : binary;
     const commandPath = process.env.PATH.split(delimiter).filter(isAbsolute).map(dir => join(dir, file)).find(existsSync);
     if (commandPath) providerInstances[id] = { driver: "acpRegistry", displayName, enabled: true,
-      config: { source: "local", commandPath, commandArgs } };
+      config: { source: "local", commandPath, commandArgs },
+      environment: id === "grokAgent" ? grokShrinkEnvironment() : geminiShrinkEnvironment() };
   }
   let connect, claudeAccounts, contexts, options;
   async function configure() {
@@ -58,16 +74,10 @@ async function launchHost(root, request) {
       providerInstances, mcpServers: input.mcpServers, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
       defaultRuntimeMode: "approval-required", backgroundCompactionEnabled: true,
       continueThreadsAfterServerUpdate: false,
-    })), claudeAccounts, options.codexAccounts);
+    })), claudeAccounts, options.codexAccounts, options.retainAccount);
   }
   const port = await freePort();
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(SystemRoot|windir|ComSpec|PATH|PATHEXT|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|ProgramData|ProgramFiles(?:\(x86\))?|TEMP|TMP|USERNAME|CODEX_HOME|CLAUDE_CONFIG_DIR|GROK_HOME)$/i.test(key)));
-  Object.assign(env, {
-    T3CODE_HOME: home, T3CODE_NO_BROWSER: "true", T3CODE_TELEMETRY_ENABLED: "false",
-    T3CODE_PORT_DISCOVERY: "0", T3CODE_HOST: "127.0.0.1", T3CODE_PORT: String(port),
-    DO_NOT_TRACK: "1", NO_COLOR: "1", DISABLE_AUTOUPDATER: "1",
-  });
+  const env = engineEnv(process.env, home, port);
   let pickup;
   const server = await launchConfigured({
     root, port, env, cwd, executable: binary, browser: true,
@@ -84,12 +94,15 @@ async function launchHost(root, request) {
   try {
     const providers = connect(server);
     const catalog = providers.refresh();
+    providers.checking = catalog;
     if (options.prepared) {
       // A saved conversation only needs the engine. Validate against the full
       // catalog before allowing a send or a model change.
-      providers.checking = catalog;
-      catalog.catch(() => {}).finally(() => { providers.checking = undefined; });
-    } else await catalog;
+      catalog.catch(error => console.warn("Engine discovery failed", reason(error))).finally(() => { providers.checking = undefined; });
+    } else {
+      await ensureCatalog(providers);
+      providers.checking = undefined;
+    }
     function usageLimit(engine, message) {
       const account = claudeAccounts().accounts.find(row => providerId(row) === engine);
       if (!account) return;
@@ -97,7 +110,7 @@ async function launchHost(root, request) {
         ? { type: "usage_limit_reached", message } : message;
       return chatUsageLimit("claude", failure, account.windows)?.usageLimit;
     }
-    return Object.assign(providers, server, { usageLimit, prepareTurn: pickup?.prepareTurn, close });
+    return Object.assign(providers, server, { usageLimit, prepareTurn: pickup?.prepareTurn, ended: pickup?.ended, cancelled: pickup?.cancelled, close });
   } catch (error) {
     await close();
     throw error;

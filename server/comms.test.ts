@@ -347,7 +347,7 @@ describe("comms e2e (fake ACP fleet)", () => {
   // Read it off a real turn: the Chief runs on an engine that echoes the
   // prompt it was given, so this asserts the built system prompt, not source.
   it(
-    "gives a 1:1 Chief the fan-out framing only on a turn the user tagged",
+    "gives a 1:1 Chief the teammate ID and request to consult them only on the tagged turn",
     async () => {
       const mate = (await api("POST", "/api/bots")).body.bot;
       await api("PATCH", `/api/bots/${mate.id}`, {
@@ -386,15 +386,14 @@ describe("comms e2e (fake ACP fleet)", () => {
       const untagged = (await settled(1, "the untagged turn"))[0];
       // a teammate exists, but the user did not ask for one
       expect(untagged).toContain("Current TagScope section team:");
-      expect(untagged).toContain("Answer the user directly");
-      expect(untagged).not.toContain("You may consult more than one teammate");
-      expect(untagged).not.toContain("Call the agents tools.");
+      expect(untagged).toContain("Use list_bots to find teammates");
+      expect(untagged).not.toContain("The user tagged");
 
       expect((await api("POST", `/api/bots/${chief.id}/messages`, { text: "hey @Quill take a look" })).status).toBe(202);
       const tagged = (await settled(2, "the tagged turn"))[1];
-      expect(tagged).toContain("You may consult more than one teammate");
-      expect(tagged).toContain("Call the agents tools.");
-      expect(tagged).not.toContain("Answer the user directly");
+      expect(tagged).toContain("Current TagScope section team:");
+      expect(tagged).toContain(`The user tagged @Quill (ask_bot bot_id ${mate.id})`);
+      expect(tagged).toContain("bring them in with ask_bot and fold their reply into your answer");
     },
     60_000,
   );

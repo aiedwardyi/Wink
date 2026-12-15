@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { WORKER_SESSION_PS1, claudeSessionSettings, workerSessionHook } from "./worker-session.mjs";
+import { WORKER_SESSION_PS1, claudePromptHook, claudeSessionSettings, workerSessionHook } from "./worker-session.mjs";
 import { MAILBOX_ID_PS1, MAILBOX_DELIVERY_PS1 } from "./mailbox-send.mjs";
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -603,7 +603,7 @@ function claudeWorkerSettings(dir) {
     permissions: { allow: ["Bash(orbit-clean:*)", "PowerShell(orbit-clean *)"] },
     statusLine: { type: "command", command: status },
     hooks: {
-      Notification: [{ matcher: "permission_prompt", hooks: [{ type: "command", command, timeout: 90 }] }],
+      Notification: [{ matcher: "permission_prompt", hooks: [{ type: "command", command, timeout: 90 }, claudePromptHook(dir)] }],
       SessionStart: [{ matcher: "compact", hooks: ["card", "progress"].map((part) => ({ type: "command", command: `${compact} ${part}`, timeout: 30 })) },
         { matcher: "startup|resume", hooks: [{ type: "command", command: workerSessionHook(dir), timeout: 15 }] }],
     },

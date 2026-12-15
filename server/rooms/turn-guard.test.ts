@@ -167,6 +167,7 @@ describe("every room runner caller on a hosted thread", () => {
     const appendMessage = vi.spyOn(store, "appendMessage");
     const start = load("startGroupTurn", {
       store, hostSend, groupResponders, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: vi.fn(), noteTalked: vi.fn(), mentionedBots: () => [],
+      taskPacketForWrite: () => null,
     });
     let sent: unknown;
     expect(() => { sent = start(group.id, "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001"); }).not.toThrow();

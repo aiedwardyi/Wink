@@ -101,13 +101,19 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
   if (current.threadId !== t3ThreadId || current.runtimeMode !== runtimeMode || !selection ||
       (!moving && (selection.instanceId !== instanceId || selection.model !== model)) ||
       (selection.options !== undefined && (!selection.options || typeof selection.options !== "object")) ||
-      (Array.isArray(selection.options) && selection.options.length > 1)) {
+      (!live.resume.canSelect && Array.isArray(selection.options) && selection.options.length > 1)) {
     throw new Error("Unexpected resumed T3 selection");
   }
-  const [effort] = Object.values(options(selection));
-  const pick = { instanceId: selection.instanceId, model: selection.model, effort };
-  const expected = live.resume.canSelect?.(pick.instanceId, pick.model, effort) === false ? undefined : await select(live, pick);
-  if (expected && !sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
+  // Multiple saved settings don't identify a single effort. Let the next send name its choice.
+  let expected;
+  if (!live.resume.canSelect || Object.keys(selection.options ?? {}).length <= 1) {
+    const [effort] = Object.values(options(selection));
+    const pick = { instanceId: selection.instanceId, model: selection.model, effort };
+    if (live.resume.canSelect?.(pick.instanceId, pick.model, effort) !== false) {
+      expected = await select(live, pick);
+      if (!sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
+    }
+  }
   const modeChange = live.rights ? {} : undefined;
   const validate = mapping => {
     if (mapping?.threadId !== threadId || mapping.projectId !== projectId || mapping.t3ThreadId !== t3ThreadId) {

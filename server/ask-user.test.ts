@@ -195,7 +195,8 @@ const CLOSED = '[Your question card ("Ship it?") closed unanswered when they typ
 describe("closed ask_user card note", () => {
   // startTurn's notes block, run on its own with the real helper.
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const from = index.indexOf("  const recallNotes = turnStartedByUser(opts)");
+  const from = index.indexOf("  const recallNotes = ");
+  expect(from).toBeGreaterThan(0);
   const notes = index.slice(from, index.indexOf("\n  let turnTranscript", from));
   const run = new Function(`${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },

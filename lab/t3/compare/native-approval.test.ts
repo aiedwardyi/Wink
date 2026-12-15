@@ -85,7 +85,12 @@ test("a native button responds once on the authenticated thread stream", () => {
   for (const decision of ["accept", "decline", "cancel"]) {
     const guard = createNativeApproval(threadId);
     assert.equal(guard.permits(answer()), false);
-    guard.observe(scope.response(Buffer.from(chunk(snapshot(), { kind: "synchronized" }))));
+    const tool = { ...item, output: { threadId: "printed", childThreadId: "helper" } };
+    const frame = scope.response(Buffer.from(chunk(snapshot({ turnItems: [tool] }), { kind: "synchronized" })));
+    assert.deepEqual(JSON.parse(frame.toString()).values[0].projection.turnItems[0].output,
+      { threadId: "printed", childThreadId: null });
+    guard.observe(frame);
+    assert.equal(guard.permits(answer({ threadId: "helper" })), false);
     assert.equal(createNativeApproval(threadId).permits(answer()), false);
     assert.equal(guard.permits(Buffer.from(answer({ decision }, {
       traceId: "a".repeat(32), spanId: "b".repeat(16), sampled: false,

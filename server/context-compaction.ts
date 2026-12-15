@@ -1,10 +1,13 @@
 import type { ModelCatalog } from "./contracts.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
+import { usageLimitFromError } from "./drivers/rate-limits.ts";
+import { isSignOut } from "./drivers/signout.ts";
 import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
+import { userTyping, withoutBlocks } from "./memory-pass.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, duplicateReplies, inertMentions, lineWords, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, duplicateReplies, inertMentions, lineWords, planExchanges, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
@@ -122,6 +125,12 @@ interface PreparedModelContextFailure {
 
 export type SummaryCallResult = "ok" | "trimmed" | "invalid" | "over-budget" | "timeout" | "aborted" | "error";
 
+interface SummaryRejection {
+  check: "missing-sentinel" | "empty-body" | "below-floor";
+  bodyTokens: number;
+  minTokens: number;
+}
+
 export interface SummaryCallRecord {
   batch: number;
   batches: number;
@@ -131,12 +140,12 @@ export interface SummaryCallRecord {
   outTokens: number;
   elapsedMs: number;
   result: SummaryCallResult;
+  rejection?: SummaryRejection;
 }
 
 type SegmentResult =
   | { status: "ok"; summary: string }
-  | { status: "too-large"; batches: number }
-  | { status: "error"; error: unknown; result: SummaryCallResult; summary: string };
+  | { status: "error"; result: SummaryCallResult };
 
 export interface RepairTarget {
   /** the latest applicable row, the one a repair replaces */
@@ -148,7 +157,6 @@ export interface RepairTarget {
 
 export type RepairedModelContext =
   | { status: "ready"; compaction: ContextCompactionV1 }
-  | { status: "too-large"; batches: number }
   | { status: "failed"; result: SummaryCallResult };
 
 export function knownCatalogContextWindow(catalog: ModelCatalog, model: string): number | null {
@@ -279,6 +287,71 @@ function clipTextHead(text: string, maxTokens: number): string {
   return `${marker}${fittingTail(text, (tail) => textTokens(marker + tail) <= maxTokens).trimStart()}`;
 }
 
+function sourceLine(item: ReplayUnit): string {
+  return (item.label ?? (item.role === "user" ? "User: " : "Assistant: ")) + item.text;
+}
+
+function dialogue(history: ReplayUnit[]) {
+  return history.filter(item => item.turn || (item.role === "assistant" && !item.atomic && !item.card))
+    .map(item => {
+      const text = item.turn ? withoutBlocks(item.text).trim() : item.text;
+      return text === item.text ? item : { ...item, text };
+    });
+}
+
+/** Keep the opening and the newest whole requests in order. Large pastes get only unused room. */
+function requestText(history: ReplayUnit[], plans: Set<ReplayUnit>, room: number, available: number): string {
+  const header = "[User requests in this segment]\n";
+  const rows = history.filter(item => item.turn || item.card || plans.has(item)).map(item => {
+    const text = item.turn ? withoutBlocks(item.text).trim() : sourceLine(item);
+    const priority = item.turn ? userTyping(text, false) : plans.has(item) ? text : "";
+    return { text, priority };
+  }).filter(row => row.text);
+  if (!rows.length) return "";
+  const all = header + rows.map(row => row.text).join("\n");
+  if (textTokens(all) <= room) return all;
+  const requests = rows.filter(row => row.priority);
+  // Borrow room from answers and tools when that keeps the entire conversation's requests intact.
+  const needed = textTokens(header + requests.map(row => row.priority).join("\n"));
+  let left = (needed <= available ? Math.max(room, needed) : room) * 3 - Buffer.byteLength(header) + 1;
+  const kept = new Map<typeof rows[number], string>();
+  const take = (row: typeof rows[number], text: string) => {
+    const size = Buffer.byteLength(text) + 1;
+    if (size > left || kept.has(row)) return;
+    kept.set(row, text);
+    left -= size;
+  };
+  const newest = requests.at(-1);
+  if (newest) take(newest, newest.priority);
+  const opening = requests[0];
+  if (opening) take(opening, opening.priority);
+  for (const row of requests.reverse()) take(row, row.priority);
+  for (const row of rows) take(row, row.text);
+  if (!kept.size) return clipText(all, room);
+  return header + rows.flatMap(row => kept.get(row) ?? []).join("\n");
+}
+
+/** Typed words go in whole. A long paragraph can be an instruction or a paste, so it shares what they leave of `room` with the answers. */
+function batchExcerpt(batch: ReplayUnit[], room = Infinity): string {
+  const header = "[Conversation excerpts]";
+  const requests = batch.filter(item => item.turn || item.card);
+  const rows = requests.map(item => {
+    if (!item.turn) return { item, parts: [{ text: item.text, kept: item.text }] };
+    const typed = withoutBlocks(item.text).trim();
+    // Only a block, such as a log or a paste: it shares the room in one piece.
+    const parts = typed ? redactSecretsInText(typed).split(/\n\s*\n/).map(text => ({ text: text.trim(), kept: userTyping(text, false) }))
+      : [{ text: redactSecretsInText(item.text).trim(), kept: "" }];
+    return { item, parts: parts.filter(part => part.text) };
+  });
+  const line = ({ item, parts }: typeof rows[number]) => sourceLine({ ...item, text: parts.map(part => part.kept).join("\n\n") });
+  const long = rows.flatMap(row => row.parts).filter(part => !part.kept);
+  const answers = batch.filter(item => !item.turn && !item.card).map(item => clipText(sourceLine(item), FALLBACK_EXCERPT_TOKENS)).join("\n");
+  const shared = shareRoom([...long.map(part => part.text), answers], room - textTokens([header, ...rows.map(line), ""].join("\n")));
+  for (const [index, part] of long.entries()) part.kept = shared[index]!;
+  const lines = rows.filter(row => row.parts.length).map(line);
+  return redactSecretsInText([header, ...(lines.length ? lines : requests.map(sourceLine)), shared.at(-1)!].filter(Boolean).join("\n"));
+}
+
 /** Previous chain kept whole, then a digest of the new segment in what is left. */
 function fallbackSummary(input: {
   previousSummary: string;
@@ -287,20 +360,17 @@ function fallbackSummary(input: {
   summaryTokens: number;
 }): string {
   const contentTokens = Math.max(1, input.summaryTokens - messageTokens(summaryMessage("", 0)) - 2);
-  const userLines = input.history
-    .filter((item) => item.turn || item.card)
-    .map((item) => item.card ? `${item.label ?? ""}${item.text}` : item.text)
-    .join("\n");
+  const plans = planExchanges(dialogue(input.history));
   const toolOutcomes = input.history.filter((item) => item.atomic).map((item) => item.text).join("\n");
   const excerpts = input.history
-    .filter((item) => !item.turn && !item.atomic && !item.card)
+    .filter((item) => !item.turn && !item.atomic && !item.card && !plans.has(item))
     .slice(-FALLBACK_EXCERPTS)
     .map((item) => clipText(item.role === "assistant" ? `Assistant: ${item.text}` : item.text, FALLBACK_EXCERPT_TOKENS))
     .join("\n");
   const sections = [
     { weight: 5, text: `[Durable task record]\n${redactSecretsInText(input.taskRecordText)}` },
-    userLines
-      ? { weight: 3, text: `[User requests in this segment]\n${redactSecretsInText(userLines)}` }
+    input.history.some(item => item.turn || item.card || plans.has(item))
+      ? { weight: 3, text: (room: number, available: number) => requestText(input.history, plans, room, available) }
       : null,
     excerpts
       ? { weight: 2, text: `[Latest answers and pane notes in this segment]\n${redactSecretsInText(excerpts)}` }
@@ -308,7 +378,7 @@ function fallbackSummary(input: {
     toolOutcomes
       ? { weight: 2, text: `[Completed tool outcomes]\n${redactSecretsInText(toolOutcomes)}` }
       : null,
-  ].filter((section): section is { weight: number; text: string } => section !== null);
+  ].filter(section => section !== null);
   const noticeTokens = Math.min(contentTokens, textTokens(FALLBACK_SUMMARY_NOTICE));
   if (noticeTokens === contentTokens) return clipText(FALLBACK_SUMMARY_NOTICE, contentTokens);
   const previousLabel = "[Previous durable summary]\n";
@@ -324,7 +394,8 @@ function fallbackSummary(input: {
   let remainingTokens = sectionTokens;
   let remainingWeight = sections.reduce((total, section) => total + section.weight, 0);
   const content = sections.map((section) => {
-    const text = clipText(section.text, Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight)));
+    const room = Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight));
+    const text = typeof section.text === "string" ? clipText(section.text, room) : redactSecretsInText(section.text(room, remainingTokens));
     remainingTokens = Math.max(1, remainingTokens - textTokens(text));
     remainingWeight -= section.weight;
     return text;
@@ -332,13 +403,13 @@ function fallbackSummary(input: {
   return clipText([FALLBACK_SUMMARY_NOTICE, ...(previous ? [previous] : []), ...content].join("\n"), contentTokens).trim();
 }
 
-/** Haiku sometimes answers the chat instead of summarizing; a reply carries no sentinel. */
-function validSummary(raw: string, minTokens: number): string | null {
+function validSummary(raw: string, minTokens: number): string | SummaryRejection {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith(SUMMARY_SENTINEL)) return null;
+  if (!trimmed.startsWith(SUMMARY_SENTINEL)) return { check: "missing-sentinel", bodyTokens: 0, minTokens };
   const text = redactSecretsInText(trimmed.slice(SUMMARY_SENTINEL.length).replace(/^:/, "")).trim();
-  if (!text || textTokens(text) < minTokens) return null;
-  return text;
+  if (!text) return { check: "empty-body", bodyTokens: 0, minTokens };
+  const bodyTokens = textTokens(text);
+  return bodyTokens < minTokens ? { check: "below-floor", bodyTokens, minTokens } : text;
 }
 
 /** Keeps the whole lines that fit and marks the cut, so an overshoot still lands. */
@@ -1063,7 +1134,7 @@ function summaryPrompt(input: {
     Math.max(32, Math.floor(input.contextWindow * 0.12)),
   );
   const history = input.history.length
-    ? input.history.map((item) => `${item.label ?? (item.role === "user" ? "User: " : "Assistant: ")}${item.text}`).join("\n")
+    ? input.history.map(sourceLine).join("\n")
     : "none";
   // the Claude CLI reads a bare @word as a file mention and answers its notice instead of summarizing
   return inertMentions([
@@ -1097,7 +1168,31 @@ function callResult(text: string, signal?: AbortSignal): SummaryCallResult {
   return /abort/i.test(text) ? "aborted" : "error";
 }
 
-/** Chains each batch into the summary; an oversized previous summary is re-summarized first. */
+/** Give each text room, sharing what shorter ones leave with the longer ones. */
+function shareRoom(texts: string[], left: number, clip = (index: number, room: number) => clipText(texts[index]!, room)): string[] {
+  const parts = [...texts];
+  const sizes = texts.map((text, index) => ({ index, tokens: textTokens(text) })).sort((a, b) => a.tokens - b.tokens);
+  for (const [i, { index, tokens }] of sizes.entries()) {
+    const room = Math.max(1, Math.floor(left / (sizes.length - i)));
+    if (tokens > room) parts[index] = clip(index, room);
+    left -= Math.min(tokens, room);
+  }
+  return parts;
+}
+
+/** A written part is cut only past its share of the budget, so a run of excerpts never squeezes a good summary. */
+function joinStretches(stretches: (string | ReplayUnit[])[], budget: number): string {
+  const left = budget - messageTokens(summaryMessage("", 0)) - stretches.length;
+  const size = (texts: string[]) => texts.reduce((total, text) => total + textTokens(text), 0);
+  const batches = stretches.filter(part => typeof part !== "string");
+  const excerpts = batches.map(part => batchExcerpt(part));
+  const written = shareRoom(stretches.filter(part => typeof part === "string"), Math.max(Math.floor(left * SUMMARY_PREVIOUS_SHARE), left - size(excerpts)));
+  const shared = shareRoom(excerpts, left - size(written), (index, room) => clipText(batchExcerpt(batches[index]!, room), room));
+  const text = stretches.map(part => typeof part === "string" ? written.shift()! : shared.shift()!).join("\n\n");
+  return messageTokens(summaryMessage(text, 0)) > budget ? trimSummary(text, budget) : text;
+}
+
+/** A failed batch ends the current chain. Keep it and the source excerpt out of later rewrites. */
 async function summarizeSegment(input: {
   messages: Message[];
   previous: ApplicableCompaction | null;
@@ -1107,7 +1202,6 @@ async function summarizeSegment(input: {
   contextWindow: number;
   summaryBudget: number;
   summarize: (prompt: string) => Promise<string>;
-  maxBatches?: number;
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
 }): Promise<SegmentResult> {
@@ -1125,21 +1219,19 @@ async function summarizeSegment(input: {
       : []),
     ...summaryBatches(input.history, contextWindow),
   ];
-  if (input.maxBatches !== undefined && batches.length > input.maxBatches) {
-    return { status: "too-large", batches: batches.length };
-  }
   if (resummarize) summary = "";
   // A fallback digest is verbose by construction, so it sets no floor.
   const floorFor = (current: string) =>
     current && !isFallbackSummary(current) && messageTokens(summaryMessage(current, 0)) <= summaryBudget
       ? Math.floor(textTokens(current) * SUMMARY_FLOOR_SHARE)
       : 0;
-  let lastResult: SummaryCallResult = "error";
-  const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<string> => {
+  // Once the engine cannot answer, every further batch would wait for the same failure.
+  let unavailable = false;
+  let failedCalls = 0;
+  const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<SegmentResult> => {
     for (const attempt of [1, 2] as const) {
       const started = Date.now();
-      const record = (outTokens: number, result: SummaryCallResult) => {
-        lastResult = result;
+      const record = (outTokens: number, result: SummaryCallResult, rejection?: SummaryRejection) => {
         input.onSummaryCall?.({
           batch,
           batches: batches.length,
@@ -1149,38 +1241,74 @@ async function summarizeSegment(input: {
           outTokens,
           elapsedMs: Date.now() - started,
           result,
+          ...(rejection && { rejection }),
         });
       };
       let raw: string;
       try {
         raw = await input.summarize(prompt);
       } catch (error) {
-        record(0, callResult(error instanceof Error ? error.message : String(error), input.signal));
-        throw error;
+        const result = callResult(error instanceof Error ? error.message : String(error), input.signal);
+        record(0, result);
+        // One failed call can be about that batch alone. A spent limit, a sign-out or a second failure in a row is not.
+        failedCalls++;
+        unavailable = result === "timeout" || failedCalls > 1
+          || (error instanceof Error && (usageLimitFromError(error, true) !== null || isSignOut(error.message)));
+        return { status: "error", result };
       }
+      failedCalls = 0;
       const valid = validSummary(raw, minTokens);
-      const over = valid !== null && messageTokens(summaryMessage(valid, 0)) > summaryBudget;
-      record(raw.trim() ? textTokens(raw) : 0, valid === null ? "invalid" : over ? "trimmed" : "ok");
-      if (valid !== null) return over ? trimSummary(valid, summaryBudget) : valid;
+      const outTokens = raw.trim() ? textTokens(raw) : 0;
+      if (typeof valid !== "string") {
+        record(outTokens, "invalid", valid);
+        continue;
+      }
+      const over = messageTokens(summaryMessage(valid, 0)) > summaryBudget;
+      record(outTokens, over ? "trimmed" : "ok");
+      return { status: "ok", summary: over ? trimSummary(valid, summaryBudget) : valid };
     }
-    throw new Error("the summarizer did not return a valid summary");
+    return { status: "error", result: "invalid" };
   };
-  try {
-    for (const [index, batch] of batches.entries()) {
-      const generated = await summarizeValid(summaryPrompt({
-        previousSummary: summary,
-        history: batch,
-        taskRecordText: input.taskRecordText,
-        contextWindow,
-        summaryTokens: summaryBudget,
-        coveredAt: input.messages[batch.at(-1)!.pathIndex]?.at ?? Number.NaN,
-      }), floorFor(summary), index + 1);
-      summary = generated;
+  const stretches: (string | ReplayUnit[])[] = [];
+  let lastFailure: SummaryCallResult = "error";
+  let successes = 0;
+  for (const [index, batch] of batches.entries()) {
+    if (input.signal?.aborted) return { status: "error", result: "aborted" };
+    if (unavailable) {
+      stretches.push(batch);
+      continue;
     }
-  } catch (error) {
-    return { status: "error", error, result: lastResult, summary };
+    const generated = await summarizeValid(summaryPrompt({
+      previousSummary: summary,
+      history: batch,
+      taskRecordText: input.taskRecordText,
+      contextWindow,
+      summaryTokens: summaryBudget,
+      coveredAt: input.messages[batch.at(-1)!.pathIndex]?.at ?? Number.NaN,
+    }), floorFor(summary), index + 1);
+    if (generated.status === "ok") {
+      successes++;
+      summary = generated.summary;
+      continue;
+    }
+    if (generated.result === "aborted") return generated;
+    lastFailure = generated.result;
+    if (summary) stretches.push(summary);
+    stretches.push(batch);
+    summary = "";
   }
-  return { status: "ok", summary };
+  if (stretches.length && !successes) return { status: "error", result: lastFailure };
+  // Keep exchanges together across batch boundaries, outside the excerpts that may be shortened.
+  const plans = planExchanges(dialogue(input.history));
+  if (!stretches.length && [...plans].every(item => summary.includes(item.text))) return { status: "ok", summary };
+  if (summary) stretches.push(summary);
+  const parts = stretches.flatMap<string | ReplayUnit[]>(part => {
+    if (typeof part === "string") return [part];
+    const rest = part.filter(item => !plans.has(item));
+    return rest.length ? [rest] : [];
+  });
+  if (plans.size) parts.unshift(redactSecretsInText(Array.from(plans, sourceLine).join("\n")));
+  return { status: "ok", summary: joinStretches(parts, summaryBudget) };
 }
 
 function failedContext(error: string, previous: ApplicableCompaction | null = null): PreparedModelContextFailure {
@@ -1610,11 +1738,9 @@ export async function prepareModelContext(input: {
     if (segment.status === "ok") summary = segment.summary;
     else if (segment.status === "error") {
       if (preserve) return failedContext("The conversation summary could not be refreshed.", previous);
-      console.warn(
-        `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
-      );
+      console.warn(`context compaction: summarizer failed (${segment.result}); using deterministic fallback`);
       try {
-        summary = fallbackFrom(segment.summary || previousSummary, segment.result);
+        summary = fallbackFrom(previousSummary, segment.result);
       } catch (error) {
         return failedContext(
           `Context summarization failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1648,7 +1774,7 @@ export type BuiltModelContext =
   | { status: "ready"; compaction: ContextCompactionV1 }
   | { status: "failed"; result: SummaryCallResult };
 
-/** The row a send would land for this plan; a failed summarizer lands nothing, no fallback digest off the send path. */
+/** The row a send would land for this plan. A wholly failed build leaves the saved row alone. */
 export async function buildCompaction(input: {
   plan: CompactionNeeded;
   /** A held prefix contributes its coverage but only a saved row can be linked. */
@@ -1673,7 +1799,6 @@ export async function buildCompaction(input: {
     signal: input.signal,
     onSummaryCall: input.onSummaryCall,
   });
-  if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
   const record = compactionRecord(plan, segment.summary, input.goals, input.previousCompactionId);
   const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...plan.tail.map(replayMessage)];
@@ -1692,7 +1817,6 @@ export async function repairModelContext(input: {
   userName?: string;
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
-  maxBatches?: number;
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
 }): Promise<RepairedModelContext> {
@@ -1713,11 +1837,9 @@ export async function repairModelContext(input: {
     contextWindow,
     summaryBudget,
     summarize: input.summarize,
-    maxBatches: input.maxBatches,
     signal: input.signal,
     onSummaryCall: input.onSummaryCall,
   });
-  if (segment.status === "too-large") return segment;
   if (segment.status === "error") return { status: "failed", result: segment.result };
   const typedLines = typedValueLines(input.messages.slice(0, target.coveredIndex + 1), input.excludeIds);
   const compaction: ContextCompactionV1 = {

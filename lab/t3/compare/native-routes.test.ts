@@ -191,13 +191,27 @@ test("the shared host serves only its own issued history and deferred work curso
   assert.ok(h.context.closed && h.runtime.closed);
 });
 
+test("history keeps tool data and hides links to other helper chats", async () => {
+  const output = { threadId: "printed", sourceThreadId: "source", childThreadId: "helper" };
+  const page = { ...last, items: [{ ...row, item: { threadId, output: [output] } }],
+    subagents: [{ threadId, childThreadId: "helper" }, { threadId, childThreadId: threadId }] };
+  const scope = historyScope(threadId, async () => structuredClone(page));
+  scope.remember("older", []);
+  assert.deepEqual(await scope.page(new URL(path + "?cursor=older", origin)), {
+    ...page, items: [{ ...row, item: { threadId, output: [{ ...output, childThreadId: null }] } }],
+    subagents: [{ threadId, childThreadId: null }, page.subagents[1]],
+  });
+});
+
 test("a malformed page or a failed authorization never returns a partial page", async () => {
   const url = new URL(path + "?cursor=older", origin);
   for (const page of [
     { ...last, items: [{ ...row, sourceThreadId: "other" }] },
+    { ...last, items: [{ ...row, threadId: "other" }] },
+    { ...last, messages: [{ threadId, sourceThreadId: "other" }] },
     { ...last, items: [{ ...row, item: { threadId: "other" } }] },
     { ...last, messages: [{ threadId: "other" }] },
-    { ...last, subagents: [{ threadId, childThreadId: "other" }] },
+    { ...last, subagents: [{ threadId: "other" }] },
     { ...last, idTable: ["other"] }, { ...last, threads: [{ id: "other" }] },
     { ...last, hasMoreHistory: true, nextCursor: "older" },
   ]) {

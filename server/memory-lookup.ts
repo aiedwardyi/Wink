@@ -1,4 +1,4 @@
-// Automatic recall: before a typed turn, up to 2 matching rows from the bot's
+// Automatic recall: before a typed or Auto turn, up to 2 matching rows from the bot's
 // own memory, notes and parked asks ride in the turn text. On for every bot
 // unless lookup-bots.json exists, which then lists the bots it stays on for; a
 // bot left off still looks up the Import Memory lines past what every prompt
@@ -20,6 +20,7 @@ import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 import { parseJson } from "./schema.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
+import { viewTaskState } from "./task-view.ts";
 import { DONE_LOG, IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
 
 // Its own file: bots.json and profile-sync.json are parsed strictly by older builds.
@@ -401,7 +402,7 @@ export interface MemoryLookup {
   refresh(botId: string, held?: boolean): Promise<void>;
   /** The build a held refresh still owes, or nothing to wait for. */
   ready(botId: string): Promise<void> | undefined;
-  /** The recall note for a typed turn, or nothing. No I/O and no build. */
+  /** The recall note for a typed or Auto turn, or nothing. No I/O and no build. */
   take(botId: string, threadId: string, cursor: unknown, text: string): string[];
   /** The provider took the last take's turn, so its rows now count as shown. */
   accepted(botId: string, threadId: string): void;
@@ -444,7 +445,8 @@ export function botAsks(
 ): TaskAsk[] {
   if (!bot) return [];
   const threads = new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)].filter((threadId) => !notOwner.has(threadId)));
-  return latestTaskAsks([...threads].flatMap((threadId) => read(threadId) ?? []), (ask) => ask.ask);
+  // a chat whose record will not read sits out; the rest still reach memory and the repos they cite
+  return latestTaskAsks([...threads].flatMap((threadId) => viewTaskState(threadId, read) ?? []), (ask) => ask.ask);
 }
 
 function parkedAsksFile(asks: readonly TaskAsk[], now: number): NoteFile | null {

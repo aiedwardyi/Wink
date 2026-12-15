@@ -22,6 +22,10 @@ export function isRetiredEngineKind(kind?: string): boolean {
 
 const SIGN_IN_ENGINES = new Set(["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"]);
 
+export function needsPaidPlan(snapshot: { reason?: string }): boolean {
+  return snapshot.reason === "inactive_subscription";
+}
+
 export function hasEngineAccess(engine: { driverKind?: string; access?: string; authenticated?: boolean }): boolean {
   if (engine.access === "custom") return true;
   return SIGN_IN_ENGINES.has(engine.driverKind ?? "") ? engine.authenticated === true : engine.authenticated !== false;

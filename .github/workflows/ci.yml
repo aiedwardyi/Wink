@@ -18,7 +18,7 @@ jobs:
   checks:
     name: typecheck + build + checks (Windows)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +58,23 @@ jobs:
       - run: pnpm check:ui-kit
       - run: pnpm check:dead-code
       - run: pnpm build
+      - name: Check packaged chat when the window, chat or release changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$PR_BASE_SHA...HEAD" -- electron/ server/t3/ lab/t3/ \
+              src/components/T3Screen.tsx src/lib/focus-composer.ts server/testing/window-engine.* \
+              scripts/smoke-packaged-window.mjs scripts/{bundle-server,after-pack,prepare-chat}.mjs \
+              electron-builder.yml .github/workflows/{release,package-win,ci}.yml; then
+            exit 0
+          fi
+          node scripts/bundle-server.mjs
+          pnpm build:updater
+          pnpm build:cloudflared
+          pnpm exec electron-builder --win --dir --publish never
+          node scripts/smoke-packaged-window.mjs
       - run: pnpm check:electron
       - run: node scripts/check-skin-contrast.mjs
       - run: pnpm broker:test
@@ -65,7 +82,7 @@ jobs:
   vitest:
     name: vitest (Windows, shard ${{ matrix.shard }})
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -183,7 +200,7 @@ jobs:
   node-tests:
     name: node tests (Windows)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10

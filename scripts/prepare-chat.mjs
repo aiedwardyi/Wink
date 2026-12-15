@@ -3,7 +3,8 @@ import { createWriteStream } from "node:fs";
 import { access, copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import cli from "t3/package.json" with { type: "json" };
 import { verify } from "../lab/t3/runtime/release.mjs";
 import { chatHtml, chatRuntime } from "../server/t3/platform.ts";
@@ -41,6 +42,14 @@ export async function prepareChat(runtime) {
   }
 }
 
+// The engine loads this file by its path, so it has to bring its siblings along.
+export async function packageHook(file) {
+  await build({
+    entryPoints: [fileURLToPath(new URL("../server/t3/provider.cjs", import.meta.url))],
+    outfile: file, bundle: true, platform: "node", format: "cjs", logLevel: "warning",
+  });
+}
+
 export async function packageChat(resources, platform, arch) {
   const index = join(resources, "ui/index.html");
   const html = await readFile(index, "utf8");
@@ -51,7 +60,7 @@ export async function packageChat(resources, platform, arch) {
   const release = await prepareChat(runtime);
   // The builder's generic file filters drop nested native modules.
   await cp(release, join(resources, "chat"), { recursive: true, verbatimSymlinks: true });
-  await copyFile(new URL("../server/t3/provider.cjs", import.meta.url), join(resources, "server/provider.cjs"));
+  await packageHook(join(resources, "server/provider.cjs"));
   await copyFile(new URL("../lab/t3/T3-LICENSE", import.meta.url), join(resources, "licenses/T3-LICENSE.txt"));
 }
 

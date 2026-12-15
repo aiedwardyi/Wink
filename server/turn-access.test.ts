@@ -71,7 +71,7 @@ function wireGrants(engine: Engine, approval: Approval, dump: Dump): { edits: Gr
 
 const SAY: Record<Grant, string> = {
   free: "without asking",
-  auto: "without asking (Wink asks the user only for risky ones)",
+  auto: "with Auto approval",
   ask: "once the user approves; just call the tool to ask them",
   own: "as your own sandbox and approval settings allow",
   off: "",

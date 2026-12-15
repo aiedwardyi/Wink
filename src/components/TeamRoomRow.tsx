@@ -3,15 +3,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { captureTranscriptScroll, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptScroll } from "@/lib/bottom-follow";
+import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
-import { tailWindowStart } from "@/lib/transcript-window";
+import { tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
 import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { useI18n } from "@/lib/i18n";
 import { openFile, tapOpen, type FileTap } from "@/lib/open-file";
 import { useRoomFilesState } from "@/lib/room-files-state";
 import { isArcadeSkin, useSkin } from "@/lib/skins";
+import { logLine } from "@/lib/terminal-skin";
 import { useBubbleSwipe } from "@/lib/use-bubble-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
@@ -22,12 +23,12 @@ import type { Message } from "@/state/store-types";
 
 import { AttachedImageGallery } from "./AttachmentPreview";
 import { RoomBotAvatar } from "./Avatar";
-import { CopyButton, TimestampLabel } from "./ChatBubble";
+import { bubbleBodyClass, bubbleContentClass, CopyButton, TimestampLabel } from "./ChatBubble";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { DaySeparator } from "./DaySeparator";
 import { FileAttachmentRow } from "./FileAttachmentRow";
-import { PersonLabel } from "./GroupPeople";
+import { PersonLabel, RoomSpeaker } from "./GroupPeople";
 import { JumpToLatest } from "./JumpToLatest";
 import { MediaViewerProvider, useMediaViewer } from "./MediaViewerProvider";
 import { MediaViewer } from "./MediaViewer";
@@ -131,13 +132,12 @@ export interface RoomNoticeControl {
   set?: (entryId: string | null) => void;
 }
 
-export function TeamRoomRow({ line, mine, named, newDay = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
-  line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
+export function TeamRoomRow({ line, mine, named, newDay = false, logfile = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
+  line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; logfile?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
   onJump: (id: string) => void; onMenu: (request: MessageMenuRequest) => void; onReply: (message: Message) => void;
   notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const viewer = useMediaViewer();
   const translation = useRoomTranslation(base, line.entryId ?? line.id, locale);
   const showTranslate = !mine && canTranslate && Boolean(line.text.trim()) && !alreadyInLanguage(line.text, locale);
   const pictures = roomPictures(base, line.files);
@@ -148,28 +148,23 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
   const entryId = line.entryId ?? line.id;
   const pinned = notice?.entryId === entryId;
   const message = roomMessage(line);
+  const side = mine ? "user" : line.author.kind === "bot" ? "bot" : "peer";
+  const log = logLine(logfile, line.at, [{ kind: "text", role: side === "bot" ? "bot" : "user" }]);
   const target = { threadId: base, message, copyText: line.text, user: mine, pinned, canPin: Boolean(notice?.set) && (!pinned || notice!.canUnpin), notice: true };
-  // The row's file list is rebuilt every render; keying on it would re-register in a loop.
-  const pictureKey = JSON.stringify(pictures);
-  useEffect(() => {
-    if (!viewer) return;
-    const off = (JSON.parse(pictureKey) as PreviewImage[]).map((picture) => viewer.register({ ...picture, messageId: line.id, id: `${line.id}:${picture.src}` }));
-    return () => off.forEach((stop) => stop());
-  }, [viewer, pictureKey, line.id]);
   return (
-    <div className="contents">
+    <div className="contents" data-team-room-row {...log}>
       {newDay && <DaySeparator at={line.at} />}
       {named && line.author.kind === "bot" ? (
         <div className="mt-1 flex items-center gap-1.5 pl-0.5" data-team-room-bot>
           <RoomBotAvatar bot={{ name: line.author.name, color: line.color, mascotStyle: line.mascotStyle, portrait: line.portrait }} state="happy" size={16} motion="none" motionKey={0} animated={false} />
-          <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{authorName ?? line.author.name}</span>
+          <RoomSpeaker name={authorName ?? line.author.name} />
         </div>
       ) : named && <PersonLabel name={authorName ?? line.author.name} />}
       <div
         ref={rowRef}
         data-mid={line.id}
         data-team-room-line={mine ? "mine" : "theirs"}
-        data-orbit-message={mine ? "user" : line.author.kind === "bot" ? "bot" : "peer"}
+        data-orbit-message={side}
         className={cn("group relative flex w-full flex-col outline-none", mine ? "animate-msg-in items-end" : "items-start")}
         tabIndex={-1}
         {...holdToOpen((x, y, opener) => onMenu({ kind: "message", x, y, opener, target }))}
@@ -192,7 +187,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
       >
         {swiping && <MessageSquareReply aria-hidden size={18} className="pointer-events-none absolute top-1/2 left-1 -translate-y-1/2 text-ink-secondary opacity-0 transition-transform group-data-[swipe=right]:opacity-[var(--bubble-swipe)] group-data-[armed=right]:scale-125 group-data-[armed=right]:text-accent" />}
         {swiping && !mine && <Languages aria-hidden size={18} className="pointer-events-none absolute top-1/2 right-1 -translate-y-1/2 text-ink-secondary opacity-0 transition-transform group-data-[swipe=left]:opacity-[var(--bubble-swipe)] group-data-[armed=left]:scale-125 group-data-[armed=left]:text-accent" />}
-        <div ref={bubbleRef} data-orbit-message-body data-strip={line.reactions?.length ? "" : undefined} className="relative w-fit max-w-[min(42rem,78%)] pb-8">
+        <div ref={bubbleRef} data-orbit-message-body data-strip={line.reactions?.length ? "" : undefined} className={bubbleBodyClass(side !== "bot")}>
           <div
             data-message-hover-actions
             className={cn("pointer-events-none absolute bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100", mine ? "right-0" : "left-0")}
@@ -212,11 +207,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
           </div>
           <div
             data-orbit-message-content
-            className={cn(
-              "w-fit max-w-full rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed break-words",
-              line.author.kind !== "bot" && "whitespace-pre-wrap",
-              mine ? "bg-bubble-user text-ink" : "bg-card text-ink",
-            )}
+            className={bubbleContentClass(side)}
           >
             {quote && <div className="mb-2"><ReplyQuote compact message={roomMessage(quote)} fallbackName={quote.author.name} onJump={() => onJump(quote.id)} /></div>}
             <div data-team-room-content>
@@ -243,14 +234,21 @@ export interface RoomEmpty {
   retry?: unknown;
 }
 
+function capturePlace(el: HTMLElement | null) {
+  const scroll = captureTranscriptScroll(el);
+  return scroll && { scroll, row: captureTranscriptAnchor(el) };
+}
+
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
+export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef, atEndRef }: {
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   /** Takes a line home; the server reads its author. */
   takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
   jumpRef?: RefObject<((id: string) => void) | null>;
+  /** Tells whoever loads the lines whether the reader follows the newest one. */
+  atEndRef?: RefObject<boolean>;
 }) {
   const preview = useChatPreview();
   const shownRows = useChatPeekRows();
@@ -268,49 +266,63 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const canTranslate = useTranslationAvailable(base);
   const scrollRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
+  const ownEnd = useRef(true);
+  const atEnd = atEndRef ?? ownEnd;
   const [behind, setBehind] = useState(false);
-  const media = useMemo(() => lines.map(roomMessage), [lines]);
+  const media = useMemo(() => lines.map((line) => {
+    const message = roomMessage(line);
+    if (!line.files.length) return message;
+    const files = line.files.filter((file) => !fileState.deleted.includes(file.id));
+    return { ...message, roomPictures: roomPictures(base, files) };
+  }), [lines, base, fileState.deleted]);
   const previousTop = useRef(0);
   const previousSize = useRef({ height: 0, viewport: 0 });
   const touchY = useRef(0);
   // A finger, wheel or key asking for older lines. It breaks follow only through a scroll that leaves the end.
   const reaching = useRef(false);
-  const beforePage = useRef<TranscriptScroll | null>(null);
+  const beforePage = useRef<ReturnType<typeof capturePlace>>(null);
   const [compactWindow, setCompactWindow] = useState(preview || phone);
-  const [windowHead, setWindowHead] = useState(() => preview || phone ? lines[tailWindowStart(lines.length, CHAT_PEEK_WINDOW_SIZE)]?.id : undefined);
+  const tailSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : base.startsWith("/api/joined/rooms/") ? TRANSCRIPT_TAIL_SIZE : 0;
+  const pageSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_WINDOW_SIZE;
+  // null keeps the full list open when older pages arrive.
+  const [windowHead, setWindowHead] = useState<string | null>();
   const locatedHead = windowHead ? lines.findIndex((line) => line.id === windowHead) : -1;
-  if (compactWindow && lines.length && locatedHead < 0) setWindowHead(lines[tailWindowStart(lines.length, CHAT_PEEK_WINDOW_SIZE)].id);
+  const opening = tailSize > 0 && windowHead !== null && locatedHead < 0;
+  const startIndex = opening ? tailWindowStart(lines.length, tailSize) : Math.max(0, locatedHead);
+  if (opening && lines.length) setWindowHead(startIndex > 0 ? lines[startIndex].id : null);
+  if (locatedHead === 0) setWindowHead(null);
   useLayoutEffect(() => {
     if (preview || phone || !compactWindow) return;
-    if (!atEnd.current) beforePage.current = captureTranscriptScroll(scrollRef.current);
+    if (!atEnd.current) beforePage.current = capturePlace(scrollRef.current);
     setCompactWindow(false);
-    setWindowHead(undefined);
+    setWindowHead(atEnd.current ? undefined : null);
   }, [preview, phone, compactWindow]);
-  const startIndex = Math.max(0, locatedHead);
   const shownLines = peekRows(lines.slice(startIndex), shownRows);
   const earlierLines = startIndex > 0 ? lines : null;
   const loadPage = useCallback(() => {
     if (earlierLines) {
-      beforePage.current = captureTranscriptScroll(scrollRef.current);
-      setWindowHead(earlierLines[Math.max(0, startIndex - CHAT_PEEK_WINDOW_SIZE)].id);
+      beforePage.current = capturePlace(scrollRef.current);
+      setWindowHead(startIndex > pageSize ? earlierLines[startIndex - pageSize].id : null);
       return;
     }
-    if (!preview) loadOlder?.(() => { beforePage.current = captureTranscriptScroll(scrollRef.current); });
-  }, [loadOlder, preview, startIndex, earlierLines]);
+    if (!preview) loadOlder?.(() => { beforePage.current = capturePlace(scrollRef.current); });
+  }, [loadOlder, preview, startIndex, earlierLines, pageSize]);
   const fill = useCallback(() => {
     const el = scrollRef.current;
     if (!peekSettled) return;
     if (startIndex > 0 && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) {
-      beforePage.current = captureTranscriptScroll(el);
+      beforePage.current = capturePlace(el);
       setWindowHead(lines[Math.max(0, startIndex - (lines.length - startIndex))].id);
       return;
     }
     if ((startIndex > 0 || !preview && hasMore) && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) loadPage();
   }, [hasMore, loadPage, peekSettled, preview, startIndex, lines]);
   useLayoutEffect(() => {
-    if (beforePage.current && scrollRef.current) restoreTranscriptScroll(scrollRef.current, beforePage.current);
+    const el = scrollRef.current;
+    const before = beforePage.current;
     beforePage.current = null;
+    // A new line below can land with the older ones, so the height only speaks for the place once its message is gone.
+    if (el && before && !(before.row && restoreTranscriptAnchor(el, before.row))) restoreTranscriptScroll(el, before.scroll);
   }, [lines, windowHead]);
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -393,9 +405,10 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
       <div
         ref={scrollRef}
         data-team-room-transcript
+        data-room-transcript
         data-orbit-transcript
         data-compact-transcript={compactWindow && atEnd.current || undefined}
-        className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", arcadeBanner && "isolate")}
+        className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         onWheel={(event) => { reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight; }}
         onTouchStart={(event) => { touchY.current = event.touches[0]?.clientY ?? 0; reaching.current = false; }}
         onTouchMove={(event) => {
@@ -443,7 +456,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
             const visible = { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            return <TeamRoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            return <TeamRoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} logfile={skin === "logfile"} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
           })}
           {presence}
         </div>

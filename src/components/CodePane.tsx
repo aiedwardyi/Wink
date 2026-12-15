@@ -166,18 +166,32 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const [current, setCurrent] = useState<string | null>(null);
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
-  const pinned = useRef(false);
   const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
   const clashes = useMemo(() => mapClashes(workers), [workers]);
   const nick = new Map(workers.map(worker => [worker.id, worker.nick]));
 
+  // A picked file holds the top until the person scrolls: the sections before it grow as they read, and the scroll follows it down.
   useLayoutEffect(() => {
     const path = jump.current;
     const box = stream.current;
     if (!path || !box) return;
-    jump.current = null;
-    const at = box.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
-    if (at) box.scrollTop = at.offsetTop;
+    const land = () => {
+      if (jump.current !== path) return;
+      const at = box.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+      if (at) box.scrollTop = at.offsetTop;
+      else jump.current = null;
+    };
+    land();
+    if (jump.current !== path || typeof ResizeObserver === "undefined") return;
+    const sized = new ResizeObserver(land);
+    for (const section of box.querySelectorAll("[data-path]")) sized.observe(section);
+    const release = () => { jump.current = null; };
+    const input = ["wheel", "pointerdown", "keydown"] as const;
+    for (const name of input) box.addEventListener(name, release, { passive: true });
+    return () => {
+      sized.disconnect();
+      for (const name of input) box.removeEventListener(name, release);
+    };
   });
 
   const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>{body}</section>;
@@ -194,7 +208,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const listed: StreamFile[] = shown.map(file => ({
     file,
     url: `${base}/file?${new URLSearchParams({ worker: helper.id, path: file.path, ...sha && { sha } })}`,
-    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, helper.revision ?? helper.editedAt]].join("\0"),
+    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, file.editedAt ?? helper.revision ?? helper.editedAt, helper.fork]].join("\0"),
     also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
   }));
   const note = !helper.git ? t("code.notGit")
@@ -204,8 +218,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const follow = () => {
     const box = stream.current;
     if (!box) return;
-    // A file picked near the end can't scroll to the top, so the jump's own scroll keeps the pick.
-    if (pinned.current) { pinned.current = false; return; }
+    // A file picked near the end can't scroll to the top, so while the pick holds its own scrolls keep it.
+    if (jump.current) return;
     let at: string | null = null;
     for (const section of box.querySelectorAll<HTMLElement>("[data-path]")) {
       if (section.offsetTop > box.scrollTop + 1) break;
@@ -214,6 +228,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     setCurrent(at);
   };
   const toTop = () => {
+    jump.current = null;
     setCurrent(null);
     if (stream.current) stream.current.scrollTop = 0;
     if (phone) setFiles(false);
@@ -221,7 +236,6 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const pickFile = (path: string) => {
     setCurrent(path);
     jump.current = path;
-    pinned.current = true;
     if (phone) setFiles(false);
   };
   const tap = (path: string, at?: string | null) => {
@@ -244,7 +258,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading} onOpen={path => tap(path, sha)} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading} root={stream} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (

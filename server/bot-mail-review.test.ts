@@ -170,32 +170,14 @@ function response() {
 }
 
 function routes(askBotAndWait = vi.fn(), resolveCommsCaller?: Parameters<typeof createInternalRoutes>[0]["resolveCommsCaller"]) {
-  return createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(), MAX_COMMS_DEPTH: 1,
-    MAX_WORKSPACE_BOTS: 100, checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
+  return createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(),
+    checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
     checkedGroupResponder: () => ({ kind: "everyone" }),
     createdBotSelection: (chief: BotRecord["modelSelection"]) => ({ ok: true, selection: { ...chief } }),
     connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
     delegationWatch: new Map(), askBotAndWait, resolveCommsCaller,
   } as unknown as Parameters<typeof createInternalRoutes>[0]);
 }
-
-it.each(["askBot", "delegateBot", "createBot", "createChannel"] as const)("refuses a second hop through %s", async (method) => {
-  from = store.patchBot(from.id, { chiefOfStaff: true })!;
-  turnRegistry.start("peer-turn", { botId: from.id, threadId: from.threadId, owner: "peer", depth: 1 });
-  const botCount = store.bots.length;
-  const groupCount = store.groups.length;
-  const askBotAndWait = vi.fn();
-  const req = new EventEmitter() as IncomingMessage;
-  const output = response();
-  const pending = routes(askBotAndWait)[method](req, output.res);
-  req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: from.threadId, toBotId: target.id, message: "work", depth: 1, name: "New peer", role: "Reviewer", instructions: "Review work", memberIds: [target.id] }));
-  req.emit("end");
-  await pending;
-  expect(output.body().error).toBe("message chains are limited to one hop");
-  expect(askBotAndWait).not.toHaveBeenCalled();
-  expect(store.bots).toHaveLength(botCount);
-  expect(store.groups).toHaveLength(groupCount);
-});
 
 it.each(["createBot", "createChannel"] as const)("keeps %s available at depth 0", async (method) => {
   from = store.patchBot(from.id, { chiefOfStaff: true })!;
@@ -284,28 +266,13 @@ it.each([
   const req = new EventEmitter() as IncomingMessage;
   req.headers = { authorization: `Bearer ${callers.token(from.id, from.threadId)}` };
   const output = response();
-  const botCount = store.bots.length;
-  const groupCount = store.groups.length;
   const pending = routes(vi.fn(), (header) => callers.resolve(header))[method](req, output.res);
   req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: forgedThread ? other.threadId : from.threadId,
     depth: 0, name: "New peer", role: "Reviewer", instructions: "Review work", memberIds: [target.id] }));
   req.emit("end");
   await pending;
-  expect(output.body().error).toContain("limited to one hop");
-  expect(store.bots).toHaveLength(botCount);
-  expect(store.groups).toHaveLength(groupCount);
-});
-
-it.each(["askBot", "delegateBot", "createBot", "createChannel"] as const)("uses the live peer depth to guard %s", async (method) => {
-  from = store.patchBot(from.id, { chiefOfStaff: true })!;
-  turnRegistry.start("peer-turn", { botId: from.id, threadId: from.threadId, owner: "peer", depth: 1 });
-  const req = new EventEmitter() as IncomingMessage;
-  const output = response();
-  const pending = routes()[method](req, output.res);
-  req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: from.threadId, toBotId: target.id, message: "work", name: "New peer", role: "Reviewer", instructions: "Review work", memberIds: [target.id], depth: 0 }));
-  req.emit("end");
-  await pending;
-  expect(output.body().error).toContain("limited to one hop");
+  expect(output.body().error).toBeUndefined();
+  expect(output.body().id).toBeTruthy();
 });
 
 it.each(["wait", "ask"])("leaves an old %s caller's reply unread after a replacement turn completes", async (mode) => {
@@ -340,6 +307,38 @@ it.each(["wait", "ask"])("leaves an old %s caller's reply unread after a replace
   const parts = mailForTurn(store, from.threadId);
   expect(parts).toHaveLength(1);
   expect(parts[0].text).toContain("late answer");
+});
+
+it("turns down a question back only while the bot that asked waits for this reply", async () => {
+  const elsewhere = store.createTask(target.id, "Other work", false)!.threadId;
+  const answering = (turnId: string, threadId: string) => turnRegistry.start(turnId, { botId: target.id, threadId, owner: "peer", depth: 1,
+    rootId: rootForStart(threadId, { kind: "human", messageKey: turnId }) });
+  let handBack: (reply: { replied: boolean; text: string; taskId: string }) => void = () => {};
+  const waiting = vi.fn(() => new Promise<{ replied: boolean; text: string; taskId: string }>((resolve) => { handBack = resolve; }));
+  const route = routes(waiting);
+  const ask = async (asker: BotRecord, threadId: string, asked: BotRecord) => {
+    const req = new EventEmitter() as IncomingMessage;
+    const output = response();
+    const pending = route.askBot(req, output.res);
+    req.emit("data", JSON.stringify({ fromBotId: asker.id, fromThreadId: threadId, toBotId: asked.id, message: "144" }));
+    req.emit("end");
+    await pending;
+    return output.body();
+  };
+  start("asking");
+  answering("answering", target.threadId);
+  answering("elsewhere", elsewhere);
+  try {
+    const asking = ask(from, from.threadId, target);
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+    store.setActivity(from.id, "working");
+    expect((await ask(target, target.threadId, from)).error).toContain(`@${from.name} asked you this`);
+    expect(await ask(target, elsewhere, from)).toMatchObject({ taskId: expect.any(String) });
+    // Past the time limit the asker works on without the reply, so a question reaches it again.
+    handBack({ replied: false, text: "still working", taskId: "long-task-12345678" });
+    await asking;
+    expect(await ask(target, target.threadId, from)).toMatchObject({ taskId: expect.any(String) });
+  } finally { for (const turnId of ["answering", "elsewhere"]) turnRegistry.settle(turnId); }
 });
 
 it.each([false, true])("retains deferred mail across compaction and session rebuild (partial: %s)", async (partial) => {
