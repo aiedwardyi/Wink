@@ -5,6 +5,9 @@ import { checkThread } from "../../lab/t3/compare/native-history.ts";
 import { shellScope } from "../../lab/t3/compare/shell-scope.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { readProjectFile, screenFiles } from "./screen-files.mjs";
+import { z } from "zod";
+
+const requestId = z.union([z.string().min(1).max(128), z.number().int().nonnegative()]);
 
 function deny(requestId) {
   return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect: "Outside chat" }] } };
@@ -14,12 +17,17 @@ function restrict(packet, projectId, providers) {
   function config(value) {
     if (!value) return;
     if (value.settings) value.settings = {};
+    if (value.sparseSettings) value.sparseSettings = {};
     for (const key of ["directEndpoints", "remoteOpenTargets", "availableEditors", "issues", "keybindings"]) {
       if (key in value) value[key] = [];
     }
-    for (const key of ["secretReferences", "secretRequestReferences", "secretProviderSettings"]) delete value[key];
+    for (const key of ["secretReferences", "secretRequestReferences", "secretProviderSettings", "usageLimitSources",
+      "managedPolicy", "environmentThemes", "hostPressure"]) delete value[key];
+    if (value.observability) value.observability = { logsDirectoryPath: "chat", localTracingEnabled: false,
+      otlpTracesEnabled: false, otlpMetricsEnabled: false, otlpLogsEnabled: false };
     value.providers = value.providers?.filter(p => providers.some(row => row.instanceId === p.instanceId)).map(p => ({
-      ...p, auth: { status: p.auth?.status }, accounts: undefined, config: undefined, skills: [], usageLimits: [],
+      ...p, auth: { status: p.auth?.status }, accounts: undefined, config: undefined, skills: [], usageLimits: undefined,
+      runtimePaths: undefined, workspaceSnapshots: undefined, nativeSessions: undefined, message: undefined,
     }));
     for (const key of ["cwd", "hostname", "keybindingsConfigPath", "scratchWorkspaceRoot", "newProjectsRoot"]) {
       if (key in value) value[key] = "chat";
@@ -83,10 +91,17 @@ export function screenSocket(screen, res, query, dispose) {
   socket.onmessage = ({ data }) => {
     try {
       current();
-      const scoped = scope.response(typeof data === "string" ? data : Buffer.from(data));
+      const scoped = scope.response(data instanceof ArrayBuffer ? Buffer.from(data) : data);
       approvals.observe(scoped);
       const packet = restrict(JSON.parse(scoped.toString()), projectId, host.providers);
       const tag = pending.get(packet.requestId);
+      if (tag === "subscribeServerConfig" && packet._tag === "Chunk") {
+        packet.values = packet.values.filter(item => ["snapshot", "compactSnapshot", "providerStatuses"].includes(item.type));
+        if (!packet.values.length) {
+          socket.send(JSON.stringify({ _tag: "Ack", requestId: packet.requestId }));
+          return;
+        }
+      }
       if (packet._tag === "Exit") {
         pending.delete(packet.requestId);
         if (packet.exit._tag === "Failure") return write(deny(packet.requestId));
@@ -116,22 +131,22 @@ export function screenSocket(screen, res, query, dispose) {
       for (let i = 0; i < count; i++) socket.send(JSON.stringify(packet));
       return;
     }
-    if (typeof id !== "string" && !Number.isSafeInteger(id)) return close();
+    if (!requestId.safeParse(id).success) return close();
     if (pending.has(id)) return close();
     try {
       const bot = current();
       checkThread(payload, threadId);
-      if (tag === "projects.readFile") {
-        const value = await readProjectFile(payload, bot.cwd);
+      if (tag === "projects.readFile" || tag === "assets.createUrl" && payload.resource._tag !== "attachment") {
+        const value = tag === "projects.readFile" ? await readProjectFile(payload, bot.cwd) : await files.project(payload.resource);
         current();
         return write({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
       }
-      let shape = raw;
+      let command = raw;
       if (tag === "orchestration.dispatchCommand" && payload.attachments?.length && files.attached(payload.attachments)) {
-        shape = JSON.stringify({ ...packet, payload: { ...payload, attachments: [] } });
+        command = JSON.stringify({ ...packet, payload: { ...payload, attachments: [] } });
       }
-      if (tag === "server.getSettings" || (!permits(shape, threadId, () => {}, host.providers) &&
-          !approvals.permits(raw) && !await files.allow(packet))) return write(deny(id));
+      if (tag === "server.getSettings" || (!permits(command, threadId, () => {}, host.providers) &&
+          !approvals.permits(raw) && !files.allow(packet))) return write(deny(id));
       if (tag === "orchestration.dispatchCommand") await prepare(payload);
       current();
     } catch {

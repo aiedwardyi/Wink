@@ -1,16 +1,23 @@
 import { createHash } from "node:crypto";
 import { open, realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { z } from "zod";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 
 const denied = () => new Refusal(403, "File unavailable");
+const headers = { "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" };
+const types = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+  ".gif": "image/gif", ".pdf": "application/pdf", ".txt": "text/plain", ".mp4": "video/mp4", ".mp3": "audio/mpeg" };
 
 async function projectFile(cwd, path) {
-  if (!path || typeof path !== "string" || path.includes("\0")) throw denied();
+  if (!z.string().min(1).max(4096).safeParse(path).success || path.includes("\0")) throw denied();
+  const requested = resolve(cwd, path);
+  const local = relative(cwd, requested);
+  if (isAbsolute(local) || local === ".." || local.startsWith(".." + sep) || local.includes(":")) throw denied();
   const root = await realpath(cwd);
-  const file = await realpath(resolve(cwd, path));
+  const file = await realpath(requested);
   const name = relative(root, file);
   if (!name || isAbsolute(name) || name === ".." || name.startsWith(".." + sep) || name.includes(":")) throw denied();
   const info = await stat(file);
@@ -49,16 +56,19 @@ export function screenFiles(screen) {
       ["image", "file"].includes(row.type) && Object.keys(row).every(key =>
         ["type", "id", "name", "mimeType", "sizeBytes"].includes(key)));
   }
-  async function allow({ tag, payload }) {
-    if (tag === "attachments.createUploadUrl") return true;
-    if (tag !== "assets.createUrl") return false;
+  function allow({ tag, payload }) {
     const resource = payload.resource;
-    if (resource._tag === "attachment") return attachments.has(resource.attachmentId) && !resource.renderIntent;
-    if (resource.threadId !== t3ThreadId || !["workspace-file", "media-file"].includes(resource._tag)) return false;
-    const cwd = current().cwd;
-    const file = await projectFile(cwd, resource.path);
-    resource.path = relative(cwd, file).split(sep).join("/");
-    return true;
+    return tag === "attachments.createUploadUrl" || (tag === "assets.createUrl" && resource._tag === "attachment" &&
+      attachments.has(resource.attachmentId) && !resource.renderIntent);
+  }
+  async function project(resource) {
+    if (resource.threadId !== t3ThreadId || !["workspace-file", "media-file"].includes(resource._tag)) throw denied();
+    const file = await projectFile(current().cwd, resource.path);
+    const id = createHash("sha256").update(file).digest("hex");
+    const relativeUrl = "/api/assets/" + id + "/" + encodeURIComponent(basename(file));
+    const expiresAt = Date.now() + 600000;
+    links.set(relativeUrl, { file, expiresAt });
+    return { relativeUrl, expiresAt };
   }
   function rewrite(value, upload) {
     const { relativeUrl, attachmentId, expiresAt } = value;
@@ -73,6 +83,12 @@ export function screenFiles(screen) {
   async function serve(req, res, path) {
     const link = links.get(path);
     if (!link || link.expiresAt <= Date.now() || req.method !== (link.upload ? "POST" : "GET")) throw denied();
+    if (link.file) {
+      const file = await open(await projectFile(current().cwd, link.file), "r");
+      const type = types[extname(link.file).toLowerCase()] ?? "application/octet-stream";
+      res.writeHead(200, { ...headers, "content-type": type });
+      return pipeline(file.createReadStream(), res);
+    }
     const response = await fetch(screen.host.origin + link.relativeUrl, {
       redirect: "error", method: req.method,
       ...(link.upload && { body: req, duplex: "half", headers: {
@@ -91,9 +107,8 @@ export function screenFiles(screen) {
       res.writeHead(204);
       return res.end();
     }
-    res.writeHead(200, { "content-type": response.headers.get("content-type") ?? "application/octet-stream",
-      "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" });
+    res.writeHead(200, { ...headers, "content-type": response.headers.get("content-type") ?? "application/octet-stream" });
     await pipeline(Readable.fromWeb(response.body), res);
   }
-  return { remember, attached, allow, rewrite, serve };
+  return { remember, attached, allow, project, rewrite, serve };
 }

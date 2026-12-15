@@ -82,13 +82,13 @@ async function provider(root) {
     }, 20);
     return;
   }`);
-  await writeFile(join(root, "codex.mjs"), replaced(source, "requestHash: hash(text),", "requestHash: hash(text), text,"));
+  await writeFile(join(root, "codex.mjs"), replaced(source, "requestHash: hash(text),", "requestHash: hash(text), text, raw, cwd,"));
 }
 
 const restored = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
   "GROK_HOME", "PATH", "WINK_TEST_SHIM", "WINK_TEST_TTL"];
 
-export async function openFixture(t, { ttl } = {}) {
+export async function openFixture(t, { ttl, context = () => "" } = {}) {
   const root = await mkdtemp(join(scratch, "reconnect-"));
   t.diagnostic(root);
   const saved = Object.fromEntries(restored.map(key => [key, process.env[key]]));
@@ -150,7 +150,7 @@ export async function openFixture(t, { ttl } = {}) {
   const bots = ["one", "two"].map(id => ({ id, name: "Atlas", threadId: "thread-" + id, cwd: work,
     modelSelection: { instanceId: "codex", model: "gpt-5.4" } }));
   const app = createApp({ root: join(root, "data"), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
-    claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context: () => "",
+    claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context,
     integrations: () => ({ agents: null, terminal: null }),
     lookup: (id, thread) => bots.find(bot => id === (thread ? bot.threadId : bot.id)) });
 
@@ -197,7 +197,7 @@ export async function openFixture(t, { ttl } = {}) {
   });
   let sends = 0;
   return {
-    root, app, request, bot, follow, until, warnings, wire, sockets, engines,
+    root, app, request, bot, follow, until, warnings, wire, sockets, engines, trace,
     starts: async () => (await trace()).filter(row => row.method === "turn/start").map(({ text, model }) => ({ text, model })),
     send: (id, text, options = {}) => request("POST", "bots/" + id + "/messages",
       { threadId: "thread-" + id, sendId: "send-" + ++sends, text, ...options }),

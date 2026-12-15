@@ -19,7 +19,7 @@ export function connectScreen(route) {
     return open.call(this, method, base + path(url), ...args);
   };
   function asset(value) {
-    if (typeof value !== "string" || !value.includes("/api/assets/")) return value;
+    if (!String(value).includes("/api/assets/")) return value;
     const target = path(value);
     return target.startsWith("/api/assets/") ? base + target : value;
   }
@@ -97,7 +97,7 @@ export function connectScreen(route) {
     }
     send(frame) {
       if (this.readyState !== 1) throw new Error("Chat disconnected");
-      const text = typeof frame === "string" ? frame : new TextDecoder().decode(frame);
+      const text = frame instanceof ArrayBuffer || ArrayBuffer.isView(frame) ? new TextDecoder().decode(frame) : String(frame);
       this.queue.push(text);
       this.bufferedAmount += text.length;
       if (!this.sending) this.flush().catch(() => this.close());

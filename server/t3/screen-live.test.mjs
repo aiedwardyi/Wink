@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import test from "node:test";
+import { openFixture } from "../../lab/t3/live/app-fixture.mjs";
+import { PhoneAccess } from "../phone-access.ts";
+import { PHONE_COOKIE } from "../phone-auth.ts";
+import { createPhoneRelay } from "../phone-relay/runtime.ts";
+import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
+import { rig, StatusLog } from "../phone-relay/testing/harness.ts";
+import { isRelayRequest } from "../phone-relay/via.ts";
+import { savedPage } from "./history.ts";
+
+async function clients(t, app) {
+  const r = await rig();
+  const statuses = new StatusLog();
+  const access = new PhoneAccess({
+    dataDir: r.dataDir, env: {}, staticDir: null, config: () => r.config, saveEnabled() {},
+    onChange: () => statuses.push(access.status()),
+    start: options => createPhoneRelay(options, { clock: new FakeClock(), env: {}, connector: r.relay.connector(),
+      ctSource: null, acmeInsecureDirectories: true }),
+    google: { sub: () => "owner" },
+  });
+  const local = "Bearer " + randomUUID();
+  async function handler(req, res) {
+    let owner;
+    if (isRelayRequest(req)) {
+      const gate = await access.gate(req, res);
+      if (gate.handled) return;
+      if (gate.phone && access.owner(gate.phone.id)) owner = gate.phone.id;
+    } else if (req.headers.authorization === local) owner = "desktop";
+    await app.handle(req, res, new URL(req.url, "http://localhost"), owner);
+  }
+  const server = createServer(handler);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await access.stop();
+    await r.close();
+  });
+  await access.start(handler);
+  await statuses.until(s => s.state === "connected");
+  function client(device, via = "google") {
+    const remote = device !== "desktop";
+    const cookie = remote && PHONE_COOKIE + "=" + access.phones.admit(device, via, "owner").token;
+    return async (path, data, stream) => {
+      const socket = remote && r.relay.phone(r.host);
+      const headers = remote ? { host: r.host, cookie, origin: "https://" + r.host } : { authorization: local };
+      const target = remote ? { host: r.host, createConnection: () => socket } : { host: "127.0.0.1", port: server.address().port };
+      const req = request({ ...target, path, method: data ? "POST" : "GET", headers, signal: AbortSignal.timeout(30000) });
+      const result = once(req, "response");
+      req.end(Buffer.isBuffer(data) ? data : data && JSON.stringify(data));
+      const [res] = await result;
+      if (stream) return res;
+      const chunks = [];
+      for await (const chunk of res) chunks.push(chunk);
+      if (socket) socket.destroy();
+      return { status: res.statusCode, text: Buffer.concat(chunks).toString() };
+    };
+  }
+  return client;
+}
+
+async function connect(call, { url, threadId }) {
+  const document = await call(url);
+  assert.equal(document.status, 200);
+  const asset = /src="([^"]+\/assets\/index-[\w-]+\.js)"/.exec(document.text)?.[1];
+  assert.ok(asset?.startsWith(url));
+  assert.equal((await call(asset)).status, 200);
+  assert.equal(JSON.parse((await call(url + ".well-known/t3/environment")).text).serverVersion, "0.1.16");
+  const session = JSON.parse((await call(url + "api/auth/session")).text);
+  assert.ok(Date.parse(session.expiresAt) > Date.now() + 3600000);
+  const id = randomUUID();
+  const stream = await call(url + "ws", { id, data: "?orchestrationProtocol=2" }, true);
+  assert.equal(stream.statusCode, 200);
+  const lines = createInterface({ input: stream })[Symbol.asyncIterator]();
+  assert.equal((await lines.next()).value, ":open");
+  async function rpc(tag, payload) {
+    const frame = { _tag: "Request", id: randomUUID(), tag, payload, headers: [] };
+    const sent = await call(url + "send", { id, data: [JSON.stringify(frame)] });
+    assert.equal(sent.status, 200);
+    for (;;) {
+      const { value, done } = await lines.next();
+      assert.equal(done, false, "Stream closed");
+      if (!value.startsWith("data:")) continue;
+      const result = JSON.parse(value.slice(5));
+      if (result.requestId === frame.id) return result;
+    }
+  }
+  const snapshot = await rpc("orchestration.subscribeThread", { threadId });
+  assert.equal(snapshot.values[0].projection.thread.id, threadId);
+  return { rpc, close: () => stream.destroy() };
+}
+
+test("one owner thread on desktop, phone and a second PC survives sleep and engine exit", { timeout: 120000 }, async t => {
+  const client = await openFixture(t, { context: () => "\nProject note. Memory note." });
+  const device = await clients(t, client.app);
+  const path = "/api/t3/screen?botId=one";
+  assert.equal((await device("guest", "code")(path)).status, 403);
+  assert.equal(client.engines.length, 0);
+  const local = device("desktop");
+  const contract = JSON.parse((await local(path)).text);
+  assert.ok(contract.threadId, JSON.stringify(contract));
+  const { url, threadId } = contract;
+  assert.equal(url, "/api/t3/screen/one/" + encodeURIComponent(threadId) + "/");
+  const cwd = join(client.root, "data/work");
+  await writeFile(join(cwd, "note.txt"), "test file");
+  for (const suffix of ["api/settings", "api/terminal", "api/phone/pair", "api/accounts",
+    "api/orchestration/threads/other/history", "api/assets/foreign/file.txt"]) {
+    assert.equal((await local(url + suffix)).status, 404);
+  }
+  assert.equal((await local("/api/t3/screen/one/other/")).status, 403);
+  await client.follow("one");
+  const messages = () => savedPage(join(client.root, "data"), "thread-one")?.messages ?? [];
+  for (const name of ["desktop", "phone", "second-pc"]) {
+    const call = device(name);
+    assert.deepEqual(JSON.parse((await call(path)).text), contract);
+    const channel = await connect(call, contract);
+    try {
+      const file = await channel.rpc("projects.readFile", { cwd, relativePath: "note.txt" });
+      assert.equal(file.exit.value.contents, "test file");
+      const asset = await channel.rpc("assets.createUrl", { resource: { _tag: "workspace-file", threadId, path: "note.txt" } });
+      assert.equal(asset.exit._tag, "Success", JSON.stringify(asset));
+      assert.match(asset.exit.value.relativeUrl, /^\/api\/assets\/[a-f0-9]{64}\/note\.txt$/);
+      assert.equal((await call(url.slice(0, -1) + asset.exit.value.relativeUrl)).text, "test file");
+      const attachment = { type: "file", name: "test.txt", mimeType: "text/plain", sizeBytes: 4 };
+      const upload = await channel.rpc("attachments.createUploadUrl", attachment);
+      assert.equal(upload.exit._tag, "Success");
+      const { relativeUrl, attachmentId } = upload.exit.value;
+      assert.equal(relativeUrl, "/api/attachments/upload/" + attachmentId);
+      const sent = await call(url.slice(0, -1) + relativeUrl, Buffer.from("file"));
+      assert.equal(sent.status, 204);
+      const preview = await channel.rpc("assets.createUrl", { resource: { _tag: "attachment", attachmentId } });
+      assert.equal(preview.exit._tag, "Success");
+      assert.equal((await call(url.slice(0, -1) + preview.exit.value.relativeUrl)).text, "file");
+      const result = await channel.rpc("orchestration.dispatchCommand", {
+        commandId: randomUUID(), type: "message.dispatch", messageId: randomUUID(), threadId,
+        text: name, attachments: [], modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+        dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+      });
+      assert.equal(result.exit._tag, "Success", JSON.stringify(result));
+      await client.until(() => messages().at(-1)?.text === "reply " + name, "native reply in history");
+      const started = (await client.trace()).filter(row => row.method === "turn/start").at(-1);
+      assert.equal(started.cwd, cwd);
+      assert.equal(started.model, "gpt-5.5");
+      assert.match(started.raw, /You are Atlas.*\nProject note\. Memory note\./);
+      assert.equal(started.text, name);
+      t.diagnostic(name + " opened the pinned client, read a project file and sent a native turn");
+    } finally {
+      channel.close();
+    }
+    if (name === "desktop") await client.drop();
+    if (name === "phone") {
+      const [engine] = client.engines;
+      engine.kill();
+      await once(engine, "close");
+    }
+  }
+  assert.equal(client.engines.length, 2);
+  assert.deepEqual(messages().map(row => row.text), ["desktop", "reply desktop", "phone", "reply phone", "second-pc", "reply second-pc"]);
+});

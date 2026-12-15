@@ -4,8 +4,11 @@ import { historyScope } from "../../lab/t3/compare/native-history.ts";
 import { json, readBody } from "../http-helpers.ts";
 import { connectScreen } from "./screen-client.mjs";
 import { screenSocket } from "./screen-socket.mjs";
+import { z } from "zod";
 
 const screens = new WeakMap();
+const connect = z.object({ id: z.string().uuid(), data: z.string().max(4096) });
+const send = connect.extend({ data: z.array(z.string()).min(1).max(512) });
 
 async function get(host, path) {
   const response = await fetch(host.origin + path, { redirect: "error", signal: AbortSignal.timeout(15000) });
@@ -26,17 +29,19 @@ async function serve(screen, req, res, path, url, owner) {
     return screen.files.serve(req, res, path);
   }
   if (req.method === "POST" && (path === "/ws" || path === "/send")) {
-    const { id, data } = await readBody(req, 2000000);
-    if (typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id)) throw missing;
+    const input = (path === "/ws" ? connect : send).safeParse(await readBody(req, 2000000));
+    if (!input.success) throw missing;
+    const { id, data } = input.data;
     const key = owner + ":" + id;
     if (path === "/ws") {
-      if (channels.has(key) || typeof data !== "string") throw missing;
+      if (channels.has(key)) throw missing;
       await screen.reconnect();
       checkSession(await screen.host.access.session());
+      if (channels.has(key)) throw missing;
       if (!res.destroyed) channels.set(key, screenSocket(screen, res, data, () => channels.delete(key)));
       return;
     }
-    if (!channels.has(key) || !Array.isArray(data)) throw missing;
+    if (!channels.has(key)) throw missing;
     await channels.get(key).receive(data);
     return json(res, 200, {});
   }
