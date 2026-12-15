@@ -51,22 +51,21 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
-it("waits for an update of the requested worker engine only", async () => {
-  let finish!: () => void;
-  const updating = new Promise<void>((resolve) => { finish = resolve; });
+it("holds a launch of an updating engine instead of waiting past the desktop's request", async () => {
+  let updating: Promise<void> | undefined = new Promise<void>(() => {});
   const prepare = workers!.createWorkerLaunch({
     enabled: () => false, bases: () => ({}), available: () => true,
     resolveWorkerTurn: () => undefined, usage: vi.fn(),
     pendingUpdate: (driver) => driver === "claudeAgent" ? updating : undefined,
   });
-  const done = vi.fn();
-  const input = { botId: "bot", command: "claude 'task'", environment: {} };
-  const launch = prepare(input).then(done);
-  await prepare({ ...input, command: "grok 'task'" });
-  expect(done).not.toHaveBeenCalled();
-  finish();
-  await launch;
-  expect(done).toHaveBeenCalledOnce();
+  const outcome = (command: string) => Promise.race([
+    prepare({ botId: "bot", command, environment: {} }).then((launch) => launch?.kind ?? "none"),
+    new Promise((resolve) => setTimeout(() => resolve("waited"), 500)),
+  ]);
+  expect(await outcome("claude 'task'")).toBe("hold");
+  expect(await outcome("grok 'task'")).not.toMatch(/hold|waited/);
+  updating = undefined;
+  expect(await outcome("claude 'task'")).not.toMatch(/hold|waited/);
 });
 
 it("skips an account marked for an API credit promo before refreshing usage", async () => {

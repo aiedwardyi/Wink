@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import type { ProviderUpdate } from "../shared/provider-update.ts";
 import { scrubbedEnv } from "./config.ts";
 import type { EngineInstall } from "./contracts.ts";
-import { augmentedPath, resetPathCache } from "./env-path.ts";
+import { augmentedPath, resetCliPath } from "./env-path.ts";
 import { clearVersionCache, cliVersion, killCliTree, resolveCli } from "./procs.ts";
 
 const feeds = new Map([
@@ -130,7 +130,7 @@ export class ProviderUpdates {
 }
 
 export function probeProvider(cli: string): Promise<string | null> {
-  resetPathCache();
+  resetCliPath(cli);
   clearVersionCache();
   const env = { ...scrubbedEnv(process.env), PATH: augmentedPath(), MUSE_NO_AUTO_UPDATE: "1", MUSE_LOGIN: "0", AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
   return new Promise((resolve) => {

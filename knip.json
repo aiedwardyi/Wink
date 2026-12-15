@@ -26,6 +26,7 @@
     "server/testing/fake-msp-cli.ts",
     "server/testing/folder-check-hook.ts",
     "server/testing/golden-hook.ts",
+    "server/testing/provider-update-hook.ts",
     "server/testing/main-sql-spy.ts",
     "server/testing/roomy-host.cjs",
     "server/testing/slow-version-cli.ts",

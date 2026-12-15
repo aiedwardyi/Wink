@@ -1,7 +1,9 @@
-import { writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { resetPathCacheForTests } from "./env-path.ts";
+import { cliVersion, resolveCli } from "./procs.ts";
 import { ProviderUpdates, latestRelease, probeProvider, providerVersion } from "./provider-updates.ts";
 
 const row = {
@@ -21,7 +23,10 @@ function fixture() {
   return { ...deps, service: new ProviderUpdates(deps) };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 it.each([
   ["codex", '{"tag_name":"rust-v0.177.4"}', "0.177.4"],
@@ -127,4 +132,23 @@ it.each([true, false])("keeps the old CLI working after a failed or ineffective 
   expect(f.probe).toHaveBeenCalledTimes(2);
   expect(await f.probe()).toBe(row.snapshot.version);
   expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
+});
+
+it("keeps another engine on the later PATH hit that answered while probing the updated one", async () => {
+  const dirs = ["path-one", "path-two"].map((name) => join(homedir(), name));
+  for (const [i, dir] of dirs.entries()) {
+    mkdirSync(dir, { recursive: true });
+    const script = i ? 'if (process.argv[2] === "--version") console.log("1.1.1");' : "process.exit(33);";
+    for (const name of ["other-cli", "other-cli.js"]) writeFileSync(join(dir, name), `#!/usr/bin/env node\n${script}\n`);
+    chmodSync(join(dir, "other-cli"), 0o755);
+    writeFileSync(join(dir, "other-cli.cmd"), '@"%~dp0\\other-cli.js" %*\r\n');
+  }
+  vi.stubEnv("PATH", dirs.join(delimiter) + delimiter + process.env.PATH);
+  resetPathCacheForTests();
+  expect(await new Promise((resolve) => cliVersion("other-cli", {}, resolve))).toBe("1.1.1");
+  expect(JSON.stringify(resolveCli("other-cli"))).toContain("path-two");
+  const updated = join(homedir(), "updated-provider.cjs");
+  writeFileSync(updated, 'console.log("2.0.0");');
+  expect(await probeProvider(`"${process.execPath}" "${updated}"`)).toBe("2.0.0");
+  expect(JSON.stringify(resolveCli("other-cli"))).toContain("path-two");
 });

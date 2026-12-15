@@ -8481,9 +8481,6 @@ async function runClaimedGroupMemberTurn(
       else if (e.type === "request.opened") deadline.setWaitingOnHuman(true);
       else if (e.type === "request.resolved") deadline.setWaitingOnHuman(false);
     });
-    deadline.start();
-    unregisterStall = roomStallCompletions.register(threadId, () => finish("stalled"));
-    watchdog.watch(threadId, bot.id);
     // Rooms already inject Orbit's prepared context each turn and never
     // pass resumeCursor — they are Grok-flat. 1:1 CLI forever-chats go
     // through startClaimedTurn, which recycles the native session after
@@ -8495,9 +8492,13 @@ async function runClaimedGroupMemberTurn(
     dispatchAdapterTurn(threadId, async () => {
       const update = providerUpdates.pending(instance.driverKind);
       if (update) await update;
-      if (currentTurnEpoch(turnKey) !== epoch || isCancelled?.() || (authority && !startAsk(authority, riders))) {
+      if (done || currentTurnEpoch(turnKey) !== epoch || isCancelled?.() || (authority && !startAsk(authority, riders))) {
         return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
       }
+      // The room budget counts from here, so an engine update cannot use it up.
+      deadline.start();
+      unregisterStall = roomStallCompletions.register(threadId, () => finish("stalled"));
+      watchdog.watch(threadId, bot.id);
       const live = providerReload.started(threadId, selection.instanceId);
       if (!live) return Promise.reject(new Error(`${bot.name}'s model is unavailable`));
       if (!lane) workerTurns.capture(bot.id, threadId, live, works ? access : { approval: "ask", readOnly: true });

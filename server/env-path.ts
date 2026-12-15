@@ -157,6 +157,14 @@ export function resetPathCache(): void {
   windowsFiles.clear();
 }
 
+/** One CLI changed on disk: find its executable again and keep every other CLI's choice. */
+export function resetCliPath(name: string): void {
+  cached = null;
+  preferred.delete(name);
+  candidates.delete(name);
+  windowsFiles.delete(name);
+}
+
 /** Current best PATH, synchronously. Cheap after the first call. */
 export function augmentedPath(): string {
   loadPathCache();

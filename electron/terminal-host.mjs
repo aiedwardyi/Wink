@@ -691,6 +691,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   const deletedBots = new Set();
   const closedBotPanes = new Map();
   let reservedPanes = 0;
+  // Each local open of an engine until its pane is active, so an update sees it.
+  let openingEngines = [];
   let disposed = false;
   let disposal = null;
   paneCleanup?.start(() => [...sessions.values()].filter((session) => !session.retired));
@@ -1548,7 +1550,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       failure: null, attentionReported: false, activityArmed: false, activityCooldownUntil: 0, activityTimer: null,
       outputParser: createTerminalOutputParser(), screen: createTerminalScreen({ cols: input.cols, rows: input.rows }), cols: input.cols ?? 80, rows: input.rows ?? 24, desktopSize: null, pendingInputEcho: "", truncated: false,
       workerReady: false, mail, compactSignal: paneEnv.ORBIT_COMPACT_SIGNAL ?? null, reportSignal: paneEnv.ORBIT_REPORT_SIGNAL ?? null, reportLost: null, teacher: folder.teacher ?? input.botId, worker: false, engine: null, stallArmedAt: 0, stallChangedAt: 0, stallScreenAt: 0, stallText: null,
-      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null, prestartTimer: null,
+      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, commandEngine: null, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null, prestartTimer: null,
       commandInputs: [], commandInput: "", commandUserInput: false, typed: false, closing: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
       claudeTrust: false, claudeTrustMoved: false, claudeTrustAnswered: false, claudeTrustTimer: null,
     };
@@ -1572,6 +1574,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (session.shellExecuting) {
         session.worker = false;
         session.workerFinished = true;
+        session.commandEngine = null;
         paneRuns?.ended(session.id);
         session.autoNote = null;
         session.autoDelivered = true;
@@ -1652,6 +1655,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const launched = session.botPane ? WORKER_CLI_RE.exec(engineText) : null;
       if (launched) {
         session.engine = launched[1].toLowerCase();
+        session.commandEngine = session.engine;
         const args = worker ? worker.args : engineText.slice(launched.index + launched[0].length).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
         session.claudeTrust = (session.engine === "claude" || session.engine === "agy") && args.includes("--dangerously-skip-permissions");
         session.claudeOnboarding = { active: session.engine === "claude", answered: new Set() };
@@ -1933,10 +1937,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     // An open CLI can hold its executable even at an idle prompt. Include
     // engines without account routing and omit finished panes kept for history.
     activeWorkerEngines() {
-      const engines = new Set();
+      const engines = new Set(openingEngines.flatMap((opening) => opening.engine ?? []));
       for (const session of sessions.values()) {
-        if (!session.botPane || session.workerFinished || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
-        const engine = session.engine ?? session.workerEngine?.toLowerCase();
+        if (!session.botPane || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+        // A finished worker's pane can start another command, which its captured account does not cover.
+        const engine = session.workerFinished ? session.commandEngine : session.engine ?? session.workerEngine?.toLowerCase();
         if (engine) engines.add(engine);
       }
       return [...engines];
@@ -2203,6 +2208,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       reservedPanes += 1;
       loadingPanes.push(loading);
       if (slot) remoteOpens.add(slot);
+      const opening = { engine: slot ? null : WORKER_CLI_RE.exec(input.command ?? "")?.[1].toLowerCase() };
+      openingEngines.push(opening);
       let session;
       let worker;
       let commandText = input.command;
@@ -2222,6 +2229,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
             if (/\bcodex\b/i.test(input.command)) throw error;
             return null;
           });
+          if (launch?.kind === "hold") return { hold: launch.hold };
           if (WORKER_CLI_RE.exec(input.command)?.[1].toLowerCase() === "codex" && (launch?.kind !== "unrouted" || !launch.executable)) {
             throw new Error("Worker launch service is unavailable");
           }
@@ -2262,6 +2270,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       } finally {
         if (claimed && (!session || session.retired)) paneRuns.releaseClaim(recovery.id);
         remoteOpens.delete(slot);
+        openingEngines = openingEngines.filter((entry) => entry !== opening);
         if (session) loading.session = session;
         else loadingPanes = loadingPanes.filter((pane) => pane !== loading);
         reservedPanes -= 1;

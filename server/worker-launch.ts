@@ -335,6 +335,8 @@ function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unrouted
   return { args, ownerDefaults };
 }
 
+const ENGINE_UPDATING = "Held: this engine is updating on this PC. Send the spawn again in a minute.";
+
 export function createWorkerLaunch(options: {
   pendingUpdate?(kind: string): Promise<unknown> | undefined;
   enabled(): boolean; resolveWorkerTurn: WorkerTurnResolver; bases(): InstanceConfigMap;
@@ -364,8 +366,11 @@ export function createWorkerLaunch(options: {
       if (!input.resume && /\bcodex\b/i.test(input.command)) throw error;
     }
     const driver = input.resume ? ENGINES.get(input.resume.engine)?.driver : requested?.kind === "managed" && requested.driver;
-    const update = driver && deps.pendingUpdate?.(driver);
-    if (update) await update;
+    // An update outlasts the desktop's launch request, so ask for the spawn again instead of waiting.
+    if (driver && input.mode !== "send" && deps.pendingUpdate?.(driver)) {
+      if (input.resume) throw new Error(ENGINE_UPDATING);
+      return { kind: "hold" as const, hold: ENGINE_UPDATING };
+    }
     if (!input.resume && requested?.kind === "managed" && requested.driver === "codex") {
       if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
       if (input.unrouted && enabled) throw new Error("Worker account changed before launch");
