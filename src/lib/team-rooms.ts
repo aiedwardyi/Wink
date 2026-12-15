@@ -92,7 +92,7 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */

@@ -5,35 +5,76 @@ import { onThisPc } from "@/lib/devices-setup";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { ConnectDevices } from "./ConnectDevices";
-import { DeviceRow, DevicesGroup, YourPcs } from "./DeviceRows";
+import { DeviceRow, DevicesGroup, PcList, YourPcs } from "./DeviceRows";
 import { useDevices } from "./DeviceSwitcher";
 import { PhoneAccessSettings } from "./PhoneAccessSettings";
-import { PhonePairing, pairingOwner } from "./PhonePairing";
+import { PhonePairing, pairingOwner, type PairingOwner } from "./PhonePairing";
 import { Fold } from "./Fold";
 import { ROW_BUTTON } from "./SettingsPrimitives";
+import "./PhoneLinkSettings.css";
+
+function PairingRow({ owner, onPaired, mobilePc, onPc, on, signIn }: {
+  owner: PairingOwner;
+  onPaired: () => void;
+  mobilePc?: string;
+  onPc: string | null;
+  on: boolean;
+  signIn: (() => void) | null;
+}) {
+  const { t } = useI18n();
+  const pairing = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [pair, setPair] = useState({ open: false, id: 0 });
+  // Each Get Code press mounts a fresh panel, even while the last one is still folding away.
+  const togglePairing = () => setPair((now) => (now.open ? { ...now, open: false } : { open: true, id: now.id + 1 }));
+  const closePairing = useCallback(() => {
+    setPair((now) => ({ ...now, open: false }));
+    if (mobilePc) trigger.current?.focus();
+  }, [mobilePc]);
+  const getCode = (
+    <button ref={trigger} type="button" disabled={!on && !signIn} aria-expanded={pair.open} aria-controls="phone-pairing"
+      onClick={() => (on || !signIn ? togglePairing() : signIn())} className={cn(ROW_BUTTON, mobilePc && "device-action mt-[9px] border-accent-text")}>
+      {t("settings.devices.getCode")}
+    </button>
+  );
+  return (
+    <DeviceRow name={t(mobilePc ? "settings.devices.withoutGoogle" : "settings.devices.codeInstead")}
+      sub={mobilePc ? t("settings.devices.temporaryAccess", { name: mobilePc }) : onPc && !on ? onPc : t("settings.devices.codeInsteadHelp")}
+      control={mobilePc || (onPc && !on) ? null : getCode}>
+      {mobilePc && getCode}
+      <Fold open={pair.open} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
+        <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} onPaired={onPaired} onClose={closePairing} /></div>
+      </Fold>
+    </DeviceRow>
+  );
+}
+
+export function mobileDevices(phone: boolean) {
+  return phone && !window.ogb && !onThisPc();
+}
 
 export function PhoneLinkSettings() {
   const { t } = useI18n();
   const [on, setOn] = useState(false);
   const [othersOpen, setOthersOpen] = useState(false);
-  const [pair, setPair] = useState({ open: false, id: 0 });
   const [owner] = useState(pairingOwner);
   const [tailscaleOpen, setTailscaleOpen] = useState(false);
   const [paired, setPaired] = useState(0);
   const [signIn, setSignIn] = useState<(() => void) | null>(null);
   const onSignIn = useCallback((open: (() => void) | null) => setSignIn(() => open), []);
   const onPaired = useCallback(() => setPaired((count) => count + 1), []);
-  // Each Get Code press mounts a fresh panel, even while the last one is still folding away.
-  const togglePairing = useCallback(() => setPair((now) => (now.open ? { ...now, open: false } : { open: true, id: now.id + 1 })), []);
-  const closePairing = useCallback(() => setPair((now) => ({ ...now, open: false })), []);
   const otherWays = useRef<HTMLElement>(null);
-  const pairing = useRef<HTMLDivElement>(null);
   const tailscale = useRef<HTMLDivElement>(null);
   const remote = !onThisPc();
-  const [devices] = useDevices(remote, false, true);
+  const mobile = mobileDevices(useIsPhone());
+  const roster = useDevices(remote, mobile, !mobile, false);
+  const current = roster[0].find((device) => device.current);
+  const name = current?.name || t(mobile ? "settings.devices.currentPc" : "settings.devices.thisPc");
+  const mobilePc = mobile ? { name, pc: current?.name ? t("settings.devices.namedPc", { name }) : name } : undefined;
   // Only the PC itself can flip the switch or set up Tailscale, so another device is told where.
-  const onPc = remote ? t("settings.devices.onPc", { name: devices.find((device) => device.current)?.name ?? t("settings.devices.thisPc") }) : null;
+  const onPc = remote ? t("settings.devices.onPc", { name }) : null;
   // No relay on this PC: Connect from my devices opens the Tailscale QR here instead.
   const showOtherWays = useCallback(() => {
     setOthersOpen(true);
@@ -41,27 +82,20 @@ export function PhoneLinkSettings() {
     otherWays.current?.scrollIntoView?.({ block: "start" });
   }, []);
 
-  const codeRow = (
-    <DeviceRow name={t("settings.devices.codeInstead")} sub={onPc && !on ? onPc : t("settings.devices.codeInsteadHelp")}
-      control={onPc && !on ? null : <button type="button" disabled={!on && !signIn} aria-expanded={pair.open} aria-controls="phone-pairing" onClick={() => (on || !signIn ? togglePairing() : signIn())} className={ROW_BUTTON}>{t("settings.devices.getCode")}</button>}>
-      <Fold open={pair.open} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
-        <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} onPaired={onPaired} onClose={closePairing} /></div>
-      </Fold>
-    </DeviceRow>
-  );
-
   return (
-    <div data-phone-settings className="usage-sections">
-      <PhoneAccessSettings refresh={paired} onPairable={setOn} onNoRelay={showOtherWays} onSignIn={onSignIn} onPc={onPc} codeRow={codeRow} pcs={<YourPcs />} />
+    <div data-phone-settings data-mobile-devices={mobile || undefined} className="usage-sections">
+      <PhoneAccessSettings key={mobile ? "mobile" : "desktop"} mobilePc={mobilePc} refresh={paired} onPairable={setOn} onNoRelay={showOtherWays} onSignIn={onSignIn} onPc={onPc}
+        codeRow={<PairingRow owner={owner} onPaired={onPaired} mobilePc={mobilePc?.name} onPc={onPc} on={on} signIn={signIn} />}
+        pcs={mobile ? <PcList roster={roster} mobile /> : <YourPcs />} />
       <section ref={otherWays} data-other-ways="" className="min-w-0">
         <button type="button" aria-expanded={othersOpen} aria-controls="devices-other" onClick={() => setOthersOpen((open) => !open)}
-          className="group flex items-center gap-2 text-[14px] font-semibold leading-5 text-ink">
+          className={mobile ? "device-disclosure" : "group flex items-center gap-2 text-[14px] font-semibold leading-5 text-ink"}>
           {t("settings.devices.otherWays")}
-          <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className={cn("-ml-0.5 shrink-0 text-ink-secondary transition-transform group-hover:text-ink motion-reduce:transition-none", !othersOpen && "-rotate-90")} />
+          <ChevronDown size={mobile ? 16 : 14} strokeWidth={2} aria-hidden="true" className={mobile ? "shrink-0" : cn("-ml-0.5 shrink-0 text-ink-secondary transition-transform group-hover:text-ink motion-reduce:transition-none", !othersOpen && "-rotate-90")} />
         </button>
         <Fold open={othersOpen} id="devices-other" onOpened={() => revealOnOpen(otherWays.current?.querySelector<HTMLElement>("[role='group']") ?? null)}>
           <DevicesGroup label={t("settings.devices.otherWays")}>
-            <DeviceRow name={t("settings.devices.tailscale")} sub={onPc ?? t("settings.devices.tailscaleHelp")}
+            <DeviceRow name={t("settings.devices.tailscale")} sub={mobilePc ? t("settings.devices.tailscaleOnPc", mobilePc) : onPc ?? t("settings.devices.tailscaleHelp")}
               control={onPc ? null : <button type="button" aria-expanded={tailscaleOpen} aria-controls="devices-tailscale" onClick={() => setTailscaleOpen((open) => !open)} className={ROW_BUTTON}>{t("settings.devices.setUp")}</button>} />
           </DevicesGroup>
           {/* Below the box: the store QRs need the full width at 360 px. */}

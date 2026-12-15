@@ -108,7 +108,7 @@ const stateSchema = z.object({
   instructions: z.string().max(20_000),
   answers: z.discriminatedUnion("kind", [z.object({ kind: z.literal("everyone") }), z.object({ kind: z.literal("mentions") }), z.object({ kind: z.literal("member"), botId: z.string().max(200) })]).optional().catch(undefined),
   host: name,
-  me: meSchema,
+  me: meSchema.extend({ pinned: z.boolean().optional().catch(undefined) }),
   hostSeats: z.array(id).optional(),
   people: z.array(personSchema.extend({ works: z.boolean().optional() })).max(100),
   bots: z.array(z.object({ id, name, color: z.string().max(64), mascotStyle: z.string().max(64).optional() })).max(100).default([]),
