@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  cancelQueuedRoomParticipations,
   cancelQueuedSends,
   drainSteeredMessages,
   isSendCancelled,
@@ -108,6 +109,18 @@ describe("user stop on queued sends", () => {
     expect(cancelQueuedSends(bot.id).map((send) => send.text)).toEqual(["mine"]);
     expect(_queuedCount("other-thread")).toBe(1);
     expect(_queuedCount("room-thread")).toBe(1);
+  });
+
+  it("reports a stopped handoff once and leaves waits in other rooms alone", () => {
+    const posted = vi.fn();
+    const other = vi.fn();
+    queueRoomParticipation("helper", "room-thread", { groupId: "room", hop: 1, onDispatchError: posted });
+    queueRoomParticipation("helper", "other-thread", { groupId: "other-room", hop: 1, onDispatchError: other });
+    expect(cancelQueuedRoomParticipations("room", "room-thread")).toBe(1);
+    expect(cancelQueuedRoomParticipations("room", "room-thread")).toBe(0);
+    expect(posted).toHaveBeenCalledExactlyOnceWith("the group was stopped");
+    expect(other).not.toHaveBeenCalled();
+    expect(_queuedCount("other-thread")).toBe(1);
   });
 
   it("is what the bot Stop route does before it releases the bot", () => {

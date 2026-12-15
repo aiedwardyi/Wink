@@ -34,6 +34,11 @@ type RoomFix = z.infer<typeof fixSchema>;
 
 export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
 type GroupPost = z.infer<typeof groupPostSchema>;
+type GroupPostSource = {
+  threadId: string;
+  turnRootId?: string;
+  onPosted: (group: GroupRecord, bot: BotRecord, row: Message) => void;
+};
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
 type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
@@ -77,10 +82,11 @@ function roomFor(store: RoomFixStore, bot: BotRecord, name: string | undefined, 
   return here && !here.dm && here.memberIds.includes(bot.id) ? { group: here } : { error: "This turn is not in a room. Pass room: the name of the room the report came from." };
 }
 
-function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string): void {
+function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string, turnRootId?: string): Message {
   const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: bot.name, color: bot.color } });
-  linkRoomEntry(store, group, row);
+  linkRoomEntry(store, group, row, turnRootId);
   store.patchGroup(group.id, { unread: true });
+  return row;
 }
 
 /** The branch a pane's newest DONE report names, from its `branch=` header field. */
@@ -146,14 +152,16 @@ export function createRoomFixes(deps: RoomFixDeps) {
     }
   };
   return {
-    postToGroup(botId: string, input: GroupPost): { text: string } | { error: string } {
+    postToGroup(botId: string, input: GroupPost, source?: GroupPostSource): { text: string } | { error: string } {
       const bot = deps.store.bot(botId);
       if (!bot) return { error: "unknown sender" };
       const text = committedRoomText("bot", input.text);
       if (!text) return { error: "post_to_group needs nonblank text." };
       const found = roomFor(deps.store, bot, input.group);
       if ("error" in found) return found;
-      postRoomText(deps.store, found.group, bot, text);
+      const turnRootId = source?.threadId === found.group.threadId ? source.turnRootId : undefined;
+      const row = postRoomText(deps.store, found.group, bot, text, turnRootId);
+      source?.onPosted(found.group, bot, row);
       return { text: `Posted in "${found.group.name}".` };
     },
     async link(input: RoomFixLink): Promise<{ text: string } | { error: string }> {

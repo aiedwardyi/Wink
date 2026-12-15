@@ -90,10 +90,12 @@ export function stopBotChain(roomId: string): void {
   broadcastDoorStop(roomId);
 }
 
+export const botChainStopped = (roomId: string) => stopped.has(roomId);
+
 /** Bot lines in the room's live handoff, for the strip; 0 when none is live or Stop ended it. */
 export function liveBotChain(group: HostedGroup): number {
   const roomId = group.hosted.roomId;
-  if (stopped.has(roomId)) return 0;
+  if (botChainStopped(roomId)) return 0;
   try {
     const { store, hostName } = roomAskDeps();
     const lines = recentRoomEntries(roomId, CHAIN_LINES);
@@ -128,7 +130,7 @@ export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot,
   const tagged = handoffTarget(entry, [...bots, ...teamBots(roomId)], [roomAskDeps().hostName(), ...people.map((person) => person.name)]);
   // a handoff pings no one; the line that closes it does
   markPersonLine(group, entry, bot.name, !tagged || hostMentioned(group, entry));
-  const hit = stopped.has(roomId) || peopleOnlyRoom(roomId) ? null : tagged;
+  const hit = botChainStopped(roomId) || peopleOnlyRoom(roomId) ? null : tagged;
   const asked = bots.find((candidate) => candidate.id === hit?.id);
   if (asked) {
     runAsk(createAsk({

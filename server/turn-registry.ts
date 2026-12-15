@@ -10,6 +10,7 @@ export interface LiveTurn {
   helperHint?: boolean;
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
+  roomMentionChain?: { spoken: Set<string>; notices: Set<string>; readOnly: boolean; instructionId?: string; chainAsk?: string };
 }
 
 type TurnStart = Omit<LiveTurn, "nowWatch" | "rootId"> & { rootId?: string | null };
