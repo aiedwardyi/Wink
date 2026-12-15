@@ -1,6 +1,6 @@
 import { parseWorkerLaunch, workerProjection, WORKER_STATUS_LIMIT } from "../src/lib/worker-runs.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { databaseVersion, messageDatabase, onMessageChange, rowCursor, rowToMessage, storedHead, workerReportFilter } from "./message-db.ts";
+import { databaseOpened, messageDatabase, onMessageChange, rowCursor, rowToMessage, storedHead, workerReportFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. */
@@ -87,7 +87,7 @@ type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
 // The visible page and the status snapshot read the same branch back to back, and a busy chat mostly
 // grows by words and tool steps. Retain just one projection, for as long as no worker event, branch jump
 // or edit to one can have changed it. Reads inside a transaction neither use nor keep it.
-type Recent = PermissionHistory & { threadId: string; leaf: string; cursor: number; database: string; events: ReadonlySet<string>; edited: Set<string>; missing?: string };
+type Recent = PermissionHistory & { threadId: string; leaf: string; cursor: number; database: number; events: ReadonlySet<string>; edited: Set<string>; missing?: string };
 let recent: Recent | undefined;
 const EDITED_LIMIT = 1000;
 
@@ -98,7 +98,7 @@ onMessageChange((threadId, id, deleted) => {
 });
 
 /** The retained projection when a fresh walk from this leaf would yield the same events. */
-function retained(threadId: string, leaf: string, cursor: number, database: string): Recent | undefined {
+function retained(threadId: string, leaf: string, cursor: number, database: number): Recent | undefined {
   if (recent?.threadId !== threadId || recent.database !== database || cursor < recent.cursor) return;
   // The walk stopped at a parent sync had not delivered yet. Its arrival makes older events reachable.
   if (recent.missing && rowCursor(threadId, recent.missing) !== undefined) return;
@@ -123,7 +123,7 @@ function retained(threadId: string, leaf: string, cursor: number, database: stri
 function permissionHistory(threadId: string, leaf: string | null): PermissionHistory {
   const settled = new Set<string>();
   if (!leaf) return { snapshot: [], settled };
-  const database = databaseVersion();
+  const database = databaseOpened();
   const cursor = rowCursor(threadId, leaf);
   const last = database && cursor !== undefined ? retained(threadId, leaf, cursor, database) : undefined;
   if (last) return last;

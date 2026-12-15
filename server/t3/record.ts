@@ -17,8 +17,12 @@ export type ChatRecord = {
   clientMessage?: (message: Message) => Message;
   pictures?: (threadId: string, reply: Message) => Message["pictures"];
   onMessage?: (threadId: string, message: Message) => void;
+  /** A chat with at least this many rows on its path is read again by its changes. */
+  longChat?: number;
 };
 export type Destination = ChatRecord & { threadId: string; omit?: string };
+/** A path with the file, the newest row and the edit count it was read at. */
+type PathRead = { path: Message[]; database: number | undefined; cursor: number; edit: number };
 type Pending = { key: string; kind: string; message: Message };
 
 /** The native session can lose earlier turns even when their rows are still local. */
@@ -67,15 +71,18 @@ export async function mergeHistory(chat: OpenChat, rows: Message[], threadId: st
   const oldRows = chat.snapshot().bots[0].messages;
   const count = rows.length;
   chat.replaceHistory(rows);
+  // A long chat keeps the rows that were not read again.
+  let same = 0;
+  while (same < count && oldRows[same] === rows[same]) same++;
   const previous = new Map<string, Message>();
-  for (const row of oldRows) {
-    previous.set(row.id, row);
+  for (let index = same; index < oldRows.length; index++) {
+    previous.set(oldRows[index].id, oldRows[index]);
     if (previous.size % pageSize === 0) await yieldToServer();
   }
-  for (let index = 0; index < count; index++) {
+  for (let index = same; index < count; index++) {
     const message = rows[index];
     const old = previous.get(message.id);
-    if (!old || JSON.stringify(old) !== JSON.stringify(message)) {
+    if (old !== message && JSON.stringify(old) !== JSON.stringify(message)) {
       publish({ kind: old ? "message.patch" : "message", threadId, message, imported: true });
     }
     if (index % pageSize === 0) await yieldToServer();
@@ -89,6 +96,7 @@ export function transcriptRow(message: Message) {
 }
 
 const pageSize = 128;
+const nearby = 5_000;
 function prepareReceipts() {
   const db = messages.messageDatabase();
   db.exec("CREATE TABLE IF NOT EXISTS chat_receipts (thread TEXT PRIMARY KEY, receipt TEXT NOT NULL) STRICT");
@@ -96,13 +104,38 @@ function prepareReceipts() {
 }
 
 export function chatRecord(db: DatabaseSync, destination: Destination) {
-  const { store, threadId, schedule, clientMessage = redactBotAuthored } = destination;
+  const { store, threadId, schedule, clientMessage = redactBotAuthored, longChat = 20_000 } = destination;
   const read = db.prepare("SELECT body FROM state WHERE key = ?");
   const put = db.prepare("INSERT OR REPLACE INTO state VALUES (?, ?)");
   const legacy = prepareReceipts();
-  const last = legacy.prepare("SELECT receipt FROM chat_receipts WHERE thread = ?");
-  const version = () => messages.threadVersion(threadId) + "/" + messages.storedHead(threadId);
+  const receipt = legacy.prepare("SELECT receipt FROM chat_receipts WHERE thread = ?");
+  // Chat sync commits its own tables all day. None of that is a new row here.
+  const version = () => messages.threadVersion(threadId, true) + "/" + messages.storedHead(threadId);
   let loaded: string | undefined;
+
+  // Only this process writes rows, and it hears of each edit. A read keeps the
+  // count it began at, so two reads can overlap.
+  const edits = new Map<string, number>();
+  let edit = 0, lost = 0;
+  const unwatch = messages.onMessageChange((thread, id, deleted) => {
+    if (thread !== threadId) return;
+    edit++;
+    if (deleted) { lost = edit; return; }
+    edits.delete(id);
+    edits.set(id, edit);
+    if (edits.size <= nearby) return;
+    const [oldest, at] = edits.entries().next().value!;
+    edits.delete(oldest);
+    lost = Math.max(lost, at);
+  });
+  // The last path read from a long chat.
+  let last: PathRead | undefined;
+  function reusable(path: Message[], start: Omit<PathRead, "path">) {
+    if (start.database === undefined || path.length < longChat) return;
+    // A path that ends in a loop depends on the row it was entered from.
+    if (path[0].parentId && messages.readMessage(threadId, path[0].parentId)) return;
+    return { path, ...start };
+  }
 
   // Only one outstanding handoff per chat. The receiving receipt and the sync
   // outbox commit with the row. A later .333 edit must win over a replay.
@@ -115,7 +148,7 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
     const row = existing && kind === "message.patch"
       ? syncedRow(existing.mailbox ? { ...message, mailbox: existing.mailbox } : message, existing)
       : message;
-    if (last.get(threadId)?.receipt !== key && !(existing && (kind === "message" || JSON.stringify(row) === JSON.stringify(existing)))) {
+    if (receipt.get(threadId)?.receipt !== key && !(existing && (kind === "message" || JSON.stringify(row) === JSON.stringify(existing)))) {
       const wasCurrent = loaded === version();
       const head = kind === "message" ? message.id
         : kind === "message.deleted" && messages.storedHead(threadId) === message.id ? message.parentId ?? null : undefined;
@@ -166,16 +199,27 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
   function readPath(omit?: string): Promise<Message[]>;
   function readPath(omit: string | undefined, apply: Apply | undefined): Promise<Message[] | undefined>;
   async function readPath(omit?: string, apply?: Apply) {
-    for (;;) {
+    for (let known = last; ;) {
       const before = version();
-      const rows: Message[] = [];
-      for (const row of messages.activePathBack(threadId) ?? []) {
-        if (row.id === omit) continue;
-        rows.push(transcriptRow(clientMessage(row)));
-        if (rows.length % pageSize === 0) await yieldToServer();
+      const start = { database: messages.databaseOpened(), cursor: messages.lastCursor(threadId), edit };
+      let path = known && readChanges(known);
+      if (!path) {
+        path = [];
+        for (const row of messages.activePathBack(threadId) ?? []) {
+          path.push(transcriptRow(clientMessage(row)));
+          if (path.length % pageSize === 0) await yieldToServer();
+        }
+        path.reverse();
+        if (version() !== before) {
+          // A long read can outlast every pause between two new rows. Add those
+          // to it instead of starting over.
+          known = reusable(path, start);
+          continue;
+        }
       }
-      if (version() !== before) continue;
-      rows.reverse();
+      last = reusable(path, start);
+      // The chat adds to the rows it receives.
+      const rows = omit ? path.filter(row => row.id !== omit) : last ? path.slice() : path;
       const applied = apply?.(rows);
       if (applied === false) return;
       loaded = before;
@@ -184,11 +228,42 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
     }
   }
 
+  // Read only what changed since an earlier read. Undefined when the branch does
+  // not join it nearby, or an older row may have a new place.
+  function readChanges(known: PathRead) {
+    if (lost > known.edit || known.database !== messages.databaseOpened()) return;
+    const { path, cursor } = known;
+    const edited = (id: string) => (edits.get(id) ?? 0) > known.edit;
+    const stored = new Set(messages.messageDatabase().prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid > ?")
+      .all(threadId, cursor).map(row => String(row.id)));
+    const from = Math.max(0, path.length - nearby);
+    const tail = new Map(path.slice(from).map((row, index) => [row.id, from + index]));
+    const added: Message[] = [];
+    let joined: number | undefined;
+    for (const row of messages.activePathBack(threadId) ?? []) {
+      if (!stored.has(row.id) && !edited(row.id)) joined = tail.get(row.id);
+      if (joined !== undefined) break;
+      if (added.length === nearby) return;
+      added.push(transcriptRow(clientMessage(row)));
+    }
+    if (joined === undefined || stored.has(path[0].parentId ?? "")) return;
+    const rows = path.slice(0, joined + 1);
+    if (stored.size || edit > known.edit) for (let index = 0; index <= joined; index++) {
+      const { id, parentId } = rows[index];
+      if (stored.has(id)) return;
+      if (!edited(id)) continue;
+      const row = messages.readMessage(threadId, id);
+      if (!row || row.parentId !== parentId) return;
+      rows[index] = transcriptRow(clientMessage(row));
+    }
+    return rows.concat(added.reverse());
+  }
+
   async function refresh(omit?: string, apply?: Apply) {
     drain();
     if (loaded === version()) return;
     return readPath(omit, apply);
   }
 
-  return { drain, repair, readPath, refresh };
+  return { drain, repair, readPath, refresh, close: unwatch };
 }

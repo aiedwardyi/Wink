@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import {
+  activePathBack,
   applySyncedRows,
   closeMessageDb,
   deleteThread,
@@ -539,6 +540,29 @@ describe("message-db", () => {
       }
     }
     expect(storedWindow("tw", "nope", 4)).toBeNull();
+  });
+
+  it("walks any branch back in pages as a loaded thread has it", () => {
+    let seed = 1216;
+    const random = (below: number) => { seed = (seed * 48271) % 2147483647; return seed % below; };
+    for (let chat = 0; chat < 12; chat++) {
+      const threadId = "walk" + chat;
+      const ids: string[] = [];
+      withMessageTransaction(() => {
+        for (let i = 0; i < 900; i++) {
+          const id = `m${i}`;
+          const roll = random(40);
+          // mostly in line; some flat legacy rows, forks, second roots and parents not stored yet
+          const parentId = roll === 0 ? null : roll === 1 ? `gone${i}` : roll < 4 ? ids[random(ids.length || 1)] ?? null : roll < 8 ? undefined : ids.at(-1) ?? null;
+          insertMessage(threadId, msg(id, id, parentId === undefined ? {} : { parentId }));
+          ids.push(id);
+        }
+      });
+      for (const head of [ids.at(-1)!, ids[random(900)], ids[random(900)], ids[0]]) {
+        setActiveLeaf(threadId, head);
+        expect([...activePathBack(threadId)!].reverse(), `${threadId} ${head}`).toEqual(new Store(selection).activePath(threadId));
+      }
+    }
   });
 
   it("Store round-trips branching through the DB across a restart", () => {

@@ -2,6 +2,14 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.339] - 2026-12-16
+
+### Changed
+- Agentic Mode has no daily limit.
+
+### Fixed
+- Very long chats open in seconds while your PCs sync, and messages sent there get their answers. These chats could stay blank for minutes, and slow every other chat.
+
 ## [1.0.338] - 2026-12-16
 
 ### Added

@@ -6,7 +6,6 @@ import { z } from "zod";
 
 import { estimateContextTokens } from "./context-compaction.ts";
 import {
-  KEEP_GOING_DAILY_CAP,
   KEEP_GOING_INTERVAL_MS,
   KEEP_GOING_RULES,
   KEEP_GOING_USAGE_FRESH_MS,
@@ -113,21 +112,14 @@ describe("KeepGoing gate", () => {
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
   });
 
-  it("skips at the daily cap", async () => {
+  it("has no daily limit", async () => {
     const h = harness();
-    h.keepGoing.enable("b1", "t1", h.state.packet);
-    for (let i = 0; i < KEEP_GOING_DAILY_CAP; i++) {
+    for (let i = 0; i < 48; i++) {
       h.keepGoing.enable("b1", "t1", h.state.packet);
       await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
       h.state.now += 60_000;
     }
-    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "daily-cap" });
-    expect(h.dispatch).toHaveBeenCalledTimes(KEEP_GOING_DAILY_CAP);
-    // the next Seoul day starts a new count
-    h.state.now = Date.parse("2026-10-20T20:00:00Z");
-    h.state.usage = { ...h.state.usage!, observedAt: new Date(h.state.now).toISOString() };
-    h.keepGoing.enable("b1", "t1", h.state.packet);
-    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    expect(h.dispatch).toHaveBeenCalledTimes(48);
   });
 
   it("starts the first approved pending step when every gate passes", async () => {

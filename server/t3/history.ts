@@ -188,12 +188,14 @@ function createHistory(root: string, destination?: Destination) {
     return prior.text === row.text && prior.role === row.role && prior.parentId === row.parentId;
   }
   function earlier(messages: Row[]) {
-    if (!db.prepare("SELECT 1 FROM messages LIMIT 1").get()) return messages;
+    // A long chat holds few rows of its own. Look up only those.
+    const own = new Set(db.prepare("SELECT id FROM messages").all().map(row => row.id));
+    if (!own.size) return messages;
     db.exec("BEGIN");
     // A new folder starts a new engine thread, which knows none of the rows saved before it.
     const { before = 0 } = read("binding") ?? {};
     const old = db.prepare("SELECT 1 FROM messages WHERE id = ? AND rowid <= ?");
-    try { return messages.filter(row => !local(row) || old.get(row.id, before)); }
+    try { return messages.filter(row => !own.has(row.id) || !local(row) || old.get(row.id, before)); }
     finally { db.exec("COMMIT"); }
   }
   const keep = (id: string, tag = "") => { put.run("file:" + id, JSON.stringify(tag)); };
@@ -225,5 +227,5 @@ function createHistory(root: string, destination?: Destination) {
         for (const [at, file] of files.entries()) if (!known(file.id)) keep(file.id, tags[at]);
       },
     },
-    select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
+    select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => { copy?.close(); db.close(); } };
 }

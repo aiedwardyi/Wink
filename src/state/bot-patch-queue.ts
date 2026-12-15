@@ -94,6 +94,18 @@ const stateOverlay = (patch: BotUpdatePatch): BotUpdatePatch => {
   return fields;
 };
 
+/** The server's record of one bot, read again after a failed save. It asks for no messages, so it drops the empty page: that would replace the open chat. */
+export async function readBot(
+  read: (path: string, init: { signal: AbortSignal }) => Promise<{ bots: BotAnnouncement[] }>,
+  botId: string,
+  signal: AbortSignal,
+): Promise<BotAnnouncement | null> {
+  const found = (await read("/api/bots?messages=0", { signal })).bots.find((candidate) => candidate.id === botId);
+  if (!found) return null;
+  const { messages: _messages, hasMore: _hasMore, ...bot } = found;
+  return bot;
+}
+
 /**
  * A per-bot mutation lane: edits debounce together, requests never overtake
  * one another, and every response/error is folded back from an authoritative

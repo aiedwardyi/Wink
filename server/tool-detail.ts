@@ -68,17 +68,21 @@ function redactPreview(text: string): string {
   return redactSecretsInText(safe);
 }
 
+// Details this process already cleaned. Opening a long chat passes each row through here three times.
+const cleaned = new WeakSet<object>();
+
 export function redactToolMessage<T extends Pick<Message, "tool" | "recorded">>(message: T): T {
   // every row write and sync passes here, so a task-state label is scrubbed as the task packet scrubs it
   if (message.recorded) message = { ...message, recorded: message.recorded.map(({ ref, label }) => ({ ref: redactSecretsInText(ref), label: redactSecretsInText(label) })) };
   const source = message.tool?.detail;
-  if (!source) return message;
+  if (!source || cleaned.has(source)) return message;
   const input = normalize(source.input ?? "");
   const detail = buildToolDetail({
     ...source,
     output: source.output?.join("\n"),
     outputHidden: source.outputHidden || SECRET_COMMAND.test(input) || input.split(/,\s*/).some(sensitivePath),
   }, redactPreview);
+  cleaned.add(Object.freeze(detail));
   return { ...message, tool: { ...message.tool, detail } };
 }
 
