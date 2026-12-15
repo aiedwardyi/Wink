@@ -18,7 +18,10 @@ function snapshotBody(snapshot: Record<string, unknown>): Record<string, unknown
   const body: Record<string, unknown> = {};
   for (const key of SNAPSHOT_FIELDS) if (snapshot[key] !== undefined) body[key] = snapshot[key];
   // Pane screens feed the MCP pane list only.
-  if (Array.isArray(body.panes)) body.panes = body.panes.map(({ screenText: _screenText, ...pane }) => pane);
+  if (Array.isArray(body.panes)) body.panes = body.panes.map(entry => {
+    const { screenText: _screenText, ...pane } = entry ?? {};
+    return pane;
+  });
   return body;
 }
 
@@ -95,13 +98,13 @@ export async function terminalSnapshotResponse(
     return { status: 502, body: { error: "terminal bridge unreachable" } };
   }
   if (!res.ok) {
-    const errorBody = (await res.json().catch(() => ({}))) as { error?: string };
+    const errorBody = bridgeErrorSchema.parse(await res.json().catch(() => ({})));
     if (res.status === 404 || /unknown terminal/i.test(errorBody.error ?? "")) {
       return { status: 404, body: { error: "Unknown terminal" } };
     }
     return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
   }
-  return { status: 200, body: snapshotBody((await res.json().catch(() => ({}))) as Record<string, unknown>) };
+  return { status: 200, body: snapshotBody(bridgeSnapshotSchema.parse(await res.json().catch(() => ({})))) };
 }
 
 /** Starts the bot's main shell on the desktop for a remote browser; answers its snapshot. */

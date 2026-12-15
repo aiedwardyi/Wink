@@ -1,5 +1,6 @@
 import { resolve, join } from "node:path";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 
 import { CODEX_CREDIT_ARGS, CODEX_CREDIT_ENV, isCodexCredit } from "./codex-credit.ts";
 import { applyCredentialAllowlist } from "./config.ts";
@@ -27,6 +28,8 @@ export function claudeAccountAdmission(status: { loggedIn: boolean; email?: unkn
 
 const SELECTOR = /^(?:ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_|CODEX_|OPENAI_|AZURE_|AWS_|BEDROCK_|VERTEX_|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_|GOOGLE_GENAI_|CLOUD_ML_|CLAUDE_CONFIG_DIR$|CLAUDE_PROFILE$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$|GROK_HOME$|GROK_AUTH|XAI_|OMB_|OGB_|ORBIT_|COMMS_)/;
 
+export const claudeSkillDescriptionCap = z.int().positive();
+
 export function accountLaunch(
   account: AccountContext | undefined,
   driver: string,
@@ -52,7 +55,10 @@ export function accountLaunch(
       if (settings !== undefined) {
         let value;
         try { value = JSON.parse(settings); } catch { throw new Error("Conflicting account settings"); }
-        if (!value || typeof value !== "object" || Object.keys(value).some((key) => key !== "permissions" && key !== "sandbox" && key !== "hooks")) throw new Error("Conflicting account settings");
+        if (!value || typeof value !== "object" || Object.keys(value).some((key) =>
+          key === "skillListingMaxDescChars" ? !claudeSkillDescriptionCap.safeParse(value[key]).success
+            : key !== "permissions" && key !== "sandbox" && key !== "hooks"
+        )) throw new Error("Conflicting account settings");
       }
     }
     env.CLAUDE_CONFIG_DIR = account.home;

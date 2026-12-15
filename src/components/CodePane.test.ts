@@ -180,6 +180,26 @@ it("adds and drops files in an open All files tree as the helper's changes land"
   expect(rows()).toEqual([]);
 });
 
+it("updates an open bot tree for a new manual file without giving it a change marker", async () => {
+  const bot = { ...workers[0], id: "self-project", path: "task.txt", files: [{ path: "task.txt", added: 1, removed: 0 }] };
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...bot, revision: "one", repoRevision: "initial" }]);
+  await click(filesToggle());
+  await click(named('[role="radio"]', "All files"));
+  expect(rows()).not.toContain("personal.txt");
+  repo.paths.push("personal.txt");
+  onTestFinished(() => void repo.paths.pop());
+  await emit([{ ...bot, revision: "two", repoRevision: "added" }]);
+  await emit([{ ...bot, revision: "three", repoRevision: "added" }]);
+  await type("personal");
+  expect(rows()).toEqual(["personal.txt"]);
+  expect(asked().filter(url => url.includes("/repo?"))).toHaveLength(2);
+  const manual = named(".code-tree-row", "personal.txt");
+  expect(manual?.querySelector("i")).toBeNull();
+  await click(manual);
+  expect(paneTabs("t1")).toContainEqual(expect.objectContaining({ path: "personal.txt", src: "/api/bots/bot/map/raw?worker=self-project&path=personal.txt" }));
+});
+
 it("keeps the last diff up under a failed label with Retry once the stream drops", async () => {
   await show();
   await act(async () => { stream.onerror?.(); });
@@ -357,6 +377,25 @@ it("opens a text file with no text ending as a file tab, and still downloads a b
   await click(named(".code-tree-row", "tool.bin"));
   expect(paneTabs("t1").map(tab => typeof tab === "string" ? tab : tab.path)).not.toContain("tool.bin");
   expect(saved.map(link => link.getAttribute("href"))).toEqual(["/api/bots/bot/map/raw?worker=a&path=tool.bin"]);
+});
+
+it("keeps the new diff when a folder event restores the earlier edit time", async () => {
+  let text = "version-A";
+  vi.mocked(fetch).mockImplementation(async url => Response.json(String(url).includes("/file?")
+    ? { lines: [{ kind: "add", text, line: 1 }] } : null));
+  await act(async () => root.render(createElement(CodePane, { botId: "preserved", threadId: "t1" })));
+  const snapshot = (revision: string, editedAt: number) => emit([{
+    ...workers[0], revision, editedAt, files: ["a.txt", "latest.txt"].map(path => ({ path, added: 1, removed: 0 })),
+  }]);
+  const shown = () => host.querySelector('[data-path="a.txt"] code')?.textContent;
+  await snapshot("initial", 1700000200000);
+  expect(shown()).toBe("version-A");
+  text = "version-B";
+  await snapshot("copy", 1700000300000);
+  expect(shown()).toBe("version-B");
+  await snapshot("folder", 1700000200000);
+  expect(shown()).toBe("version-B");
+  expect(asked().filter(url => url.includes("path=a.txt"))).toHaveLength(3);
 });
 
 it("re-reads every file after a helper edit and keeps the last diff up while it loads", async () => {

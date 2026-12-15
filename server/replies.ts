@@ -6,12 +6,34 @@ import {
   type ReactionMessage,
 } from "../shared/reactions.ts";
 import type { Message } from "./store.ts";
+import { mutableWorkerPath } from "./thread-cache.ts";
 
 const MAX_REPLY_EXCERPT = 900;
 
 export const ENGINE_SUMMARY_PREFIX = "[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] ";
 
-const summaryLabel = (message: Message) => (message.summarized ? ENGINE_SUMMARY_PREFIX : "");
+export function summaryLabel(message: Message): string {
+  if (message.replySource === "summary") return message.summarized ? ENGINE_SUMMARY_PREFIX : "[Engine summary] ";
+  if (!message.summarized) return "";
+  if (message.replySource === "commentary") return "[Hidden commentary] ";
+  if (message.replySource) return "[Hidden partial reply] ";
+  return "[Hidden assistant note] ";
+}
+
+/** Keep the last copy of identical wording within a known assistant turn. */
+export function duplicateReplies(rows: readonly Message[], exclude: ReadonlySet<string>): Set<string> {
+  const last = new Map<string, Map<string, string>>();
+  const duplicates = new Set<string>();
+  for (const row of rows) {
+    if (!row.replyTurnId || !row.text || row.role !== "bot" || row.kind !== "text" || row.replySource === "summary" || exclude.has(row.id)) continue;
+    let texts = last.get(row.replyTurnId);
+    if (!texts) last.set(row.replyTurnId, (texts = new Map()));
+    const previous = texts.get(row.text);
+    if (previous) duplicates.add(previous);
+    texts.set(row.text, row.id);
+  }
+  return duplicates;
+}
 
 type Line = { role?: string; author?: { kind: string; owner?: string }; from?: unknown; comm?: unknown; guest?: boolean };
 
@@ -44,7 +66,10 @@ export const inert = (parts: TemplateStringsArray, ...values: readonly (string |
 export const lineWords = (line: Line, text: string, group = false) => ((group ? !typedByHost(line) : line.guest || typedByGuest(line.author)) ? inertMentions(text) : text);
 
 /** A room task's user row with no stamp predates it and may be anyone's, so it reads as a guest's. */
-export const unstampedAsGuest = (rows: Message[]) => rows.map((row) => (row.role === "user" && row.guest === undefined ? { ...row, guest: true } : row));
+export function unstampedAsGuest(rows: Message[]) {
+  const stamped = rows.map(row => row.role === "user" && row.guest === undefined ? { ...row, guest: true } : row);
+  return mutableWorkerPath(stamped, rows);
+}
 
 export const attachmentLabels = (text: string) =>
   text

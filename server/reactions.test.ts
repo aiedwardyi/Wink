@@ -257,13 +257,13 @@ describe("reaction plumbing", () => {
   it("marks reactions delivered only once the engine accepts the prompt", () => {
     expect(indexSource.match(/delivered: (task|store\.taskByThread\(bot\.id, threadId\)\?)\.reactionsDelivered/g)).toHaveLength(1);
     expect(botChatSource.match(/delivered: (task|store\.taskByThread\(bot\.id, threadId\)\?)\.reactionsDelivered/g)).toHaveLength(1);
-    expect(indexSource).toContain("store.markPaneNotesDelivered(bot.id, threadId, newestPaneNoteId);");
+    expect(indexSource).toContain("paneDeliveries.complete(event.threadId, event.turnId, !superseded && !disowned && (event.promptAccepted || event.ok && !interrupted));");
     expect(indexSource).toContain("store.markReactionsDelivered(bot.id, threadId, reactionsSeen);");
     expect(indexSource).toContain("const reactionsSeen = userTurnReactionKeys(turnOpts);");
   });
 
   it("marks a steer's reactions only once the model took the steer in", () => {
-    expect(botChatSource).toMatch(/\.steer\(threadId, peerInput\?\.prompt \?\? prompt, \(taken\) => \{\s+pressure\?\.settle\(taken\);\s+if \(taken\) store\.addReactionsDelivered\(bot\.id, threadId, reactions\);/);
+    expect(botChatSource).toMatch(/\.steer\(threadId, peerInput\?\.prompt \?\? prompt, \(taken\) => \{\s+pressure\?\.settle\(taken\);\s+if \(taken\) \{\s+store\.addReactionsDelivered\(bot\.id, threadId, reactions\);/);
     expect(indexSource.match(/store\.markReactionsDelivered\(/g)).toHaveLength(1);
   });
 

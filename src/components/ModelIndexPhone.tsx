@@ -1,9 +1,11 @@
-// Phone Model Index: a ranked list first, a light chart one tab away. The pinch and zoom chart stays behind full screen.
-import { useEffect, useId, useRef, useState, type ReactNode, type CSSProperties } from "react";
-import { Maximize2 } from "lucide-react";
+// The phone opens on Ranked. Pinch and zoom live in the expanded chart.
+import { useEffect, useId, useRef, useState, type ReactNode, type CSSProperties, type KeyboardEvent, type Touch } from "react";
+import { ChevronDown, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { Translate } from "@/lib/i18n";
 import { chartProvider, effortRank, fitLogTicks, formatCost, linearTicks, logTicks, type ChartProvider, type ModelIndexPoint } from "@/lib/model-index";
+import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
+import { alignLabel, BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
 import { ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
 
@@ -25,28 +27,19 @@ const DRIVER = {
 
 // Best value looks only at the top of the list, so a cheap low scorer never takes it.
 const VALUE_POOL = 9;
-const CHART_HEIGHT = 380;
-const PLOT = { top: 14, right: 10, bottom: 34, left: 34 };
-export const BADGE = 8;
+const CHART_HEIGHT = 350;
+const PLOT = { top: 6, right: 12, bottom: 44, left: 36 };
 // Two names closer than this read as one, like "Gemini 4 Carbon Opus 5.5".
 const NAME_GAP = 10;
 
 const color = (provider: string) => `var(--mi-${chartProvider(provider)})`;
+export const seriesStyle = (provider: string): CSSProperties & { "--mi-series": string } => ({ "--mi-series": color(provider) });
 const shortLabel = (label: string) => label.replace(/^Claude /, "");
 
 function median(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = sorted.length >> 1;
   return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
-}
-
-export interface PhoneModel {
-  model: string;
-  label: string;
-  provider: ChartProvider;
-  rank: number;
-  best: ModelIndexPoint;
-  efforts: ModelIndexPoint[];
 }
 
 /** One row per model at its best effort; Cost ranks cheapest first. */
@@ -262,7 +255,6 @@ export function PhoneRanked({
   );
 }
 
-type Spot = { x: number; y: number };
 type Box = { x: number; y: number; w: number; h: number };
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
@@ -281,36 +273,6 @@ export function crosses(a: Spot, b: Spot, box: Box) {
     if (t0 > t1) return false;
   }
   return true;
-}
-
-/** Nudges badges that would overlap just far enough apart; the tooltip and callout keep the exact numbers. */
-export function dodge(spots: Spot[], r = BADGE, frame?: { left: number; top: number; right: number; bottom: number }) {
-  const out = spots.map((spot) => ({ ...spot }));
-  const min = r * 2 + 4;
-  for (let pass = 0; pass < 80; pass++) {
-    let moved = false;
-    for (let i = 0; i < out.length; i++) {
-      for (let j = i + 1; j < out.length; j++) {
-        const a = out[i]!;
-        const b = out[j]!;
-        const gap = Math.hypot(b.x - a.x, b.y - a.y);
-        if (gap >= min - 0.01) continue;
-        const [ux, uy] = gap > 0.01 ? [(b.x - a.x) / gap, (b.y - a.y) / gap] : [Math.cos(j), Math.sin(j)];
-        const push = (min - gap) / 2 + 0.01;
-        [a.x, a.y, b.x, b.y] = [a.x - ux * push, a.y - uy * push, b.x + ux * push, b.y + uy * push];
-        moved = true;
-      }
-    }
-    if (frame) {
-      for (const spot of out) {
-        const x = Math.min(Math.max(spot.x, frame.left + r), frame.right - r);
-        const y = Math.min(Math.max(spot.y, frame.top + r), frame.bottom - r);
-        if (x !== spot.x || y !== spot.y) [spot.x, spot.y, moved] = [x, y, true];
-      }
-    }
-    if (!moved) break;
-  }
-  return out;
 }
 
 /** Re-renders when a web font finishes loading, so text first measured in a fallback font is placed again. */
@@ -339,7 +301,7 @@ function measurer() {
 type Name = { x: number; y: number; anchor: "start" | "middle" | "end"; leader?: [Spot, Spot] };
 
 /** Each name takes the first spot near its badge that clears the frame, the other names and every badge; one that fits nowhere stays unnamed. */
-export function placeNames(named: Array<{ id: string; text: string; at: Spot }>, dots: Spot[], frame: { left: number; top: number; right: number; bottom: number }, taken: Box[] = [], r = BADGE) {
+export function placeNames(named: Array<{ id: string; text: string; at: Spot }>, dots: Spot[], frame: { left: number; top: number; right: number; bottom: number }, taken: Box[] = [], r = BADGE, paths: Segment[] = []) {
   const placed: Box[] = [];
   const leaders: Array<[Spot, Spot]> = [];
   // The badge's halo reaches 1.5px past r.
@@ -373,7 +335,8 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
           const [cos, sin] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
           const cx = at.x + cos * (reach + (w / 2) * Math.abs(cos));
           const cy = at.y + sin * (reach + (h / 2) * Math.abs(sin));
-          yield { x: cx, y: cy + 4, anchor: "middle" as const, box: { x: cx - w / 2, y: cy - 8, w, h }, far: true };
+          const { x, y } = alignLabel(at, cx - w / 2, cy - h / 2, w, h, frame);
+          yield { x: x + w / 2, y: y + 12, anchor: "middle" as const, box: { x, y, w, h }, far: true };
         }
       }
     }
@@ -381,10 +344,14 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
     const leaderOf = (box: Box): [Spot, Spot] | undefined => {
       const to = { x: Math.min(Math.max(at.x, box.x), box.x + box.w), y: Math.min(Math.max(at.y, box.y), box.y + box.h) };
       const along = Math.hypot(to.x - at.x, to.y - at.y);
-      return along > r + 3 ? [{ x: at.x + ((to.x - at.x) / along) * (r + 2), y: at.y + ((to.y - at.y) / along) * (r + 2) }, to] : undefined;
+      // Shorter lines vanish under the name's halo, which then cuts into the selection ring.
+      const start = r + 4;
+      if (along - start < 4) return undefined;
+      return [{ x: at.x + ((to.x - at.x) / along) * start, y: at.y + ((to.y - at.y) / along) * start }, to];
     };
     const fits = ({ box, far }: { box: Box; far: boolean }) => {
       const line = far ? leaderOf(box) : undefined;
+      if (far && !line) return false;
       return (
         box.x >= frame.left &&
         box.x + box.w <= frame.right &&
@@ -393,6 +360,7 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
         !placed.some((other) => overlaps(box, { x: other.x - NAME_GAP, y: other.y - 2, w: other.w + NAME_GAP * 2, h: other.h + 4 })) &&
         !marks.some((mark) => overlaps(box, mark)) &&
         !leaders.some(([a, b]) => crosses(a, b, box)) &&
+        !paths.some(([a, b]) => crosses(a, b, box)) &&
         !(line && [...placed, ...marks].some((other) => !overlaps(other, own) && crosses(line[0], line[1], other)))
       );
     };
@@ -407,121 +375,189 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
   return out;
 }
 
+function effortLabel(point: ModelIndexPoint, t: Translate) {
+  if (point.effort === "all") return "";
+  if (point.effort === "default") return t("modelIndex.chart.default");
+  return chipEffortLabel(point.effort, t);
+}
+
+export function ChartDetails({
+  rows, active, onPick, valueText, unit, t,
+}: ChartSelection & { valueText: (point: ModelIndexPoint) => string; unit: string; t: Translate }) {
+  const model = rows.find((row) => row.model === active?.model);
+  if (!active || !model) return null;
+  const cost = (point: ModelIndexPoint) => point.cost
+    ? t("modelIndex.chart.perUnit", { cost: formatCost(point.cost), unit })
+    : t("modelIndex.chart.noPrice");
+  const effort = effortLabel(active, t);
+  return (
+    <div data-mi-details className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-raised p-2.5" style={seriesStyle(model.provider)}>
+      <div className="flex min-w-0 flex-[1_1_232px] items-center gap-2">
+        <div className="relative min-w-0 flex-1 rounded-md focus-within:outline-2 focus-within:outline-focus">
+          <div className="flex min-h-11 items-center gap-2">
+            <Avatar provider={model.provider} size={26} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1 text-[14px] font-semibold leading-5 text-ink">
+                {model.label}
+                <ChevronDown size={15} className="shrink-0 text-ink-secondary" />
+              </div>
+              <div className="text-[12.5px] leading-5 text-ink-secondary">
+                {active === model.best && `#${model.rank}${effort ? " · " : ""}`}{effort}
+              </div>
+            </div>
+          </div>
+          <select
+            aria-label={t("model.choose")}
+            data-mi-model
+            className="absolute inset-0 h-full w-full cursor-pointer bg-panel text-ink opacity-0"
+            value={model.model}
+            onChange={(e) => onPick(rows.find((row) => row.model === e.currentTarget.value)!.dot)}
+          >
+            {rows.map((row) => <option key={row.model} value={row.model} className="bg-panel text-ink">{row.label}</option>)}
+          </select>
+        </div>
+        <div data-mi-callout={active.key} aria-live="polite" aria-atomic="true" className="shrink-0 text-right tabular-nums">
+          <span className="sr-only">{model.label} {effort} </span>
+          <div className="flex items-baseline justify-end gap-1.5">
+            <span className="text-[12px] text-ink-secondary">{t("modelIndex.chart.score")}</span>
+            <b className="text-[21px] font-semibold leading-6 text-ink">{valueText(active)}</b>
+          </div>
+          <div className="text-[13px] font-medium leading-5 text-ink">{cost(active)}</div>
+        </div>
+      </div>
+      {model.efforts.length > 1 && (
+        <div role="group" aria-label={t("model.effort")} className="flex min-w-0 flex-[1.25_1_275px] flex-wrap gap-1">
+          {model.efforts.map((point) => (
+            <button
+              type="button"
+              key={point.key}
+              data-mi-choice={point.effort}
+              aria-label={`${effortLabel(point, t)}, ${valueText(point)}, ${cost(point)}`}
+              aria-pressed={point.key === active.key}
+              className="flex min-h-12 min-w-11 flex-1 flex-col items-center justify-center rounded-lg border border-hairline/60 bg-panel text-ink hover:bg-control focus-visible:outline-2 focus-visible:outline-focus"
+              onClick={() => onPick(point)}
+            >
+              <span className="text-[11.5px] font-medium leading-4">{chipEffortShortLabel(point.effort, t)}</span>
+              <b className="text-[14px] font-semibold tabular-nums leading-5">{valueText(point)}</b>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PhoneChart({
-  rows,
-  width,
-  title,
-  percent,
-  tick,
-  chips,
-  foot,
-  valueText,
-  onFull,
-  unit,
-  t,
-}: {
-  rows: PhoneModel[];
+  rows, active, onPick, width, title, percent, tick, chips, foot, details, onFull, unit, t,
+}: ChartSelection & {
   width: number;
   title: string;
   percent: boolean;
   tick: (value: number) => string;
   chips: ReactNode;
   foot: ReactNode;
-  valueText: (point: ModelIndexPoint) => string;
+  details: ReactNode;
   unit: string;
   onFull: () => void;
   t: Translate;
 }) {
-  const [picked, setPicked] = useState<string | null>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
   useFontLoads();
   const clip = `mi-badge${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
-  // Each model's dot sits at its best effort that has a cost.
-  const charted = rows.flatMap((row) => {
-    const priced = row.efforts.filter((point) => point.cost);
-    if (!priced.length) return [];
-    const dot = row.best.cost ? row.best : priced.reduce((top, point) => (point.score > top.score ? point : top));
-    return [{ ...row, priced, dot }];
-  });
-  const chosen = charted.find((row) => row.model === picked) ?? charted[0];
-
   const W = width + 16;
   const H = CHART_HEIGHT;
   const [left, right, top, bottom] = [PLOT.left, W - PLOT.right, PLOT.top, H - PLOT.bottom];
-  const all = charted.flatMap((row) => row.priced);
+  const all = rows.flatMap((row) => row.priced);
   const costs = all.map((point) => point.cost!);
   const scores = all.map((point) => point.score);
   const [x0, x1] = costs.length ? [Math.log10(Math.min(...costs) / 1.6), Math.log10(Math.max(...costs) * 1.6)] : [-2, 2];
   const x = (usd: number) => left + ((Math.log10(usd) - x0) / (x1 - x0 || 1)) * (right - left);
-  const decades = logTicks(10 ** x0, 10 ** x1, [1]);
-  const xTicks = decades.length >= 2 ? decades : fitLogTicks(10 ** x0, 10 ** x1, right - left, (usd) => `$${usd}`.length * 7);
+  const candidates = Math.floor(x1) - Math.ceil(x0) >= 2
+    ? logTicks(10 ** x0, 10 ** x1, [1])
+    : fitLogTicks(10 ** x0, 10 ** x1, right - left, (usd) => `$${usd}`.length * 7);
+  const xTicks: number[] = [];
+  for (const usd of candidates) {
+    const prev = xTicks.at(-1);
+    if (!prev || x(usd) - x(prev) >= (`$${usd}$${prev}`.length * 7) / 2 + 8) xTicks.push(usd);
+  }
 
   const lo = scores.length ? Math.min(...scores) : 0;
   const hi = scores.length ? Math.max(...scores) : 100;
-  const pad = (hi - lo || 1) * 0.04;
+  const pad = (hi - lo || 1) * 0.1;
   const {
     domain: [y0, y1],
     ticks: grid,
-  } = linearTicks(Math.max(0, lo - pad), Math.min(percent ? 100 : Infinity, hi + pad), 6);
+  } = linearTicks(Math.max(0, lo - pad), Math.min(percent ? 100 : Infinity, hi + pad), 7);
   const y = (score: number) => bottom - ((score - y0) / (y1 - y0 || 1)) * (bottom - top);
 
-  const drawn = new Map(
-    dodge(
-      charted.map((row) => ({ x: x(row.dot.cost!), y: y(row.dot.score) })),
-      BADGE,
-      { left, top, right, bottom },
-    ).map((at, i) => [charted[i]!.model, at]),
-  );
-  const spot = (row: (typeof charted)[number]) => drawn.get(row.model)!;
-  const quad = charted.length >= 3 ? { x: x(10 ** median(charted.map((row) => Math.log10(row.dot.cost!)))), y: y(median(charted.map((row) => row.dot.score))) } : undefined;
+  const badges = new Set(rows.map((row) => row.dot.key));
+  const positions = new Map(all.map((point) => [point.key, { x: x(point.cost!), y: y(point.score) }]));
+  const drawn = spreadEfforts(positions, badges, { left, top, right, bottom });
+  const tracks = rows.map((row) => row.priced.map((point) => ({
+    point, ...drawn.get(point.key)!, radius: effortRadius(point === row.dot, row.model === active?.model),
+  })));
+  const series = rows.map((row, i) => ({ ...row, at: drawn.get(row.dot.key)!, track: tracks[i]! }));
+  const quad = rows.length >= 3 ? { x: x(10 ** median(rows.map((row) => Math.log10(row.dot.cost!)))), y: y(median(rows.map((row) => row.dot.score))) } : undefined;
   const bestValue = t("modelIndex.bestValue");
-  const corner = quad ? [{ x: left + 2, y: top + 2, w: bestValue.length * 7 + 10, h: 14 }] : [];
   const names = placeNames(
-    charted.map((row) => ({ id: row.model, text: shortLabel(row.label), at: spot(row) })),
-    charted.map(spot),
-    // Names may spill 4px into the 8px the plot bleeds into the page padding.
+    series.map((row) => ({ id: row.model, text: shortLabel(row.label), at: row.at })),
+    series.map((row) => row.at),
     { left, top, right: W + 4, bottom },
-    corner,
+    [
+      ...(quad ? [{ x: left + 2, y: top + 2, w: bestValue.length * 7 + 10, h: 14 }] : []),
+      ...tracks.flat().map((at) => ({ x: at.x - 6, y: at.y - 6, w: 12, h: 12 })),
+    ],
+    BADGE,
+    effortSegments(tracks),
   );
-  const named = charted.filter((row) => names.has(row.model));
-  const line = picked ? chosen : undefined;
-  // Lower ranks first, so a better model's badge sits on top.
-  const ordered = [...charted].reverse().sort((a, b) => Number(a === chosen) - Number(b === chosen));
+  const selected = active && drawn.get(active.key);
+  const ordered = [...series].reverse().sort((a, b) => Number(a.model === active?.model) - Number(b.model === active?.model));
+  const contact = useRef<Touch | null>(null);
+  const action = (point: ModelIndexPoint) => ({
+    role: "button",
+    tabIndex: 0,
+    "aria-label": `${point.label} ${effortLabel(point, t)}, ${tick(Number(point.score.toFixed(1)))}, ${formatCost(point.cost!)}`,
+    "aria-pressed": point === active,
+    "data-mi-stop": point.key,
+    className: "cursor-pointer outline-none focus-visible:stroke-focus focus-visible:stroke-[3px]",
+    onClick: () => onPick(point),
+    onKeyDown: (event: KeyboardEvent<SVGCircleElement>) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      onPick(point);
+    },
+  });
 
-  const tap = (clientX: number, clientY: number) => {
-    const frame = svgRef.current?.getBoundingClientRect();
-    if (!frame) return;
-    let nearest: string | null = null;
-    let reach = 28;
-    for (const row of charted) {
-      const at = spot(row);
-      const gap = Math.hypot(at.x - (clientX - frame.left), at.y - (clientY - frame.top));
-      if (gap < reach) [nearest, reach] = [row.model, gap];
-    }
-    if (nearest) setPicked(nearest);
-  };
-
-  const [hintStart, hintEnd] = t("modelIndex.chart.hint", { tap: "\u0000", count: named.length }).split("\u0000");
   return (
     <div data-mi-phone-chart className="flex flex-col">
-      <div className="flex items-baseline justify-between gap-3 text-[12.5px] text-ink-secondary">
-        <span>
-          {hintStart}
-          <b className="font-semibold text-ink">{t("modelIndex.chart.tapDot")}</b>
-          {hintEnd}
-        </span>
-        <span className="shrink-0">{t("modelIndex.chart.dot")}</span>
-      </div>
-      <div className="relative -mx-2 pt-1.5">
+      <div className="-mt-2 flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-ink">↑ {title}</span>
         <button
           type="button"
           onClick={onFull}
-          className="absolute right-1 top-0.5 flex size-8 items-center justify-center rounded-lg text-ink-secondary hover:bg-control"
+          className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-control"
           aria-label={t("modelIndex.fullScreen")}
         >
-          <Maximize2 size={16} />
+          <Maximize2 size={17} />
         </button>
-        <svg ref={svgRef} width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block overflow-visible" role="group" aria-label={title}>
+      </div>
+      <div className="-mx-2">
+        <svg
+          width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block overflow-visible" role="group" aria-label={title}
+          onPointerDown={() => { contact.current = null; }}
+          onTouchStart={(event) => { contact.current = event.touches.length === 1 ? event.touches[0]! : null; }}
+          onTouchCancel={() => { contact.current = null; }}
+          onClickCapture={(event) => {
+            // A browser can snap both the target and the click coordinates to a nearby mark.
+            // Wait for a real click so scrolling and pinch gestures never pick on touchend.
+            const { clientX, clientY } = contact.current ?? event;
+            contact.current = null;
+            if (!event.detail || document.elementFromPoint(clientX, clientY)?.closest("[data-mi-name]")) return;
+            event.stopPropagation();
+            const frame = event.currentTarget.getBoundingClientRect();
+            const point = nearestEffort({ x: clientX - frame.left, y: clientY - frame.top }, tracks, active?.model);
+            if (point) onPick(point);
+          }}
+        >
           <defs>
             <linearGradient id={`${clip}-best`} x1="0" y1="0" x2="1" y2="1">
               <stop offset="0" style={{ stopColor: "var(--color-ink)", stopOpacity: 0.085 }} />
@@ -536,13 +572,10 @@ export function PhoneChart({
               </text>
             </>
           )}
-          <text x={left} y={10} className="fill-ink-secondary text-[11px]">
-            ↑ {title}
-          </text>
           {grid.map((value, i) => (
             <g key={`y${value}`}>
               <line x1={left} x2={right} y1={y(value)} y2={y(value)} className="stroke-hairline" strokeOpacity={0.5} />
-              {i % 2 === 0 && (
+              {(grid.length < 7 || i % 2 === 0) && (
                 <text x={left - 6} y={y(value) + 4} textAnchor="end" className="fill-ink-secondary text-[11px] tabular-nums">
                   {tick(value)}
                 </text>
@@ -557,65 +590,69 @@ export function PhoneChart({
               </text>
             </g>
           ))}
-          <text x={right} y={H - 4} textAnchor="end" className="fill-ink-secondary text-[11px]">
+          <text x={right} y={H - 6} textAnchor="end" className="fill-ink-secondary text-[11px]">
             {t("modelIndex.axis.costLog", { unit })} →
           </text>
-          <rect x={0} y={0} width={W} height={H} fill="transparent" onClick={(e) => tap(e.clientX, e.clientY)} />
-          {line && line.priced.length > 1 && (
-            <g data-mi-effort={line.model} pointerEvents="none">
-              <polyline
-                fill="none"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-                strokeWidth={1.25}
-                style={{ stroke: color(line.provider) }}
-                points={line.priced.map((point) => (point === line.dot ? spot(line) : { x: x(point.cost!), y: y(point.score) })).map((at) => `${at.x.toFixed(1)},${at.y.toFixed(1)}`).join(" ")}
-              />
-              {line.priced.map((point) => (point === line.dot ? null : (
-                <circle key={point.key} cx={x(point.cost!)} cy={y(point.score)} r={2.5} strokeWidth={1} style={{ fill: color(line.provider), stroke: "var(--color-panel)" }} />
-              )))}
+          {tracks.some((track) => track.length > 1) && (
+            <g transform={`translate(${left} ${H - 10})`} className="fill-ink-secondary">
+              <path d="M0 0H26" className="stroke-ink-secondary" strokeWidth={2} />
+              {[0, 13, 26].map((cx) => <circle key={cx} cx={cx} r={3.5} className="stroke-panel" />)}
+              <text x={34} y={4} className="text-[11.5px]">{t("modelIndex.effortLine")}</text>
             </g>
           )}
+          <rect x={0} y={0} width={W} height={H} fill="transparent" />
           {ordered.map((row) => {
-            const at = spot(row);
-            return (
-              <g key={`dot-${row.model}`} data-mi-dot={row.model} transform={`translate(${at.x.toFixed(1)} ${at.y.toFixed(1)})`}>
-                <g pointerEvents="none" opacity={line && row !== line ? 0.3 : undefined}>
-                  <PhoneBadge provider={row.provider} r={BADGE} />
-                </g>
-                <circle
-                  r={14}
-                  fill="transparent"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`${row.label} ${row.dot.effort}`}
-                  aria-pressed={row === chosen}
-                  className="outline-none"
-                  onClick={() => setPicked(row.model)}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Enter" && e.key !== " ") return;
-                    e.preventDefault();
-                    setPicked(row.model);
-                  }}
+            const current = row.model === active?.model;
+            return row.track.length > 1 && (
+              <g key={row.model} data-mi-effort={row.model} data-mi-selected={current ? "" : undefined}>
+                <polyline
+                  fill="none"
+                  pointerEvents="none"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  strokeWidth={current ? 3.5 : 2}
+                  strokeOpacity={current ? 1 : 0.7}
+                  stroke={color(row.provider)}
+                  points={row.track.map((at) => `${at.x.toFixed(1)},${at.y.toFixed(1)}`).join(" ")}
                 />
               </g>
             );
           })}
-          {chosen && <circle cx={spot(chosen).x} cy={spot(chosen).y} r={BADGE + 4} fill="none" pointerEvents="none" strokeWidth={1.5} className="stroke-ink" />}
-          {named.map((row) => {
-            const name = names.get(row.model)!;
+          {series.map((row) => (
+            <g key={row.model}>
+              {row.track.map(({ point, x, y }) => point !== row.dot && (
+                <circle key={point.key} cx={x} cy={y} r={row.model === active?.model ? 4.5 : 3.5} fill={color(row.provider)} stroke="var(--color-panel)" strokeWidth={1.25} {...action(point)} />
+              ))}
+              <g data-mi-dot={row.model} transform={`translate(${row.at.x.toFixed(1)} ${row.at.y.toFixed(1)})`}>
+                <g pointerEvents="none">
+                  <rect x={-9} y={-9} width={18} height={18} rx={9} className="fill-panel" />
+                  <PhoneBadge provider={row.provider} r={BADGE + 1} />
+                </g>
+                <circle r={9} fill="transparent" {...action(row.dot)} />
+              </g>
+            </g>
+          ))}
+          {selected && active && (
+            <circle data-mi-ring={active.key} cx={selected.x} cy={selected.y} r={badges.has(active.key) ? 11 : 7} fill="none" pointerEvents="none" strokeWidth={2} className="stroke-ink" />
+          )}
+          {series.map((row) => {
+            const name = names.get(row.model);
+            if (!name) return null;
             return (
-              <g key={`name-${row.model}`} pointerEvents="none" opacity={line && row !== line ? 0.3 : undefined}>
+              <g key={row.model}>
                 {name.leader && (
-                  <line x1={name.leader[0].x} y1={name.leader[0].y} x2={name.leader[1].x} y2={name.leader[1].y} strokeWidth={1} className="stroke-ink-secondary" strokeOpacity={0.55} />
+                  <line x1={name.leader[0].x} y1={name.leader[0].y} x2={name.leader[1].x} y2={name.leader[1].y}
+                    pointerEvents="none" strokeWidth={1.25} strokeDasharray="3 2" className="stroke-ink-secondary" strokeOpacity={row.model === active?.model ? 1 : 0.75} />
                 )}
                 <text
                   data-mi-name={row.model}
+                  data-mi-current={row.model === active?.model ? "" : undefined}
                   x={name.x}
                   y={name.y}
                   textAnchor={name.anchor}
-                  className={cn("fill-ink text-[12.5px]", row === chosen || row.rank <= 3 ? "font-semibold" : "font-medium")}
-                  style={{ paintOrder: "stroke", stroke: "var(--color-panel)", strokeWidth: 4, strokeLinejoin: "round" }}
+                  onClick={() => onPick(row.dot)}
+                  className={cn("cursor-pointer fill-ink text-[12.5px]", row.model === active?.model || row.rank <= 3 ? "font-semibold" : "font-medium")}
+                  style={{ ...seriesStyle(row.provider), paintOrder: "stroke", stroke: "var(--color-panel)", strokeWidth: 4, strokeLinejoin: "round" }}
                 >
                   {shortLabel(row.label)}
                 </text>
@@ -624,25 +661,9 @@ export function PhoneChart({
           })}
         </svg>
       </div>
-      {chosen && (
-        <div data-mi-callout className="mt-1 grid grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg border border-hairline bg-raised px-3 py-2.5">
-          <Avatar provider={chosen.provider} size={32} />
-          <div className="min-w-0">
-            <div className="text-[15px] font-semibold text-ink">{chosen.label}</div>
-            <div className="text-[12.5px] text-ink-secondary">
-              #{chosen.rank}
-              {chosen.dot.effort !== "all" && ` · ${t("modelIndex.chart.effort", { effort: chosen.dot.effort })}`}
-              {` · ${t("modelIndex.chart.perUnit", { cost: formatCost(chosen.dot.cost!), unit })}`}
-            </div>
-          </div>
-          <div className="text-right">
-            <b className="block text-[18px] font-semibold tabular-nums text-ink">{valueText(chosen.dot)}</b>
-            <span className="text-[12.5px] text-ink-secondary">{t("modelIndex.chart.score")}</span>
-          </div>
-        </div>
-      )}
+      <div className="mt-2">{details}</div>
       <div className="pt-2.5">{chips}</div>
-      <div className="pt-2.5 text-[12px] text-ink-secondary">{foot}</div>
+      {foot && <div className="pt-2.5 text-[12px] text-ink-secondary">{foot}</div>}
     </div>
   );
 }

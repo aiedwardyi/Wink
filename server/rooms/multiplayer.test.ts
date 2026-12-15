@@ -456,7 +456,7 @@ describe("a teammate's line in a shared bot group", () => {
     const run = load("runGroupMemberTurn", {
       store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn,
       threadHasLiveTurn: () => true, tryClaimTurnStart: () => true, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
-      runClaimedGroupMemberTurn: claimed, continueQueuedDrainIfIdle, drainQueuedSends: () => drain(), paneWake: { settled() {} },
+      runClaimedGroupMemberTurn: claimed, continueQueuedDrainIfIdle, drainQueuedSends: () => drain(), paneWake: { settled() {} }, summaryBuild: { onSettled() {} },
       queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
     });
     const groupQueues = new Map<string, Promise<void>>();
@@ -478,6 +478,7 @@ describe("a teammate's line in a shared bot group", () => {
       myRoomBotTurns: { drain: noop }, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
     });
     const side = {
+      replacedCompletions: new WeakSet(),
       bus: { subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener) }, store, drainQueuedSends: drain,
       peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), settleMail: () => false, turnRegistry: { settle: noop },
       importGate: { settled: noop }, usageBoard: { turnSettled: noop }, commsBus: {}, approvalBus: {}, drainDelegations: noop, runDelegatedTurn: noop,

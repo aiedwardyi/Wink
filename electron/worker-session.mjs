@@ -8,14 +8,30 @@ export const WORKER_SESSION_PS1 = String.raw`$ErrorActionPreference = 'Stop'
 # Claude's hook passes "web": its stdout joins the session's context.
 if ($args.Count -ge 1 -and $args[0] -eq 'web' -and $env:ORBIT_WEB_AUTH) { [Console]::Out.WriteLine('__ORBIT_WEB_HINT__') }
 if (-not $env:ORBIT_SESSION_URL -or -not $env:ORBIT_SESSION_AUTH -or -not $env:ORBIT_SESSION_GENERATION) { exit 0 }
+if ($env:ORBIT_SESSION_URL -notmatch '^http://127\.0\.0\.1:\d+/v1/terminal/session$') { exit 1 }
 try {
   [Console]::InputEncoding = [Text.Encoding]::UTF8
   $text = (Get-Variable -Name input -Scope Script -ValueOnly -ErrorAction SilentlyContinue | ForEach-Object { $_ }) -join ([string][char]10)
   if (-not $text -and [Console]::IsInputRedirected) { $text = [Console]::In.ReadToEnd() }
   $hook = $text | ConvertFrom-Json
-  if ($hook.hook_event_name -ne 'SessionStart' -or @('startup','resume') -notcontains $hook.source) { exit 0 }
-  $body = @{ pane = $env:ORBIT_PANE; launchGeneration = $env:ORBIT_SESSION_GENERATION; session_id = $hook.session_id; transcript_path = $hook.transcript_path; cwd = $hook.cwd; source = $hook.source } | ConvertTo-Json -Compress
+  $fields = @{ pane = $env:ORBIT_PANE; launchGeneration = $env:ORBIT_SESSION_GENERATION; session_id = $hook.session_id; cwd = $hook.cwd }
+  if ($hook.hook_event_name -eq 'SessionStart' -and @('startup','resume') -contains $hook.source) {
+    $fields.source = $hook.source
+    $fields.transcript_path = $hook.transcript_path
+  } elseif (@('PermissionRequest','PreModelRequest','Stop','Interrupt') -contains $hook.hook_event_name -and $hook.turn_id) {
+    $fields.source = $hook.hook_event_name
+    $fields.turn = $hook.turn_id
+    $fields.eventId = [Guid]::NewGuid().ToString()
+    $fields.started = ([DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime).ToUnixTimeMilliseconds()
+    if ($fields.source -eq 'PermissionRequest') {
+      $operation = ConvertTo-Json -InputObject $hook.tool_input -Depth 64 -Compress
+      $bytes = [Text.Encoding]::UTF8.GetBytes([string]$hook.tool_name + [char]0 + $operation)
+      $fields.operation = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    }
+  } else { exit 0 }
+  $body = $fields | ConvertTo-Json -Compress
   $direct = if ($PSVersionTable.PSVersion.Major -ge 6) { @{ NoProxy = $true } } else { [Net.WebRequest]::DefaultWebProxy = $null; @{} }
+  $direct.MaximumRedirection = 0
   try {
     Invoke-RestMethod -Uri $env:ORBIT_SESSION_URL -Method Post -Headers @{ Authorization = "Bearer $env:ORBIT_SESSION_AUTH" } -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10 @direct | Out-Null
   } catch {
@@ -68,14 +84,25 @@ export function claudeSessionArgs(args, dir) {
 export function codexSessionArgs(dir, platform) {
   // Windows PowerShell 5.1 strips embedded double quotes from native arguments, so these values use only single quotes.
   const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${quoteWindows(path.join(dir, "orbit-session.ps1").replace(/\\/g, "/"))}`;
-  const hook = { async: false, command, timeout: 15, type: "command" };
   // Trust only this declaration in the invocation layer, never all discovered hooks.
-  const identity = { event_name: "session_start", hooks: [hook], matcher: "startup|resume" };
-  const hash = `sha256:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
   const source = platform === "win32" ? "C:\\<session-flags>\\config.toml" : "/<session-flags>/config.toml";
-  const key = `${source}:session_start:0:0`;
-  return ["-c", `hooks.SessionStart=[{matcher='startup|resume',hooks=[{type='command',command='''${command}''',timeout=15}]}]`,
-    "-c", `hooks.state={'${key}'={enabled=true,trusted_hash='${hash}'}}`];
+  const args = [], states = [];
+  for (const [event, event_name, matcher] of [
+    ["SessionStart", "session_start", "startup|resume"],
+    ["PermissionRequest", "permission_request", ".*"],
+    ["PreModelRequest", "pre_model_request", null],
+    ["Stop", "stop", null],
+    ["Interrupt", "interrupt", null],
+  ]) {
+    const background = event === "PreModelRequest" || event === "Interrupt";
+    const timeout = event === "Interrupt" ? 3 : 15;
+    const identity = { event_name, hooks: [{ async: background, command, timeout, type: "command" }], matcher: matcher ?? undefined };
+    const hash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+    args.push("-c", `hooks.${event}=[{${matcher ? `matcher='${matcher}',` : ""}hooks=[{type='command',command='''${command}''',timeout=${timeout},async=${background}}]}]`);
+    states.push(`'${source}:${event_name}:0:0'={enabled=true,trusted_hash='sha256:${hash}'}`);
+  }
+  // The provider hook inherits the launch credential. Tool shells must never inherit it.
+  return [...args, "-c", `hooks.state={${states.join(",")}}`, "-c", "shell_environment_policy.set.ORBIT_SESSION_AUTH=''"];
 }
 
 export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
@@ -99,7 +126,7 @@ export function captureWorkerSession(sessions, runs, authorization, input) {
   const session = sessions.get(input?.pane);
   if (!session) {
     const prior = [...(runs?.restarted().values() ?? [])].flat().find(run => run.id === input?.pane);
-    return workerSessionAuthorized(prior?.session?.authHash, authorization) && runs.capture(input, authorization);
+    return workerSessionAuthorized((prior?.session ?? prior?.helperSession)?.authHash, authorization) && runs.capture(input, authorization);
   }
   const capture = session?.workerSession;
   if (!capture || session.retired || session.workerFinished || session.exitCode !== null || !runs) return false;
@@ -132,9 +159,12 @@ export function resumeSessionReason(run) {
   return null;
 }
 
-export function capturedSession(run, input) {
-  const session = run?.session;
-  if (!session || run.state !== "running" || input?.pane !== run.id || input.launchGeneration !== session.launchGeneration
+export function capturedSession(run, input, permissionEvent = false) {
+  const session = run?.session ?? run?.helperSession;
+  // A report can arrive while the provider is still running. Only its verified
+  // events can settle the outstanding batch, never the report itself.
+  if (!session || (run.state !== "running" && !(permissionEvent && run.state === "reported"))
+    || input?.pane !== run.id || input.launchGeneration !== session.launchGeneration
     || typeof input.session_id !== "string" || !UUID.test(input.session_id)
     || (session.nativeId && session.nativeId.toLowerCase() !== input.session_id.toLowerCase())
     || typeof input.cwd !== "string" || canonical(input.cwd) !== canonical(session.cwd)

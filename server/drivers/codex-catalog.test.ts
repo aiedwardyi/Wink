@@ -1,10 +1,10 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CODEX_ASTRA_EFFORTS, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { CodexDriver } from "./codex.ts";
@@ -25,6 +25,7 @@ const scratchDirs: string[] = [];
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -161,6 +162,28 @@ describe("readCodexModelCatalog", () => {
     expect(await readCodexModelCatalog({ HOME: join(tmpdir(), "omb-codex-missing-home") })).toEqual(
       STATIC_CODEX_MODELS,
     );
+  });
+
+  it("gives official rows the window the Codex CLI recorded for them", async () => {
+    const home = scratchHome({
+      "models_cache.json": JSON.stringify({ models: [
+        { slug: "gpt-6.3-astra", context_window: 272_000, effective_context_window_percent: 95 },
+        { slug: "gpt-6.2-sol", context_window: 500_000 },
+        { slug: "gpt-6.1-terra", context_window: "large" },
+      ] }),
+    });
+    const catalog = await readCodexModelCatalog({ HOME: home });
+    const window = (id: string) => catalog.options.find((option) => option.id === id)?.contextWindow;
+    expect(window("gpt-6.3-astra")).toBe(258_400);
+    expect(window("gpt-6.2-sol")).toBe(500_000);
+    expect(window("gpt-6.1-terra")).toBeUndefined();
+  });
+
+  it("gives an added account the main home's windows and leaves its own cache unread", async () => {
+    const cache = (window: number) => ({ "models_cache.json": JSON.stringify({ models: [{ slug: "gpt-6.3-astra", context_window: window }] }) });
+    const account = { id: "second", of: "codex", home: join(scratchHome(cache(1_000)), ".codex"), generation: 1 };
+    const catalog = await readCodexModelCatalog({ HOME: scratchHome(cache(272_000)), CODEX_HOME: account.home }, fetch, undefined, { account });
+    expect(catalog.options.find((option) => option.id === "gpt-6.3-astra")?.contextWindow).toBe(272_000);
   });
 
   it("uses every visible page from the installed Codex app-server catalog", async () => {
@@ -318,6 +341,26 @@ name = "oMLX"
 });
 
 describe("CodexDriver catalog", () => {
+  it.each(["process", "instance"])("uses Main's %s CODEX_HOME for an added account's model windows", async (source) => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = (window: number) => scratchHome({
+      "models_cache.json": JSON.stringify({ models: [{ slug: "gpt-6.3-astra", context_window: window }] }),
+    });
+    const main = join(home(258_400), ".codex");
+    const account = { id: "second", of: "codex", home: join(home(1_000), ".codex"), generation: 1 };
+    if (source === "process") vi.stubEnv("CODEX_HOME", main);
+    const instance = await CodexDriver.create({
+      instanceId: account.id, account, displayName: "Codex", enabled: true,
+      environment: { HOME: home(128_000), ...(source === "instance" && { CODEX_HOME: main }) },
+      config: { ...CodexDriver.defaultConfig(), cli: FAKE_CLI },
+    });
+    try {
+      expect(instance.models.options.find((option) => option.id === "gpt-6.3-astra")?.contextWindow).toBe(258_400);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
   it("loads the config catalog when the instance is created", async () => {
     chmodSync(FAKE_CLI, 0o755);
     const home = scratchHome({
@@ -379,4 +422,14 @@ describe("retired app-servers", () => {
     await awaitDyingAppServers();
     expect(Date.now() - started).toBeLessThan(50);
   });
+});
+
+it("ignores a catalog home linked into a separate account", async () => {
+  const account = { id: "second", of: "codex", home: join(scratchHome({
+    "models_cache.json": JSON.stringify({ models: [{ slug: "gpt-6.3-astra", context_window: 123456 }] }),
+  }), ".codex"), generation: 1 };
+  const baseHome = join(scratchHome({}), "linked");
+  symlinkSync(account.home, baseHome, "junction");
+  const catalog = await readCodexModelCatalog({}, fetch, undefined, { account, baseHome });
+  expect(catalog.options.find(option => option.id === "gpt-6.3-astra")?.contextWindow).not.toBe(123456);
 });

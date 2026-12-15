@@ -824,9 +824,9 @@ describe("pinned ask_user question", () => {
     expect(row()!.textContent).toContain("Ada asks");
     await expand();
     await act(async () => pinButton("Staging").click());
-    expect(sent("PATCH", `/api/groups/room/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Staging" }]);
+    expect(sent("PATCH", `/api/groups/room/cards/${question.id}`)).toEqual([]);
     expect(sent("POST", "/api/groups/room/messages").map((call) => call.body)).toEqual([
-      expect.objectContaining({ text: "Staging", threadId: "room-thread", sendId: expect.any(String) }),
+      expect.objectContaining({ text: "Staging", cardId: question.id, answered: "Staging", threadId: "room-thread", sendId: expect.any(String) }),
     ]);
   });
 });

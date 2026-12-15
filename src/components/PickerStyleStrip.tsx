@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ChartSpline, Check, ChevronDown, Gauge, List, Zap, type LucideIcon } from "lucide-react";
 import type { ModelPickerView } from "@/lib/model-picker-view";
-import { PICKER_LOOK_CHOICES, pickerLook, pickerLookSkin, shownPickerLook, type PickerLook, type PickerLookChoice } from "@/lib/picker-look";
+import { PICKER_LOOK_CHOICES, isLightPickerLook, pickerLook, pickerLookSkin, shownPickerLook, type PickerLook, type PickerLookChoice } from "@/lib/picker-look";
 import type { SkinId } from "@/lib/skins";
 import { useI18n } from "@/lib/i18n";
 import { SHORTCUTS, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
@@ -157,10 +157,11 @@ function Mini({ look, skin, Preview }: { look: PickerLook; skin: SkinId; Preview
   );
 }
 
-// Theme reads like an OS "Auto" appearance: dark and the theme's light look, split.
+// One half follows the theme, the other shows the opposite mode.
 function ThemeMini({ skin, Preview }: { skin: SkinId; Preview: () => ReactNode }) {
-  const light = pickerLook(skin) === "atelier" ? "atelier" : "light";
-  return <span className="pss-split" aria-hidden><Mini look="dark" skin={skin} Preview={Preview} /><Mini look={light} skin={skin} Preview={Preview} /></span>;
+  const look = pickerLook(skin);
+  const light = isLightPickerLook(look);
+  return <span className="pss-split" aria-hidden><Mini look={light ? "dark" : look} skin={skin} Preview={Preview} /><Mini look={light ? look : "light"} skin={skin} Preview={Preview} /></span>;
 }
 
 export function PickerStyleButton({ shown, open, onToggle }: { shown: ModelPickerView; open: boolean; onToggle: () => void }) {
@@ -175,34 +176,38 @@ export function PickerStyleButton({ shown, open, onToggle }: { shown: ModelPicke
 
 export type StripTile<T extends string = string> = { id: T; label: string; mini: ReactNode };
 
-/** One row of tiles, folded like Themes: the first few up front (the pick always among them), the rest under More. */
 export function TileRow<T extends string>({ kind, title, hint, more, tiles, selected, onPick }: {
   kind: "style" | "look";
   title: string;
   hint?: ReactNode;
-  more: (count: number) => string;
+  more: string;
   tiles: readonly StripTile<T>[];
   selected: T;
   onPick: (id: T) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const groupId = useId();
   const front = tiles.slice(0, FRONT);
   const current = tiles.find((tile) => tile.id === selected);
-  if (current && !front.includes(current)) front[FRONT - 1] = current;
+  if (kind === "style" && current && !front.includes(current)) front[FRONT - 1] = current;
   const shown = open ? [...front, ...tiles.filter((tile) => !front.includes(tile))] : front;
+  const hidden = current && !shown.includes(current) ? current : undefined;
+  const tabStop = hidden ? shown[0] : current;
   return <>
     <div className="pss-head"><span>{title}</span>{hint}</div>
-    <div className="pss-tiles" role="radiogroup" aria-label={title}>
+    <div id={groupId} className="pss-tiles" role="radiogroup" aria-label={title}>
       {shown.map((tile) => (
-        <button key={tile.id} type="button" role="radio" aria-checked={tile.id === selected} tabIndex={tile.id === selected ? 0 : -1} className="pss-tile" {...{ [`data-picker-${kind}`]: tile.id }} onClick={() => onPick(tile.id)}>
+        <button key={tile.id} type="button" role="radio" aria-checked={tile.id === selected} tabIndex={tile === tabStop ? 0 : -1} className="pss-tile" {...{ [`data-picker-${kind}`]: tile.id }} onClick={() => onPick(tile.id)}>
           {tile.mini}
           <span className="pss-name"><span>{tile.label}</span>{tile.id === selected && <Check size={12} aria-hidden />}</span>
         </button>
       ))}
     </div>
     {tiles.length > FRONT && (
-      <button type="button" className="pss-more" data-picker-more={kind} aria-expanded={open} onClick={() => setOpen(!open)}>
-        {more(tiles.length - FRONT)}<ChevronDown size={14} aria-hidden />
+      <button type="button" className="pss-more" data-picker-more={kind} aria-expanded={open} aria-controls={groupId} onClick={() => setOpen(!open)}>
+        {more}<span className="pss-count">{tiles.length - FRONT}</span>
+        {hidden && <span className="pss-current" aria-current="true"><Check size={13} aria-hidden />{hidden.label}</span>}
+        <ChevronDown className="pss-chevron" size={16} aria-hidden />
       </button>
     )}
   </>;
@@ -276,9 +281,9 @@ export function PickerStyleStrip({ closing, shown, styles, picked, skin, anchor,
 
   return (
     <div ref={root} className="picker-style-strip animate-pop-in" data-picker-style-strip data-closing={closing || undefined} inert={closing} role="dialog" aria-label={t("model.style")} onKeyDown={onKeyDown}>
-      <TileRow kind="style" title={t("model.style")} hint={<span className="pss-keys">{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}</span>} more={(count) => t("model.style.more", { count })}
+      <TileRow kind="style" title={t("model.style")} hint={<span className="pss-keys">{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}</span>} more={t("model.style.more")}
         tiles={styleTiles} selected={shown} onPick={(style) => { onStyle(style); onDone(); }} />
-      <TileRow kind="look" title={t("model.look")} hint={picked === "theme" && <small>{t("model.look.followsTheme")}</small>} more={(count) => t("model.look.more", { count })}
+      <TileRow kind="look" title={t("model.look")} hint={picked === "theme" && <small>{t("model.look.followsTheme")}</small>} more={t("model.look.more")}
         tiles={lookTiles} selected={picked} onPick={(choice) => { onLook(choice); onDone(); }} />
     </div>
   );

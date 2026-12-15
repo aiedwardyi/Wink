@@ -150,32 +150,32 @@ describe("OpenAI credit Codex account", () => {
     for (const value of ["OpenAI credit", " openai CREDIT "]) {
       await expect(f.prepare({ ...f.input, command: `$env:CODEX_HOME='${value}'; codex 'task'` })).rejects.toThrow(/^OpenAI credit needs a saved OpenAI key\. .*OpenAI 키/);
     }
-    expect(await f.prepare({ ...f.input, command: "$env:CODEX_HOME='legacy'; codex 'task'" })).toBeNull();
+    await expect(f.prepare({ ...f.input, command: "$env:CODEX_HOME='legacy'; codex 'task'" })).rejects.toThrow(/home override/);
   });
 
   it.each(["claude", "codex"] as const)("answers a %s launch off the credit as an unrouted host gets it today", async (engine) => {
     const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
     const usage = Object.assign(unused, { invalidate() {} });
     const report = workerReportText("win32", true);
-    const today = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage });
-    const routed = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage,
+    const today = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => undefined, bases: unused, available: unused, usage });
+    const routed = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => undefined, bases: unused, available: unused, usage,
       credit: () => credit?.codexCredit(DATA_DIR, { codex: { driver: "codex" } }, KEY) });
     const same = (launch: unknown) => JSON.parse(JSON.stringify(launch ?? null).replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>"));
     for (const command of [engine === "claude" ? `claude --model fixture --effort high --dangerously-skip-permissions ${report.claude}'task'`
       : `codex --model fixture -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox ${report.env}${report.notify}'task'`, `${engine} 'task'`]) {
       const input = { botId: "bot", label: "worker", command, environment: { OpenAI_Api_Key: "fixture-key" } };
-      const expected = process.platform === "win32" ? await today({ ...input, unrouted: true }) : null;
+      const expected = process.platform === "win32" || engine === "codex" ? await today({ ...input, unrouted: true }) : null;
       const actual = await routed(input);
       if (process.platform === "win32") expect(actual).toMatchObject({ kind: "unrouted", account: { id: engine, generation: 0 } });
       expect(same(actual)).toEqual(same(expected));
       expect(actual).not.toHaveProperty("environment");
       expect(JSON.stringify(actual)).not.toMatch(/sqlite_home|forced_login_method|--setting-sources|openai_credit/);
-      expect(await routed({ ...input, mode: "send" })).toBeNull();
+      if (engine === "codex") await expect(routed({ ...input, mode: "send" })).rejects.toThrow("terminal_spawn");
+      else expect(await routed({ ...input, mode: "send" })).toBeNull();
     }
-    for (const command of ["$env:CODEX_HOME='legacy'; codex 'task'", "$env:CLAUDE_CONFIG_DIR='OpenAI credit'; claude 'task'"]) {
-      expect(await routed({ botId: "bot", command, environment: {} })).toBeNull();
-    }
-    expect(await routed({ botId: "bot", command: "$env:CODEX_HOME='OpenAI credit'; codex 'task'", environment: {}, mode: "send" })).toBeNull();
+    await expect(routed({ botId: "bot", command: "$env:CODEX_HOME='legacy'; codex 'task'", environment: {} })).rejects.toThrow(/home override/);
+    expect(await routed({ botId: "bot", command: "$env:CLAUDE_CONFIG_DIR='OpenAI credit'; claude 'task'", environment: {} })).toBeNull();
+    await expect(routed({ botId: "bot", command: "$env:CODEX_HOME='OpenAI credit'; codex 'task'", environment: {}, mode: "send" })).rejects.toThrow("terminal_spawn");
     expect(unused).not.toHaveBeenCalled();
   });
 

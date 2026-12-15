@@ -75,7 +75,7 @@ async function boot(google = false) {
     cfg: {}, threadSyncGate: { enabled: true }, registry: new Map([["fake", { adapter: { capabilities: { queueing: true }, steer, interruptTurn: async () => {} } }]]),
     store, startTurn, sendSequencer: new SendSequencer(), ensureChatLatency: noop, markChatLatency: noop,
     pullSyncedThread: pull, noteTalked: noop, broadcast: noop, resolveReplyTarget: () => undefined,
-    botHasActiveTurn: () => false, clearUnattended: noop, resumePaneWakes: noop,
+    turnStartClaims: new Map(), dispatchedAt: () => undefined, botHasActiveTurn: () => false, clearUnattended: noop, resumePaneWakes: noop,
     paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: drain,
     closeOpenApprovals: noop, routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop },
   } as unknown as Parameters<typeof createBotChatRoutes>[0];

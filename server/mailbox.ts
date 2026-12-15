@@ -22,6 +22,8 @@ const mailboxScopeSchema = z.object({ pane: id, bot: id, teacher: id });
 
 /** `report` is orbit-msg --report; `auto` is an engine hook; `stall` is the watcher. Absent is a plain note. */
 export const mailboxPostSchema = z.object({
+  permission: z.enum(["open", "closed"]).optional(),
+  turnEnded: z.literal(true).optional(),
   text: z.string(), kind: z.enum(["report", "auto", "stall"]).optional(),
   messageId: z.string().uuid().optional(), sentAt: z.number().int().min(0).max(8.64e15).optional(), queued: z.literal(true).optional(),
 });
@@ -80,6 +82,7 @@ const paneGrant = (prefix: string): PaneGrant => (token, pane, bot, teacher) =>
   `${mailboxKeyId(token)}.${createHmac("sha256", token).update(`${prefix}:${pane}:${bot}:${teacher}`).digest("base64url")}`;
 
 export const mailboxGrant = paneGrant(MAILBOX_GRANT_PREFIX);
+export const permissionGrant = (id: string, state: string, text: string) => paneGrant(`orbit-permission-v1:${id}:${state}:${text}`);
 /** orbit-web's grant: same key and scope as the mailbox's, never valid there. */
 export const paneWebGrant = paneGrant(PANE_WEB_GRANT_PREFIX);
 

@@ -7,6 +7,7 @@ import { ERROR_CODES, ERROR_SITES } from "./error-report.mjs";
 export const STATS_MAX_EVENTS = 2000;
 export const STATS_MAX_BYTES = 256 * 1024;
 export const STATS_MAX_INFLATED = 2 * 1024 * 1024;
+export const STATS_COST_SCALE = 100_000_000;
 
 export const RAM_STEPS = [4, 8, 16, 32, 64, 128] as const;
 export const SCALE_STEPS = [100, 125, 150, 175, 200, 250, 300] as const;
@@ -29,10 +30,10 @@ export const SKINS = [
   "catppuccin-frappe", "tokyo-night", "vesper", "onyx", "peach", "coral", "dracula", "cobalt", "gruvbox", "kanagawa",
   "hurtado", "rose-pine", "nord", "github-dimmed", "tui", "tui-black", "tui-amber", "tui-ice", "tui-slate", "tui-smoke",
   "terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal", "vscode-dark", "studio-gray", "steel-gray",
-  "claude", "precision", "precision-arcade", "precision-arcade-light", "mono-hud", "servo-gray", "notebook", "messenger", "community", "community-light", "code-review", "blueprint",
+  "claude", "precision", "precision-arcade", "precision-arcade-light", "mono-hud", "servo-gray", "notebook", "messenger", "astra", "community", "community-light", "code-review", "blueprint",
   "blueprint-gray", "blueprint-charcoal", "instrument", "matte", "carbon", "pewter", "pewter-dusk", "pewter-night", "coal", "folio",
   "inkwell", "graphite", "merlot", "precision-dimmed", "bronze", "dim-sand", "lagoon-night", "snow", "snow-night", "neon-grid",
-  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves",
+  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "astra-dark",
   "other",
 ] as const;
 // The queue and upload schema still accept effort values from older builds.
@@ -57,7 +58,7 @@ export const SCREENS = [
 const FLAG = ["on", "off"] as const;
 /** Each setting with the values it can take. `from` may also be "default". */
 export const SETTINGS = {
-  skin: SKINS, shape: ["soft", "boxy"], pickerView: ["dial", "list", "chart", "quick", "machine"], pickerLook: ["follow", "dark", "light", "atelier"],
+  skin: SKINS, shape: ["soft", "boxy"], pickerView: ["dial", "list", "chart", "quick", "machine"], pickerLook: ["follow", "dark", "light", "atelier", "sage", "astra-dark"],
   replyStyle: ["paragraphs", "live"], chatBox: ["off", "rainbow", "theme"], sidebarSide: ["left", "right"],
   toolCalls: FLAG, longerReplies: FLAG, autoNotes: FLAG, vibration: FLAG, language: ["en", "ko"], usageMode: ["used", "remaining"],
   terminalAlerts: FLAG, phoneNotifications: FLAG, approvals: ["auto", "ask"], syncChats: FLAG, phoneAccess: FLAG,
@@ -134,7 +135,8 @@ export const statsEventSchema = z.discriminatedUnion("e", [
     retries: count(9).optional(), spawnMs: ms.optional(), readyMs: ms.optional(), ttftMs: ms.optional(), doneMs: ms.optional(),
     reused: flag.optional(), tools: count(999).optional(), toolFails: count(999).optional(), asks: count(999).optional(),
     asksAuto: count(999).optional(), denied: count(999).optional(), tokIn: tokens.optional(), tokOut: tokens.optional(),
-    tokCached: tokens.optional(), costUsd: z.number().min(0).max(100_000).refine((usd) => Math.round(usd * 100) / 100 === usd).optional(),
+    tokCached: tokens.optional(),
+    costUsd: z.number().min(0).max(100_000).refine((usd) => Math.round(usd * STATS_COST_SCALE) / STATS_COST_SCALE === usd).optional(),
     ctxPct: count(100).optional(), images: count(20).optional(), files: count(20).optional(), len: count(4).optional(),
     queued: flag.optional(), resumed: flag.optional(), compacted: flag.optional(),
   }),

@@ -261,18 +261,20 @@ describe("worker notes while a bot answers a bot", () => {
   }
 
   it("pins the copied wiring to index.ts", () => {
-    const fold = index.indexOf("bus.subscribe((event: RuntimeEvent) => {\n  peerReplies.observe(event);");
+    const fold = index.indexOf("bus.subscribe((event: RuntimeEvent) => {\n  if (replacedCompletions.has(event) && event.turnId) {");
     expect(fold).toBeGreaterThan(-1);
-    expect(index.indexOf("finalizeDelegationWatch(event.threadId, event.ok, delegationWatch.get(event.threadId)?.reply.text() ?? \"\");")).toBeGreaterThan(fold);
+    const observe = index.indexOf("  peerReplies.observe(event);");
+    expect(observe).toBeGreaterThan(fold);
+    expect(index.slice(fold, observe)).toMatch(/\n    return;\n  }\n$/);
+    expect(index.indexOf("finalizeDelegationWatch(event.threadId, event.ok, delegationWatch.get(event.threadId)?.reply.text() ?? \"\");")).toBeGreaterThan(observe);
     for (const line of [
       "  holds: hasPeerWatch,",
       "    return steerUntilTaken(adapter, threadId, text, () => peerInputJoined(threadId));",
-      "  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined) : undefined;",
+      "  const holdNotes = hasPeerWatch(threadId) ? (messages: Message[]) => holdWorkerNotes(messages, skipTranscript, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds) : undefined;",
       "  const messagesBeforeSummary = taskRows(store.activePath(threadId));\n  holdNotes?.(messagesBeforeSummary);\n",
-      "  const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);\n  holdNotes?.(activeMessages);\n",
-      "skipTranscript.add(message.id);\n            holdNotes?.(messages);\n            const refreshedNotes = paneNotesForTurn(messages, skipTranscript,",
-      "      if (holdNotes) newestPaneNoteId = undefined;\n      // a deferred recycle's live session",
-      "      store.markPaneNotesDelivered(bot.id, threadId, newestPaneNoteId);",
+      "  const activeMessages = deferSummary || usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);\n  holdNotes?.(activeMessages);\n",
+      "skipTranscript.add(message.id);\n            holdNotes?.(messages);\n            const refreshedNotes = planNotes(messages);",
+      "        return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {",
       "  watched.reply.release();\n  settlePeerUserReplies(threadId);\n  return finishDelegatedTurn(commsBus, { ...watched, engine: watched.reply.engine }, ok, reply, failureName);",
       "  watched.endPeerWatch = watchPeerTurn(targetThreadId, () => {",
       "    watched.answer ??= watched.reply.text() ?? \"\";",
@@ -280,7 +282,7 @@ describe("worker notes while a bot answers a bot", () => {
       "  const collected = peer ? peerReplies.start(threadId) : undefined;\n  return waitForPeerReply({",
       "sourceBotId: peer.sender.id, ask: true, reply: collected! });",
       "    if (!reply.taskId) {\n      peerTurnSource.delete(threadId);\n      collected?.release();\n    }",
-      "  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), deliveredId ?? undefined, true).length > 0;",
+      "  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;",
     ]) expect(index, line).toContain(line);
     expect(index).not.toContain("lastReply.get(targetThreadId)");
   });

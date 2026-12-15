@@ -68,8 +68,8 @@ export function createQueuePressure(deps: QueuePressureDeps) {
       if (deps.room(threadId) || !deps.workerReady()) return "";
       const waiting = deps.waiting(threadId);
       if (!waiting.length || !queuePressure(waitingAsks(deps.messages(threadId), waiting, 0), now())) return "";
-      if (!fold()) return "";
-      return noteFor(await deps.livePanes(botId).catch(() => null));
+      const panes = await deps.livePanes(botId).catch(() => null);
+      return fold() ? noteFor(panes) : "";
     },
   };
 }

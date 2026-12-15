@@ -12,6 +12,7 @@ import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
+import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys } from "./replies.ts";
@@ -38,8 +39,10 @@ const marker = "const started = await dispatchAdapterTurn(threadId, async () => 
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
 const delivery = section("      // a deferred recycle's live session", "\n      store.markReactionsDelivered");
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  const ownsSend = () => currentTurnEpoch(bot.id) === epoch && !isSendCancelled(opts?.sendId);
   ${messaging}
   ${preparation}
+  ${section("    const checkPreparation =", "\n    try {")}
   const started = await (async () => { ${dispatch} })();
   ${delivery}
   return { started, recycled, resume };
@@ -89,12 +92,15 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
     const userMessage = store.appendMessage(threadId, { role: "user", kind: "text", text });
     const activeMessages = store.activePath(threadId);
     const skipTranscript = new Set([userMessage.id]);
-    const prepared = await context.prepareModelContext({ messages: activeMessages, contextWindow: 200_000, taskRecordText: "", excludeIds: skipTranscript });
+    const inlineNotes = planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(sender.id, threadId)!, 200_000);
+    const prepared = await context.prepareModelContext({ messages: activeMessages, contextWindow: 200_000, taskRecordText: "", excludeIds: inlineNotes.excludeIds });
     if (prepared.status !== "ready") throw new Error(prepared.status);
     expect(prepared.compacted).toBe(false);
     const task = store.taskByThread(sender.id, threadId)!;
+    const capture = vi.fn();
     const result = await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "", foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      inlineNotes, holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       store, bot: sender, threadId, task, instanceId, model, instance,
       requestedModel: model, astra: false,
       text, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
@@ -105,7 +111,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: undefined, durableTaskRecordText: "",
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
+      accounts: { snapshot: [] }, workerTurns: { capture, settled() {} },
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       persona: "Verify the delegated work.", cwd: ".", projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
@@ -119,6 +125,10 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith(sender.id, threadId, instance, sendTurn.mock.calls.at(-1)![0],
+      expect.any(Function), expect.objectContaining({ typed: false }));
+    expect(capture.mock.invocationCallOrder[0]).toBeLessThan(sendTurn.mock.invocationCallOrder.at(-1)!);
     const cursor = sendTurn.mock.calls.at(-1)![0].resumeCursor ?? "new-provider-session";
     store.setResumeCursor(sender.id, instanceId, cursor, threadId);
     store.markResumeSeeded(sender.id, threadId, { instanceId, cursor, compactionId: null });

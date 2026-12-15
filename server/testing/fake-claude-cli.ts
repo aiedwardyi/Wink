@@ -111,6 +111,7 @@
 //   FAKE_CLAUDE_HOLD_DIR  path; a prompt whose last hold:<name> is that name
 //                      answers only once <dir>/<name> exists; a partial:<words>
 //                      after it streams first as one text delta, dashes as spaces
+//   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
 //   FAKE_CLAUDE_REJECT_FLAG  a flag the text helper rejects the way an older
 //                      CLI's Commander does: unknown option, exit 1
 //   FAKE_CLAUDE_VERBOSE  1: the json helper prints every message as one array,
@@ -287,6 +288,15 @@ let stdinEnded = false;
 let steerGateArmed = false;
 let onSteer: (() => void) | null = null;
 let lateSteerAnswered = false;
+let completedCost = 0;
+
+function meteredCost(cost: number) {
+  completedCost += cost;
+  return {
+    total_cost_usd: completedCost,
+    model_usage_since_last_result: { [model]: { costUSD: cost } },
+  };
+}
 if (process.env.FAKE_CLAUDE_SPAWN_LOG) appendFileSync(process.env.FAKE_CLAUDE_SPAWN_LOG, JSON.stringify({ pid: process.pid, argv }) + "\n");
 if (process.env.FAKE_CLAUDE_EAGER_INIT) {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
@@ -326,7 +336,7 @@ const logSteers = () => {
 };
 
 const scriptResult = () => {
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -534,7 +544,7 @@ const playTools = async (tools: Array<[id: string, name: string, input: { [key: 
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: behavior !== "allow" }] } });
   };
   for (const [id, name, input, run] of tools) await useTool(id, name, input, run);
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 }, permission_denials: denials });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 }, permission_denials: denials });
   turnRunning = false;
   finishIfDone();
 };
@@ -554,7 +564,7 @@ const playLateWake = async (socketPath: string) => {
   out({ type: "system", subtype: "status", status: "requesting" });
   const tail = steered.length ? ` + steered: ${steered.join(" | ")}` : "";
   out({ type: "assistant", message: { content: [{ type: "text", text: `background ${behavior}${tail}` }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -567,7 +577,7 @@ const playSubagentWake = () => {
   out({ type: "assistant", parent_tool_use_id: "task-1", message: { content: [{ type: "text", text: "SUBAGENT FINAL" }] } });
   out({ type: "system", subtype: "init", session_id: sessionId, model });
   out({ type: "assistant", message: { content: [{ type: "text", text: "research done" }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -604,7 +614,7 @@ const playWakeReply = () => {
 };
 const finishWake = (result: string) => {
   if (result === "ok") out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
-  out({ type: "result", is_error: result === "fail", stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+  out({ type: "result", is_error: result === "fail", stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
   turnRunning = false;
   finishIfDone();
 };
@@ -661,7 +671,7 @@ const playThinkSteer = (prompt: JsonValue) => {
   const answer = (lines: string[], cost: number) => {
     const tail = lines.length ? ` + steered: ${lines.join(" | ")}` : "";
     out({ type: "assistant", message: { content: [{ type: "text", text: `reply to: ${first}${tail}` }] } });
-    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: cost, usage: { input_tokens: 10, output_tokens: 5 } });
+    out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(cost), usage: { input_tokens: 10, output_tokens: 5 } });
   };
   const reply = () => {
     clearInterval(thinking);
@@ -733,6 +743,10 @@ const playTurn = (prompt: JsonValue, held = false) => {
   const hold = holdMatch?.[1];
   if (hold) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
+    const heldTool = process.env.FAKE_CLAUDE_HOLD_TOOL === "1";
+    if (heldTool) {
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "held-read", name: "Read", input: { file_path: "notes.txt" } }] } });
+    }
     const partial = promptText(prompt).slice(holdMatch!.index).match(/\bpartial:([\w-]+)/)?.[1];
     if (partial) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: partial.replaceAll("-", " ") } } });
     const gate = join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold);
@@ -740,6 +754,9 @@ const playTurn = (prompt: JsonValue, held = false) => {
       if (!existsSync(gate)) return;
       clearInterval(poll);
       const late = steered;
+      if (heldTool) {
+        out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "held-read", content: "Read completed." }] } });
+      }
       playTurn(prompt, true);
       // the CLI answers steers that missed the held request as their own query
       if (late.length) playTurn({ type: "user", message: { role: "user", content: late.join(" | ") } });
@@ -952,7 +969,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
       type: "result",
       is_error: false,
       stop_reason: "end_turn",
-      total_cost_usd: 0.01,
+      ...meteredCost(0.01),
       usage: usage(5, 85_000, 6_200, 130),
       modelUsage: { [model]: { contextWindow: sizes?.window ?? 1_000_000 }, [helper]: { contextWindow: 200_000 } },
     });
@@ -1078,7 +1095,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     setTimeout(playSubagentWake, 200);
   }
   const finish = () => {
-    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
+    out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
     turnRunning = false;
     finishIfDone();
   };

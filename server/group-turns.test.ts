@@ -323,7 +323,7 @@ describe("a tapped question card in a group", () => {
       startGroupTurn,
     } as unknown as Parameters<typeof createGroupRoutes>[0]);
     const res = { writeHead: vi.fn(), end: vi.fn() };
-    await routes.postMessage(Readable.from([JSON.stringify({ text: "Yes", cardId: card.id })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    await routes.postMessage(Readable.from([JSON.stringify({ text: "Yes", cardId: card.id, answered: "Yes" })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
     expect(res.writeHead.mock.calls[0][0]).toBe(202);
     expect(steer).not.toHaveBeenCalled();
     expect(startGroupTurn).toHaveBeenCalledWith(group.id, "Yes", undefined, undefined, ray.id, card.id, [], undefined, undefined, undefined, undefined, undefined);

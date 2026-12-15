@@ -677,7 +677,7 @@ describe("turns", () => {
       { ...base, type: "request.resolved", behavior: "allow", source: "auto" },
       { ...base, type: "turn.retrying", attempt: 1, delayMs: 1000, reason: "overloaded" },
       { ...base, type: "runtime.error", message: "401 dana@example.com is signed out", signedOut: true },
-      { ...base, type: "turn.completed", ok: false, cost: 0.126, usage: { input: 5000, output: 700, cachedInput: 4000 }, prompt: { first: 1000, last: 50_000 }, contextWindow: 200_000 },
+      { ...base, type: "turn.completed", ok: false, cost: 0.003843900000000001, usage: { input: 5000, output: 700, cachedInput: 4000 }, prompt: { first: 1000, last: 50_000 }, contextWindow: 200_000 },
       { ...base, threadId: "t2", type: "turn.completed", ok: true },
     ];
     for (const event of events) on.runtime(event);
@@ -689,7 +689,7 @@ describe("turns", () => {
       {
         e: "turn", c: "phone", surface: "chat", engine: "claudeAgent", model: "claude-opus-5-5", effort: "high", ok: false, stop: "signed-out", retries: 1,
         spawnMs: 12, readyMs: 30, ttftMs: expect.any(Number), doneMs: expect.any(Number), reused: true, tools: 2, toolFails: 1, asks: 2, asksAuto: 1, denied: 1,
-        tokIn: 5000, tokOut: 700, tokCached: 4000, costUsd: 0.13, ctxPct: 25, images: 1, files: 0, len: 2, resumed: true,
+        tokIn: 5000, tokOut: 700, tokCached: 4000, costUsd: 0.0038439, ctxPct: 25, images: 1, files: 0, len: 2, resumed: true,
       },
       { e: "turn", c: "system", surface: "routine", engine: "claudeAgent", model: "claude-opus-5-5", effort: "high", ok: true, stop: "done", spawnMs: 12, readyMs: 30, doneMs: expect.any(Number), reused: true, images: 1, files: 0, len: 2, resumed: true },
     ]);

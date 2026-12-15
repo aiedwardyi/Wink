@@ -43,6 +43,32 @@ afterEach(() => {
 });
 
 describe("night rain", () => {
+  it("keeps the decoded walk strip readable while a preview is collapsed", async () => {
+    vi.resetModules();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe() { this.resize(); }
+      disconnect() {}
+    });
+    vi.stubGlobal("WebGLRenderingContext", class {});
+    vi.stubGlobal("fetch", async () => new Response(""));
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 1760, height: 772 }));
+    vi.stubGlobal("devicePixelRatio", 1);
+    const read = vi.fn((_x: number, _y: number, width: number, height: number) => {
+      if (!width || !height) throw new RangeError("Empty walk strip");
+      return { data: new Uint8ClampedArray(width * height * 4) };
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: function (this: HTMLCanvasElement, type: string) {
+        return type === "2d" ? { canvas: this, getImageData: read, scale() {}, drawImage() {}, fillRect() {}, save() {}, restore() {} } : gl;
+      },
+    });
+    const rain = (await import("./night-rain")).default;
+    const api: SceneApi = { layer, wake: () => undefined, time: () => 0, reduced: () => false, skin: () => "night-rain", dark: () => true, rectIn: () => ({ x: 0, y: 0, w: 0, h: 0, cx: 0, cy: 0 }), after: () => undefined };
+    rain.create(api).dispose();
+    expect(read).toHaveBeenCalledWith(0, 0, 1, 1);
+  });
   it("names nothing GLSL ES reserves", () => {
     expect(frag().match(RESERVED) ?? [], "rename it: GLSL ES 1.00 reserves these words").toEqual([]);
   });

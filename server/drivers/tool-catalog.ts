@@ -4,10 +4,14 @@ type Integration = { command: string; args: string[]; env: Record<string, string
 // Only tools a user or the worker playbook asks for by name: a lookup is one more model call, and reactions, images and routines (reminders) must stay one call away.
 const OPTIONAL = new Set(["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "link_room_fix", "post_to_group", "board_search", "board_post", "wake_me", "web_read"]);
 
+function lookupDescription(names: string[]) {
+  return `Find a Wink tool that is not loaded: ${names.join(", ")}. Pass its name or action. Read the returned original schema and requirements, then run it with call_wink_tool.`;
+}
+
 export const CATALOG_TOOLS = [
   {
     name: "find_wink_tool",
-    description: `Find a Wink tool that is not loaded: ${[...OPTIONAL].join(", ")}. Pass its name. Read the returned original schema and requirements, then run it with call_wink_tool.`,
+    description: lookupDescription([...OPTIONAL]),
     inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
   },
   {
@@ -41,11 +45,19 @@ function record(value: unknown): value is Record<string, unknown> {
 
 export function createToolCatalog(eligible: readonly CatalogTool[]) {
   const optional = eligible.filter((tool) => OPTIONAL.has(tool.name));
+  const tools = eligible.filter((tool) => !OPTIONAL.has(tool.name));
+  if (optional.length) {
+    const description = lookupDescription(optional.map((tool) => tool.name));
+    tools.push({ ...CATALOG_TOOLS[0]!, description }, CATALOG_TOOLS[1]!);
+  }
   return {
-    tools: [...eligible.filter((tool) => !OPTIONAL.has(tool.name)), ...(optional.length ? CATALOG_TOOLS : [])],
+    tools,
     find(args: unknown) {
       if (!record(args) || typeof args.query !== "string" || !args.query.trim() || Object.keys(args).some((key) => key !== "query")) return { text: "find_wink_tool needs query: a tool name or action.", isError: true };
       const words = args.query.toLowerCase().split(/[^a-z0-9_]+/).filter(Boolean).map((word) => word.replace(/s$/, ""));
+      // Search terms only. Availability and the upload schema still come from the original tool.
+      if (words.some((word) => ["audio", "transcribe", "transcription"].includes(word)) ||
+        /\bspeech[ -]to[ -]text\b/i.test(args.query)) words.push("call_api");
       const tools = words.length ? optional.filter((tool) => words.some((word) => `${tool.name} ${tool.description}`.toLowerCase().includes(word))) : [];
       return { text: JSON.stringify({ tools, requirements: "Follow the original schema, permissions and confirmation requirements." }), isError: false };
     },

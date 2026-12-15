@@ -59,7 +59,7 @@ const BLOCK = [TYPED_VALUES_HEADER, ...[10, 12, 14].map((index) => `- ${day} wor
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
   const appended: Array<{ threadId: string; compaction: ContextCompactionV1 }> = [];
-  const state = { busy: false, generateText };
+  const state = { busy: false, generateText, pending: new Set<string>(), selection: undefined as Promise<void> | undefined };
   const store = {
     activePath: (threadId: string) => threads.get(threadId) ?? [],
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
@@ -72,8 +72,12 @@ function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) 
   };
   const repair = createSummaryRepair({
     store,
-    instanceFor: async () => ({ driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 }),
+    instanceFor: async () => {
+      if (state.selection) await state.selection;
+      return { driverKind: "claude", generateText: state.generateText, textModel: "claude-haiku-5-5", textTimeoutMs: 90_000 };
+    },
     busy: () => state.busy,
+    excludeIds: () => state.pending,
     taskRecordText: () => "Goal: repair",
     userName: () => "User",
   });
@@ -101,6 +105,56 @@ describe("summary repair queue", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("discards a repair if a skipped note was accepted before landing (held=%s)", async (held) => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair, state } = setup(generateText);
+    const rows = fallbackThread("a");
+    rows.splice(12, 0, message("pending", "[pane worker] check result", { role: "bot", kind: "note" }));
+    threads.set("ta", rows);
+    state.pending.add("pending");
+    repair.onSettled("bot-a", "ta");
+    await settle();
+    state.busy = held;
+    if (!held) state.pending.clear();
+    calls[0]!.resolve("SUMMARY\nrepair without worker result");
+    await repair.idle();
+    state.busy = false;
+    state.pending.clear();
+    if (held) repair.onSettled("bot-a", "ta");
+    expect(appended).toHaveLength(0);
+  });
+
+  it("releases the repair slot when forgotten during provider selection", async () => {
+    const { threads, appended, state, repair } = setup(async () => "SUMMARY\nrepaired");
+    threads.set("a", fallbackThread("a"));
+    threads.set("b", fallbackThread("b"));
+    let release!: () => void;
+    state.selection = new Promise<void>(resolve => { release = resolve; });
+    repair.onSettled("bot", "a");
+    state.selection = undefined;
+    repair.onSettled("bot", "b");
+    repair.forgetThread("a");
+    await settle();
+    expect.soft(appended.map(row => row.threadId)).toEqual(["b"]);
+    release();
+    await repair.idle();
+    expect(appended.map(row => row.threadId)).toEqual(["b"]);
+  });
+
+  it("keeps a sibling summary eligible after exhaustion on its shared fallback", async () => {
+    const { threads, repair } = setup(async () => "SUMMARY\nrepaired");
+    const shared = fallbackThread("a", "x".repeat(6_000));
+    const branch = (id: string) => [...shared, message(id + "21", "more work"),
+      compaction(id, row("a", { coveredThroughId: "am20", firstKeptId: id + "21", previousCompactionId: "acf" }))];
+    const original = branch("left");
+    threads.set("t", original);
+    repair.onSettled("bot", "t");
+    await repair.idle();
+    const next = branch("right");
+    expect(repair.gaveUp(original)).toBe(true);
+    expect(repair.gaveUp(next)).toBe(false);
   });
 
   it("runs one repair at a time across bots", async () => {
@@ -228,6 +282,68 @@ describe("summary repair queue", () => {
 
     expect(calls).toHaveLength(2);
     expect(appended).toEqual([]);
+  });
+
+  it("gives up on a fallback too large to repair, and says so", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nrepaired");
+    const { threads, appended, repair } = setup(generateText);
+    threads.set("t", fallbackThread("a", "x".repeat(6_000)));
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+
+    repair.onSettled("bot", "t");
+    await repair.idle();
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(true);
+    expect(repair.gaveUp(fallbackThread("b"))).toBe(false);
+  });
+
+  it("keeps a fallback reserved while its last run can still land", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair } = setup(generateText);
+    threads.set("t", fallbackThread("a"));
+    for (const wait of [0, 10 * MINUTE]) {
+      await vi.advanceTimersByTimeAsync(wait);
+      repair.onSettled("bot", "t");
+      await settle();
+      calls.at(-1)!.reject(new Error("unavailable"));
+      await repair.idle();
+    }
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    repair.onSettled("bot", "t");
+    await settle();
+
+    expect(calls).toHaveLength(3);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+    calls[2]!.reject(new Error("unavailable"));
+    await repair.idle();
+
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(true);
+  });
+
+  it("gives up a fallback whose last repair comes back after the chat moved to another branch", async () => {
+    const { calls, generateText } = deferred();
+    const { threads, appended, repair } = setup(generateText);
+    const original = fallbackThread("a");
+    threads.set("t", original);
+    for (const wait of [0, 10 * MINUTE]) {
+      await vi.advanceTimersByTimeAsync(wait);
+      repair.onSettled("bot", "t");
+      await settle();
+      calls.at(-1)!.reject(new Error("unavailable"));
+      await repair.idle();
+    }
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    repair.onSettled("bot", "t");
+    await settle();
+    threads.set("t", fallbackThread("b"));
+    calls[2]!.resolve("SUMMARY\nrepaired too late");
+    await repair.idle();
+
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(original)).toBe(true);
   });
 
   it("does nothing for an engine without generateText", async () => {

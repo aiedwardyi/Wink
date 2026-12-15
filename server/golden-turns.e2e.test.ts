@@ -75,10 +75,14 @@ it("preserves distinct authored dates in 1:1 inputs", () => {
   expect(first).not.toEqual(second);
 });
 
-it("changes only the Astra audit recommendation in the recorded model picks", () => {
+it("keeps the recorded fast and mechanical picks with the new Astra defaults", () => {
   const recorded = modelPicksPrompt(loadHarnessPlaybook(RECORDED_PICKS));
   expect(recorded).toContain("Code and security audits: GPT-6.2 Astra");
-  expect(modelPicksPrompt()).toBe(recorded.replace("GPT-6.2 Astra", "GPT-6.3 Astra"));
+  const start = "Fast work (quick answers";
+  expect(modelPicksPrompt()).toContain("Builds and bug fixes use GPT-6.3 Astra at high effort.");
+  expect(modelPicksPrompt()).toContain("Code and security audits use GPT-6.3 Astra at max effort.");
+  expect(modelPicksPrompt()).toContain("Design and UI use GPT-6.3 Astra at max effort.");
+  expect(modelPicksPrompt().endsWith(recorded.slice(recorded.indexOf(start)))).toBe(true);
 });
 
 const WORLDS = ["no team room", "a plain room", "an active team room"] as const;
@@ -159,8 +163,12 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
         claudeTask: instance({ FAKE_CLAUDE_MODE: "background-task", FAKE_CLAUDE_TASK_GATE: gate }),
       },
     }));
+    // The fixture records PATH augmentation even on hosts with no extra CLI directories.
+    const cliDir = join(home, "fixture-bin");
+    mkdirSync(cliDir, { recursive: true });
     child = spawn(process.execPath, ["--import", pathToFileURL(HOOK).href, join(SERVER_DIR, "index.ts")], {
       cwd: ROOT,
+      windowsHide: true,
       env: {
         ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
           .flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
@@ -169,6 +177,7 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
         APPDATA: join(home, "AppData", "Roaming"),
         LOCALAPPDATA: join(home, "AppData", "Local"),
         OMB_PORT: String(PORT),
+        OMB_EXTRA_PATH: cliDir,
         GOLDEN_LOG: log,
         ...(world === "no team room" ? { GOLDEN_PLAYBOOK: RECORDED_PICKS } : {}),
       },

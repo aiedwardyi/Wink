@@ -20,7 +20,8 @@ const blocks = new Set(
 
 function cssToken(id: string, name: string): string | null {
   const body = css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))?.[1] ?? "";
-  return body.match(new RegExp(`${name}\\s*:\\s*(#[0-9a-fA-F]+)`))?.[1]?.toLowerCase() ?? null;
+  const token = new RegExp(`${name}\\s*:\\s*(#[0-9a-fA-F]+)`);
+  return (body.match(token) ?? sharedBodies(id).join("\n").match(token))?.[1]?.toLowerCase() ?? null;
 }
 
 // A shared list (`[data-skin="a"],\n[data-skin="b"] {`) gives every listed skin its tokens.
@@ -97,6 +98,53 @@ function skinToken(id: string, name: string): string {
 }
 
 describe("skins", () => {
+  it("shares Messenger's palette and bubbles with Astra and keeps the silk in Astra's thread", () => {
+    expect(SKINS).toContainEqual({ id: "astra", name: "Astra" });
+    expect(tokensOf("astra")).toEqual(tokensOf("messenger"));
+    for (const [selector] of css.matchAll(/[^{}]*\{/g)) {
+      if (selector.includes('[data-skin="messenger"]')) expect(selector).toContain('[data-skin="astra"]');
+    }
+    const silk = css.match(/[^{}]+\{[^{}]*dial-silk\.jpg[^{}]*\}/g) ?? [];
+    expect(silk).toHaveLength(2);
+    for (const id of ["astra", "astra-dark"]) {
+      const rule = silk.find((block) => block.includes(`[data-skin="${id}"]`));
+      expect(rule).toContain("[data-orbit-transcript]");
+      expect(rule).toContain("[data-mini-thread]");
+      expect(rule).not.toContain('[data-skin="messenger"]');
+    }
+  });
+
+  it("uses the dark hero palette with contrasting speech bubbles on Astra Dark", () => {
+    expect(SKINS).toContainEqual({ id: "astra-dark", name: "Astra Dark" });
+    expect(LIGHT_SKIN_IDS.has("astra-dark")).toBe(false);
+    const color = (name: string) => skinToken("astra-dark", `--color-${name}`);
+    expect(color("app")).toBe("#0b0e19");
+    expect(color("panel")).toBe("#161c2c");
+    expect(color("ink")).toBe("#f4f6ff");
+    expect(contrast(color("bubble-user"), color("panel"))).toBeGreaterThanOrEqual(1.5);
+    for (const surface of ["app", "panel", "bubble-user"]) {
+      for (const ink of ["ink", "ink-secondary", "accent-text"]) {
+        expect(contrast(color(ink), color(surface)), `${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it.each(["astra", "astra-dark"])("keeps the transcript surfaces and label contrast in %s", (id) => {
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selector]) => selector.includes(`[data-skin="${id}"]`));
+    const styles = (label: string) => rules.filter(([, selector]) => selector.includes(label)).map(([, , body]) => body).join("\n");
+    expect(styles("[data-orbit-note]")).toContain("background-color: var(--color-app);");
+    for (const label of ["[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums"]) {
+      if (id === "astra") expect(styles(label), label).toContain("background-color: var(--color-app);");
+      else expect.soft(styles(label), label).not.toMatch(/background(?:-color)?:\s*var\(--color-app\)/);
+    }
+    expect(styles("button.cursor-default.tabular-nums")).toContain("color: var(--color-ink-secondary);");
+    const app = cssToken(id, "--color-app")!;
+    for (const ink of ["ink", "ink-secondary", "warning", "success", "danger"]) {
+      expect(contrast(cssToken(id, `--color-${ink}`)!, app), ink).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("insets Claude bot replies only when Boxy geometry is active", () => {
     expect(css).toMatch(
       /:root\[data-shape="boxy"\]\[data-skin="claude"\]\s+\[data-orbit-message="bot"\] \[data-orbit-message-content\]\s*\{\s*padding-left:\s*12px;/,
@@ -109,7 +157,7 @@ describe("skins", () => {
     const boxy = css.match(
       /:root\[data-shape="boxy"\]:is\(([\s\S]*?)\)\s*\[data-orbit-message="bot"\][^{]+\{([^}]*)\}/,
     )?.[0] ?? "";
-    const ids = ["precision", "precision-arcade", "precision-arcade-light", "notebook", "messenger", "community", "community-light", "code-review", "blueprint", "blueprint-gray", "blueprint-charcoal"];
+    const ids = ["precision", "precision-arcade", "precision-arcade-light", "notebook", "messenger", "astra", "astra-dark", "community", "community-light", "code-review", "blueprint", "blueprint-gray", "blueprint-charcoal"];
     for (const id of ids) {
       expect(boxy).toContain(`[data-skin="${id}"]`);
     }
@@ -160,6 +208,7 @@ describe("skins", () => {
       "vscode-dark",
       "notebook",
       "messenger",
+      "astra",
       "precision-arcade-light",
       "community-light",
       "code-review",
@@ -223,9 +272,9 @@ describe("skins", () => {
     expect(SKIN_IDS).not.toContain("letelier");
   });
 
-  it("sets Precision in Messenger's font, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
+  it("sets Precision in GitHub Dimmed's font, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
     // The override after the shared block changes the font and nothing else.
-    expect(css).toMatch(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{\s*--font-sans:\s*"Segoe UI Variable"[^;]*;\s*\}/);
+    expect(css).toMatch(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{\s*--font-sans:\s*var\(--font-geist\)[^;]*;\s*\}/);
     expect(sharedBodies("snow-night").find((body) => body.includes("--color-app"))).toMatch(/--font-sans:\s*"Space Grotesk"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
     const scope = '@scope ([data-skin="precision"], [data-skin="precision-arcade"], [data-skin="precision-arcade-light"], [data-skin="snow-night"], [data-skin="precision-dimmed"]) to ([data-skin]) {';
@@ -236,7 +285,7 @@ describe("skins", () => {
     expect(css).toContain(`@media (max-width: 767px) {\n  ${scope}\n    [data-orbit-message-body] {\n      max-width: 96%;`);
   });
 
-  it("gives Precision's English text exactly Messenger's font stack", () => {
+  it("matches GitHub Dimmed on Precision and Precision Arcade and preserves Arcade Light", () => {
     const stack = (id: string) => {
       const own = [`[data-skin="${id}"]`, `:root[data-skin="${id}"]`, `[data-skin="${id}"]:not(:lang(ko))`];
       let best = { weight: 0, value: "" };
@@ -248,9 +297,15 @@ describe("skins", () => {
       return best.value;
     };
     expect(stack("messenger")).toMatch(/^"Segoe UI Variable"/);
-    expect(stack("precision")).toBe(stack("messenger"));
+    expect(stack("astra")).toBe(stack("messenger"));
+    expect(stack("github-dimmed")).toContain("var(--font-geist)");
+    expect(stack("precision")).toBe(stack("github-dimmed"));
     expect(stack("precision-arcade")).toBe(stack("precision"));
-    expect(stack("precision-arcade-light")).toBe(stack("precision"));
+    expect(stack("precision-arcade-light")).toBe(stack("messenger"));
+    const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../index.html"), "utf8");
+    for (const skin of ["precision", "precision-arcade"]) {
+      expect(html).toContain('"' + skin + '": "Geist"');
+    }
   });
 
   it("shares Precision's dark palette and keeps both light banner marks readable", () => {
@@ -1899,6 +1954,26 @@ describe("Lagoon and Snow scene themes", () => {
     for (const [token, value] of Object.entries(palette)) expect(cssToken(id, `--color-${token}`), token).toBe(value);
   });
 
+  it("keeps Glass Waves worker and usage indicators on Precision colors", () => {
+    const scoped = css.split('@scope ([data-skin="glass-waves"]) to ([data-skin]) {')[1]?.split("\n}")[0];
+    for (const target of ['[data-tab="workers"]', "[data-worker-list]", "[data-worker-state]", ".usage-cells"]) {
+      expect(scoped).toContain(target);
+    }
+    for (const token of ["--color-accent", "--color-accent-text", "--color-accent-ink"]) {
+      expect(scoped).toContain(token + ": " + cssToken("precision", token) + ";");
+    }
+  });
+
+  it("keeps the Atelier picker neutral but hides Quick's effort lighting only on Sage", () => {
+    const atelier = css.split('@scope ([data-skin="atelier"]) to ([data-skin]) {')[1]?.split("\n}")[0] ?? "";
+    expect(atelier).toMatch(/\.model-cross-stage,\s*\.chart-plot\s*\{\s*background-image:\s*none/);
+    expect(atelier).toMatch(/\.quick-atmo,\s*\.quick-head-glow\s*\{\s*display:\s*none/);
+    const hidden = [...atelier.matchAll(/([^{}]+)\{[^{}]*display:\s*none\b/g)].map(([, selector]) => selector.trim());
+    for (const layer of [".quick-deck-glow", ".quick-deck-aurora"]) {
+      expect(hidden.filter((selector) => selector.includes(layer))).toEqual([expect.stringContaining('[data-look="sage"]')]);
+    }
+  });
+
   it("keeps Night Rain's own bubble in the panel's indigo, not a teal that stands out", () => {
     const bubble = cssToken("night-rain", "--color-bubble-user")!;
     const { r, g, b } = channels(bubble);
@@ -1909,7 +1984,7 @@ describe("Lagoon and Snow scene themes", () => {
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
-    // Precision alone reads in Messenger's font; Snow Night keeps Space Grotesk.
+    // Precision reads in GitHub Dimmed's font; Snow Night keeps Space Grotesk.
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
       const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && !selector.includes('[data-skin="precision"]:not(:lang(ko))'));
       expect(lists.length).toBeGreaterThan(2);

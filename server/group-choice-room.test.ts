@@ -1,0 +1,495 @@
+import { readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import ts from "typescript";
+import { afterEach, expect, it, vi } from "vitest";
+import { answerText, askStates, shownAnswer } from "../shared/open-question.ts";
+import { askUserChoices } from "./ask-user.ts";
+import { createGroupRoutes } from "./group-routes.ts";
+import { groupResponders } from "./group-responders.ts";
+import { replaceThread } from "./message-db.ts";
+import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.ts";
+import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
+import { doorEntry } from "./rooms/door-streams.ts";
+import { roomFile, saveRoomFile } from "./rooms/files.ts";
+import { addJoinedEntries, closeJoinedDb, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
+import { MyRoomBotTurns, type MyRoomBotDeps } from "./rooms/my-room-bots.ts";
+import { hostSend, hostedSend, teamBotSend } from "./rooms/send.ts";
+import { addTeamBot } from "./rooms/team-bots.ts";
+import { WINDOW_ENTRIES } from "./rooms/windows.ts";
+import { SendSequencer } from "./send-idempotency.ts";
+import { stoppedReplies } from "./stopped-reply.ts";
+import { Store, mentionedBots, roomResponders, type Message } from "./store.ts";
+
+// Load the same production declarations as group-turns.test.ts.
+const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
+function load(name: string, deps: Record<string, unknown>) {
+  const node = index.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === name);
+  const code = ts.transpileModule(node!.getText(index), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  return new Function(...Object.keys(deps), code + "\nreturn " + name)(...Object.values(deps));
+}
+
+function waitingCards(rows: readonly Message[]): string[] {
+  return [...askStates(rows)].flatMap(([card, state]) => state.state === "waiting" ? [card.id] : []);
+}
+
+function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => true)) {
+  const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const members = names.map(name => store.patchBot(store.createBot().id, { name })!);
+  const group = store.createGroup("test", members.map(b => b.id));
+  const { id, threadId } = group;
+  const rule = (lead: number | "everyone" | "mentions") => store.patchGroup(id, {
+    defaultResponder: typeof lead === "number" ? { kind: "member", botId: members[lead]!.id } : { kind: lead },
+  });
+  rule(0);
+  const rows = () => store.messagesFor(threadId);
+  const from = (i: number) => ({ botId: members[i]!.id, name: members[i]!.name, color: "blue" });
+  const card = (i: number, subtitle: string, options = ["Yes", "No"]) => store.appendMessage(threadId, {
+    role: "bot", kind: "options", from: from(i), card: { title: "Q", subtitle, options, askUser: true, staysOpen: true },
+  });
+  const queue = new Map<string, Promise<void>>();
+  const calls: string[] = [];
+  const nop = () => { };
+  const startGroupTurn = load("startGroupTurn", {
+    store, hostSend, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: () => null, noteTalked: nop,
+    mentionedBots, roomResponders, groupResponders, resumePaneWakes: nop, taskPacketForWrite: () => null,
+    seedTaskResumePacket: () => ({ instructionId: "i" }), persistTaskPacket: nop,
+    beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i" }), finishGroupTurnOperation: nop,
+    groupQueues: queue, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+    runGroupMemberTurn: async (_group: string, _thread: string, botId: string) => { calls.push(store.bot(botId)!.name); return true; },
+  });
+  const routes = createGroupRoutes({
+    store, groupIsWorking: () => false, userName: () => "host", sendSequencer: new SendSequencer(),
+    instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer } }),
+    resolveReplyTarget: load("resolveReplyTarget", { store, roomFile }), startGroupTurn, clientMessage: (row: Message) => row,
+    publicGroupState: (g: object) => g, groupWithThread: (g: object) => g, broadcast: nop,
+  } as unknown as Parameters<typeof createGroupRoutes>[0]);
+  const response = async (route: "patchCard" | "postMessage" | "switchTask", body: object, subid = "") => {
+    const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const match = ["", id, subid] as RegExpMatchArray;
+    try {
+      if (route === "switchTask") await routes.switchTask(res as unknown as ServerResponse, match, new URL("http://localhost/?messages=0"));
+      else await routes[route](req, res as unknown as ServerResponse, match);
+      await queue.get(id);
+      return { status: res.writeHead.mock.calls[0][0] as number, body: JSON.parse(res.end.mock.calls[0][0]) };
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status) return { status, body: {} };
+      throw error;
+    }
+  };
+  const request = async (...args: Parameters<typeof response>) => (await response(...args)).status;
+  const post = (text: string, extra: object = {}) => request("postMessage", { text, threadId, ...extra });
+  const tap = async (q: Message, choice = "Yes") => {
+    const text = answerText(rows(), q, choice);
+    expect(await post(text, { cardId: q.id, answered: choice })).toBe(202);
+    return rows().findLast(m => m.role === "user")!;
+  };
+  return { store, members, group, threadId, rows, card, from, calls, response, request, post, tap, rule, steer };
+}
+
+it.each([false, true])("keeps an active pick before words completing an archived name (reply: %s)", async (reply) => {
+  const f = fixture(["QA", "QA review", "Lead"]);
+  f.rule("mentions");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  const line = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  const mentionIds = [f.members[0]!.id];
+  expect(await f.post("@QA review this", { mentionIds, replyToId: reply ? line.id : undefined })).toBe(202);
+  expect(f.calls).toEqual(["QA"]);
+  expect(f.rows().some(m => m.tool?.name.includes("archived"))).toBe(false);
+  f.rule("everyone");
+  expect(await f.post("@QA review this")).toBe(202);
+  expect(f.calls).toEqual(["QA"]);
+  expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+it.each([false, true])("broadcasts a picked @everyone before words completing an archived name (reply: %s)", async (reply) => {
+  const f = fixture(["QA", "everyone review", "Lead"]);
+  f.rule("mentions");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  const line = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  const text = "@everyone review this";
+  expect(await f.post(text, { mentionIds: ["__everyone__"], replyToId: reply ? line.id : undefined })).toBe(202);
+  expect(f.calls).toEqual(["QA", "Lead"]);
+  expect(f.rows().some(m => m.tool?.name.includes("archived"))).toBe(false);
+  f.rule("everyone");
+  expect(await f.post(text, { mentionIds: [] })).toBe(202);
+  expect(f.calls).toEqual(["QA", "Lead"]);
+  expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+it.each([false, true])("routes a legacy broadcast overlapping an archived name before Reply (reply: %s)", async (reply) => {
+  const f = fixture(["QA", "everyone review", "Lead"]);
+  f.rule("mentions");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  const line = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Earlier", from: f.from(2) });
+  expect(await f.post("@everyone review this", { replyToId: reply ? line.id : undefined })).toBe(202);
+  expect(f.calls).toEqual(["QA", "Lead"]);
+  expect(f.rows().filter(m => m.tool?.name.includes("archived"))).toHaveLength(1);
+});
+
+const longChoice = "Keep ".repeat(39) + "this plan and put the rest on hold";
+
+it.each(["", "K"])("accepts a choice cut at 200 characters (prefix: %s)", async (prefix) => {
+  const f = fixture();
+  const raw = prefix + longChoice;
+  const options = askUserChoices([raw, "No"]);
+  const ask = f.card(1, "Proceed?", options);
+  const row = await f.tap(ask, options[0]!);
+  expect(options[0]).toBe(raw.slice(0, 200).trimEnd());
+  expect(row.text).toBe(options[0]);
+  expect(waitingCards(f.rows())).toEqual([]);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it.each([false, true])("accepts a stored choice cut at a space with its exact quote (legacy: %s)", async (legacy) => {
+  const f = fixture();
+  const label = longChoice.slice(0, 200);
+  const ask = f.card(1, "Proceed?", [label, "No"]);
+  const newer = f.card(2, "Continue?");
+  const extra = legacy ? { cardId: ask.id } : { cardId: ask.id, answered: label };
+  if (legacy) expect(await f.request("patchCard", { answered: label }, ask.id)).toBe(200);
+  expect(await f.post(`Re: “Other?”\n${label}`, extra)).toBe(400);
+  expect(await f.post("No", { cardId: ask.id, answered: "No " })).toBe(400);
+  expect(await f.post(longChoice, { cardId: ask.id, answered: longChoice })).toBe(400);
+  expect(await f.post(answerText(f.rows(), ask, label), extra)).toBe(202);
+  expect(f.rows().filter(m => m.role === "user")).toMatchObject([{ answersCard: ask.id }]);
+  expect(f.store.row(f.threadId, ask.id)?.card?.answered).toBe(label.trimEnd());
+  expect(waitingCards(f.rows())).toEqual([newer.id]);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("publishes the chosen card to older peers after its linked reply, even with identical prompts", async () => {
+  const f = fixture();
+  const first = f.card(0, "Ready?"), second = f.card(1, "Ready?");
+  const published: Message[] = [];
+  f.store.onChange(change => {
+    if (change.type === "message" || change.type === "message.patch") published.push(change.message);
+  });
+  const line = await f.tap(first);
+  // A quote-only reader attributes the reply to the last matching subtitle.
+  expect(published).toMatchObject([line, { id: first.id, card: { answered: "Yes" } }]);
+  expect(waitingCards(f.rows())).toEqual([second.id]);
+  expect(await f.request("patchCard", { answered: "No" }, first.id)).toBe(409);
+  expect(f.calls).toEqual(["Unit1"]);
+});
+
+it("keeps the saved choice in a cold search window when neither page contains its answer", async () => {
+  const f = fixture();
+  const ask = f.card(0, "Ship it?");
+  const fill = (count: number) => {
+    for (let i = 0; i < count; i++) f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "Update" });
+  };
+  fill(500);
+  const answer = await f.tap(ask);
+  fill(250);
+  const cold = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const jump = cold.storedWindow(f.threadId, ask.id, 200)!.messages;
+  const tail = cold.messagesFor(f.threadId).slice(-200);
+  expect([...jump, ...tail].some(row => row.id === answer.id)).toBe(false);
+  expect(askStates(jump).get(jump[0]!)).toMatchObject({ state: "answered", reply: "Yes" });
+  expect(f.calls).toEqual(["Unit1"]);
+});
+
+it("answers a synced question outside the active path and honors its linked answer on another branch", async () => {
+  const f = fixture();
+  const root = f.store.appendMessage(f.threadId, { role: "user", kind: "text", text: "Start" });
+  const ask = f.card(1, "Ready?");
+  const sibling = f.store.appendMessage(f.threadId, { role: "bot", kind: "options", parentId: root.id,
+    from: f.from(2), card: { ...ask.card!, subtitle: "Continue?" } });
+  expect(waitingCards(f.store.activePath(f.threadId))).toEqual([sibling.id]);
+  expect(waitingCards(f.rows())).toEqual([ask.id, sibling.id]);
+  const answer = await f.tap(ask);
+  f.store.appendMessage(f.threadId, { role: "bot", kind: "text", parentId: ask.id, text: "Synced" });
+  expect(f.store.activePath(f.threadId).some(row => row.id === answer.id)).toBe(false);
+  expect(waitingCards(f.store.activePath(f.threadId))).toEqual([]);
+  // A peer may have synced just the linked row so far. It still blocks a second answer.
+  f.store.patchMessage(f.threadId, ask.id, { card: ask.card });
+  expect(waitingCards(f.store.activePath(f.threadId))).toEqual([ask.id]);
+  expect(await f.post("No", { cardId: ask.id, answered: "No" })).toBe(409);
+  expect(await f.request("patchCard", { dismissed: true }, ask.id)).toBe(409);
+  expect(f.rows().filter(m => m.answersCard === ask.id)).toEqual([answer]);
+  expect(waitingCards(f.rows())).toEqual([sibling.id]);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("returns the settled question and any linked answer to a stale room tap", async () => {
+  const f = fixture();
+  const ask = f.card(1, "Ready?");
+  const stale = (cardId: string) => f.response("postMessage", { threadId: f.threadId, text: "Yes", cardId, answered: "Yes" });
+  expect(await f.request("patchCard", { dismissed: true }, ask.id)).toBe(200);
+  expect(await stale(ask.id)).toMatchObject({ status: 409, body: { message: { id: ask.id, card: { dismissed: true } } } });
+  const next = f.card(2, "Continue?");
+  const answer = await f.tap(next, "No");
+  expect(await stale(next.id)).toMatchObject({ status: 409, body: { message: { id: next.id }, answer: { id: answer.id, answersCard: next.id } } });
+  expect(f.calls).toEqual(["Unit3"]);
+});
+
+it("validates a legacy choice PATCH but commits only the linked POST", async () => {
+  const f = fixture();
+  const ask = f.card(1, "Notify @everyone?");
+  const newer = f.card(2, "Continue?");
+  expect(await f.request("patchCard", { answered: "Yes" }, ask.id)).toBe(200);
+  expect(waitingCards(f.rows())).toEqual([ask.id, newer.id]);
+  expect(await f.request("patchCard", { answered: "Invalid" }, ask.id)).toBe(400);
+  expect(await f.post("Invalid", { cardId: ask.id })).toBe(400);
+  expect(await f.post("Re: “Other?”\nYes", { cardId: ask.id })).toBe(400);
+  expect(await f.post(answerText(f.rows(), ask, "Yes"), { cardId: ask.id })).toBe(202);
+  expect(waitingCards(f.rows())).toEqual([newer.id]);
+  expect(await f.response("patchCard", { answered: "No" }, ask.id)).toMatchObject({
+    status: 409, body: { message: { id: ask.id, card: { answered: "Yes" } }, answer: { answersCard: ask.id } },
+  });
+  expect(await f.post("No", { cardId: ask.id })).toBe(409);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("C0 explicit typed tag beats a reply, and a normal card tap reaches its asker", async () => {
+  const f = fixture();
+  const m = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", text: "previous", from: f.from(0) });
+  expect(await f.post("@Unit3 confirm", { replyToId: m.id })).toBe(202);
+  await f.tap(f.card(1, "Ready?"));
+  expect(f.calls).toEqual(["Unit3", "Unit2"]);
+});
+it("accepts one group choice after a task switch refused the previous attempt", async () => {
+  const f = fixture();
+  const other = f.store.createGroupTask(f.group.id, "second")!;
+  expect(await f.request("switchTask", {}, f.threadId)).toBe(200);
+  const q = f.card(1, "Ready?");
+  expect(await f.request("patchCard", { answered: "Yes" }, q.id)).toBe(200);
+  expect(waitingCards(f.rows())).toEqual([q.id]);
+  expect(await f.request("switchTask", {}, other.threadId)).toBe(200);
+  expect(await f.post("Yes", { cardId: q.id, answered: "Yes" })).toBe(409);
+  const persisted = new Store(() => ({ instanceId: "fake", model: "m" })).messagesFor(f.threadId);
+  expect(waitingCards(persisted)).toEqual([q.id]);
+  expect(persisted.filter(row => row.role === "user")).toEqual([]);
+  expect(f.calls).toEqual([]);
+  expect(await f.request("switchTask", {}, f.threadId)).toBe(200);
+  const sendId = "group-choice-000001";
+  const winner = { cardId: q.id, answered: "No", sendId };
+  const receipts = await Promise.all([f.post("No", winner), f.post("Yes", { cardId: q.id, answered: "Yes" })]);
+  expect(receipts).toEqual([202, 409]);
+  expect(await f.post("No", winner)).toBe(202);
+  expect(f.calls).toEqual(["Unit2"]);
+  const reloaded = new Store(() => ({ instanceId: "fake", model: "m" })).messagesFor(f.threadId);
+  expect(reloaded.filter(row => row.role === "user")).toEqual([expect.objectContaining({ text: "No", answersCard: q.id })]);
+  expect(waitingCards(reloaded)).toEqual([]);
+  expect(await f.request("patchCard", { dismissed: true }, q.id)).toBe(409);
+});
+
+it("Q2 a tap answers only the selected card when two bots ask the same question", async () => {
+  const f = fixture();
+  const a = f.card(0, "Ready?"), b = f.card(1, "Ready?");
+  expect(waitingCards(f.rows())).toEqual([a.id, b.id]);
+  const row = await f.tap(a);
+  expect(row.answersCard).toBe(a.id);
+  expect(waitingCards(f.rows())).toEqual([b.id]);
+  expect(f.calls).toEqual(["Unit1"]);
+});
+it("Q3 an automatically quoted @everyone in the question cannot fan out a Yes tap", async () => {
+  const f = fixture();
+  f.rule("mentions");
+  const q = f.card(1, "Should I notify @everyone tomorrow?");
+  f.card(2, "Anything else?");
+  const row = await f.tap(q);
+  expect(shownAnswer(row)).toBe("Yes");
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("a group choice remains open when its asker is unavailable or its option is invalid", async () => {
+  const f = fixture();
+  const question = f.card(1, "Ready?");
+  expect(await f.post("Skip", { cardId: question.id, answered: "Skip" })).toBe(400);
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  expect(await f.post("Yes", { cardId: question.id, answered: "Yes" })).toBe(409);
+  expect(waitingCards(f.rows())).toEqual([question.id]);
+  expect(f.calls).toEqual([]);
+  f.store.patchBot(f.members[1]!.id, { hidden: false });
+  await f.tap(question);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("M2 an archived bot's explicit tag must not dispatch an unaddressed room", async () => {
+  const f = fixture();
+  f.rule("everyone");
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  expect(await f.post("@Unit2 check this")).toBe(202);
+  const warnings = f.rows().filter(m => m.tool?.name.includes("archived")).length;
+  expect(warnings).toBe(1);
+  expect(f.calls).toEqual([]);
+  expect(await f.post("@Unit2 @Unit3 check this")).toBe(202);
+  expect(f.calls).toEqual(["Unit3"]);
+  expect(await f.post("@Unit2 @everyone check this")).toBe(202);
+  expect(f.calls).toEqual(["Unit3", "Unit1", "Unit3"]);
+});
+
+// Real host log, mirror and joined DB. Only transport and engine boundaries are local doubles.
+afterEach(() => {
+  configureRoomAsks(null);
+  closeJoinedDb();
+  closeAsksDb();
+  closeRoomsDb();
+});
+function paired() {
+  const f = fixture(["Unit1"]);
+  const roomId = createRoom("Test").id;
+  const group = f.store.patchGroup(f.group.id, { hosted: { roomId }, defaultResponder: { kind: "mentions" } }) as HostedGroup;
+  const owner = addPerson(roomId, "Seat1", ["Unit1"]);
+  const other = addPerson(roomId, "Seat2", ["Unit1", "Seat1"]);
+  const remote = addTeamBot(roomId, owner.id, "Unit2", "blue", ["Unit1", "Seat1", "Seat2"]);
+  const people = [owner, other].map(({ id, name }) => ({ id, name }));
+  configureRoomAsks({ store: f.store, hostName: () => "Host", instance: () => null, dispatch: vi.fn(), stopTurn: async () => { }, endSession: async () => { } });
+  const me = people[0]!;
+  saveJoined(roomId, "abcdefghijklmnop.wink.test", me, "wkg_" + "x".repeat(43));
+  setJoinedState(roomId, { version: 1, roomName: "Test", host: "Host", me, people, bots: f.members, teamBots: [remote], instructions: "" });
+  saveMyRoomBot(roomId, remote.id, "local-bot");
+  const thread: Message[] = [];
+  const starts: string[] = [];
+  const posts: string[] = [];
+  let busy = false;
+  const deps: MyRoomBotDeps = {
+    client: {
+      botSend: async (_r, id, text, replyToId) => {
+        posts.push(text);
+        expect(id).toBe(remote.id);
+        return { ok: true, value: doorEntry(teamBotSend(group, owner, remote, text, replyToId)) };
+      }, botPicture: vi.fn(), file: vi.fn()
+    },
+    bot: () => ({ id: "local-bot", name: "Test" }), busy: () => busy, hasTask: () => true, createTask: () => ({ threadId: "job" }),
+    startTurn: async (_b, _t, prompt) => { starts.push(prompt); }, readOnlyTurns: () => true, messagesFor: () => thread,
+    changed: () => { }, interrupt: vi.fn(async () => { }),
+  };
+  const turns = new MyRoomBotTurns(deps);
+  const put = (entry: JoinedEntry) => { addJoinedEntries(roomId, [entry], entry.seq); return entry; };
+  const hostLine = (text: string) => put(doorEntry(hostSend(group, text).entry));
+  const drain = () => new Promise<void>(resolve => setImmediate(resolve));
+  return {
+    ...f, group, owner, other, remote, people, thread, starts, posts, turns, roomId, put, hostLine, drain,
+    latest: () => recentRoomEntries(roomId, 1).at(-1)!, setBusy: (b: boolean) => { busy = b; }
+  };
+}
+
+it.each([false, true])("routes a hosted choice to its asker (steering: %s)", async (steering) => {
+  const f = paired();
+  const asker = f.members[0]!;
+  const card = f.card(0, "Can @Unit2 confirm this?");
+  f.card(0, "One more question?");
+  if (steering) {
+    f.store.patchBot(asker.id, { busy: true });
+    f.store.patchGroup(f.group.id, { busyBotId: asker.id });
+  }
+  const row = await f.tap(card);
+  expect(row).toMatchObject({ answersCard: card.id, askedBy: asker.id, ...(steering ? { steered: true } : {}) });
+  expect(f.store.row(f.threadId, card.id)?.card?.answered).toBe("Yes");
+  expect(f.steer).toHaveBeenCalledTimes(steering ? 1 : 0);
+  expect(f.calls).toEqual(steering ? [] : ["Unit1"]);
+  f.turns.heard(f.roomId, f.put(doorEntry(f.latest())));
+  await f.drain();
+  expect(f.starts).toEqual([]);
+});
+
+it("P2 host can reply to a teammate photo with or without a caption", async () => {
+  const f = paired();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAffyRPwAAAABJRU5ErkJggg==", "base64");
+  const req = Object.assign(Readable.from([png]), { headers: { "content-length": String(png.length) } });
+  const file = await saveRoomFile(req as any, f.roomId, { owner: f.owner.id, name: "one.png", uploadId: "room-img-0123456789" });
+  const statuses: number[] = [];
+  const linked: boolean[] = [];
+  for (const caption of ["Photo", ""]) {
+    const { message, entry } = hostedSend(f.group, { kind: "person", id: f.owner.id }, caption, undefined, undefined, [file.id]);
+    expect(f.store.row(f.threadId, message.id)?.roomFiles?.[0]?.id).toBe(file.id);
+    statuses.push(await f.post("Got it", { replyToId: message.id }));
+    linked.push(f.latest().replyToId === entry.id);
+  }
+  expect({ statuses, linked }).toEqual({ statuses: [202, 202], linked: [true, true] });
+});
+it.each([false, true])("J1 a joined bot keeps a stopped fragment local (provider ok: %s)", async (ok) => {
+  const f = paired();
+  const q = f.hostLine("@Unit2 draft a summary");
+  f.turns.heard(f.roomId, q);
+  await f.drain();
+  expect(f.starts).toHaveLength(1);
+  const stream = stoppedReplies((_id, row) => f.thread.push({ ...row, role: "bot", kind: "text", stopped: true, id: "s", at: 1 }));
+  stream.observe({ type: "content.delta", threadId: "job", turnId: "t", streamKind: "assistant_text", delta: "The verdict is", provider: "fake" } as Parameters<typeof stream.observe>[0], () => undefined);
+  await f.turns.stopMine(f.roomId);
+  stream.observe({ type: "turn.completed", threadId: "job", turnId: "t", ok } as Parameters<typeof stream.observe>[0], () => "cancelled");
+  expect(f.thread[0]?.stopped).toBe(true);
+  await f.turns.settled("job", ok);
+  expect(f.posts).toEqual([]);
+  expect(f.latest().id).toBe(q.id);
+  const next = f.hostLine("@Unit2 draft another summary");
+  f.turns.heard(f.roomId, next);
+  await f.drain();
+  expect(f.starts).toHaveLength(2);
+  f.thread.push({ id: "complete", at: 2, role: "bot", kind: "text", text: "The full summary." });
+  await f.turns.settled("job", true);
+  expect(f.posts).toEqual(["The full summary."]);
+  expect(f.latest().replyToId).toBe(next.id);
+});
+
+it("does not publish saved text from a failed joined bot turn", async () => {
+  const f = paired();
+  const ask = f.hostLine("@Unit2 draft a summary");
+  f.turns.heard(f.roomId, ask);
+  await f.drain();
+  f.thread.push({ id: "partial", at: 1, role: "bot", kind: "text", text: "I started the summary." });
+  await f.turns.settled("job", false);
+  expect(f.posts).toEqual([]);
+  expect(f.turns.turn(f.roomId, f.remote.id)).toEqual({ error: "failed" });
+});
+it("C2 a plain reply to a joined bot starts it exactly once", async () => {
+  const f = paired();
+  const original = f.put(doorEntry(teamBotSend(f.group, f.owner, f.remote, "A report")));
+  const line = f.rows().find(m => m.roomEntryId === original.id)!;
+  expect(await f.post("Explain", { replyToId: line.id })).toBe(202);
+  f.turns.heard(f.roomId, f.put(doorEntry(f.latest())));
+  await f.drain();
+  expect(f.starts).toHaveLength(1);
+  await f.turns.settled("job", true);
+});
+it.each([0, WINDOW_ENTRIES + 1])("J3 queued bot still sees the line immediately before its ask after %i later rows", async (n) => {
+  const f = paired();
+  f.setBusy(true);
+  f.hostLine("The answer is 407 crates");
+  const question = f.hostLine("@Unit2 how many crates did I just say?");
+  f.turns.heard(f.roomId, question);
+  expect(f.turns.turn(f.roomId, f.remote.id)).toEqual({ waiting: true });
+  for (let i = 0; i < n; i++)f.hostLine("Later update " + i);
+  f.setBusy(false);
+  f.turns.drain();
+  await f.drain();
+  expect(f.starts).toHaveLength(1);
+  expect(f.starts[0]).toContain("how many crates");
+  expect(f.starts[0]).not.toContain("Later update");
+  await f.turns.settled("job", true);
+  expect(f.starts[0]).toContain("407 crates");
+});
+
+it("L1 clearing an unread flag does not materialize any cold group history", async () => {
+  const f = fixture(["Unit1"]);
+  const { group, store } = f;
+  const blockedThread = store.createGroupTask(group.id, "Waiting task")!.threadId;
+  const waiting: Message = {
+    id: "permission", at: 1, role: "bot", kind: "options",
+    card: { title: "Permission", subtitle: "Allow this request?", options: ["Allow", "Deny"], requestId: "request" },
+  };
+  replaceThread(blockedThread, [waiting], waiting.id);
+  const fresh = new Store(() => ({ instanceId: "fake", model: "m" }));
+  fresh.patchGroup(group.id, { unread: true });
+  const threads = fresh.groupTasks(group.id).map((task) => task.threadId);
+  expect(threads.every((id) => !fresh.loaded(id))).toBe(true);
+  const routes = createGroupRoutes({
+    store: fresh, groupIsWorking: () => false, publicGroupState: (g: object) => g, broadcast: () => {},
+  } as unknown as Parameters<typeof createGroupRoutes>[0]);
+  const patch = async (body: object) => {
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
+    await routes.patch(req, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    return res.writeHead.mock.calls[0][0];
+  };
+  expect(await patch({ unread: false })).toBe(200);
+  expect(fresh.group(group.id)?.unread).toBe(false);
+  expect(threads.every((id) => !fresh.loaded(id))).toBe(true);
+  expect(await patch({ bulletin: "New bulletin" })).toBe(409);
+});

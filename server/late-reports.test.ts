@@ -7,7 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { testHome } from "./testing/test-home.ts";
 import { z } from "zod";
 
-import { installOrbitMsg, orbitBinFiles } from "../electron/terminal-mailbox.mjs";
+import { installOrbitMsg, orbitBinFiles, postPaneNote } from "../electron/terminal-mailbox.mjs";
 import { deliverMailboxOutbox } from "../electron/mailbox-outbox.mjs";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
@@ -68,6 +68,7 @@ async function fixture(auto: (scope: { pane: string; bot: string; teacher: strin
   delete env.ORBIT_REPORT_SIGNAL;
   const notes = () => store.activePath(bot.threadId).filter(message => message.kind === "note");
   return { root, profile, bin, server, port, url, env, headers, notes,
+    mailbox: { url, token: secret }, scope: { pane, bot: bot.id, teacher: bot.id },
     counts: () => ({ pings, attention, arrived }),
     requests: () => requests,
     loseNextReply() { loseReply = true; },
@@ -75,6 +76,22 @@ async function fixture(auto: (scope: { pane: string; bot: string; teacher: strin
     post: (payload: TestReport) => fetch(`${url}/api/mailbox`, { method: "POST", headers, body: JSON.stringify(payload) }),
   };
 }
+
+it("accepts a deferred turn end only from the host and retains one receipt after restart", async () => {
+  let identity: MailboxIdentity | undefined;
+  const f = await fixture(async (_scope, _text, original) => { identity = original; return true; });
+  const payload = { text: "**PASS** static review only", kind: "auto", messageId: randomUUID(), sentAt: Date.now() };
+  expect(await (await f.post(payload)).json()).toEqual({ ok: true, deferred: true });
+  if (!identity?.messageId) throw new Error("missing deferred identity");
+  const final = { ...identity, messageId: identity.messageId, turnEnded: true as const };
+  expect((await f.post({ text: payload.text, ...final })).status).toBe(403);
+  await postPaneNote(f.mailbox, f.scope, payload.text, fetch, final);
+  f.rebuild();
+  await postPaneNote(f.mailbox, f.scope, payload.text, fetch, final);
+  expect(f.notes()).toHaveLength(1);
+  expect(f.notes()[0]).toMatchObject({ workerSessionId: f.scope.pane, queuedReport: { turnEnded: true, sentAt: payload.sentAt } });
+  expect(f.counts()).toEqual({ pings: 1, attention: 1, arrived: 1 });
+});
 
 it("defers an auto post before storage and stores a plain note if the watcher is unavailable", async () => {
   let available = true;

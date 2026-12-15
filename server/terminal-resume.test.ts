@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { listedRuns, workerRuns } from "../src/lib/worker-runs.ts";
+import { latestPaneRun, listedRuns, workerRuns } from "../src/lib/worker-runs.ts";
+import { sidebarWorkerStatus } from "../src/lib/worker-status.ts";
+import { commitLaunchNote } from "./launch-note.ts";
+import { planPaneDelivery } from "./pane-delivery.ts";
 import { relayVerdict, requestCredentials } from "./phone-auth.ts";
 import { buildRemoteSetCookie } from "./remote-access.ts";
 import { Store } from "./store.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
+import { workerPermissions } from "./worker-permissions.ts";
 
 const ACCESS = { url: "http://127.0.0.1:52150", token: "bridge-token" };
 const PANE = "0f3c9a1e-1111-4222-8333-944455556666";
@@ -41,6 +45,71 @@ function fixture(state: SettledState = "done") {
 }
 
 describe("terminal resume route", () => {
+  const main = { sessionId: PANE, main: true };
+  it.each([
+    ["malformed JSON", "{", "Unknown terminal"],
+    ["null snapshot", "null", "Unknown terminal"],
+    ["missing session", "{}", "Unknown terminal"],
+    ["null session", '{"sessionId":null}', "Unknown terminal"],
+    ["numeric session", '{"sessionId":42}', "Unknown terminal"],
+    ["empty session", '{"sessionId":""}', "Unknown terminal"],
+    ["array session", '{"sessionId":[]}', "Unknown terminal"],
+    ["another session", JSON.stringify({ sessionId: PANE + "-other" }), "Unknown terminal"],
+    ["null pane", JSON.stringify({ sessionId: PANE, panes: [null] }), "Unknown terminal"],
+    ["unlisted session", JSON.stringify({ sessionId: PANE, panes: [{ sessionId: PANE + "-other" }] }), "Unknown terminal"],
+    ["main before invalid pane", JSON.stringify({ sessionId: PANE, panes: [main, {}] }), "main terminal"],
+    ["main after null pane", JSON.stringify({ sessionId: PANE, panes: [null, main] }), "main terminal"],
+  ])("keeps a verified request on both paths for %s", async (_reason, body, error) => {
+    const f = fixture("working");
+    const { id, threadId } = f.bot;
+    const ask = f.store.appendMessage(threadId, {
+      role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+      text: "[pane 0f3c9a1e] PERMISSION: Review",
+    });
+    f.fetchImpl.mockImplementation(async () => new Response(body));
+    const path = f.store.activePath(threadId);
+    const appendMessage = vi.fn(() => ({ id: "resume" }));
+    const response = error === "main terminal" ? { status: 200, body: { resumed: false } } : { status: 404, body: { error } };
+    await Promise.all([
+      expect.soft(f.post()).resolves.toEqual(response),
+      expect.soft(commitLaunchNote({
+        access: ACCESS, botId: id, threadId, activePath: () => path, appendMessage,
+      }, PANE, true, f.fetchImpl)).resolves.toEqual({ error }),
+    ]);
+    expect(appendMessage).not.toHaveBeenCalled();
+    expect(f.rows()).toEqual([]);
+    expect(f.stateNow()).toBe("waiting");
+    expect(workerPermissions(threadId, f.store.activeLeaf(threadId)).map(row => row.id)).toEqual([ask.id]);
+    expect(planPaneDelivery(f.store.activePath(threadId), new Set(), {}, 8192).waitIds).toEqual(new Set([ask.id]));
+  });
+
+  it("accepts a matching session from a host without a pane list", async () => {
+    const f = fixture("waiting");
+    f.fetchImpl.mockImplementation(async () => Response.json({ sessionId: PANE, label: LABEL }));
+    const { id, threadId } = f.bot;
+    expect(await commitLaunchNote({
+      access: ACCESS, botId: id, threadId, activePath: () => f.store.activePath(threadId), appendMessage: () => ({ id: "resume" }),
+    }, PANE, true, f.fetchImpl)).toEqual({ messageId: "resume" });
+    expect(await f.post()).toMatchObject({ status: 201, body: { resumed: true } });
+    expect(f.stateNow()).toBe("working");
+  });
+
+  it("keeps the wait when a failed bridge read has a null error body", async () => {
+    const f = fixture("waiting");
+    f.fetchImpl.mockResolvedValueOnce(Response.json(null, { status: 503 }));
+    expect(await f.post()).toEqual({ status: 404, body: { error: "Unknown terminal" } });
+    expect(f.rows()).toEqual([]);
+    expect(f.stateNow()).toBe("waiting");
+  });
+
+  it("rejects a bridge reply for another session with the same prefix", async () => {
+    const f = fixture("waiting");
+    f.snapshot.sessionId = PANE.slice(0, 8) + "-other";
+    expect((await f.post()).status).toBe(404);
+    expect(f.rows()).toEqual([]);
+    expect(f.stateNow()).toBe("waiting");
+  });
+
   it.each(["done", "failed", "blocked", "waiting"] as const)("marks a %s worker working with the existing launch note", async (state) => {
     const f = fixture(state);
     const result = await f.post();
@@ -62,6 +131,52 @@ describe("terminal resume route", () => {
     const f = fixture(state);
     expect(await f.post()).toEqual({ status: 200, body: { resumed: false } });
     expect(f.rows()).toEqual([]);
+  });
+
+  it.each([8, 12])("resumes the full session behind a unique %i-character prefix", async length => {
+    const f = fixture("working");
+    const ask = f.store.appendMessage(f.bot.threadId, {
+      role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+      text: "[pane 0f3c9a1e] PERMISSION: Review",
+    });
+    const input = { sessionId: PANE.slice(0, length), afterMessageId: ask.id };
+    expect(await terminalResumeResponse(f.context, f.bot.id, input, f.fetchImpl)).toMatchObject({ status: 201 });
+    expect(f.rows()[0]?.text).toContain(`\nSession: ${PANE}\n`);
+    expect(f.stateNow()).toBe("working");
+  });
+
+  it("keeps a newer permission that arrived while resolving a prefix", async () => {
+    const f = fixture();
+    f.fetchImpl.mockImplementationOnce(async () => {
+      f.store.appendMessage(f.bot.threadId, {
+        role: "bot", kind: "note", workerPermission: "open", workerSessionId: PANE,
+        text: "[pane 0f3c9a1e] PERMISSION: Review",
+      });
+      return Response.json(f.snapshot);
+    });
+    expect(await terminalResumeResponse(f.context, f.bot.id, { sessionId: PANE.slice(0, 8) }, f.fetchImpl)).toEqual({ status: 200, body: { resumed: false } });
+    expect(f.stateNow()).toBe("waiting");
+  });
+
+  it("keeps a differently titled completion selected through a quiet close and progress", async () => {
+    const f = fixture("none");
+    const { threadId } = f.bot;
+    const stamp = Date.now() - 10_000;
+    const row = { role: "bot", kind: "note", workerSessionId: PANE } as const;
+    const prefix = `[pane 0f3c9a1e] [${LABEL}] `;
+    f.store.appendMessage(threadId, { role: "bot", kind: "launch", at: stamp, text: `Launched ${LABEL}\nSession: ${PANE}` });
+    f.store.appendMessage(threadId, { ...row, at: stamp + 1, text: prefix + "PERMISSION: Review", workerPermission: "open" });
+    f.store.appendMessage(threadId, { ...row, at: stamp + 2, text: prefix + "DONE Delivery branch=x sha=y dirty=no" });
+    const close = f.store.appendMessage(threadId, { ...row, at: stamp + 3, text: prefix + "PERMISSION CLOSED: Done", workerPermission: "closed", quiet: true });
+    expect.soft(f.stateNow()).toBe("done");
+    f.store.appendMessage(threadId, { ...row, at: stamp + 4, text: prefix + "Result saved." });
+    const messages = f.store.activePath(threadId);
+    const runs = workerRuns(messages);
+    expect(runs.some(run => run.messageIds.includes(close.id))).toBe(true);
+    expect.soft(latestPaneRun(runs, PANE)).toMatchObject({ nick: "Delivery", state: "done" });
+    expect.soft(sidebarWorkerStatus(messages, [LABEL], () => "active")).toBe("");
+    expect(await f.post()).toMatchObject({ status: 201 });
+    expect(f.stateNow()).toBe("working");
   });
 
   it("adds no row for the main terminal even when its transcript contains a run", async () => {

@@ -62,6 +62,13 @@ describe("document uploads", () => {
     expect(basename(saved.path)).toMatch(/^[a-f0-9-]{36}\.docx$/);
   });
 
+  it("keeps uploaded mixed-case document paths readable after a switch", async () => {
+    const { storedAttachment } = await import("./attachments.ts");
+    const saved = await uploadRequest("report.PdF", [Buffer.from("document")]);
+    expect(storedAttachment(saved.path)).toBe(true);
+    expect(storedAttachment(saved.path + ".exe")).toBe(false);
+  });
+
   it("accepts 25 MB and rejects a stream over the limit with status 413", async () => {
     const bytes = Buffer.alloc(25 * 1024 * 1024);
     expect((await uploadRequest("limit.PDF", [bytes])).bytes).toBe(bytes.length);

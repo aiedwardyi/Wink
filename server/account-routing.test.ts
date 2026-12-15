@@ -490,6 +490,7 @@ describe("engine default account routing", () => {
       instanceForBot: (bot: BotRecord, threadId?: string) => f.controller.bots?.instance(bot, threadId) ?? null,
       answerRequest: respond, requestBehavior: () => "allow", resolveAndSendRoutine: () => false,
       routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: () => {} },
+      turnStartClaims: new Map(), dispatchedAt: () => undefined,
       bumpTurnEpoch: () => 1, markThreadInterrupted: () => {}, flushInterruptedTask: () => null,
       closeOpenApprovals: () => {}, releaseInterruptedBot: () => {}, broadcast: () => {},
       botHasActiveTurn: () => true,

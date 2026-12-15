@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
-import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, readMailboxBody, splitReportPath } from "./mailbox.ts";
-import type { createMailboxReceipts } from "./mailbox-receipts.ts";
+import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
+import { MAILBOX_RECEIPT_WINDOW_MS, type createMailboxReceipts } from "./mailbox-receipts.ts";
+import { supersededReport } from "./worker-permissions.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import type { MailboxIdentity } from "./mailbox.ts";
 
@@ -8,7 +9,7 @@ type Scope = { pane: string; bot: string; teacher: string };
 type Kind = "report" | "auto" | "stall" | undefined;
 type Dependencies = {
   secret: string;
-  store: Pick<Store, "bots" | "appendMessage">;
+  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf">;
   receipts: ReturnType<typeof createMailboxReceipts>;
   origin: string;
   label: (scope: Scope) => Promise<string | null>;
@@ -31,6 +32,23 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   if (!recipient) return { status: 404, body: { error: "no such bot" } };
   const source = { ...recipient };
   const input = parsed.data;
+  if (input.turnEnded) {
+    const proof = req.headers["x-orbit-permission"];
+    const headers = { ...req.headers, authorization: Array.isArray(proof) ? undefined : proof };
+    if (!input.messageId || input.sentAt === undefined || input.permission || input.kind ||
+      !mailboxScope(headers, deps.secret, permissionGrant(input.messageId, `turn-end:${input.sentAt}`, input.text)).ok) {
+      return { status: 403, body: { error: "invalid host event" } };
+    }
+  }
+  if (input.permission) {
+    const proof = req.headers["x-orbit-permission"];
+    const headers = { ...req.headers, authorization: Array.isArray(proof) ? undefined : proof };
+    if (!input.messageId || input.kind || input.queued || !mailboxScope(headers, deps.secret, permissionGrant(input.messageId, input.permission, input.text)).ok) {
+      return { status: 403, body: { error: "invalid host event" } };
+    }
+  } else if (/^\s*PERMISSION(?: CLOSED)?:/i.test(input.text)) {
+    return { status: 400, body: { error: "reserved host note" } };
+  }
   let kind = input.kind;
   let accepted = false;
   const result = await deps.receipts.accept(scope, input.messageId, async key => {
@@ -49,10 +67,24 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
       const linked = splitReportPath(note);
       note = `${linked.text}\n(sent ${time} while Wink was closed)${linked.path ? `\n[truncated]\nFull report: ${linked.path}` : ""}`;
     }
-    const row: Omit<Message, "id" | "at"> = { role: "bot", kind: "note", text: note, origin: deps.origin };
+    const row: Omit<Message, "id" | "at"> = { role: "bot", kind: "note", text: note, origin: deps.origin, workerSessionId: scope.pane };
     if (key) row.mailbox = { key };
+    // Only a scoped, deduplicated outbox report can be older than its receipt.
+    // The hint cannot grant a resume, change a permission, or date a row in the future.
+    if (key && ((kind === "report" && input.queued) || input.turnEnded) && input.sentAt !== undefined) {
+      const now = Date.now();
+      if (input.sentAt >= now - MAILBOX_RECEIPT_WINDOW_MS && input.sentAt <= now) {
+        const historical = supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, input.sentAt);
+        row.queuedReport = { sentAt: input.sentAt, historical: historical || undefined, turnEnded: input.turnEnded };
+        // Deliver the receipt, but do not retire the host's current command.
+        if (historical) kind = undefined;
+      }
+    }
+    // Closing a permission wait updates the same row without a second wake or ping.
+    if (input.permission) row.workerPermission = input.permission;
+    if (input.permission === "closed") row.quiet = true;
     const message = deps.store.appendMessage(source.threadId, row);
-    accepted = true;
+    accepted = !row.quiet;
     return { ok: true, id: message.id };
   }, input.kind !== "auto").catch(error => {
     if (error.status === 400) return { error: "empty message" };

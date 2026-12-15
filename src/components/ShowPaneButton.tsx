@@ -24,9 +24,9 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
   const hasWorkers = listed.length > 0;
   const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal || workers?.jobs);
   const counts = workerCounts(listed);
-  const total = openWorkerCount(listed);
+  const total = openWorkerCount(listed, workers?.livePanes);
   const first = listed[0];
-  const badge = first && counts.working > 0;
+  const badge = first && total > 0 && (counts.working > 0 || counts.waiting > 0);
   const checking = watch?.threadId === threadId;
   const open = checking || paneOpen;
   useLayoutEffect(() => {
@@ -66,7 +66,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
       {open ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
       {badge && (
         <span aria-hidden data-worker-badge={total} data-worker-state={first.state} className={cn(COUNT_BADGE, WORKER_STATUS[first.state].dot, WORKER_STATUS[first.state].ink, "ring-panel")}>
-          {counts.working > 0 ? total : null}
+          {total}
         </span>
       )}
     </button>

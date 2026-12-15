@@ -14,9 +14,9 @@ interface Row {
   card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean };
 }
 
-export type AskState =
+export type AskState<T extends Row = Row> =
   | { state: "waiting" }
-  | { state: "answered"; reply: string; by?: Row }
+  | { state: "answered"; reply: string; by?: T }
   | { state: "dismissed" }
   | { state: "superseded" }
   | { state: "askedAgain" };
@@ -70,8 +70,8 @@ const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.bo
  * an older card closes as the person types past it or a newer card arrives. */
 /** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path.
  * `cut`: rows above `messages` were not loaded, so a quote naming none of these cards answers one of those. */
-export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState> {
-  const states = new Map<T, AskState>();
+export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState<T>> {
+  const states = new Map<T, AskState<T>>();
   const asked: T[] = [];
   let open: T[] = [];
   const answer = (card: T, text: string, by: T) => {
@@ -99,14 +99,21 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     }
     if (!answersQuestion(message)) continue;
     const text = message.text ?? "";
+    if (message.answersCard) {
+      const card = open.find((candidate) => candidate.id === message.answersCard);
+      if (card) {
+        const prefix = answerPrefix(card);
+        answer(card, text.startsWith(prefix) ? text.slice(prefix.length) : text, message);
+      }
+      continue;
+    }
     const quoted = text.startsWith("Re: “") ? asked.findLast((card) => text.startsWith(answerPrefix(card))) : undefined;
     if (quoted) {
       if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
     // an answer to a card above these rows answers nothing here
-    if (message.answersCard ? !asked.some((card) => card.id === message.answersCard) : cut && QUOTED.test(text)) continue;
-    // a tapped choice can arrive before its answered patch
+    if (cut && QUOTED.test(text)) continue;
     const latest = asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {
       if (open.includes(latest)) answer(latest, text, message);
@@ -116,7 +123,14 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     if (top && (!top.card!.staysOpen || !top.card!.options?.length)) answer(top, text, message);
   }
   // replayed as if open, an answered card keeps the lines it held, so its patch settles no other question
-  for (const card of asked) if (card.card!.answered) states.set(card, { state: "answered", reply: firstLine(card.card!.answered) });
+  for (const card of asked) {
+    if (!card.card!.answered) continue;
+    const reply = firstLine(card.card!.answered);
+    const state = states.get(card);
+    // Keep the exact linked row for clients reconciling a stale choice.
+    if (state?.state === "answered" && state.by?.answersCard && state.reply === reply) continue;
+    states.set(card, { state: "answered", reply });
+  }
   return states;
 }
 

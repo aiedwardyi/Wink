@@ -157,7 +157,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       window.removeEventListener("focus", read);
       document.removeEventListener("visibilitychange", read);
     };
-  }, [base, roomId, room?.unread, seq, state.selectedId, state.workspaceOpen, preview]);
+  }, [base, roomId, room?.unread, seq, state.selectedId, state.workspaceOpen, state.appSettingsOpen, state.pluginsOpen, preview]);
   return (
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={myTurns.some((bot) => bot.working) || Boolean(chain)} threadId={base} hidden={hidden} sendRef={sceneSend} />}

@@ -47,12 +47,12 @@ afterEach(() => {
 });
 
 describe("chat header worker badge", () => {
-  it.each([false, true])("shows no badge for one waiting worker with none running with phone=%s", async (phone) => {
+  it.each([false, true])("shows a badge for one waiting worker with none running with phone=%s", async (phone) => {
     const { header, unmount } = await mount(1, phone);
     try {
       expect(header.querySelector("[data-worker-strip]")).toBeNull();
       const button = header.querySelector("[data-show-pane-button]")!;
-      expect(button.querySelector("[data-worker-badge]")).toBeNull();
+      expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("1");
       expect(button.getAttribute("title")).toBe("Side pane");
       expect(button.getAttribute("aria-label")).toBe("0 working, 1 waiting, 0 failed, 0 done. Show workers");
       expect(header.querySelector("[data-worker-status]")).toBeNull();

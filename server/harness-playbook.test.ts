@@ -361,7 +361,7 @@ describe("harness playbook", () => {
     expect(prompt).toContain("CURRENT gets at most one short follow-up on");
     expect(prompt).toContain("anything more goes to a FRESH worker in the same worktree");
     expect(prompt).toContain("Default workers to high effort");
-    expect(prompt.replace(/\s+/g, " ")).toContain("Only when the user turns max mode on, use max for hard bugs, QA (Opus 5.5), verification and audits. Fable: code audits only, at xhigh.");
+    expect(prompt.replace(/\s+/g, " ")).toContain("Astra audits and design use max effort by default.");
   });
 
   it("gives every worker the general card, ship and answer rules", () => {
@@ -406,7 +406,15 @@ describe("harness playbook", () => {
 
   it("matches the model to the job", () => {
     const picks = modelPicksPrompt();
-    expect(picks).toContain("Spread jobs across engines so no single plan runs out. Tell the user each pick with a one-sentence reason.");
+    expect(picks).toContain("Pick only from engines the user is signed in to. Honor explicit user choices.");
+    expect(picks).toContain("Builds and bug fixes use GPT-6.3 Astra at high effort.");
+    expect(picks).toContain("Code and security audits use GPT-6.3 Astra at max effort.");
+    expect(picks).toContain("Design and UI use GPT-6.3 Astra at max effort.");
+    for (const platform of ["win32", "darwin", "linux"] as const) {
+      const loaded = loadHarnessPlaybook(undefined, undefined, platform);
+      expect(modelPicksPrompt(loaded)).toBe(picks);
+      expect(modelPicksPrompt(harnessPlaybookBody(loaded))).toBe(picks);
+    }
     expect(picks).toContain("Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.");
     expect(picks).toContain("Fable 5.2 at xhigh, code audits only.");
     expect(modelPicksPrompt("x\r\n- Match the model to the job a.\r\n  - B: c.\r\n- Next.")).toBe(" Match the model to the job a. B: c.");

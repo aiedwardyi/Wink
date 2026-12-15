@@ -8,7 +8,7 @@ import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showPeople, tabKey, takeFolder, usePanePulse, usePaneTabs, usePeopleThread, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showPeople, tabKey, takeFolder, usePanePulse, usePaneTabs, usePeopleThread, watchFolder, watchText, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -317,6 +317,11 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   }, [src]);
 
   useEffect(() => {
+    if (item.kind !== "text" || /[?&]sha=/.test(src)) return;
+    return watchText(item, () => setLoads(n => n + 1));
+  }, [item, src]);
+
+  useEffect(() => {
     if (item.kind !== "text") return;
     let alive = true;
     fetch(src)
@@ -329,11 +334,12 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         if (body.length > TEXT_MAX) throw new Error("unshowable");
         if (!alive) return;
         setText(body);
+        setFailed(false);
         setReady(true);
       })
       .catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, [item.kind, src]);
+  }, [item.kind, src, loads]);
 
   // Resolve the page's grant in the app; the opaque frame cannot authenticate itself. A page kit takes the skin's colors from the URL, so a new skin reloads it.
   useEffect(() => {

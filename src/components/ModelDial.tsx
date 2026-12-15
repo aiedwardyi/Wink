@@ -128,7 +128,7 @@ const faceWarm = { done: false };
 
 // A face's first open pays its first style, layout and code warm-up (about twice a later open); desktop pays it once per page at idle,
 // on a hidden face the picker mounts for one frame. True while that face should be mounted.
-export function useDialWarm(enabled: boolean, open: boolean, light: boolean): boolean {
+export function useDialWarm(enabled: boolean, open: boolean, usesSilk: boolean): boolean {
   const desktop = useMatch(DIAL_QUERY, enabled);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
@@ -140,7 +140,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
         if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
         faceWarm.done = true;
         // Hidden CSS backgrounds fetch without decoding. Warm the cache without retaining the image.
-        if (light) {
+        if (usesSilk) {
           const silk = new Image();
           silk.src = dialSilk;
           silk.decode().catch(() => undefined);
@@ -152,7 +152,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
       clearTimeout(timer);
       if (idle) window.cancelIdleCallback(idle);
     };
-  }, [desktop, open, light]);
+  }, [desktop, open, usesSilk]);
   useEffect(() => {
     if (!warm) return;
     const frame = requestAnimationFrame(() => setWarm(false));
@@ -164,7 +164,7 @@ export function useDialWarm(enabled: boolean, open: boolean, light: boolean): bo
 export type ModelDialHandle = { key: (event: ReactKeyboardEvent) => boolean };
 
 type ModelDialProps = {
-  light: boolean;
+  surface: "silk" | "atelier" | "sage" | "astra-dark" | undefined;
   rows: PickerRow[];
   draft: ModelSelection;
   canCommit: (selection: ModelSelection) => boolean;
@@ -197,7 +197,7 @@ function Odometer({ value, int, dec }: { value: number | undefined; int: number;
   );
 }
 
-export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
+export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
   const { t } = useI18n();
   const phone = useMatch(`${PHONE_DIAL_QUERY}, ${NARROW_DIAL_QUERY}`, true);
   const models = pickerModels(rows);
@@ -213,7 +213,7 @@ export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, hand
   const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
   const labLocked = rows[lab] ? locked(rows[lab]!) : false;
   const pickable = canCommit(draft);
-  const accent = (row?: PickerRow) => light && !max ? "var(--dial-blue)" : modelFamilyAccent(row?.instance.driverKind);
+  const accent = (row?: PickerRow) => modelFamilyAccent(row?.instance.driverKind);
   const step = 360 / Math.max(count, 1);
   const labStep = 360 / Math.max(rows.length, 1);
   const names = models.map((model) => {
@@ -487,7 +487,7 @@ export function ModelDial({ light, rows, draft, canCommit, onDraft, onSave, hand
   };
 
   return (
-    <div ref={stageRef} className="model-dial" data-light={light || undefined}>
+    <div ref={stageRef} className="model-dial" data-light={surface === "silk" || undefined} data-clear-face={surface}>
       <div ref={stage} className="dial-stage" style={stageStyle} data-max={max || undefined} data-phone={phone || undefined}>
         {sized && <>
         <div className="dial-layer dial-scene" aria-hidden>

@@ -10,7 +10,7 @@ import { steersSend } from "./send-deliver.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 
 export type RoomSteerDeps = {
-  store: Pick<Store, "bot" | "group" | "appendMessage" | "patchMessage" | "activePath">;
+  store: Pick<Store, "bot" | "group" | "appendMessage" | "activePath">;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   userName: () => string;
 };
@@ -29,6 +29,7 @@ export async function steerRoomSend(
   sendSeq?: number,
   sentAfterId?: string | null,
   mentionIds?: string[],
+  choiceAskerId?: string,
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
   if (!busy?.busy) return null;
@@ -36,9 +37,11 @@ export async function steerRoomSend(
   const path = store.activePath(threadId);
   const members = group.memberIds.flatMap((id) => store.bot(id) ?? []);
   // a typed line answers the open question, so its asker takes it; a mention still wins
-  const askerId = scanQuestion(path)?.from?.botId;
-  const asker = members.find((member) => !member.hidden && member.id === askerId) ?? busy;
-  const [only, ...others] = groupResponders(group, text, members, { kind: "member", botId: asker.id }, replyTo, mentionIds);
+  const askerId = choiceAskerId ?? scanQuestion(path)?.from?.botId;
+  const asker = members.find((member) => !member.hidden && member.id === askerId);
+  const [only, ...others] = choiceAskerId
+    ? (asker ? [asker] : [])
+    : groupResponders(group, text, members, { kind: "member", botId: (asker ?? busy).id }, replyTo, mentionIds);
   if (only?.id !== busy.id || others.length) return null;
   const adapter = instanceForBot?.(busy, threadId)?.adapter;
   if (!steersSend(adapter, busy.busy, false)) return null;
@@ -49,7 +52,7 @@ export async function steerRoomSend(
   if (current?.threadId !== threadId || current.busyBotId !== busy.id) {
     throw Object.assign(new Error("the running turn ended before the steered message could be recorded"), { status: 409 });
   }
-  if (!current.hosted) return store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, steered: true, answersCard, actedAt, waited, sendSeq, sentAfterId, ...(mentionIds ? { mentionIds } : {}) });
-  const { message } = hostSend(current as HostedGroup, text, replyTo, sendId, roomFileIds);
-  return store.patchMessage(threadId, message.id, { steered: true, answersCard, actedAt, waited, mentionIds }) ?? message;
+  const marks = { steered: true, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, askedBy: choiceAskerId } as const;
+  if (!current.hosted) return store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks });
+  return hostSend(current as HostedGroup, text, replyTo, sendId, roomFileIds, marks).message;
 }

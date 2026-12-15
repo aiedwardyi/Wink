@@ -1,5 +1,10 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+/** Only typed turns can consume user-only notices and recall. */
+export function turnStartedByUser(opts?: { automationSource?: string; commsDepth?: number; cardContinuation?: boolean }): boolean {
+  return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
+}
+
 
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
@@ -79,6 +84,8 @@ export interface TurnContextInput {
   model?: string;
   /** the visible branch changed (edit / version switch) */
   rewound: boolean;
+  /** A different provider instance last handled this chat. */
+  handoff?: boolean;
   /** this driver instance has no session cursor for this thread */
   fresh: boolean;
   /**
@@ -233,6 +240,11 @@ export function reportedWindow(task: { nativePrompt?: NativePrompt }, model: str
   return task.nativePrompt?.window?.model === model ? task.nativePrompt.window.tokens : null;
 }
 
+/** The reported window that caps the catalog's, for engines that report the session's real one. */
+export function cappingWindow(driverKind: string, task: { nativePrompt?: NativePrompt }, model: string): number | null {
+  return driverKind === "claudeAgent" || driverKind === "codex" ? reportedWindow(task, model) : null;
+}
+
 // A session must also outgrow its own first prompt, or a replay that alone
 // passes a small window's budget would recycle every send.
 function sessionPromptOverBudget({ first, last, contextWindow }: SessionPrompt, reseedTokens?: number): boolean {
@@ -346,6 +358,8 @@ export interface ResumeSeed {
   cursor: unknown;
   compactionId: string | null;
   nativeReplay?: true;
+  /** Rebuild protected history if the receiving session fails to resume. */
+  handoff?: true;
 }
 
 /** A cursor is resumable only once the provider accepted a prompt carrying the
@@ -409,6 +423,8 @@ export function turnSeedsSession(input: {
 }
 
 export type TurnSeed<T = ResumeSeed> = T & {
+  /** A failed resume can seed a different cursor with less history. */
+  fallbackCompactionId?: string | null;
   /** the adapter's id for the dispatch, once sendTurn returned it */
   turnId?: string;
 };
@@ -556,16 +572,20 @@ export function systemTurnInput(text: string, updated: string, driverKind: strin
 const REWOUND_PREAMBLE =
   "[The user rewound this conversation (edited a message or switched to another version). Everything before this point was replaced by the following history:]";
 const FRESH_PREAMBLE =
-  "[You are joining this conversation mid-thread (the user switched this bot over to you). The conversation so far:]";
+  "[You are joining this conversation mid-thread. The conversation so far:]";
 const RECYCLED_PREAMBLE =
-  "[Wink compacted this conversation to keep the provider session bounded. Session-start reads already ran in this chat; reread a file only when the task needs it. The conversation so far:]";
+  "[Wink compacted this conversation to keep the provider session bounded. Read a file only when the task needs it. The conversation so far:]";
 const SESSION_FAT_PREAMBLE =
-  "[Wink started a fresh provider session to keep tool history bounded. Session-start reads already ran in this chat; reread a file only when the task needs it. The conversation so far:]";
+  "[Wink started a fresh provider session to keep tool history bounded. Read a file only when the task needs it. The conversation so far:]";
 const SYSTEM_CHANGED_PREAMBLE =
   "[Wink started a fresh provider session because your instructions changed. The conversation so far:]";
 
 function replayPreamble(input: TurnContextInput): string {
   if (input.rewound) return REWOUND_PREAMBLE;
+  if (input.handoff) {
+    const refs = input.memoryText ? " Wink memory supplies file references." : "";
+    return `[You are joining this conversation after an engine switch. Use the supplied conversation history and the MEMORY.md excerpts included in your instructions, if present.${refs} Open referenced files only as the task requires.]`;
+  }
   if (input.recycled) {
     return input.recycleReason === "compaction"
       ? RECYCLED_PREAMBLE
@@ -831,7 +851,9 @@ export function buildTurnContext(input: TurnContextInput): {
   );
   const record = [durableRecord && (rewound || fresh || recycled || contextCapped || recovering)
     ? durableRecord
-    : asksText, resume ? "" : memoryText].filter(Boolean).join("\n");
+    : asksText, resume ? "" : memoryText,
+    !resume && replaysNatively && input.handoff && transcript.length ? replayPreamble(input) : "",
+  ].filter(Boolean).join("\n");
   if (!replay && !record) return { turnText: text, resume };
   if (!replay) return { turnText: `${record}\n\n${text}`, resume };
   const history = [

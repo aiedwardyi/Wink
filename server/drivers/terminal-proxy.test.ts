@@ -122,7 +122,8 @@ describe("terminal proxy", () => {
 
   it("carries the worker spawn recipe in the tool descriptions", () => {
     expect(WORKER_LAUNCH_TEXT).toContain(`claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${workerReportText(process.platform).claude}'Read <card path> and do it.'`);
-    expect(WORKER_LAUNCH_TEXT).toContain(`--dangerously-bypass-approvals-and-sandbox ${workerReportText(process.platform).env}${workerReportText(process.platform).notify}'<prompt>'`);
+    expect(WORKER_LAUNCH_TEXT).toContain(`${workerReportText(process.platform).env}${workerReportText(process.platform).notify}'<prompt>'`);
+    expect(WORKER_LAUNCH_TEXT).not.toContain("--dangerously-bypass-approvals-and-sandbox");
     expect(WORKER_LAUNCH_TEXT).toContain(workerReportText(process.platform).spawn);
     expect(TOOLS[0].description).toContain(workerReportText(process.platform).read);
     expect(WORKER_LAUNCH_TEXT).toContain("NICKNAME | MODEL | EFFORT");
@@ -135,7 +136,7 @@ describe("terminal proxy", () => {
   });
 
   it("trusts only the Codex worker folder for that launch", () => {
-    expect(WORKER_LAUNCH_TEXT).toContain(`-c "projects={'<cwd>'={trust_level='trusted'}}" --dangerously-bypass-approvals-and-sandbox`);
+    expect(WORKER_LAUNCH_TEXT).toContain(`-c "projects={'<cwd>'={trust_level='trusted'}}"`);
     expect(WORKER_LAUNCH_TEXT).toContain("Use the pane's absolute native cwd in the trust table");
     expect(WORKER_LAUNCH_TEXT).not.toContain("a new folder shows a trust prompt first");
   });

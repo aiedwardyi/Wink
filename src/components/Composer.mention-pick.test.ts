@@ -87,10 +87,10 @@ async function mount(members: Bot[], group: Group) {
   };
   const sent = () => posts.filter((post) => post.path === `/api/groups/${group.id}/messages`).map((post) => post.body);
   const holds = () => getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`);
-  const pick = async (label: string, typed = "@Mi") => {
+  const pick = async (label: string, typed = "@Mi", caret = typed.length) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, typed);
-      box.setSelectionRange(typed.length, typed.length);
+      box.setSelectionRange(caret, caret);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')];
@@ -102,6 +102,47 @@ async function mount(members: Bot[], group: Group) {
 const codex = { ...member("mira-codex", "Mira", "steers", false), title: "Codex" };
 const muse = { ...member("mira-muse", "Mira", "waits", false), title: "Muse" };
 const idle = (memberIds: string[]): Group => ({ ...room("", memberIds), working: false, busyBotId: undefined });
+
+it.each([false, true])("sends the broadcast pick before existing words (edited: %s)", async (edited) => {
+  const archived = { ...member("old", "everyone review", "waits", false), hidden: true };
+  const ui = await mount([codex, muse, archived], idle([codex.id, muse.id, archived.id]));
+  await ui.type("review this");
+  await ui.pick("everyone", "@ereview this", 2);
+  expect(ui.box.value).toBe("@everyone review this");
+  if (edited) await ui.type("@everyone review this!");
+  await act(async () => ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true })));
+  expect(ui.sent()).toEqual([expect.objectContaining({ text: edited ? "@everyone review this!" : "@everyone review this", mentionIds: ["__everyone__"] })]);
+});
+
+it("distinguishes a typed archived name from an older client's broadcast", async () => {
+  const members = [member("qa", "QA", "steers", false), { ...member("old", "everyone review", "waits", false), hidden: true }];
+  const ui = await mount(members, idle(members.map(m => m.id)));
+  await ui.send("@everyone review this");
+  expect(ui.sent()).toMatchObject([{ mentionIds: [] }]);
+});
+
+it("restores the broadcast pick on a fresh page until its tag is edited", async () => {
+  const members = [member("qa", "QA", "steers", false), { ...member("old", "everyone review", "waits", false), hidden: true }];
+  const group = idle(members.map(m => m.id));
+  const id = `group:${group.id}:${group.threadId}`;
+  const ui = await mount(members, group);
+  await ui.type("review this");
+  await ui.pick("everyone", "@ereview this", 2);
+  await unmount!();
+  unmount = null;
+
+  vi.resetModules();
+  const fresh = await import("@/lib/drafts");
+  expect(fresh.getDraft(localStorage, id)).toBe("@everyone review this");
+  expect(fresh.mentionPicks(id)).toEqual(["__everyone__"]);
+  const edited = "@every review this";
+  fresh.keepMentionPicks(id, edited, [{ id: "__everyone__", name: "everyone" }, ...members]);
+  fresh.setDraft(localStorage, id, edited);
+  vi.resetModules();
+  const next = await import("@/lib/drafts");
+  expect(next.getDraft(localStorage, id)).toBe(edited);
+  expect(next.mentionPicks(id)).toBeUndefined();
+});
 
 describe("two bots with one name", () => {
   it("sends the picked one's id with the line", async () => {

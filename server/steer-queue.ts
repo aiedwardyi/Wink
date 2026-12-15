@@ -73,7 +73,7 @@ interface QueueEntry {
 
 const queues = new Map<string, QueueEntry>(); // botId + threadId → waiting work
 const cancelledSendIds = new Set<string>();
-const runningSendIds = new Map<string, string>(); // botId → sendId
+const runningSendIds = new Map<string, { sendId?: string; queueId?: string }>();
 const pendingDrainedSends = new Map<string, { botId: string; sendId?: string }>();
 const promoting = new Map<string, string>();
 let queueSeq = 0;
@@ -201,8 +201,9 @@ export function isSendCancelled(sendId: string | undefined): boolean {
   return Boolean(sendId && cancelledSendIds.has(sendId));
 }
 
-export function markSendRunning(botId: string, sendId: string | undefined): void {
-  if (sendId) runningSendIds.set(botId, sendId);
+export function markSendRunning(botId: string, sendId: string | undefined, queueId?: string): void {
+  if (sendId || queueId) runningSendIds.set(botId, { sendId, queueId });
+  else runningSendIds.delete(botId);
 }
 
 export function clearSendRunning(botId: string): void {
@@ -631,7 +632,8 @@ export function hasQueuedSends(botId: string): boolean {
  * remembered so a late POST cannot start it. Returns `running` when that
  * send already left the queue and is in startTurn. */
 export function cancelSteeredMessage(botId: string, messageId: string): CancelSteerResult {
-  if (runningSendIds.get(botId) === messageId) {
+  const running = runningSendIds.get(botId);
+  if (running?.sendId === messageId || running?.queueId === messageId) {
     return { cancelled: false, running: true };
   }
   for (const [key, entry] of queues) {

@@ -109,6 +109,22 @@ export function windowExpired(resetsAt: number | null | undefined, now = Date.no
   return hasFiniteCost(resetsAt) && resetsAt <= now;
 }
 
+export function modelLimitReached(
+  windows: readonly Pick<RateLimitWindow, "id" | "usedPercent" | "resetsAt" | "otherPoolLeft">[] | undefined,
+  model: string,
+  now: number,
+): boolean {
+  return windows?.some(({ id, usedPercent, resetsAt, otherPoolLeft }) => {
+    if (!Number.isFinite(usedPercent) || usedPercent < 100 || windowExpired(resetsAt, now)) return false;
+    // Antigravity reports the fullest pool and flags room in Gemini Models.
+    if (otherPoolLeft && model.startsWith("gemini-")) return false;
+    // Codex prefixes separate buckets (spark:five_hour) with their limit id.
+    const [pool, window] = id.split(":", 2);
+    if (window !== undefined) return model === pool || model.endsWith(`-${pool}`);
+    return !id.startsWith("seven_day_") || model.includes(id.slice(10));
+  }) === true;
+}
+
 /** Used percent for display. A passed reset makes the last fill history. */
 export function windowFillPercent(
   window: { usedPercent: unknown; resetsAt?: number | null },

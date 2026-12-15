@@ -1,8 +1,9 @@
 // Continuation turns: an idle bot adopts one like a user-sent turn, and a
 // send that arrives meanwhile waits in the queue until it settles.
-import { chmodSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs } from "./config.ts";
@@ -13,6 +14,9 @@ import { EventBus } from "./harness/bus.ts";
 import { drainSteeredMessages, queueSteeredMessage, _queuedCount, _resetSteerQueue, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
+import { turnStartedByUser } from "./turn-context.ts";
+import { createWorkerTurns } from "./worker-turn.ts";
+import { createWorkerLaunch } from "./worker-launch.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-claude-cli.ts");
@@ -270,6 +274,35 @@ describe("foldContinuationStart", () => {
 describe("joinRunningTurn", () => {
   const turn = { threadId: "thread-a", text: "A pane note arrived. Act on it.", resumeCursor: "session-1", systemUpdate: "" };
 
+  // Exercise the dispatch branch that adopts a successful steer without booting the server.
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const start = source.indexOf("const preparedInput = prepareInput();");
+  const end = source.indexOf("trace?.input(currentPrompt", start);
+  if (start < 0 || end <= start) throw new Error("Missing join dispatch");
+  const dispatch = source.slice(start, end);
+  const runJoin = new Function("scope", ts.transpile(`with (scope) { return (async () => { ${dispatch} })(); }`, {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
+  }));
+
+  function joining(live: Pick<ProviderInstance, "instanceId" | "driverKind"> & { adapter: Pick<ProviderAdapter, "hasSession" | "steer" | "capabilities"> }, turnId: string, threadId = turn.threadId) {
+    const workerTurns = createWorkerTurns();
+    const scope = {
+      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, joinRunningTurn, turnStartedByUser,
+      folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
+      input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
+      opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
+      epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],
+      ownsSend: (): boolean => scope.currentTurnEpoch() === scope.epoch && !scope.isSendCancelled(),
+      prepareInput: (): { input: typeof turn; leaf: string } => ({ input: scope.input, leaf: "current" }),
+      store: { bot: () => scope.bot, activeLeaf: () => "current", markPaneNotesDelivered: vi.fn() },
+      runningTurnIdByThread: new Map([[threadId, turnId]]), disownedTurnIds: new Set([turnId]), interruptedTurnIds: new Set<string>(),
+      turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() },
+    };
+    const launch = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
+      bases: () => ({}), available: () => true, usage: vi.fn() });
+    return { scope, launch: () => launch({ botId: "bot", command: "codex task", environment: {} }) };
+  }
+
   function engine(holds: boolean, written = true) {
     const steered: string[] = [];
     const adapter = {
@@ -294,6 +327,62 @@ describe("joinRunningTurn", () => {
 
   it("sends as usual when the running turn ended before the steer landed", async () => {
     await expect(joinRunningTurn(engine(true, false).adapter, turn, "turn-late")).resolves.toBeNull();
+  });
+
+  it.each([true, false])("lets a new send after Stop fall through to sendTurn while the previous turn exits (session %s)", async holds => {
+    const { adapter, steered } = engine(holds);
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter }, "held");
+    scope.interruptedTurnIds.add("held");
+    await expect(runJoin(scope)).resolves.toBeUndefined();
+    expect(steered).toEqual([]);
+    expect(scope.store.markPaneNotesDelivered).not.toHaveBeenCalled();
+    expect(scope.turnRegistry.started).not.toHaveBeenCalled();
+    expect(scope.interruptedTurnIds.has("held")).toBe(true);
+  });
+
+  it("never steers an already cancelled send into a retained session", async () => {
+    const { adapter, steered } = engine(true);
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter }, "held");
+    scope.isSendCancelled = () => true;
+    await expect(runJoin(scope)).rejects.toMatchObject({ cancelled: true });
+    expect(steered).toEqual([]);
+  });
+
+  it.each(["epoch", "send", "interrupt", "settled"])("does not adopt a stale steer after %s cancellation", async reason => {
+    const adapter = engine(true).adapter;
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter }, "held");
+    adapter.steer = async () => {
+      if (reason === "epoch") scope.currentTurnEpoch = () => 2;
+      if (reason === "send") scope.isSendCancelled = () => true;
+      if (reason === "interrupt") scope.interruptedTurnIds.add("held");
+      if (reason === "settled") scope.runningTurnIdByThread.delete(turn.threadId);
+      return true;
+    };
+    await expect(runJoin(scope)).rejects.toMatchObject({ cancelled: true });
+    expect(scope.workerTurns.resolveWorkerTurn("bot")).toBeUndefined();
+    expect(scope.store.markPaneNotesDelivered).not.toHaveBeenCalled();
+    expect(scope.disownedTurnIds.has("held")).toBe(true);
+    expect(scope.turnRegistry.started).not.toHaveBeenCalled();
+    expect(scope.limitWaits.bind).not.toHaveBeenCalled();
+  });
+
+  it.each(["ask", "unattended", "peer", "read-only"])("preserves %s restrictions on a joined dispatch", async mode => {
+    const { scope, launch } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter: engine(true).adapter }, "held");
+    if (mode === "ask") scope.input.approval = "ask";
+    if (mode === "unattended") scope.input.attended = false;
+    if (mode === "peer") scope.opts.commsDepth = 1;
+    if (mode === "read-only") scope.input.readOnly = true;
+    await runJoin(scope);
+    expect(scope.workerTurns.activeThread("bot")).toBe(turn.threadId);
+    expect(scope.workerTurns.resolveWorkerTurn("bot")?.ownerAuto).toBeUndefined();
+    if (mode === "read-only") {
+      await expect(launch()).rejects.toThrow(/read-only/);
+      return;
+    }
+    const worker = await launch();
+    if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
+    expect(worker.args).not.toContain("sandbox_mode='workspace-write'");
+    if (mode === "ask") expect(worker.args).toContain("approvals_reviewer='user'");
   });
 
   describe("on the Claude driver (fake CLI)", () => {
@@ -325,7 +414,15 @@ describe("joinRunningTurn", () => {
 
       const wake = { ...turn, threadId: "t-join" };
       await expect(adapter.sendTurn(wake)).rejects.toThrow("a turn is already running on this thread");
-      await expect(joinRunningTurn(adapter, wake, woke.turnId)).resolves.toEqual({ turnId: woke.turnId });
+      const { scope, launch } = joining(instance, woke.turnId!, wake.threadId);
+      await expect(runJoin(scope)).resolves.toEqual({ turnId: woke.turnId });
+      expect(scope.workerTurns.resolveWorkerTurn("bot")).toMatchObject({ instanceId: instance.instanceId, approval: "auto" });
+      const worker = await launch();
+      if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
+      expect(worker.args).toContain("sandbox_mode='workspace-write'");
+      expect(worker.args).toContain("approvals_reviewer='auto_review'");
+      scope.bot.autoApprove = false;
+      await expect(launch()).rejects.toThrow(/permissions changed/);
 
       await adapter.respondToRequest("t-join", (opened as { requestId: string }).requestId, { behavior: "allow" });
       await events.until((e) => e.type === "turn.completed" && e.turnId === woke.turnId);

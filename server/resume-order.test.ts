@@ -40,7 +40,48 @@ function fixture() {
   return { store, bot, report, snapshot, stateNow, resumes, commit };
 }
 
+describe("permission close during a follow-up", () => {
+  it.each(["typed", "snapshot", "terminal_send"])("records the real %s resume across a quiet close", async path => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000);
+      const f = fixture();
+      const afterMessageId = f.store.activePath(f.bot.threadId).at(-1)!.id;
+      const close = () => f.store.appendMessage(f.bot.threadId, {
+        role: "bot", kind: "note", workerPermission: "closed", quiet: true,
+        text: `[pane ${PANE.slice(0, 8)}] [${LABEL}] from Wink (${f.bot.id}): PERMISSION CLOSED: The worker has moved on.`,
+      });
+      vi.setSystemTime(2_025);
+      if (path === "typed") close();
+      const snapshot = async () => {
+        if (path !== "typed") close();
+        return Response.json(f.snapshot);
+      };
+      if (path === "terminal_send") {
+        await f.commit(snapshot, true, 25);
+      } else {
+        const context = { store: f.store, access: ACCESS, credentials: requestCredentials(false, false, true, undefined) };
+        await terminalResumeResponse(context, f.bot.id, { sessionId: PANE, submittedAgo: 25, afterMessageId }, snapshot);
+      }
+      expect(f.resumes()).toHaveLength(1);
+      expect(f.stateNow()).toBe("working");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("terminal_send resume ordering", () => {
+  it("records the resume when only a summary arrives during the snapshot", async () => {
+    const f = fixture();
+    await f.commit(async () => {
+      f.report("Previous checks passed.");
+      return Response.json(f.snapshot);
+    });
+    expect(f.stateNow()).toBe("working");
+    expect(f.resumes()).toHaveLength(1);
+  });
+
   it("stays done when the follow-up reports while the launch note is reading the pane", async () => {
     const f = fixture();
     let note: Promise<unknown> = Promise.resolve();
@@ -137,6 +178,27 @@ describe("terminal_send resume ordering", () => {
 });
 
 describe("typed resume ordering", () => {
+  it("keeps a typed resume across plain summaries during Enter and the snapshot", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000);
+      const f = fixture();
+      const afterMessageId = f.store.activePath(f.bot.threadId).at(-1)!.id;
+      const context = { store: f.store, access: ACCESS, credentials: requestCredentials(false, false, true, undefined) };
+      vi.setSystemTime(2_025);
+      f.report("Checks passed.");
+      vi.setSystemTime(2_050);
+      const result = await terminalResumeResponse(context, f.bot.id, { sessionId: PANE, submittedAgo: 50, afterMessageId }, async () => {
+        f.report("See the report above.");
+        return Response.json(f.snapshot);
+      });
+      expect(result.status).toBe(201);
+      expect(f.stateNow()).toBe("working");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stays done when the follow-up reports while the snapshot is in flight", async () => {
     const f = fixture();
     const fetchImpl = vi.fn<typeof fetch>(async () => {

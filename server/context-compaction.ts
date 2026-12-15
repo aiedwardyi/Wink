@@ -1,10 +1,10 @@
 import type { ModelCatalog } from "./contracts.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
-import { endsNoteWindow, isWakeNote } from "./pane-wake.ts";
+import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, ENGINE_SUMMARY_PREFIX, inertMentions, lineWords, replyExcerpt, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, duplicateReplies, inertMentions, lineWords, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
@@ -16,6 +16,9 @@ import {
   type ContextCompactionV1,
 } from "../shared/context-compaction.ts";
 import { VOICE_SAID, VOICE_UNHEARD } from "../shared/live-call.ts";
+import { parsePaneNote } from "../shared/pane-note.ts";
+import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
+import { workerEventsByPath } from "./thread-cache.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 
 export const MODEL_CONTEXT_FALLBACK = 128_000;
@@ -68,7 +71,7 @@ const CARD_TEXT_CHARS = 200;
 const CARD_CHOICE_CHARS = 40;
 const CARD_CHOICES = 6;
 
-interface ReplayUnit extends ReplayMessage {
+export interface ReplayUnit extends ReplayMessage {
   id: string;
   pathIndex: number;
   /** summarizer line prefix; a room line's text already names its speaker */
@@ -369,6 +372,19 @@ const isContextNote = (message: Message) => !message.verify && !message.roomEcho
 // every row quoted, so no row of group text can start with the turn's own "Current message:" marker
 const quotedRows = (text: string) => text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((row) => `> ${row}`).join("\n");
 
+function isPermissionNote(message: Message): boolean {
+  return message.kind === "note" && message.role === "bot" && !!message.workerPermission;
+}
+
+/** A replay can end between an open and its close. Only the current request carries instructions. */
+function replayNoteText(message: Message): string {
+  if (isPermissionNote(message)) {
+    const { pane8 } = parsePaneNote(message.text!);
+    if (pane8) return paneNoteText(`[pane ${pane8}] A previous permission request ${message.workerPermission === "open" ? "opened" : "closed"}.`);
+  }
+  return wakeNoteText(message);
+}
+
 function wakeNoteText(message: Message): string {
   // Wink's own words, marked on the server: no pane wrote them.
   if (message.noteType === "held-spawn") return redactSecretsInText(message.text!);
@@ -380,30 +396,92 @@ function wakeNoteText(message: Message): string {
 /** Notes since the last user turn; a resumed provider session has not seen them.
  * A wake turn persists no user message, so `deliveredId` marks the newest note one already carried.
  * A steered line joined a running turn without notes, so it delivers none. */
-export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false): string[] {
-  return pendingPaneNotes(messages, excludeIds, deliveredId, wakeOnly).map((note) => note.text);
+export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): string[] {
+  return pendingPaneNotes(messages, excludeIds, deliveredId, wakeOnly, pendingIds).map((note) => note.text);
 }
 
-function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false): Array<{ id: string; text: string; mail?: boolean }> {
-  const notes: Array<{ id: string; text: string; mail?: boolean }> = [];
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.id === deliveredId) break;
-    if (excludeIds.has(message.id) || message.verify) continue;
-    if (endsNoteWindow(message)) break;
-    if ((wakeOnly ? isWakeNote(message) : isContextNote(message)) && message.text?.trim()) notes.unshift({ id: message.id, text: wakeNoteText(message), ...(message.comm?.mailKey && message.comm.peer === "reply" ? { mail: true } : {}) });
+interface PendingPaneNote { id: string; text: string; mail?: boolean; permission?: boolean }
+
+function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): PendingPaneNote[] {
+  const notes: PendingPaneNote[] = [];
+  for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, excludeIds)) {
+    if (message.verify || !(wakeOnly ? isWakeNote(message) : isContextNote(message)) || !message.text?.trim()) continue;
+    notes.push({
+      id: message.id, text: wakeNoteText(message),
+      mail: !!message.comm?.mailKey && message.comm.peer === "reply",
+      permission: isPermissionNote(message),
+    });
   }
-  return notes;
+  return notes.reverse();
+}
+
+/** Earlier events can identify a legacy request or close a delayed one across a receipt. */
+function permissionTimeline(messages: Message[], firstId: string, deliveredId?: string) {
+  const recent: Message[] = [];
+  const seen = new Map<string, boolean>();
+  let needsHistory = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (row.role !== "bot" || row.verify || row.roomEcho) continue;
+    const note = row.kind === "note" && row.text ? parsePaneNote(row.text) : undefined;
+    if (row.kind !== "launch" && !row.workerPermission && !note?.status) continue;
+    recent.push(row);
+    if (!needsHistory) {
+      const prefix = row.kind === "launch" ? parseWorkerLaunch(row).pane8 : note?.pane8;
+      const key = `${row.from?.botId ?? ""}:${prefix}`;
+      const legacy = row.kind === "note" && row.workerSessionId === undefined;
+      const previous = seen.get(key);
+      needsHistory = previous !== undefined && (legacy || previous);
+      seen.set(key, legacy);
+    }
+    if (row.id !== firstId) continue;
+    const events = workerEventsByPath.get(messages);
+    if (!events && !needsHistory && deliveredId === undefined) break;
+    const before = events?.findIndex(event => event.id === firstId) ?? -1;
+    // A delayed open can arrive after its authenticated completion was delivered.
+    const prior = events && before >= 0 ? events.slice(0, before) : messages.slice(0, i).filter(message =>
+      message.kind === "launch" || message.workerPermission || (message.kind === "note" && message.workerSessionId));
+    return workerTimeline(prior.concat(recent.reverse())).filter(event => event.index >= prior.length);
+  }
+  return workerTimeline(recent.reverse());
+}
+
+/** A newer event may already have crossed the watermark or a user turn on this branch. */
+function preparePermissions(messages: Message[], pending: PendingPaneNote[], deliveredId?: string) {
+  const events = new Map(pending.filter(note => note.permission).map(note => [note.id, note]));
+  const firstId = events.keys().next().value;
+  if (firstId === undefined) return;
+  const waits = new Set<string>();
+  const reports = new Set<string>();
+  const newer = new Set<string>();
+  const rows = permissionTimeline(messages, firstId, deliveredId);
+  rows.sort((a, b) => b.at - a.at || b.index - a.index);
+  for (const { message, pane, note, launch, settled } of rows) {
+    if (!message.workerPermission) {
+      if (note?.status === "done" || note?.status === "failed") reports.add(pane);
+      if (launch?.resumedAt !== undefined || reports.has(pane)) newer.add(pane);
+      continue;
+    }
+    const entry = events.get(message.id);
+    const prefix = note?.pane8;
+    if (entry && prefix) {
+      if (message.workerPermission === "closed") {
+        if (newer.has(pane)) entry.text = `[Pane ${prefix}, superseded permission close]`;
+      } else if (settled === "resolved") entry.text = `[Pane ${prefix}, resolved request]`;
+      else if (settled || reports.has(pane)) entry.text = `[Pane ${prefix}, superseded permission request]`;
+      else waits.add(message.id);
+    }
+    newer.add(pane);
+  }
+  // Matching runs newest first. Deliver simultaneous waits in transcript order.
+  if (waits.size < 2) return waits;
+  return new Set([...events.keys()].filter(id => waits.has(id)));
 }
 
 /** A teammate's turn leaves pending worker notes for the next wake or user turn, so their ids join `skip`.
  * Waking peer replies are mail and still fold. */
-export function holdWorkerNotes(messages: Message[], skip: Set<string>, deliveredId: string | undefined): void {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.id === deliveredId) break;
-    if (skip.has(message.id)) continue;
-    if (endsNoteWindow(message)) break;
+export function holdWorkerNotes(messages: Message[], skip: Set<string>, deliveredId: string | undefined, pendingIds?: string[]): void {
+  for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, skip)) {
     if (message.kind === "note" && !message.verify) skip.add(message.id);
   }
 }
@@ -453,22 +531,50 @@ function routineCardLanded(card: RoutineRunCardData): boolean {
     (card.runOn === "cloud" && (card.status === "completed" || card.status === "failed"));
 }
 
-/** Oldest first, up to what leaves history room for a summary; a lone oversized note is clipped. */
-function fitPaneNotes(notes: Array<{ id: string; text: string; mail?: boolean }>, contextWindow: number): Array<{ id: string; text: string }> {
-  const budget = contextBudget(contextWindow);
-  const cap = budget - Math.floor(budget * SUMMARY_BUDGET_SHARE);
-  const sent: Array<{ id: string; text: string }> = [];
+/** Reserve current waits first, then take ordinary notes in order. Keep the watermark chronological. */
+export function fitPaneNotes(notes: PendingPaneNote[], cap: number, waitIds?: ReadonlySet<string>): PendingPaneNote[] {
+  if (waitIds?.size) {
+    const reserved = new Set<string>();
+    let room = cap;
+    for (const note of notes) {
+      if (!waitIds.has(note.id)) continue;
+      const tokens = messageTokens(note);
+      if (tokens > room) continue;
+      room -= tokens;
+      reserved.add(note.id);
+    }
+    return notes.filter((note) => {
+      if (waitIds.has(note.id)) return reserved.has(note.id);
+      room -= messageTokens(note);
+      return room >= 0;
+    });
+  }
+  const sent: PendingPaneNote[] = [];
   let used = 0;
   for (const note of notes) {
     const tokens = messageTokens(note);
     if (used + tokens > cap) {
-      if (!sent.length && !note.mail) sent.push({ ...note, text: clipText(note.text, Math.max(1, cap - 6)) });
+      if (!sent.length && !note.mail && !note.permission) {
+        const ref = `\n[Full worker note in chat row ${note.id}]`;
+        const room = cap - messageTokens({ text: ref });
+        if (room > 0) sent.push({ ...note, text: clipText(note.text, room) + ref });
+      }
       break;
     }
     used += tokens;
     sent.push(note);
   }
   return sent;
+}
+
+interface PaneNoteBatch {
+  notes: string[];
+  newestId?: string;
+  ids?: string[];
+  tokens?: number;
+  pendingIds?: string[];
+  waitIds?: ReadonlySet<string>;
+  sent?: PendingPaneNote[];
 }
 
 /** A native transcript replay already carries every note, so it delivers them without a prefix.
@@ -480,20 +586,28 @@ export function paneNotesForTurn(
   replaysTranscript: boolean,
   inlineReplay = false,
   contextWindow?: number,
-): { notes: string[]; newestId?: string; ids?: string[]; tokens?: number } {
-  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId);
-  const sent = contextWindow ? fitPaneNotes(pending, contextWindow) : pending;
+  pendingIds?: string[],
+): PaneNoteBatch {
+  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId, false, pendingIds);
+  const budget = contextWindow ? contextBudget(contextWindow) : 0;
+  const waitIds = preparePermissions(messages, pending, deliveredId);
+  const cap = budget ? budget - Math.floor(budget * SUMMARY_BUDGET_SHARE) : Infinity;
+  const sent = fitPaneNotes(pending, cap, waitIds);
   // held mail replies still reach this turn through mailForTurn
-  const held = pending.slice(sent.length).filter((note) => !note.mail).length;
+  const workerIds = pending.filter((note) => !note.mail).map((note) => note.id);
+  const held = workerIds.length - sent.filter((note) => !note.mail).length;
   const notes = [...sent.map((note) => note.text), ...(held ? [`[+${held} worker note${held === 1 ? "" : "s"} waiting, next turn]`] : [])];
-  // Held-back notes stay pending: the watermark stops at the last one sent.
+  // Explicit pending ids carry any gaps behind the watermark.
   const newestId = sent.length < pending.length
     ? sent.at(-1)?.id
     : notes.length || replaysTranscript
       ? messages.findLast((message) => isContextNote(message) && message.text?.trim() && !excludeIds.has(message.id))?.id
       : undefined;
   if (!contextWindow) return { notes, newestId };
-  return { notes, newestId, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent) };
+  return {
+    notes, newestId, waitIds, sent, ids: sent.map((note) => note.id), tokens: estimateContextTokens(sent),
+    pendingIds: workerIds,
+  };
 }
 
 /** History without this turn's notes, which the turn text carries instead. */
@@ -515,7 +629,7 @@ function cardAnswer(card: OptionCardData): string | null {
   return card.answerText ? replyExcerpt(card.answerText, CARD_TEXT_CHARS) : "";
 }
 
-function cardQuestion(card: OptionCardData): string {
+export function cardQuestion(card: OptionCardData): string {
   // Wink's quiz asks in its title; its subtitle is a generic hint.
   if (!card.requestId && !card.askUser) return card.title;
   if (card.tool === "ask_bot" || card.tool === "delegate_bot") return `${card.title}: ${card.subtitle}`;
@@ -555,7 +669,7 @@ function routineRunText(card: RoutineRunCardData): string | null {
   return `[Routine card] ${replyExcerpt(redactSecretsInText(line), CARD_TEXT_CHARS)}${result}${failed}`;
 }
 
-function replayUnits(
+export function replayUnits(
   messages: Message[],
   excludeIds: ReadonlySet<string>,
   userName: string,
@@ -565,7 +679,8 @@ function replayUnits(
   deferredMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
   throughMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
 ): ReplayUnit[] {
-  const messagesById = new Map(startIndex === undefined ? referenceMessages.map((message) => [message.id, message]) : []);
+  const quotable = (row: Message) => row.kind !== "note" || !excludeIds.has(row.id);
+  const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(quotable).map((message) => [message.id, message]) : []);
   // A lazy stand-in for the full map: get() finds rows on demand, values() yields only speakers (all reactorName reads).
   if (startIndex !== undefined) {
     const get = messagesById.get.bind(messagesById);
@@ -575,7 +690,7 @@ function replayUnits(
       if (!lookedUp.has(id)) {
         lookedUp.add(id);
         const target = referenceMessages.findLast((message) => message.id === id);
-        if (target) messagesById.set(id, target);
+        if (target && quotable(target)) messagesById.set(id, target);
       }
       return get(id);
     };
@@ -598,10 +713,12 @@ function replayUnits(
   const through = new Map(throughMail.map((row) => [row.id, row.upto]));
   const from = pending.size ? 0 : offset;
   const delegations = delegationContext(messages.slice(from).filter((row) => !excludeIds.has(row.id)), referenceMessages);
-  const units = messages.slice(from).flatMap((message, index): ReplayUnit[] => {
+  const rows = messages.slice(from);
+  const duplicates = duplicateReplies(rows, excludeIds);
+  const units = rows.flatMap((message, index): ReplayUnit[] => {
     const pathIndex = from + index;
     if (pathIndex < offset && !pending.has(message.id)) return [];
-    if (excludeIds.has(message.id) || message.restated) return [];
+    if (excludeIds.has(message.id) || duplicates.has(message.id)) return [];
     const mail = mailReplayText(message, pending.get(message.id) ?? 0, through.get(message.id));
     if (mail !== undefined) return mail ? [{ id: message.id, pathIndex, role: "user", text: mail, label: "", mailUpto: through.get(message.id) ?? message.comm?.read?.upto ?? message.text?.length ?? 0 }] : [];
     // a queued handoff's drained line carries the same words
@@ -610,7 +727,8 @@ function replayUnits(
     if (message.call?.notice) return [];
     if (message.kind === "text" && message.text?.trim()) {
       const body = transcriptText(message, messagesById, userName, includeSpeakers);
-      const text = message.summarized ? `${ENGINE_SUMMARY_PREFIX}${body}` : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
+      const label = summaryLabel(message);
+      const text = label ? label + body : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
       const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
       const unit: ReplayUnit = {
         id: message.id,
@@ -630,7 +748,7 @@ function replayUnits(
       return [{ id: message.id, pathIndex, role: "assistant", text: redactSecretsInText(message.text), label: "Assistant: ", card: true }];
     }
     if (isContextNote(message) && message.text?.trim()) {
-      return [{ id: message.id, pathIndex, role: "user", text: wakeNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
+      return [{ id: message.id, pathIndex, role: "user", text: replayNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
     }
     const delegation = delegations.get(message.id);
     if (message.kind === "activity" && message.tool && (message.tool.ok !== undefined || delegation)) {
@@ -1097,6 +1215,7 @@ export type CompactionPlan =
       transcript: ModelContextMessage[];
       budgetTokens: number;
       estimatedTokens: number;
+      units?: ReplayUnit[];
       nativeReplay?: true;
       replaySummary?: ReplaySummaryPatch;
     }
@@ -1120,6 +1239,8 @@ export function planCompaction(input: {
   nativePrompt?: NativePromptSize;
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
+  retainUnits?: boolean;
+  ownerHandoff?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
@@ -1161,8 +1282,11 @@ export function planCompaction(input: {
   const currentTurns = units.filter((unit) => unit.turn).length;
   const real = input.nativeAt ? input.nativePrompt : undefined;
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
-  const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens };
+  const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens, ...(input.retainUnits && { units: dated }) };
   if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
+  // With no saved summary to enrich, a switch replays these rows directly.
+  // Defer value extraction until dispatch knows whether late input forces cuts.
+  if (input.ownerHandoff && !previous && currentTokens <= budgetTokens) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
@@ -1284,7 +1408,7 @@ export function fitsOnNativePrompt(plan: CompactionPlan): boolean {
 
 /** A send that cannot resume replans on the estimate, which the real size may have cleared. */
 export function summarizesOnEstimate(plan: CompactionPlan): boolean {
-  return plan.needed || fitsOnNativePrompt(plan);
+  return plan.needed || fitsOnNativePrompt(plan) || (plan.status === "fits" && plan.nativeReplay === true);
 }
 
 // A rejected resume replays this transcript, so it has to fit even when the real prompt does.
@@ -1365,7 +1489,7 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
 }
 
 /** `goals` is read once the summary is back, so a goal finished during the build is not written as open. */
-function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[]): ContextCompactionV1 {
+function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[], previousId = plan.previous?.messageId ?? null): ContextCompactionV1 {
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
     summary: withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
@@ -1375,7 +1499,7 @@ function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () =>
     estimatedTokensBefore: plan.estimatedTokensBefore,
     sourceMessageCount: (plan.previous?.value.sourceMessageCount ?? 0) + plan.old.length,
   };
-  if (plan.previous) compaction.previousCompactionId = plan.previous.messageId;
+  if (previousId !== null) compaction.previousCompactionId = previousId;
   if (plan.deferredMail?.length) compaction.deferredMail = plan.deferredMail;
   return compaction;
 }
@@ -1386,6 +1510,7 @@ export async function prepareModelContext(input: {
   taskRecordText: string;
   summarize?: (prompt: string) => Promise<string>;
   beforeSummarize?: () => void | Promise<void>;
+  preserveSummary?: boolean;
   excludeIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
@@ -1428,6 +1553,10 @@ export async function prepareModelContext(input: {
     };
   }
   const { previous, previousSummary, old, tail, coveredThrough, budgetTokens, summaryBudget, contextWindow, typedLines, valuesRoom } = plan;
+  const preserve = input.preserveSummary && previous && !isFallbackSummary(previous.value.summary);
+  if (preserve && !input.summarize) {
+    return failedContext("There was too little time to refresh the conversation summary.", previous);
+  }
   let summary = previousSummary;
   try {
     await input.beforeSummarize?.();
@@ -1480,6 +1609,7 @@ export async function prepareModelContext(input: {
     });
     if (segment.status === "ok") summary = segment.summary;
     else if (segment.status === "error") {
+      if (preserve) return failedContext("The conversation summary could not be refreshed.", previous);
       console.warn(
         `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
       );
@@ -1521,6 +1651,8 @@ export type BuiltModelContext =
 /** The row a send would land for this plan; a failed summarizer lands nothing, no fallback digest off the send path. */
 export async function buildCompaction(input: {
   plan: CompactionNeeded;
+  /** A held prefix contributes its coverage but only a saved row can be linked. */
+  previousCompactionId?: string | null;
   messages: Message[];
   taskRecordText: string;
   summarize: (prompt: string) => Promise<string>;
@@ -1543,7 +1675,7 @@ export async function buildCompaction(input: {
   });
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const record = compactionRecord(plan, segment.summary, input.goals);
+  const record = compactionRecord(plan, segment.summary, input.goals, input.previousCompactionId);
   const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...plan.tail.map(replayMessage)];
   if (estimateContextTokens(transcript) > plan.budgetTokens) return { status: "failed", result: "over-budget" };
   const validated = readContextCompaction({ value: record });

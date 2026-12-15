@@ -17,7 +17,7 @@ import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
@@ -93,6 +93,7 @@ export interface OptionCardData {
   answered?: string;
   /** a provider question's typed answer; `answered` holds only "answer" */
   answerText?: string;
+  answeredAt?: number;
   dismissed?: boolean;
   /** Present when this card is a live provider ask (approval/question). */
   requestId?: string;
@@ -159,6 +160,13 @@ export interface Message {
   /** Saved Markdown picture targets and their immutable attachment filenames. */
   pictures?: Record<string, string>;
   mailbox?: { key: string };
+  /** Full pane identity. A null projection marks an ambiguous legacy prefix. */
+  workerSessionId?: string | null;
+  workerPermission?: "open" | "closed";
+  /** Page projection only, never persisted on a live request. */
+  workerPermissionSettled?: true;
+  /** For queued reports and deferred Codex turn endings. Receipt and permission times remain server stamped. */
+  queuedReport?: { sentAt: number; historical?: true; turnEnded?: true };
   /** Versioned model-context state. Unknown versions stay intact on disk. */
   compaction?: unknown;
   card?: OptionCardData;
@@ -213,9 +221,11 @@ export interface Message {
   roomEcho?: { groupId: string; noted?: true };
   /** A group line its owner took home, kept under its real author. */
   takenHome?: true;
-  /** The engine replaced a longer mid-turn note with this short text. */
+  /** Display fold. Older hidden rows do not distinguish raw text from a summary. */
   summarized?: boolean;
-  /** Hidden: a later text of its turn says the same, so replay skips it. */
+  replySource?: "summary" | "commentary" | "partial_answer" | "final_answer" | "answer";
+  replyTurnId?: string;
+  /** A later answer overlapped enough to hide this row in the chat. */
   restated?: true;
   /** The turn ended before this reply finished; the text is what was on screen. */
   stopped?: true;
@@ -420,6 +430,8 @@ export interface TaskRecord {
   /** Newest pane note a dispatched turn carried; `null` once tracked with
    * none yet. Absent on tasks from before the field existed. */
   paneNotesDeliveredId?: string | null;
+  /** Worker rows still owed, including those in a dispatch awaiting acceptance. */
+  paneNotesPendingIds?: string[];
   /** Reaction marks (`reactionMarkKeys`) the last dispatched turn was told
    * about. Absent on tasks from before the field existed. */
   reactionsDelivered?: string[];
@@ -567,7 +579,7 @@ const ACTIVITY_BUSY: ReadonlySet<BotActivity> = new Set(["working", "waiting-on-
 export type RowMark = { count: number } | { after: number };
 
 export type StoreChange =
-  | { type: "message"; threadId: string; message: Message; imported?: true }
+  | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
   | { type: "message.patch"; threadId: string; message: Message }
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
@@ -770,10 +782,14 @@ export function normalizeGroupDefaultResponder(
 }
 
 
+const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
+  (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || !!row.text?.includes("DONE ")));
+
 /** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
  * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */
 function walkPath(messages: readonly Message[], leafId: string | null): Message[] {
   const path: Message[] = [];
+  const events: Message[] = [];
   let byId: Map<string, Message> | undefined;
   let at = messages.length;
   for (let id = leafId; id; ) {
@@ -786,8 +802,10 @@ function walkPath(messages: readonly Message[], leafId: string | null): Message[
     row ??= (byId ??= new Map(messages.map((m) => [m.id, m]))).get(id);
     if (!row) break;
     path.push(row);
+    if (workerEvent(row)) events.push(row);
     id = row.parentId ?? null;
   }
+  workerEventsByPath.set(path, events.reverse());
   return path.reverse();
 }
 
@@ -808,6 +826,7 @@ export class Store {
   /** Threads a driver still owns after Stop marked its bot idle; the cache keeps them. */
   private heldThreads: () => Iterable<string> = () => [];
   private taskPackets = new Map<string, TaskResumePacket | null>();
+  private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
   private writeListeners = new Set<(threadId: string) => void>();
@@ -1470,9 +1489,12 @@ export class Store {
     if (t.path && t.path.leafId === t.activeLeafId) return t.path.rows;
     const leaf = t.messages.at(-1);
     // a row appended under the last path's leaf extends it: a 237k-row chat's walk held the server ~110 ms per send
-    const path = t.path && leaf && leaf.id === t.activeLeafId && leaf.parentId && leaf.parentId === t.path.leafId
-      ? [...t.path.rows, leaf]
-      : walkPath(t.messages, t.activeLeafId);
+    let path: Message[];
+    if (t.path && leaf && leaf.id === t.activeLeafId && leaf.parentId && leaf.parentId === t.path.leafId) {
+      path = [...t.path.rows, leaf];
+      const events = workerEventsByPath.get(t.path.rows)!;
+      workerEventsByPath.set(path, workerEvent(leaf) ? [...events, leaf] : events);
+    } else path = walkPath(t.messages, t.activeLeafId);
     Object.freeze(path);
     t.path = { leafId: t.activeLeafId, rows: path };
     return path;
@@ -1634,7 +1656,7 @@ export class Store {
   recordCardAnswer(threadId: string, messageId: string, text: string): Message | null {
     const card = this.thread(threadId).messages.find((message) => message.id === messageId)?.card;
     if (!card) return null;
-    return this.patchMessage(threadId, messageId, { card: { ...card, answerText: text } });
+    return this.patchMessage(threadId, messageId, { card: { ...card, answerText: text, answeredAt: Date.now() } });
   }
 
   /** Screen frames are ~100-500KB of base64 each; keeping every frame of a
@@ -1678,14 +1700,11 @@ export class Store {
     t.activeLeafId = full.id;
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "row", value: full }, { kind: "head", value: full.id }], () => mdb.appendMessage(threadId, full));
-    this.emit({ type: "message", threadId, message: full });
+    this.emit({ type: "message", threadId, message: full, branched: true });
     return full;
   }
 
-  /** Point the visible conversation at the branch containing `messageId`,
-   * descending to that branch's most recently active leaf. */
-  setActiveLeaf(threadId: string, messageId: string): string | null {
-    const t = this.thread(threadId);
+  private branchLeaf(t: ThreadState, messageId: string): string | null {
     if (!t.messages.some((m) => m.id === messageId)) return null;
     let cur = messageId;
     for (;;) {
@@ -1693,6 +1712,20 @@ export class Store {
       if (!children.length) break;
       cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
     }
+    return cur;
+  }
+
+  branchPath(threadId: string, messageId: string): Message[] {
+    const t = this.thread(threadId);
+    return mutableWorkerPath(walkPath(t.messages, this.branchLeaf(t, messageId)));
+  }
+
+  /** Point the visible conversation at the branch containing `messageId`,
+   * descending to that branch's most recently active leaf. */
+  setActiveLeaf(threadId: string, messageId: string): string | null {
+    const t = this.thread(threadId);
+    const cur = this.branchLeaf(t, messageId);
+    if (!cur) return null;
     t.activeLeafId = cur;
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "head", value: cur }], () => mdb.setActiveLeaf(threadId, cur));
@@ -2042,7 +2075,8 @@ export class Store {
     const task = this.taskByThread(botId, threadId);
     if (!task) return;
     const current = task.resumeSeed;
-    if (current && current.instanceId === seed.instanceId && current.cursor === seed.cursor && current.compactionId === seed.compactionId) return;
+    if (current && current.instanceId === seed.instanceId && current.cursor === seed.cursor && current.compactionId === seed.compactionId &&
+      current.nativeReplay === seed.nativeReplay && current.handoff === seed.handoff) return;
     task.resumeSeed = { ...seed };
     this.saveBotsSoon();
   }
@@ -2099,10 +2133,32 @@ export class Store {
     if ([...moved].some((b) => trashed.has(b))) this.trash.save();
   }
 
-  markPaneNotesDelivered(botId: string, threadId: string, noteId: string | undefined) {
+  holdPaneNotes(botId: string, threadId: string, ids: readonly string[]) {
     const task = this.taskByThread(botId, threadId);
-    const next = noteId ?? task?.paneNotesDeliveredId ?? null;
-    if (!task || task.paneNotesDeliveredId === next) return;
+    if (!task || !ids.length) return;
+    const pending = new Set(task.paneNotesPendingIds);
+    const before = pending.size;
+    for (const id of ids) pending.add(id);
+    if (pending.size === before) return;
+    task.paneNotesPendingIds = [...pending];
+    task.paneNotesDeliveredId ??= null;
+    this.saveBotsSoon();
+  }
+
+  markPaneNotesDelivered(botId: string, threadId: string, noteId: string | undefined, accepted: readonly string[] = []) {
+    const task = this.taskByThread(botId, threadId);
+    if (!task) return;
+    let next = noteId ?? task.paneNotesDeliveredId ?? null;
+    if (accepted.length && task.paneNotesPendingIds) {
+      const sent = new Set(accepted);
+      const remaining = task.paneNotesPendingIds.filter((id) => !sent.has(id));
+      if (remaining.length) task.paneNotesPendingIds = remaining;
+      else delete task.paneNotesPendingIds;
+    } else if (task.paneNotesDeliveredId === next) return;
+    // A newer steer may already have advanced the watermark, even for peer-only mail.
+    if (accepted.length && noteId && task.paneNotesDeliveredId && task.paneNotesDeliveredId !== noteId) {
+      next = this.activePath(threadId).findLast((row) => row.id === noteId || row.id === task.paneNotesDeliveredId)?.id ?? task.paneNotesDeliveredId;
+    }
     task.paneNotesDeliveredId = next;
     this.saveBotsSoon();
   }
@@ -2354,7 +2410,9 @@ export class Store {
     if (!this.conversationForBot(packet.botId, packet.threadId)) return null;
     const saved = this.savePacket(packet, opts, seen);
     this.emit({ type: "task.packet", threadId: packet.threadId });
-    return structuredClone(saved);
+    const receipt = structuredClone(saved);
+    if (opts.staged) this.stagedPackets.set(receipt, saved);
+    return receipt;
   }
 
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
@@ -2383,8 +2441,9 @@ export class Store {
     }
   }
 
-  settleTaskPacket(threadId: string): void {
+  settleTaskPacket(threadId: string, receipt?: TaskResumePacket | null): void {
     const staged = this.taskPackets.get(threadId);
+    if (receipt !== undefined && (!receipt || this.stagedPackets.get(receipt) !== staged)) return;
     try {
       if (staged) this.savePacket(staged, { settle: true });
     } catch (error) {

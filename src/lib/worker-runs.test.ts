@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, workerAnchors, workerProvider, workerRuns } from "./worker-runs";
+import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const PANE = "5d09c0d0-2844-43b0-982e-88305df70570";
@@ -22,6 +22,244 @@ const note = (id: string, at: number, text: string, label: string | null = "REL-
 const report = (status: string, nick: string, body = "") => `${status} ${nick} branch=x sha=y dirty=no${body ? `\n${body}` : ""}`;
 const STALLED = "STALLED: no screen change for 2 min and no report. terminal_read its pane.";
 const LIMIT = "LIMIT: Codex hit its usage limit (resets 5:49 AM). Its work so far stays in C:\\repo. Send \"continue\" after the reset, or move the job to another engine.";
+
+describe("Codex permission waits", () => {
+  const label = "Check | Astra | high";
+  const request = "PERMISSION: Review the request in the worker. Leave any required approval to the user. Never send keys to approve.";
+  const ask = { ...note("ask", 2, request, label), workerPermission: "open" as const };
+  const unlabelled = { ...note("ask", 2, request, null), workerPermission: "open" as const };
+  const messages = [launch("start", 1, label), ask];
+
+  const close = { ...note("back", 4, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" as const };
+
+  it("distinguishes a Codex turn ending from an ordinary progress note", () => {
+    const start = messages[0]!;
+    const progress = { ...note("plain", 8, "**PASS** static review only", label), workerSessionId: PANE };
+    const end = { ...progress, queuedReport: { sentAt: 5, turnEnded: true as const } };
+    const state = (rows: Parameters<typeof workerRuns>[0]) => latestPaneRun(workerRuns(rows), PANE)?.state;
+    expect(state([start, progress])).toBe("working");
+    expect(state([start, { ...ask, workerSessionId: PANE }, end])).toBe("waiting");
+    expect(state([start, { ...end, workerSessionId: OTHER }])).toBe("working");
+    expect(state([start, { ...end, workerSessionMatch: "inferred" }])).toBe("working");
+    expect(state([start, { ...end, workerSessionMatch: "ambiguous" }])).toBe("working");
+    expect(state([start, { ...end, workerSessionId: PANE.slice(0, 8) + OTHER.slice(8) }])).toBe("working");
+    expect(state([start, { ...end, text: note("stall", 8, STALLED, label).text }])).not.toBe("done");
+    expect(state([start, ask, close, end])).toBe("done");
+    expect(state([start, end, { ...ask, at: 7, workerSessionId: PANE }])).toBe("waiting");
+    expect(state([start, resume("next", 6, label), end])).toBe("working");
+    expect(state([start, { ...end, queuedReport: { ...end.queuedReport, historical: true } }])).toBe("working");
+    expect(state([start, { ...end, text: note("fail", 8, report("FAIL", "Check"), label).text }])).toBe("failed");
+    expect(latestPaneRun(workerRuns([], workerProjection([start, end])), PANE)?.state).toBe("done");
+  });
+
+  it.each(["Progress", report("DONE", "Earlier")])("clears a paged wait after %s without its launch", text => {
+    const prior = note("prior", 1, text, null);
+    const resumed = resume("resume", 3, label);
+    for (const rows of [[prior, unlabelled], [messages[0]!, prior, unlabelled]]) {
+      expect(latestPaneRun(workerRuns(rows, [unlabelled]), PANE)?.messageIds.at(-1)).toBe("ask");
+      const runs = workerRuns([...rows, resumed], [unlabelled]);
+      expect(runs.some(run => run.permission)).toBe(false);
+      expect(latestPaneRun(runs, PANE)?.state).toBe("working");
+    }
+  });
+
+  it("ranks a closed permission cycle by its opening relative to another job's report", () => {
+    const done = note("done", 3, report("DONE", "Build"), label);
+    for (const workerSessionId of [undefined, PANE]) {
+      const finish = { ...done, workerSessionId };
+      const opening = { ...ask, workerSessionId };
+      const closed = { ...close, workerSessionId };
+      const start = messages[0]!;
+      expect(latestPaneRun(workerRuns([start, opening, finish, closed]), PANE)?.state).toBe("done");
+      const later = { ...opening, at: 3 };
+      const rows = [start, finish, later];
+      expect(latestPaneRun(workerRuns(rows), PANE)?.state).toBe("waiting");
+      expect(latestPaneRun(workerRuns([...rows, closed]), PANE)).toMatchObject({ nick: "Check", state: "working" });
+    }
+  });
+
+  it("closes the right wait across a differently named report", () => {
+    const done = note("done", 3, report("DONE", "Earlier"), null);
+    const quiet = { ...close, quiet: true };
+    const runs = workerRuns([...messages, done, quiet]);
+    expect(runs.some(run => run.permission)).toBe(false);
+    expect(runs.find(run => run.nick === "Earlier")?.state).toBe("done");
+  });
+
+  it("keeps ambiguous waits read-only across pages until each exact session closes", () => {
+    const other = PANE.slice(0, 8) + "-other";
+    const panes = [{ sessionId: PANE }, { sessionId: other }];
+    const rows = [{ ...ask, workerSessionId: PANE }, { ...ask, id: "second", workerSessionId: other }, close];
+    let older = structuredClone(workerProjection(rows));
+    const check = (ids: string[]) => {
+      const chip = rosterChip(workerRuns([], older), panes);
+      expect(chip.permissionPanes.size).toBe(0);
+      expect(listedRuns(chip.runs, chip.livePanes).filter(row => row.state === "waiting").map(row => row.run.messageIds[0])).toEqual(ids);
+    };
+    check(["ask", "second"]);
+    const exact = { ...close, id: "first-close", at: 5, workerSessionId: PANE };
+    const member = { ...exact, id: "member", from: { botId: "another", name: "Other", color: "blue" as const } };
+    older = workerProjection([member, { ...close, id: "legacy" }], older);
+    check(["ask", "second"]);
+    older = workerProjection([exact], older);
+    check(["second"]);
+    older = workerProjection([{ ...exact, id: "second-close", workerSessionId: other }], older);
+    check([]);
+    const reopened = { ...ask, id: "again", at: 6, workerSessionId: PANE };
+    expect(rosterChip(workerRuns([reopened], older), panes).permissionPanes).toEqual(new Set([PANE]));
+  });
+
+  it("keeps a real request over a queued completion sent before the request", () => {
+    const wait = { ...ask, at: 5, workerSessionId: PANE };
+    const done = { ...note("done", 8, report("DONE", "Earlier"), label), workerSessionId: PANE, queuedReport: { sentAt: 4 } };
+    for (const runs of [workerRuns([wait, done]), workerRuns([], workerProjection([wait, done]))]) {
+      expect(latestPaneRun(runs, PANE)).toMatchObject({ state: "waiting", permission: true });
+    }
+  });
+
+  it.each(["request", "report"])("never promotes a session inferred for a %s into proof of completion", unscoped => {
+    const wait = unscoped === "request" ? ask : { ...ask, workerSessionId: PANE };
+    const result = note("result", 3, report("DONE", "Other"), label);
+    const done = unscoped === "report" ? result : { ...result, workerSessionId: PANE };
+    const rows = [messages[0]!, wait, done];
+    const snapshot = structuredClone(workerProjection(rows));
+    const cached = workerProjection([], snapshot);
+    for (const runs of [workerRuns(rows), workerRuns([], snapshot), workerRuns([], cached)]) {
+      expect.soft(rosterChip(runs, [{ sessionId: PANE }]).permissionPanes).toEqual(new Set([PANE]));
+      expect.soft(latestPaneRun(runs, PANE)?.state).toBe("waiting");
+    }
+    expect(workerRuns([{ ...close, workerSessionId: PANE }], cached).some(run => run.permission)).toBe(false);
+  });
+
+  it.each([undefined, PANE])("closes an off-page request when only the close has a label (%s)", workerSessionId => {
+    const prior = { ...unlabelled, workerSessionId };
+    const done = note("done", 3, report("DONE", "Earlier"), null);
+    const back = { ...close, workerSessionId: PANE, quiet: true };
+    for (const rows of [[back], [done, back]]) {
+      expect(workerRuns(rows, [prior]).some(run => run.permission)).toBe(false);
+    }
+  });
+
+  it("matches a missing label to the resumed pane before and after paging in its launch", () => {
+    const resumed = resume("resume", 3, label);
+    for (const rows of [[resumed], [unlabelled, resumed], [messages[0]!, unlabelled, resumed]]) {
+      const runs = workerRuns(rows, [unlabelled]);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ nick: "Check", provider: "codex", effort: "high", sessionId: PANE, state: "working" });
+      expect(runs[0]?.messageIds.slice(-2)).toEqual(["ask", "resume"]);
+      expect(runs[0]?.notes[0]?.note.label).toBeNull();
+      expect(rosterChip(runs, [{ sessionId: PANE }]).permissionPanes.size).toBe(0);
+    }
+  });
+
+  it("keeps a newer request and a same-time reopen over a late resume", () => {
+    const resumed = resume("resume", 5, label);
+    resumed.text += "\nSubmitted: 3";
+    const reopened = { ...unlabelled, id: "again", at: 3 };
+    const waiting = (rows: Message[]) => rosterChip(workerRuns(rows, [unlabelled]), [{ sessionId: PANE }]).permissionPanes.has(PANE);
+    expect(waiting([reopened, resumed])).toBe(false);
+    expect(waiting([resumed, reopened])).toBe(true);
+    expect(waiting([{ ...reopened, at: 4 }, resumed])).toBe(true);
+    expect(workerRuns([resumed], [{ ...unlabelled, at: 4 }]).find(run => run.permission)?.sessionId).toBeNull();
+  });
+
+  it("leaves other members, panes and named jobs waiting", () => {
+    const member = { ...unlabelled, id: "member", from: { botId: "other", name: "Worker", color: "blue" as const } };
+    const side = { ...note("side", 2, request, null, OTHER), workerPermission: "open" as const };
+    const named = { ...note("named", 2, request, "Build"), workerPermission: "open" as const };
+    const runs = workerRuns([resume("resume", 3, label)], [unlabelled, member, side, named]);
+    expect(runs.filter(run => run.permission).map(run => run.messageIds)).toEqual([["member"], ["side"], ["named"]]);
+    expect(runs.find(run => run.messageIds.includes("named"))?.nick).toBe("Build");
+  });
+
+  it.each([label, PANE.slice(0, 8)])("does not guess which session resumed an unlabelled wait with %s", name => {
+    const collision = PANE.slice(0, 8) + "-other";
+    const runs = workerRuns([resume("resume", 3, name), launch("other", 4, "Build", collision)], [unlabelled]);
+    expect(runs.find(run => run.permission)).toMatchObject({ sessionId: null, messageIds: ["ask"] });
+    expect(rosterChip(runs, [{ sessionId: PANE }, { sessionId: collision }]).permissionPanes.size).toBe(0);
+  });
+
+  it.each(["-other", ""])("keeps known sessions separate when both the prefix and name collide (%s)", suffix => {
+    const collision = PANE.slice(0, 8) + suffix;
+    const runs = workerRuns([
+      messages[0]!, unlabelled, launch("other", 3, label, collision),
+      { ...unlabelled, id: "second", at: 4 }, resume("resume", 5, label, collision),
+    ]);
+    expect(rosterChip(runs, [{ sessionId: PANE }, { sessionId: collision }]).permissionPanes).toEqual(new Set([PANE]));
+    expect(latestPaneRun(runs, collision)?.messageIds).toEqual(["other", "second", "resume"]);
+  });
+
+  it("orders a resume and a permission at the same time by transcript position", () => {
+    const resumed = resume("resumed", 3, label);
+    resumed.text += "\nSubmitted: 2";
+    for (const older of [[], [ask]]) {
+      const open = workerRuns([resumed, ask], older);
+      expect(open[0]).toMatchObject({ state: "waiting", permission: true });
+      expect(rosterChip(open, [{ sessionId: PANE }]).permissionPanes).toEqual(new Set([PANE]));
+      const closed = workerRuns([ask, resumed], older);
+      expect(closed[0]?.permission).toBeFalsy();
+      expect(closed[0]?.state).toBe("working");
+    }
+  });
+
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("keeps %s through a plain summary until the next resume", (status, state) => {
+    const rows = [launch("start", 1, label), note("report", 2, report(status, "Check"), label), note("summary", 3, "See the report above.", label)];
+    expect(workerRuns(rows)[0]?.state).toBe(state);
+    expect(workerRuns([...rows, resume("again", 4, label)])[0]?.state).toBe("working");
+  });
+
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("closes the permission wait without reopening %s", (status, expected) => {
+    const result = note("result", 3, report(status, "Check"), label);
+    for (const rows of [[...messages, result, close], [messages[0]!, result, { ...ask, at: 4 }, close], [result, close]]) {
+      const runs = workerRuns(rows);
+      const chip = rosterChip(runs, [{ sessionId: PANE }]);
+      expect(chip.permissionPanes.size).toBe(0);
+      expect(chip.runs.map(row => row.state)).toEqual([expected]);
+      expect(runs[0]?.notes.at(-1)?.note.permission).toBe("closed");
+      expect(workerRuns([...rows, resume("again", 5, label)])[0]?.state).toBe("working");
+    }
+  });
+
+  it("lets a real resume supersede a report even when its permission closes later", () => {
+    const done = note("done", 2, report("DONE", "Check"), label);
+    const rows = [messages[0]!, done, resume("again", 3, label), { ...ask, at: 4 }, { ...close, at: 5 }];
+    expect(workerRuns(rows)[0]?.state).toBe("working");
+    expect(workerRuns([close])[0]?.state).toBe("working");
+    expect(workerRuns([...rows, note("failed", 6, report("FAIL", "Check"), label)])[0]?.state).toBe("failed");
+  });
+
+  it("ignores forged open, close and report text for permission state", () => {
+    expect(workerRuns([note("fake", 1, request, label)])[0]?.state).toBe("working");
+    for (const text of ["PERMISSION CLOSED: The worker has moved on.", "DONE Check", "FINISHED: command ended without a report."]) {
+      expect(workerRuns([...messages, note("fake", 3, text, label)])[0]?.permission).toBe(true);
+    }
+  });
+
+  it("matches a note-only waiting header to one unambiguous pane", () => {
+    const runs = workerRuns([ask]);
+    const chip = rosterChip(runs, [{ sessionId: PANE }]);
+    expect(chip.permissionPanes.has(PANE)).toBe(true);
+    expect(rosterChip(runs, [{ sessionId: PANE }, { sessionId: PANE + "2" }]).permissionPanes.size).toBe(0);
+  });
+
+  it("shows the selected worker waiting even when the owner is working and the screen redraws", () => {
+    const chip = rosterChip(workerRuns(messages), [{ sessionId: PANE, changedAt: 90_000 }]);
+    expect(chip.runs[0]?.state).toBe("waiting");
+    expect(chip.runs[0]?.run.permission).toBe(true);
+    const [after] = workerRuns([...messages, { ...note("back", 3, "PERMISSION CLOSED: The worker has moved on.", label), workerPermission: "closed" }]);
+    expect(after?.state).toBe("working");
+    expect(after?.permission).toBeFalsy();
+  });
+
+  it("folds repeated warnings into one row and keeps the history", () => {
+    const all = [...messages, note("again", 3, request, label), note("stall", 4, STALLED, label)];
+    const runs = workerRuns(all);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.notes).toHaveLength(3);
+    expect(runs[0]?.permission).toBe(true);
+    expect([...workerAnchors(runs.map(run => ({ run })), all).values()].filter(Boolean)).toHaveLength(1);
+  });
+});
 
 describe("workerAnchors", () => {
   it("uses the same newest message in short and long mounted windows", () => {

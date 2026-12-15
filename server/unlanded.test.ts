@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
+import { turnStartedByUser } from "./turn-context.ts";
 import { describe, expect, it } from "vitest";
 
 import { notesBack } from "./message-db.ts";
@@ -351,12 +350,7 @@ describe("unlanded wiring", () => {
   });
 
   it("rides only turns the user typed, beside the other turn notices", () => {
-    const start = source.indexOf("function turnStartedByUser");
-    const end = source.indexOf("const SHOW_IMAGE_GUIDANCE", start);
-    if (start < 0 || end < start) throw new Error("index.ts no longer has turnStartedByUser before SHOW_IMAGE_GUIDANCE; update this slice");
-    const fn = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    // SAFETY: the code is index.ts's own turnStartedByUser, only stripped of types.
-    const typed = runInNewContext(`${fn}turnStartedByUser`) as (opts: StartOpts) => boolean;
+    const typed: (opts: StartOpts) => boolean = turnStartedByUser;
     expect(typed({})).toBe(true);
     expect(typed({ threadId: "t", cardContinuation: true, paneNoteWake: true })).toBe(false);
     expect(typed({ threadId: "t", cardContinuation: true, unattended: true, keepGoingWake: true })).toBe(false);

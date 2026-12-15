@@ -26,6 +26,7 @@ export interface NoteSteerDeps {
   /** True once the model took the text in, false when it never will. Undefined when the engine cannot steer or tell. */
   steer(botId: string, threadId: string, text: string): Promise<boolean> | undefined;
   messages(threadId: string): Message[];
+  pendingIds?(botId: string, threadId: string): string[] | undefined;
   deliveredId(botId: string, threadId: string): string | undefined;
   markDelivered(botId: string, threadId: string, noteId: string | undefined): void;
   wake(botId: string, threadId: string, paneId?: string): void;
@@ -58,7 +59,7 @@ export class NoteSteerer {
     const turnId = this.deps.liveTurn(botId, threadId);
     if (!turnId) return this.wake(botId, threadId, paneId);
     const deliveredId = this.deps.deliveredId(botId, threadId);
-    const { notes, newestId } = paneNotesForTurn(this.deps.messages(threadId), new Set(), deliveredId, false);
+    const { notes, newestId } = paneNotesForTurn(this.deps.messages(threadId), new Set(this.deps.pendingIds?.(botId, threadId)), deliveredId, false);
     if (!notes.length) return;
     const steered = this.deps.steer(botId, threadId, notes.join("\n\n"));
     if (!steered || !(await steered.catch(() => false))) return this.wake(botId, threadId, paneId);
