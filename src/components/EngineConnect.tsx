@@ -22,9 +22,10 @@ const ACCOUNTS = new Map<string, MessageKey>([
 ]);
 const InstallTiles = lazyView(() => import("./InstallTiles"));
 
-export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
+export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
+  onVerified?: (instance: InstanceInfo) => void;
   recheckOnFocus?: boolean;
   tiles?: boolean;
   // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
@@ -77,10 +78,10 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     setBusy((current) => ({ ...current, [id]: true }));
     try {
       const result = await openEngineInstallOrCopy(id, command, false, pasteId(id));
-      if (result === "copied") fail(id);
+      if (macInstall && result === "copied") fail(id);
       if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
       setSigning((current) => ({ ...current, [id]: result === "running" && installSignsIn(instance.install) }));
-      if (result === "opened" || (macInstall && result === "copied")) {
+      if (result !== "running") {
         setPasteStatuses((current) => ({ ...current, [id]: result }));
         if (!macInstall) setCommands(true);
       }
@@ -151,13 +152,20 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
-      onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
+      onUpdated={(next) => {
+        if (!engineReady(next)) return;
+        onVerified?.(next);
+      }} />
+      // Launchers report spawn, not the window's end, so an open window never locks the button.
       : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}
       onClick={() => void install(instance)} className={buttonClassName}>{content}</button>;
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
       {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
-      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(pasteStatus === "opened" ? "engine.pasteAndEnter" : "engineConnect.finish")}</p>}
+      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">
+        {pasteStatus === "copied" ? `${t("engine.commandCopied")} ${t("engine.pasteAndEnter")}`
+          : t(pasteStatus === "opened" ? "engine.pasteAndEnter" : "engineConnect.finish")}
+      </p>}
       {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;
