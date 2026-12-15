@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { testHome } from "../server/testing/test-home.ts";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
@@ -35,7 +35,7 @@ it("packages the current chat for Intel even when Vite ran on Apple silicon", as
   expect(html).toContain('data-wink-chat="new"');
   expect(chatHtml(input, "win32", "x64")).toBe(html);
   expect(chatRuntime("darwin", "x64")).toBeUndefined();
-  const root = join(homedir(), "resources");
+  const root = join(testHome(), "resources");
   mkdirSync(join(root, "ui"), { recursive: true });
   const index = join(root, "ui/index.html");
   writeFileSync(index, html);

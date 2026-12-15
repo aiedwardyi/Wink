@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { testHome } from "../server/testing/test-home.ts";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createChat } from "../server/t3/chat.mjs";
 import { startHost } from "../server/t3/host.mjs";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- stop at the packaged binary boundary.
-vi.mock("../lab/t3/runtime/release.mjs", () => ({ scratch: dirname(homedir()), executable: "fake", name: "fake", verify: async () => {} }));
+vi.mock("../lab/t3/runtime/release.mjs", () => ({ scratch: dirname(testHome()), executable: "fake", name: "fake", verify: async () => {} }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- no engine or account processes in this test.
 vi.mock("../lab/t3/runtime/host.mjs", () => ({ freePort: async () => 0, launchConfigured: async () => ({}) }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- exercise dispatch through the native model selection without running a CLI.
@@ -37,18 +37,18 @@ vi.mock("../lab/t3/live/host-catalog.mjs", () => ({
 }));
 
 async function configured() {
-  return JSON.parse(await readFile(join(homedir(), "t3/userdata/settings.json"), "utf8")).providerInstances;
+  return JSON.parse(await readFile(join(testHome(), "t3/userdata/settings.json"), "utf8")).providerInstances;
 }
 
 it("routes every Claude model to Main's config home and follows a Main change", async () => {
   const resetsAt = Date.now() + 3600000;
   const base = { id: "claude", ready: true, windows: [{ usedPercent: 100, resetsAt }] };
-  const main = { id: "acct_second", home: join(homedir(), "second"), ready: true };
+  const main = { id: "acct_second", home: join(testHome(), "second"), ready: true };
   const settings = { main: main.id, order: [], accounts: [base, main] };
-  const host = await startHost(homedir(), {}, () => settings);
+  const host = await startHost(testHome(), {}, () => settings);
   expect(host.instances.map(p => p.instanceId)).toEqual(["claudeAgent"]);
-  const bot = { id: "bot", threadId: "thread", cwd: homedir(), name: "Atlas", modelSelection: { instanceId: "claude", model: "sonnet" } };
-  const chat = await createChat({ root: homedir(), bot, lookup: () => bot, emit() {}, pin() {}, context: () => "",
+  const bot = { id: "bot", threadId: "thread", cwd: testHome(), name: "Atlas", modelSelection: { instanceId: "claude", model: "sonnet" } };
+  const chat = await createChat({ root: testHome(), bot, lookup: () => bot, emit() {}, pin() {}, context: () => "",
     host: { ...host, prepare: async (_, text) => ({ text }) } });
   try {
     for (const { id } of host.instances[0].models.options) {
@@ -73,9 +73,9 @@ it("routes every Claude model to Main's config home and follows a Main change", 
 it("uses Settings order when Main is spent and distinguishes a confirmed limit from throttling", async () => {
   const resetsAt = Date.now() + 3600000;
   const base = { id: "claude", ready: true, windows: [{ usedPercent: 100, resetsAt }] };
-  const second = { id: "acct_two", ready: true, home: join(homedir(), "two") };
-  const third = { id: "acct_three", ready: true, home: join(homedir(), "three") };
-  const host = await startHost(homedir(), {}, () => ({
+  const second = { id: "acct_two", ready: true, home: join(testHome(), "two") };
+  const third = { id: "acct_three", ready: true, home: join(testHome(), "three") };
+  const host = await startHost(testHome(), {}, () => ({
     main: base.id, order: [third.id, second.id], accounts: [base, second, third],
   }));
   const pick = { engine: "claudeAgent", model: "opus" };

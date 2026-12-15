@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { homedir } from "node:os";
+import { testHome } from "../server/testing/test-home.ts";
 import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ const instances = catalog([{ instanceId: "codex", driver: "codex", enabled: true
 const prepared = vi.fn((instructions, text) => ({ text: instructions + text }));
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- keep all databases in the test home.
-vi.mock("../lab/t3/runtime/release.mjs", () => ({ scratch: dirname(homedir()) }));
+vi.mock("../lab/t3/runtime/release.mjs", () => ({ scratch: dirname(testHome()) }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- no engine processes.
 vi.mock("../server/t3/host.mjs", () => ({ startHost: () => ({ instances, providers: instances, prepare: prepared, close() {} }) }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- no terminal integrations.
@@ -36,9 +36,9 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
   }),
 }));
 
-const bot = { id: "bot", name: "Atlas", threadId: "thread", cwd: homedir(), modelSelection: { instanceId: "codex", model: "sample" } };
+const bot = { id: "bot", name: "Atlas", threadId: "thread", cwd: testHome(), modelSelection: { instanceId: "codex", model: "sample" } };
 function open(activity = () => {}) {
-  return createApp({ root: homedir(), restoreAccounts() {}, lookup: (id, thread) => id === (thread ? bot.threadId : bot.id) ? bot : undefined,
+  return createApp({ root: testHome(), restoreAccounts() {}, lookup: (id, thread) => id === (thread ? bot.threadId : bot.id) ? bot : undefined,
     started(chat) { activity(chat, "working"); }, settled(chat) { activity(chat, "idle"); }, context: () => "", pin() {} });
 }
 
@@ -50,7 +50,7 @@ async function request(path, body) {
   const res = { writeHead(status) { this.status = status; }, end(data) { this.body = JSON.parse(data); } };
   const match = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w.-]+)\/reactions$/);
   if (match) {
-    const routes = createThreadRoutes({ dataDir: homedir(), store: { toggleReaction: () => null },
+    const routes = createThreadRoutes({ dataDir: testHome(), store: { toggleReaction: () => null },
       clientMessage: row => row, previewReaction: app.react });
     await routes.reaction(req, res, match);
   } else await app.handle(req, res, new URL(path, "http://localhost"));

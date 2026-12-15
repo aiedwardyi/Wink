@@ -21,6 +21,7 @@ export default defineConfig({
       "server/**/*.test.ts",
       "shared/**/*.test.ts",
       "electron/**/*.test.mjs",
+      "lab/t3/chat/*.test.tsx",
       "src/**/*.test.ts",
       "companion/**/*.test.ts",
       "scripts/**/*.test.mjs",

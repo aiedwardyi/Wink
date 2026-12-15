@@ -9,6 +9,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { transform } from "esbuild";
 
 import * as host from "./host.mjs";
 import { executable, scratch } from "./release.mjs";
@@ -131,6 +132,8 @@ async function fakeT3(t, fail, cli) {
 }
 
 async function setupTrial(t, mode) {
+  // Start Vite's compiler before the provider fixture takes over child processes.
+  await transform("");
   const trial = await fixture(t);
   const { root, provider } = trial;
   const home = join(root, "home", "codex");
@@ -357,7 +360,7 @@ test("the live preload permits only pinned stdio launches and strips the child e
       return 0;
     };
   `);
-  const probe = cp.spawnSync(process.execPath, ["--input-type=module", "-e", "await (" + probeGuard + ")()"], {
+  const probe = cp.spawnSync(process.execPath, ["--input-type=module", "-e", "await (" + probeGuard + ")(" + JSON.stringify(env.HOME) + ")"], {
     cwd, windowsHide: true, timeout: 5000, encoding: "utf8",
     env: { ...env, NODE_OPTIONS: '--require="' + inert.replaceAll("\\", "/") + '" ' +
       env.NODE_OPTIONS.replace(" --allow-net --allow-child-process", "") },
@@ -366,7 +369,7 @@ test("the live preload permits only pinned stdio launches and strips the child e
   assert.equal(probe.stdout, "");
 });
 
-async function probeGuard() {
+async function probeGuard(home) {
   const { default: assert } = await import("node:assert/strict");
   const { default: cp } = await import("node:child_process");
   const { default: fs } = await import("node:fs");
@@ -377,7 +380,7 @@ async function probeGuard() {
   const denied = { code: "EACCES" };
   assert.equal(process.permission.has("child"), false);
   assert.equal(process.permission.has("fs.write", binary), false);
-  assert.throws(() => fs.readdirSync(path.dirname(process.env.HOME)), { code: "ERR_ACCESS_DENIED" });
+  assert.throws(() => fs.readdirSync(path.dirname(home)), { code: "ERR_ACCESS_DENIED" });
   assert.throws(() => new net.Socket().connect(0, "127.0.0.1"), denied);
   assert.throws(() => net.createServer().listen(0, "127.0.0.1"), denied);
   assert.throws(() => dns.lookup("localhost", () => {}), denied);
@@ -397,8 +400,8 @@ async function probeGuard() {
     assert.equal(seen.detached, false);
     assert.equal(seen.windowsHide, true);
     assert.equal(seen.windowsVerbatimArguments, false);
-    assert.ok(seen.envPairs.includes("CODEX_HOME=" + path.join(process.env.HOME, "codex")));
-    assert.ok(seen.envPairs.includes("CODEX_SQLITE_HOME=" + path.join(process.env.HOME, "codex", "state")));
+    assert.ok(seen.envPairs.includes("CODEX_HOME=" + path.join(home, "codex")));
+    assert.ok(seen.envPairs.includes("CODEX_SQLITE_HOME=" + path.join(home, "codex", "state")));
     assert.ok(seen.envPairs.includes("DO_NOT_TRACK=1"));
     assert.ok(!seen.envPairs.some(pair => /^(UNRELATED|NODE_OPTIONS|TRIAL_|T3CODE_)/.test(pair)));
     child.emit("close", 0);

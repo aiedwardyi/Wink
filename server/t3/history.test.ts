@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { testHome } from "../testing/test-home.ts";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -11,7 +11,7 @@ import { ensureWorkspace, memorySystemPrompt } from "../workspace.ts";
 import { history } from "./history.ts";
 
 it("reopens the user's existing chat, new turn and memory in the same Wink home", () => {
-  expect(DATA_DIR).toBe(join(homedir(), ".orbit"));
+  expect(DATA_DIR).toBe(join(testHome(), ".orbit"));
   expect(desktopSupportDir()).toBe(DATA_DIR);
   const selection = () => ({ instanceId: "codex", model: "gpt-5.4" });
   const original = new Store(selection);
