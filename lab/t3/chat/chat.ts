@@ -257,7 +257,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (turn.hidden) latest = undefined;
     else append(turn.row);
     announce();
-    publish({ kind: "turn.dispatch", threadId, createdAt: new Date().toISOString() });
+    publish({ kind: "turn.dispatch", threadId, createdAt: new Date(turn.startedAt).toISOString() });
     replay(publish);
   }
 

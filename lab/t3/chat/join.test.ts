@@ -7,6 +7,25 @@ import { eventFixture } from "./fixture.ts";
 const selection = { instanceId: instance.instanceId, model: instance.models.default };
 const live = { instances: [instance], selection };
 
+test("the start event and replay keep the dispatch time across a delayed receipt", async t => {
+  const fixture = eventFixture();
+  const frames: Array<{ kind?: string; createdAt?: string; event?: { type: string; createdAt: string } }> = [];
+  const chat = await openChat(fixture.open, "synthetic", frame => frames.push(frame), { live });
+  t.after(() => chat.close());
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  fixture.send = async () => {
+    t.mock.timers.tick(400);
+    return { runId: "delayed", delivery: "started" };
+  };
+  await chat.send({ threadId, sendId: "one", text: "Check the draft" });
+  t.mock.timers.tick(2000);
+  chat.replay(frame => frames.push(frame));
+  const dispatch = frames.find(frame => frame.kind === "turn.dispatch")?.createdAt;
+  assert.ok(dispatch);
+  assert.deepEqual(frames.filter(frame => frame.event?.type === "turn.started").map(frame => frame.event?.createdAt), [dispatch, dispatch]);
+  assert.equal(chat.snapshot().bots[0].turnStartedAt, Date.parse(dispatch));
+});
+
 test("the bridge passes only its authenticated page to both Send and Retry", async t => {
   const pages: (string | undefined)[] = [];
   const bridge = await startBridge(async ({ onEvent }) => ({
