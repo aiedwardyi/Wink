@@ -8,9 +8,7 @@ import type { RateLimitsReport } from "./rate-limits-store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 export const KEEP_GOING_INTERVAL_MS = 30 * 60_000;
-export const KEEP_GOING_DAILY_CAP = 12;
 export const KEEP_GOING_USAGE_FRESH_MS = 2 * 60 * 60_000;
-const DAY_ZONE = "Asia/Seoul";
 const RECEIPTS_KEPT = 40;
 export const KEEP_GOING_RULES =
   `Agentic Mode is on. Don't end a turn while this task has a pending step you can do and nothing is running: start it. No question cards or "want me to" offers: decide on merit and report what you did. Ask only for logins, deletes, money, or push/merge/release rules.`;
@@ -24,7 +22,6 @@ export type KeepGoingSkip =
   | "busy"
   | "queued"
   | "waiting"
-  | "daily-cap"
   | "no-task-record"
   | "blockers"
   | "no-approved-step"
@@ -108,21 +105,6 @@ export function keepGoingTurnOptions(threadId: string): KeepGoingTurnOptions {
 export function keepGoingPrompt(step: string): string {
   return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}"); mark it active and launch a worker if needed. If none can be done without the user, call set_keep_going(on: false) and say why in one line.`;
 }
-
-function seoulParts(now: number): Record<string, string> {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: DAY_ZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
-  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
-}
-
-const seoulDay = (now: number) => {
-  const parts = seoulParts(now);
-  return `${parts.year}-${parts.month}-${parts.day}`;
-};
 
 function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
   if (!report || report.windows.length === 0) return "usage-unknown";
@@ -364,10 +346,6 @@ export class KeepGoing {
       this.save();
     }
     if (entry.startAfter) return { skipped: "waiting" };
-    const today = seoulDay(now);
-    if (entry.receipts.filter((receipt) => seoulDay(receipt.at) === today).length >= KEEP_GOING_DAILY_CAP) {
-      return { skipped: "daily-cap" };
-    }
     const packet = this.deps.packet(threadId);
     if (!packet) return { skipped: "no-task-record" };
     if (packet.blockers.length > 0) return { skipped: "blockers" };

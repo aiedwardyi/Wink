@@ -213,23 +213,28 @@ function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: string | nu
   return row.last === null ? undefined : row.leaf || row.kept || row.last;
 }
 
-/** A key that moves with every committed change to a thread's rows, or undefined when it has no rows here; key cached reads of a thread on it. */
-export function threadVersion(threadId: string): string | undefined {
+/** A key that moves with every committed change to a thread's rows, or undefined when it has no rows here; key cached reads of a thread on it. `own` leaves out other connections' commits, see databaseOpened. */
+export function threadVersion(threadId: string, own = false): string | undefined {
   // SAFETY: MAX(rowid) returns one integer row, NULL for no rows.
   const row = db().prepare("SELECT MAX(rowid) AS cursor FROM messages WHERE thread_id = ?").get(threadId) as { cursor: number | null };
   if (row.cursor === null) return undefined;
   // other handles see none of an open transaction's writes, so a read keyed inside one must match no key after it ends
-  const database = databaseVersion();
+  const database = own ? databaseOpened() : databaseVersion();
   if (!database) return `open:${++transactionKeys}`;
   return `${database}:${row.cursor}:${changes.get(threadId) ?? 0}`;
 }
 
 /** Moves when the file is opened again or another connection commits; undefined inside a transaction. */
-export function databaseVersion(): string | undefined {
+function databaseVersion(): string | undefined {
   if (db().isTransaction) return undefined;
   // SAFETY: PRAGMA data_version returns one integer row; it moves when another connection commits.
   const other = db().prepare("PRAGMA data_version").get() as { data_version: number };
   return `${opened}:${other.data_version}`;
+}
+
+/** Moves only when the file is opened again; undefined inside a transaction. Every row write uses this handle: the sync worker's own one writes staging tables, which moves databaseVersion and no row. */
+export function databaseOpened(): number | undefined {
+  return db().isTransaction ? undefined : opened;
 }
 
 /** Whether a thread has more than `cap` rows; counts at most cap + 1 index entries. */
@@ -479,18 +484,33 @@ export function activePathBack(threadId: string, kept?: string | null): Iterable
   return activePathBackOn(db(), threadId, kept);
 }
 
+const PATH_PAGE = 256;
+
 /** activePathBack on another handle: boot-reads.ts walks chat tails on its worker's own connection. */
 export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null): Iterable<Message> | null {
   const leaf = storedHeadOn(database, threadId, kept);
   if (!leaf) return null;
-  const row = database.prepare("SELECT rowid AS position, json FROM messages WHERE thread_id = ? AND id = ?");
+  type Stored = { position: number; id: string; json: string };
+  const row = database.prepare("SELECT rowid AS position, id, json FROM messages WHERE thread_id = ? AND id = ?");
   return (function* () {
     const seen = new Set<string>();
-    let previous: StatementSync | undefined;
+    let previous: StatementSync | undefined, before: StatementSync | undefined;
+    // A row usually follows the one stored just before it. Read those in pages that grow while the guess holds: one read per row held a 489k-row chat for 7 s.
+    let page = new Map<string, Stored>();
+    let size = 1, position: number | undefined;
     for (let id: string | null | undefined = leaf; id && !seen.has(id); ) {
       seen.add(id);
-      const found = row.get(threadId, id) as { position: number; json: string } | undefined;
+      let found = page.get(id);
+      if (!found && position !== undefined) {
+        before ??= database.prepare("SELECT rowid AS position, id, json FROM messages INDEXED BY messages_thread WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?");
+        // SAFETY: This projection selects SQLite's rowid, the message id and its stored JSON.
+        page = new Map((before.all(threadId, position, size) as Stored[]).map((item) => [item.id, item]));
+        found = page.get(id);
+        size = found ? Math.min(size * 2, PATH_PAGE) : 1;
+      }
+      found ??= row.get(threadId, id) as Stored | undefined;
       if (!found) return;
+      position = found.position;
       const message = rowToMessage(found);
       // Flat legacy rows omit parentId. An explicit null ends the branch.
       if (message.parentId === undefined) {
