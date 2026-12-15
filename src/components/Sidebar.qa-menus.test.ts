@@ -12,7 +12,7 @@ describe("bot list menu", () => {
   it("gives every plus-menu action the shared hover and focus surface", () => {
     const start = sidebar.indexOf('dispatch({ type: "newBot" })');
     const menu = sidebar.slice(start, sidebar.indexOf("</Presence>", start));
-    expect(menu.match(/MENU_ITEM_HOVER/g)).toHaveLength(6);
+    expect(menu.match(/MENU_ITEM_HOVER/g)).toHaveLength(7);
   });
 
   it("says Make a copy and uses complete section labels", () => {
@@ -23,7 +23,7 @@ describe("bot list menu", () => {
     expect(ko["chrome.moveToContext"]).toBe("분류로 이동");
     expect(ko["chrome.newContextName"]).toBe("새 분류 이름");
     expect(ko["chrome.removeFromContext"]).toBe("분류에서 제거");
-    expect(en["chrome.newContextName"]).toBe("New section name");
+    expect(en["chrome.newContextName"]).toBe("Section name");
     expect(en["chrome.removeFromContext"]).toBe("Remove from section");
     expect(en["chrome.newSection"]).toBe("New section");
     expect(ko["chrome.newSection"]).toBe("새 분류");
