@@ -40,7 +40,10 @@ const storedTaskSchema = z.object({
 type StoredTask = z.infer<typeof storedTaskSchema>;
 const packetSchema = z.object({ seq: z.number(), value: z.unknown(), baseStamp: z.string().nullable().optional() });
 
+type SyncTransport = Pick<ThreadSyncV2, "failed" | "pull" | "flush" | "migrate" | "legacyThreads" | "threads" | "close">;
+
 export interface SyncStoreHost {
+  openTransport?(options: SyncOptions): SyncTransport;
   store: Store;
   dataDir: string;
   deviceId: string;
@@ -89,7 +92,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const retry = new Set<string>();
   let pollTimer: ReturnType<typeof setInterval> | undefined;
-  let worker: ThreadSyncV2 | undefined;
+  let worker: SyncTransport | undefined;
   let workerFolder: string | undefined;
   let queue = Promise.resolve();
   const migrationProgress = new Map<string, MigrationProgress>();
@@ -412,7 +415,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     if (changed) schedule(threadId);
   });
 
-  async function client(): Promise<ThreadSyncV2 | null> {
+  async function client(): Promise<SyncTransport | null> {
     const folder = host.folder();
     if (!host.enabled() || !folder) return null;
     if (worker && (workerFolder !== folder || worker.failed)) {
@@ -420,7 +423,8 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       worker = undefined;
     }
     if (!worker) {
-      worker = new ThreadSyncV2({ ...options, folder });
+      const settings = { ...options, folder };
+      worker = host.openTransport?.(settings) ?? new ThreadSyncV2(settings);
       workerFolder = folder;
     }
     return worker;
