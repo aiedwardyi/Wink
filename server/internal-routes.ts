@@ -23,7 +23,7 @@ import type { ComputerControl } from "./computer-control.ts";
 import { newId, type ModelSelection } from "./contracts.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
 import { appendDecision } from "./decision-log.ts";
-import { acceptPeerTask, drainWaitingOn, finishDelegatedTurn, owesReply, pollDelegation, queueDelegation, resolveBotId, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
+import { acceptPeerTask, drainWaitingOn, finishDelegatedTurn, pollDelegation, queueDelegation, resolveBotId, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
 import { handMail, recentDelegations, toolMailResult } from "./mail.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { generateImageFile, generateImageRequestSchema } from "./generate-image.ts";
@@ -149,6 +149,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
     maybeResumeConnectors,
   } = deps;
   const hinted = new Map<string, string>();
+  const openAsks = new Map<string, { askerId: string; turnId: string; threadId: string }>();
   const planHint = async (botId: string, threadId: string, plan: ReadonlyArray<{ status: string }>) => {
     const turn = turnRegistry.current(threadId);
     if (!deps.planHint || !turn?.helperHint || turn.botId !== botId || hinted.get(threadId) === turn.turnId) return "";
@@ -377,8 +378,11 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
       if (!snapshot || !turnRegistry.get(snapshot.turnId)) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
-      if (owesReply(target.id, from.id, fromThreadId)) {
-        return json(res, 200, { error: `@${target.name} asked you this and waits for your reply. Write it here instead. It goes to them when you finish.` });
+      // The asker holds its turn open for the answer this chat is writing. A question back would wait for itself.
+      for (const wait of openAsks.values()) {
+        if (wait.askerId === target.id && wait.threadId === fromThreadId && turnRegistry.get(wait.turnId)) {
+          return json(res, 200, { error: `@${target.name} asked you this and waits for your reply. Write it here instead. It goes to them when you finish.` });
+        }
       }
       // Depth stops recursion, the root budget breadth. The claim happens before the
       // approval card so a turn cannot open unbounded cards either.
@@ -444,6 +448,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const sourceChipId = mirrorExchange(commsBus, currentFrom, currentTarget, message, channel, fromThreadId);
       const prefixed = peerMessagePrompt(currentFrom, message, "ask");
       acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, snapshot.turnId);
+      openAsks.set(taskId, { askerId: fromBotId, turnId: snapshot.turnId, threadId: currentTarget.threadId });
       const reply = await askBotAndWait(toBotId, prefixed, depth, fromBotId, {
         sender: currentFrom,
         channel,
@@ -453,7 +458,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         commsRoot: snapshot.rootId,
         reservation,
         ...(reader ? { reader: true } : {}),
-      });
+      }).finally(() => openAsks.delete(taskId));
       // the peer's real reply reaches the channel and this thread when its turn ends
       if (reply.taskId) {
         const chip = store.messagesFor(fromThreadId).find((row) => row.id === sourceChipId);

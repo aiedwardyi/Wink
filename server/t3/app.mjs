@@ -307,8 +307,8 @@ export function createApp(options, services = { openTools, startHost }) {
       options.sent?.(req, threadId);
       return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
     }
-    // Nor does an answer to the turn that is running, or taking a queued message back.
-    const line = held && (method === "DELETE" || ["/respond", "/interrupt"].includes(action)) ? job => job() : run;
+    // Nor does an answer to the turn that is running.
+    const line = held && ["/respond", "/interrupt"].includes(action) ? job => job() : run;
     const result = await line(async () => {
       if (returned && !chat.snapshot().bots[0].busy) return { stopped: true, returned: [] };
       if (!thread && (method === "PATCH" && body.modelSelection || method === "POST" && action.endsWith("/edit"))) await server();

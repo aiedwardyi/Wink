@@ -309,32 +309,36 @@ it.each(["wait", "ask"])("leaves an old %s caller's reply unread after a replace
   expect(parts[0].text).toContain("late answer");
 });
 
-it("turns down a question back to the bot that waits for this reply", async () => {
-  start("asking");
-  turnRegistry.start("answering", { botId: target.id, threadId: target.threadId, owner: "peer", depth: 1,
-    rootId: rootForStart(target.threadId, { kind: "human", messageKey: "answering" }) });
-  store.setActivity(from.id, "working");
-  const askBack = async () => {
+it("turns down a question back only while the bot that asked waits for this reply", async () => {
+  const elsewhere = store.createTask(target.id, "Other work", false)!.threadId;
+  const answering = (turnId: string, threadId: string) => turnRegistry.start(turnId, { botId: target.id, threadId, owner: "peer", depth: 1,
+    rootId: rootForStart(threadId, { kind: "human", messageKey: turnId }) });
+  let handBack: (reply: { replied: boolean; text: string; taskId: string }) => void = () => {};
+  const waiting = vi.fn(() => new Promise<{ replied: boolean; text: string; taskId: string }>((resolve) => { handBack = resolve; }));
+  const route = routes(waiting);
+  const ask = async (asker: BotRecord, threadId: string, asked: BotRecord) => {
     const req = new EventEmitter() as IncomingMessage;
     const output = response();
-    const pending = routes(vi.fn(async () => ({ replied: true, text: "fine" }))).askBot(req, output.res);
-    req.emit("data", JSON.stringify({ fromBotId: target.id, fromThreadId: target.threadId, toBotId: from.id, message: "144" }));
+    const pending = route.askBot(req, output.res);
+    req.emit("data", JSON.stringify({ fromBotId: asker.id, fromThreadId: threadId, toBotId: asked.id, message: "144" }));
     req.emit("end");
     await pending;
     return output.body();
   };
+  start("asking");
+  answering("answering", target.threadId);
+  answering("elsewhere", elsewhere);
   try {
-    const asked = { id: "asked", sourceThreadId: from.threadId, toBotId: target.id, toBotName: target.name, status: "running", kind: "ask",
-      source: { botId: from.id, threadId: from.threadId, turnId: "asking" }, target: { botId: target.id, threadId: target.threadId } } as const;
-    recordDelegationReceipt({ ...asked, state: "dispatching" });
-    expect((await askBack()).error).toContain(`@${from.name} asked you this`);
-    expect(store.dmGroup(from.id, target.id)).toBeFalsy();
-    // Someone else's question, or one that was answered, leaves the way open.
-    recordDelegationReceipt({ ...asked, state: "dispatching", target: { botId: target.id, threadId: "another-chat" } });
-    expect(await askBack()).toMatchObject({ taskId: expect.any(String) });
-    recordDelegationReceipt({ ...asked, state: "done", status: "done" });
-    expect(await askBack()).toMatchObject({ taskId: expect.any(String) });
-  } finally { turnRegistry.settle("answering"); }
+    const asking = ask(from, from.threadId, target);
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+    store.setActivity(from.id, "working");
+    expect((await ask(target, target.threadId, from)).error).toContain(`@${from.name} asked you this`);
+    expect(await ask(target, elsewhere, from)).toMatchObject({ taskId: expect.any(String) });
+    // Past the time limit the asker works on without the reply, so a question reaches it again.
+    handBack({ replied: false, text: "still working", taskId: "long-task-12345678" });
+    await asking;
+    expect(await ask(target, target.threadId, from)).toMatchObject({ taskId: expect.any(String) });
+  } finally { for (const turnId of ["answering", "elsewhere"]) turnRegistry.settle(turnId); }
 });
 
 it.each([false, true])("retains deferred mail across compaction and session rebuild (partial: %s)", async (partial) => {

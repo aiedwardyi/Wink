@@ -215,9 +215,8 @@ it("gives a stopped message back while another one waits, and starts it on a new
     expect(await app.interrupt("home")).toBe(true);
     const back = await first;
     expect(back).toMatchObject({ cancelled: true, unsent: true });
-    // The phone missed that answer. Neither its repeat nor its cancel waits behind the second message.
+    // The phone missed that answer. Its repeat does not wait behind the second message.
     expect(await call("POST", "/messages", press)).toEqual(back);
-    expect(await call("DELETE", "/queue/first")).toMatchObject({ status: 409 });
     expect(sent).toHaveLength(0);
     updating = undefined;
     updated();
