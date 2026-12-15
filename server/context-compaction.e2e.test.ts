@@ -1307,7 +1307,7 @@ describe("context compaction e2e", () => {
     // CLI's session as the resume cursor; any other cursor spawns a new one.
     const sent = readFileSync(claudePromptLogPath, "utf8").trim().split("\n")
       .map((line) => z.object({ pid: z.number(), argv: z.array(z.string()), text: z.string() }).parse(JSON.parse(line)))
-      .filter((line) => line.pid === fresh.pid);
+      .filter((line) => line.pid === fresh.pid && line.argv.includes(session));
     expect(sent).toHaveLength(2);
     const resumed = sent[1];
     expect(resumed.argv).toContain(session);

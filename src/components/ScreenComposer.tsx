@@ -3,12 +3,13 @@ import { createPortal } from "react-dom";
 import { File } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
-import { appendPastedText, attachmentImageUrl, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
+import { appendPastedText, attachmentImageUrl, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
 import { onUploadJobs, uploadJobs } from "@/lib/big-upload";
 import { useI18n } from "@/lib/i18n";
-import { botDraftId, getDraftAttachments, mentionPicks, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
+import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { useStore, type Bot } from "@/state/store";
 import { BotAvatar } from "./Avatar";
+import { visibleText } from "./ChatFrameActions";
 
 const editor = '[data-testid="composer-editor"]';
 const picker = '[data-composer-item-id="slash:model"]';
@@ -26,30 +27,37 @@ type Editor = HTMLElement & {
   };
 };
 
-// Keep an old plain draft available on rollback until the user changes,
-// sends or clears it. A reply or retry needs its own context, and a draft
-// with attachments moves below.
-function previousDraft(botId: string, threadId: string) {
-  const id = botDraftId(botId, threadId);
-  const text = storedDraft(id);
-  if (!text || mentionPicks(id) || restoredSendId(id) || replyDraft(threadId) ||
-      getDraftAttachments(localStorage, id).length) return;
+const arrived = (bot: Bot, sendId?: string) => !!sendId && bot.messages.some(message => message.sendId === sendId);
 
-  let restored: Editor | undefined;
+/** The first line of the message an unsent reply belongs to, as a quote above the reply. */
+function replyQuote(bot: Bot) {
+  const text = bot.messages.find(message => message.id === replyDraft(bot.threadId))?.text ?? "";
+  const line = visibleText(splitAttachedImages(text).display).trim().split("\n")[0];
+  return line ? "> " + (line.length > 200 ? line.slice(0, 200) + "…" : line) + "\n\n" : "";
+}
+
+// Words that were typed or failed to send before this chat opened here move into
+// its empty box, which saves them from then on. A draft with attachments moves below.
+function previousDraft(bot: Bot) {
+  const { threadId } = bot;
+  const id = botDraftId(bot.id, threadId);
+  const typed = storedDraft(id);
+  if (getDraftAttachments(localStorage, id).length) return;
+  const unsent = failedComposerSends(id).filter(send => send.threadId === threadId && !arrived(bot, send.sendId));
+  const text = [...unsent.map(send => send.text), typed && !arrived(bot, restoredSendId(id)) ? replyQuote(bot) + typed : ""]
+    .filter(part => part.trim()).join("\n\n");
+  if (!text) return;
+
   let done = false;
   return (box: Editor) => {
     const input = box.editor;
     if (done || !input) return;
-    if (!restored) {
-      if (box.textContent === text) restored = box;
-      else if (input.isEmpty && storedDraft(id) === text &&
-          input.commands.insertContentAt({ from: 1, to: 1 }, [{ type: "text", text }])) restored = box;
-      else done = true;
-      return;
-    }
-    if (restored !== box || box.textContent === text) return;
     done = true;
-    if (storedDraft(id) === text) setDraft(localStorage, id, "");
+    if (!input.isEmpty || storedDraft(id) !== typed ||
+        !input.commands.insertContentAt({ from: 1, to: 1 }, [{ type: "text", text }])) return;
+    for (const send of unsent) forgetFailedComposerSend(id, send.id);
+    setDraft(localStorage, id, "");
+    discardReplyDraft(id, threadId);
   };
 }
 
@@ -77,8 +85,8 @@ async function readPictures(items: ImageAttachment[], signal: AbortSignal) {
 
 // The page takes a picture only as a pasted file, so pictures are read first.
 // Any other file goes along as a link to where it is saved.
-function previousAttachments(doc: Document, botId: string, threadId: string) {
-  const id = botDraftId(botId, threadId);
+function previousAttachments(doc: Document, bot: Bot) {
+  const id = botDraftId(bot.id, bot.threadId);
   const controller = new AbortController();
   // A file that is still uploading goes along with its words, so both wait until it is saved.
   const uploading = () => getDraftAttachments(localStorage, id).some(item => {
@@ -89,19 +97,19 @@ function previousAttachments(doc: Document, botId: string, threadId: string) {
     const stop = onUploadJobs(() => {
       if (uploading()) return;
       stop();
-      moveAttachments(doc, id, threadId, controller.signal);
+      moveAttachments(doc, id, bot, controller.signal);
     });
     controller.signal.addEventListener("abort", stop);
-  } else moveAttachments(doc, id, threadId, controller.signal);
+  } else moveAttachments(doc, id, bot, controller.signal);
   return () => controller.abort();
 }
 
-function moveAttachments(doc: Document, id: string, threadId: string, signal: AbortSignal) {
-  // Reading the text also loads the names picked in it.
+function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSignal) {
   const typed = storedDraft(id);
   const saved = getDraftAttachments(localStorage, id);
-  if (!saved.length || mentionPicks(id) || restoredSendId(id) || replyDraft(threadId)) return;
+  if (!saved.length || arrived(bot, restoredSendId(id))) return;
 
+  const quote = replyQuote(bot);
   const pastes = saved.filter(item => item.kind === "paste");
   const images = saved.filter(item => item.kind === "image");
   const files = saved.filter(item => item.kind === "image" || item.kind === "file");
@@ -129,7 +137,7 @@ function moveAttachments(doc: Document, id: string, threadId: string, signal: Ab
       const pasted = pictures.size > 0 &&
         !box.dispatchEvent(new view.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
       const links = files.filter(item => !pasted || !pictures.has(item.id));
-      const text = unfolded(typed, pastes);
+      const text = quote + unfolded(typed, pastes);
       const nodes: object[] = text ? [{ type: "text", text: links.length && !/\s$/.test(text) ? text + " " : text }] : [];
       for (const { name, path } of links) {
         const source = "[" + name.replace(/[\\[\]]/g, "\\$&") + "](" +
@@ -138,6 +146,7 @@ function moveAttachments(doc: Document, id: string, threadId: string, signal: Ab
       }
       if (nodes.length && !box.editor.commands.insertContentAt({ from: 1, to: 1 }, nodes)) return;
       setDraft(localStorage, id, "");
+      discardReplyDraft(id, bot.threadId);
       // An unfinished upload cannot move yet. It stays where it can still finish.
       const moved = new Set([...pastes, ...files].map(item => item.id));
       setDraftAttachments(localStorage, id, saved.filter(item => !moved.has(item.id)));
@@ -195,9 +204,9 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const [menu, setMenu] = useState<Menu>();
 
   useLayoutEffect(() => controls(doc), [doc]);
-  useLayoutEffect(() => previousAttachments(doc, bot.id, bot.threadId), [doc, bot.id, bot.threadId]);
+  useLayoutEffect(() => previousAttachments(doc, bot), [doc, bot.id, bot.threadId]);
   useLayoutEffect(() => {
-    const restore = previousDraft(bot.id, bot.threadId);
+    const restore = previousDraft(bot);
     let current: Menu | undefined;
     function update() {
       const box = doc.querySelector<Editor>(editor);

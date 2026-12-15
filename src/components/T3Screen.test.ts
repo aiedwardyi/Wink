@@ -11,7 +11,7 @@ import { SKIN_CHANGE_EVENT } from "@/lib/skins";
 import { rainbowBoxMode, saveRainbowBox } from "@/lib/rainbow-box";
 import * as scenes from "@/scenes/scene-host";
 import { dropUpload, queueUpload } from "@/lib/big-upload";
-import { storedDraft } from "@/lib/drafts";
+import { discardReplyDraft, failedComposerSends, forgetFailedComposerSend, replyDraft, storedDraft } from "@/lib/drafts";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
 import { stayInThread, themeScreen } from "@/lib/t3-screen";
@@ -1669,7 +1669,8 @@ it.each(["", "Newer draft"])("opens an old unsent draft once with %j in the new 
     } });
     await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
     expect(box.textContent).toBe(current || saved);
-    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(original);
+    // The page saves its box in its own words, so a copy kept here would come back after it was sent.
+    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(current ? original : other);
     if (!current) expect(insertContentAt).toHaveBeenCalledWith({ from: 1, to: 1 }, [{ type: "text", text: saved }]);
 
     await act(async () => { box.textContent = ""; });
@@ -1698,23 +1699,39 @@ function draftBox(doc: Document, text = "") {
   return { box, pasted, insertContentAt };
 }
 
-it("leaves an unsent message with a picked name and a long paste in the older box", async () => {
-  const texts = { "bot:one:wink": { text: "@Two look", mentionIds: ["two"] } };
-  const attached = { "bot:one:wink": [{ kind: "paste", id: "c", text: "line one", size: 8, lines: 1 }] };
-  localStorage.setItem("omb-drafts", JSON.stringify(texts));
-  localStorage.setItem("omb-draft-attachments", JSON.stringify(attached));
-  const chat = await renderScreen();
+const leftover = { id: "f", sendId: "lost", text: "Never went out", requestText: "Never went out", threadId: "wink" };
+it.each([
+  { name: "a reply with its quote", keys: { "omb-drafts": { "bot:one:wink": "Do that one" }, "omb-reply-drafts": { wink: "asked" } },
+    box: "> Which one, A or B?\n\nDo that one" },
+  { name: "a reply with a long paste", keys: { "omb-drafts": { "bot:one:wink": "Do that one" }, "omb-reply-drafts": { wink: "asked" },
+    "omb-draft-attachments": { "bot:one:wink": [{ kind: "paste", id: "c", text: "line one", size: 8, lines: 1 }] } },
+    box: "> Which one, A or B?\n\nDo that one\n\nline one" },
+  { name: "a picked name", keys: { "omb-drafts": { "bot:one:wink": { text: "@Two look", mentionIds: ["two"] } } }, box: "@Two look" },
+  { name: "a message that failed to send", keys: { "omb-drafts": { "bot:one:wink": "Try again" }, "omb-draft-send-ids": { "bot:one:wink": "lost" } }, box: "Try again" },
+  { name: "a message that arrived after all", keys: { "omb-drafts": { "bot:one:wink": "Got there" }, "omb-draft-send-ids": { "bot:one:wink": "landed" } }, box: "" },
+  { name: "a failed message above newer words", keys: { "omb-drafts": { "bot:one:wink": "And this" },
+    "omb-failed-sends": { "bot:one:wink": [leftover, { ...leftover, id: "g", sendId: "landed" }] } }, box: "Never went out\n\nAnd this" },
+])("moves $name from an older version into the box", async ({ keys, box: words }) => {
+  for (const [key, value] of Object.entries(keys)) localStorage.setItem(key, JSON.stringify(value));
+  const messages: Message[] = [
+    { id: "asked", at: 1, role: "bot", kind: "text", text: "Which one, A or B?\nA is faster." },
+    { id: "sent", at: 2, role: "user", kind: "text", text: "Got there", sendId: "landed" },
+  ];
+  const chat = await renderScreen(screenResponse, { ...bot, messages });
   try {
     const doc = await loadPage(chat.frame()!, "native", true, false);
-    const { box, insertContentAt } = draftBox(doc);
+    const { box } = draftBox(doc);
     await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
-    expect(insertContentAt).not.toHaveBeenCalled();
-    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(texts);
-    expect(JSON.parse(localStorage.getItem("omb-draft-attachments")!)).toEqual(attached);
+    expect(box.textContent).toBe(words);
+    if (!words) return;
+    expect(storedDraft("bot:one:wink")).toBe("");
+    expect(replyDraft("wink")).toBeUndefined();
+    expect(failedComposerSends("bot:one:wink").map(send => send.id)).not.toContain("f");
   } finally {
     await chat.unmount();
-    localStorage.removeItem("omb-drafts");
-    localStorage.removeItem("omb-draft-attachments");
+    discardReplyDraft("bot:one:wink", "wink");
+    for (const send of failedComposerSends("bot:one:wink")) forgetFailedComposerSend("bot:one:wink", send.id);
+    for (const key of Object.keys(keys)) localStorage.removeItem(key);
   }
 });
 
