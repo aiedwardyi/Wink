@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useState, type ComponentProps } from "react";
+import { Loader2 } from "lucide-react";
 import { useSkin } from "@/lib/skins";
 import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
 import { useStore, visibleMessages } from "@/state/store";
 import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
-import type { ChatView } from "./ChatView";
-import { ModelPickerControl } from "./ModelPicker";
+import { ChatView } from "./ChatView";
+import { ModelPicker, ModelPickerControl } from "./ModelPicker";
 import { T3ChatHeader, useChatWorkers } from "./T3ChatHeader";
 
 type Props = ComponentProps<typeof ChatView>;
@@ -28,6 +29,7 @@ export default function T3Screen(props: Props) {
 function Thread({ bot, active, ...props }: Props & { active: boolean }) {
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
   const [doc, setDoc] = useState<Document>();
+  const [ready, setReady] = useState(false);
   const [picker, setPicker] = useState<ThreadPicker>();
   const [error, setError] = useState("");
   const skin = useSkin();
@@ -40,7 +42,7 @@ function Thread({ bot, active, ...props }: Props & { active: boolean }) {
       if (!signal.aborted) setError(error.message);
     });
     return () => controller.abort();
-  }, [bot.id]);
+  }, [bot.id, bot.modelSelection.instanceId, bot.modelSelection.model]);
 
   useLayoutEffect(() => {
     if (!doc || !screen) return;
@@ -65,13 +67,33 @@ function Thread({ bot, active, ...props }: Props & { active: boolean }) {
     if (doc) themeScreen(doc);
   }, [doc, skin]);
 
+  useLayoutEffect(() => {
+    if (!doc) return;
+    const observer = new MutationObserver(check);
+    function check() {
+      if (doc?.querySelector('[data-testid="composer-editor"], [data-message-role], [role="alert"]')) {
+        observer.disconnect();
+        setReady(true);
+      }
+    }
+    observer.observe(doc.body, { subtree: true, childList: true });
+    check();
+    return () => observer.disconnect();
+  }, [doc]);
+
+  if (screen === null) return active && <div className="col-start-1 row-span-2 flex min-h-0 min-w-0">
+    <ChatView {...props} bot={bot} needsConnection />
+  </div>;
   return <>
     {active && <Header {...props} bot={bot} picker={picker} />}
+    {active && !ready && !error && <div role="status" className="col-start-1 row-start-2 grid place-items-center text-ink-secondary">
+      <Loader2 size={20} className="animate-spin" />
+    </div>}
     {error ? active && <div role="alert" className="p-4 text-sm text-ink-secondary">{error}</div> :
       screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
         sandbox="allow-scripts allow-same-origin allow-forms"
         inert={!active} aria-hidden={!active}
-        className={`col-start-1 row-start-2 h-full w-full border-0 ${active && doc ? "" : "invisible"}`}
+        className={`col-start-1 row-start-2 h-full w-full border-0 ${active && ready ? "" : "invisible"}`}
         onLoad={event => {
           const document = event.currentTarget.contentDocument;
           if (document) setDoc(document);
@@ -88,7 +110,7 @@ function Header({ bot, hidden, picker, onOpenTerminalPane, onOpenTerminal }: Pro
   }, [bot.threadId, picker, dispatch]);
 
   return <T3ChatHeader bot={bot} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }}>
-    {picker && <ModelPickerControl bot={{ ...bot, modelSelection: picker.selection, pendingModelSelection: undefined }}
+      {!picker ? <ModelPicker bot={bot} className="max-md:min-w-0" /> : <ModelPickerControl bot={{ ...bot, modelSelection: picker.selection, pendingModelSelection: undefined }}
       dial className="max-md:min-w-0" store={{
       state: { instances: [picker.instance], selectedId: bot.id },
       refreshInstances: picker.refresh,

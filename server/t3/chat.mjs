@@ -114,7 +114,12 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         await this.beforeSend();
         await engine?.();
         const { instanceId, model, effort } = chat.snapshot().bots[0].modelSelection;
-        const scope = await runtime.resume(threadId, routeSelection(getHost(), { instanceId, model, effort }));
+        // A disabled provider cannot own a new native thread. Keep the saved
+        // conversation readable without creating a thread on another account.
+        if (!instanceId || !model || getHost().display?.some(p => p.instanceId === instanceId && p.snapshot.state === "unavailable")) {
+          return { unavailable: true };
+        }
+        const scope = await runtime.resume(threadId, { instanceId, model, effort });
         const saved = screenHistory(scope.t3ThreadId, chat.snapshot().bots[0].messages.filter(row => !store.local(row)));
         return { ...scope, saved, get host() { return getHost(); }, current, async reconnect() {
           const active = await runtime.resume(threadId);

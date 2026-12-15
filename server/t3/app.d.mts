@@ -34,6 +34,7 @@ export function createApp(options: {
   writer: (botId: string) => string | undefined;
   refresh: (botId: string) => void;
   refreshRights: (botId: string) => void;
+  warm: () => void;
   card: (threadId: string, row: Message) => Promise<void>;
   assertLegacy: (botId: string, source?: StartTurnOptions) => void;
   start: (botId: string, text: string, source?: StartTurnOptions) => Promise<StartedTurn>;

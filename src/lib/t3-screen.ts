@@ -3,8 +3,10 @@ import { watchThread, type ThreadClient, type ThreadPicker } from "../../lab/t3/
 import styles from "../components/T3Screen.css?inline";
 
 export async function chatScreen(id: string, signal: AbortSignal) {
-  const { url, threadId }: { url: string; threadId: string } =
+  const response: { url: string; threadId: string } | { unavailable: true } =
     await request("/api/t3/screen?botId=" + encodeURIComponent(id), { signal });
+  if ("unavailable" in response) return null;
+  const { url, threadId } = response;
   if (!threadId || url !== "/api/t3/screen/" + encodeURIComponent(id) + "/" + encodeURIComponent(threadId) + "/") {
     throw new Error("Chat unavailable");
   }

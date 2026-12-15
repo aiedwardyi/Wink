@@ -9659,6 +9659,7 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
     },
   }),
 }) : undefined;
+if (process.env.OMB_PACKAGED === "1") t3?.warm();
 if (t3) store.onChange(change => {
   if ((change.type === "message" || change.type === "message.patch") && postedCard(change.message)) {
     void t3.card(change.threadId, clientMessage(change.message)).catch(error => console.warn("Chat card unavailable", error.name));

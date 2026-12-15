@@ -68,6 +68,12 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     use(name);
     const live = {
       ...hooks.live, ...binding, provider: {}, title: bot.name,
+      // A new, empty thread can name the saved model while its provider is offline.
+      // Sends still go through the account router and the validated selector.
+      screenSelection(choice) {
+        const { instanceId, model, effort } = choice;
+        return binding.resume.canSelect(instanceId, model, effort) ? binding.select(choice) : { instanceId, model };
+      },
       rights: rights && ((id, engine) => rights(id, current(), host().modes?.get(engine))),
       onProject(projectId) {
         // Older and copied profiles may only have the native project id.
