@@ -23,6 +23,7 @@ export type RunEvent = {
   type: "delta" | "done" | "interrupted" | "waiting" | "error" | "steer-confirmed" | "projection";
   text?: string;
   connectionLost?: true;
+  usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   project?: (turnId: string, publish: Publish) => void;
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
@@ -326,7 +327,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     } else if (event.type === "error" || event.type === "done") {
       if (event.type === "error" && event.connectionLost) keepPartial(turn);
       append({ id: randomUUID(), role: "bot", kind: "activity", at: Date.now(),
-        tool: { name: "error: " + (event.text || "The run failed."), ok: false } });
+        tool: { name: "error: " + (event.text || "The run failed."), ok: false,
+          ...(event.usageLimit && { usageLimit: event.usageLimit }) } });
     } else return;
     finish(turn, event.type === "done" && typeof event.text === "string");
     announce();

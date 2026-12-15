@@ -1,10 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Message } from "../store.ts";
+import type { claudeAccounts } from "./claude.ts";
 
 type ChatBot = { id: string; threadId: string; name: string; cwd: string; modelSelection: object };
 
 export function createApp(options: {
   root: string;
+  restoreAccounts: () => Promise<unknown>;
+  claudeAccounts: () => ReturnType<typeof claudeAccounts>;
   copiedHistory?: (threadId: string) => Message[];
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;
   context: (bot: ChatBot) => string;
