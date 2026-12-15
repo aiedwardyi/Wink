@@ -221,6 +221,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       if (live && !Number.isSafeInteger(result.sequence)) throw new Error("Unexpected T3 configure result");
     }
     thread.selection = modelSelection;
+    live?.onThread?.(thread.scope);
     ready();
     const sent = await tools.call("t3_thread_send", {
       threadId: thread.id, message, mode, clientRequestId,
