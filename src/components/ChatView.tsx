@@ -141,6 +141,7 @@ import { CallWidgetSlot } from "./CallSlots";
 import { parsePaneNote } from "../../shared/pane-note";
 import { noteTitle } from "@/lib/pane-note";
 import { listedRuns, shownWorkers, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
 
@@ -1112,7 +1113,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // an old jump shows its own window; the live pages below keep taking arrivals
   const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
-  const runs = useMemo(() => workerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
+  const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
   const workers = useMemo(() => shownWorkers(runs, livePanes, lastChanged.get(bot.id)), [runs, livePanes, bot.id]);

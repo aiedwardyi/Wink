@@ -61,6 +61,7 @@ import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
 import { shownState, workerRuns } from "@/lib/worker-runs";
+import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { FileAttachmentRows } from "./FileAttachmentRow";
@@ -1128,7 +1129,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return linked.length ? [...shown, ...linked] : shown;
   }, [jump.messages, shown, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
-  const workers = useMemo(() => workerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
+  const workers = useMemo(() => heldWorkerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
   const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers, group.workerPermissions]);
