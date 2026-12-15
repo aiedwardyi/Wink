@@ -1,6 +1,7 @@
 // Signs agy in or out over its ACP server: it has no login or logout subcommand.
 // agy before 1.5 has no ACP server, so the helper updates it once and carries on; Wink's turns keep auto-update off.
 // When the update can't run, it says why; a logout then falls back to the driver deleting agy's saved sign-in.
+import "../../shared/process-launcher.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 

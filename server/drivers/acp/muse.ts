@@ -2,7 +2,7 @@
 // on the Meta developer login (`muse login` OIDC device-code flow,
 // ~/.config/muse/auth.json) or META_API_KEY. The generic protocol runtime
 // lives in acp/core.ts; this file is only the per-harness quirks.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -130,29 +130,13 @@ function wslExePath(): string {
   return process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wsl.exe") : "wsl.exe";
 }
 
-/** Probe the WSL-side login on win32. wsl.exe forwards almost nothing from
- * the Windows environment, so the Linux `muse` process reads the Linux
- * home — where a WSL-side `muse login` wrote auth.json — while orbit's own
- * check reads the Windows HOME. Exit 0 from `test -f` is the whole answer;
- * anything else (no WSL, cold-boot timeout, missing file) reads as logged
- * out. The spawn env carries the augmented PATH (System32 first) rather
- * than the inherited GUI one. Sync because the support shape is
- * sync-invoked and the snapshot path already awaits it; the 10s bound caps
- * a cold WSL boot. */
-function probeWslMuseAuth(env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() }): boolean {
-  // A passive probe must not boot WSL just to read a file inside it.
-  if (!wslProbeAllowed()) return false;
-  try {
-    execFileSync(wslExePath(), ["sh", "-c", 'test -f "${XDG_CONFIG_HOME:-$HOME/.config}/muse/auth.json"'], {
-      stdio: "ignore",
-      timeout: 10_000,
-      windowsHide: true,
-      env,
-    });
-    return true;
-  } catch {
-    return false;
-  }
+async function probeWslMuseAuth(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (!await wslProbeAllowed()) return false;
+  return new Promise(resolve => {
+    execFile(wslExePath(), ["sh", "-c", 'test -f "${XDG_CONFIG_HOME:-$HOME/.config}/muse/auth.json"'], {
+      timeout: 10_000, windowsHide: true, env,
+    }, error => resolve(!error));
+  });
 }
 
 /** The credential check as a named function, so the support entry and the
@@ -161,7 +145,7 @@ export function museIsAuthenticated(
   env: Record<string, string | undefined>,
   _config?: unknown,
   overrides?: { platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean },
-): boolean | undefined {
+): boolean | undefined | Promise<boolean | undefined> {
   if (nonBlank(env.META_API_KEY)) return true;
   const signedIn = () => storedSignIn(museAuthPath(env), (text) => {
     const parsed = museAuthSchema.safeParse(JSON.parse(text));
@@ -182,7 +166,9 @@ export function museIsAuthenticated(
     }
     // An unreadable native file stays unknown unless WSL is signed in.
     try {
-      return (overrides?.probeWslAuth ?? probeWslMuseAuth)({ ...env, PATH: augmentedPath() }) || native;
+      const probeEnv = { ...env, PATH: augmentedPath() };
+      if (overrides?.probeWslAuth) return overrides.probeWslAuth(probeEnv) || native;
+      return probeWslMuseAuth(probeEnv).then(ok => ok || native, () => native);
     } catch {
       return native;
     }

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { platform, tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import {
   listDevices,
   loadDeviceName,
   machineKey,
+  readOsMachineId,
   namedDevicePeers,
   pickerDevices,
   saveDeviceName,
@@ -201,31 +202,41 @@ describe("relay presence", () => {
     expect(listDevices(folder, "home", NOW).map((d) => d.deviceId)).toEqual(["relay-new", "home", "lap-new"]);
   });
 
-  it("keys a PC by machine and data dir", () => {
+  it("keys a PC by machine and data dir", async () => {
     const os = vi.mocked(platform).mockReturnValue("darwin");
-    const query = vi.mocked(execFileSync).mockReturnValue('    "IOPlatformUUID" = "11111111-2222-3333-4444-555555555555"\n');
+    let output = '    "IOPlatformUUID" = "11111111-2222-3333-4444-555555555555"\n';
+    const query = vi.mocked(execFile).mockImplementation((...args) => {
+      const done = args.at(-1) as (error: null, stdout: string) => void;
+      done(null, output);
+      return {} as ReturnType<typeof execFile>;
+    });
     try {
-      const first = machineKey("/a/.orbit");
+      const first = machineKey("/a/.orbit", await readOsMachineId());
       expect(first).toMatch(/^[0-9a-f]{32}$/);
       expect(first).not.toContain("11111111222233334444555555555555");
-      expect(first).toBe(machineKey("/a/.orbit"));
-      expect(first).not.toBe(machineKey("/b/.orbit"));
-      query.mockReturnValue("");
-      expect(machineKey("/a/.orbit")).toBeUndefined();
+      expect(first).toBe(machineKey("/a/.orbit", await readOsMachineId()));
+      expect(first).not.toBe(machineKey("/b/.orbit", await readOsMachineId()));
+      output = "";
+      expect(machineKey("/a/.orbit", await readOsMachineId())).toBeUndefined();
     } finally {
       os.mockRestore();
       query.mockRestore();
     }
   });
 
-  it("keeps live PCs with the same name and paths separate from every PC", () => {
+  it("keeps live PCs with the same name and paths separate from every PC", async () => {
     const os = vi.mocked(platform).mockReturnValue("win32");
-    const query = vi.mocked(execFileSync).mockReturnValue("    MachineGuid    REG_SZ    11111111-1111-1111-1111-111111111111\r\n");
+    let output = "    MachineGuid    REG_SZ    11111111-1111-1111-1111-111111111111\r\n";
+    const query = vi.mocked(execFile).mockImplementation((...args) => {
+      const done = args.at(-1) as (error: null, stdout: string) => void;
+      done(null, output);
+      return {} as ReturnType<typeof execFile>;
+    });
     try {
-      const first = machineKey("/a/.orbit");
+      const first = machineKey("/a/.orbit", await readOsMachineId());
       const folder = freshDir();
-      query.mockReturnValue("    MachineGuid    REG_SZ    22222222-2222-2222-2222-222222222222\r\n");
-      const second = machineKey("/a/.orbit");
+      output = "    MachineGuid    REG_SZ    22222222-2222-2222-2222-222222222222\r\n";
+      const second = machineKey("/a/.orbit", await readOsMachineId());
       writeDeviceRecord(folder, { ...rec("pc-a"), name: "PC", machine: first }, NOW - 60_000);
       writeDeviceRecord(folder, { ...rec("pc-b"), name: "PC", machine: second }, NOW);
       for (const current of ["pc-a", "pc-b", "observer"]) {

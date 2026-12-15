@@ -108,6 +108,7 @@ export function evaluateRun({ exitCode, summary }, floor = TEST_COUNT_FLOOR) {
 }
 
 async function main(cliArgs = process.argv.slice(2)) {
+  await import("../shared/process-launcher.mjs");
   // Resolve vitest's CLI entry and run it under this same Node binary instead
   // of shelling out to `pnpm exec` — spawning package-manager shims is the
   // classic Windows CI papercut (.cmd resolution), and this script runs on
@@ -128,7 +129,7 @@ async function main(cliArgs = process.argv.slice(2)) {
   const exitCode = await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      vitestArguments(vitestBin, summaryFile, cliArgs),
+      [join(import.meta.dirname, "hidden-runner.mjs"), ...vitestArguments(vitestBin, summaryFile, cliArgs)],
       { stdio: "inherit", windowsHide: true },
     );
     child.on("error", reject);

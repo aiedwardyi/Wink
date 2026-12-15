@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
@@ -17,6 +17,29 @@ import { installOrbitMsg, postPaneNote } from "./terminal-mailbox.mjs";
 import { managedWorkerCommand } from "./terminal-worker.mjs";
 import { workerHookLaunch } from "./worker-hook-peer.mjs";
 import { claudeSessionArgs, claudeSessionSettings, codexSessionArgs, createWorkerSession, quoteWindows, resumeSessionReason } from "./worker-session.mjs";
+
+const fixtureBin = path.resolve(import.meta.dirname, "../test/fixtures/windows");
+
+test("nested fixture PowerShell keeps stdin, both outputs and the exit code", { skip: process.platform !== "win32" }, () => {
+  const script = `if ((Get-Command powershell.exe).CommandType -ne 'ExternalScript') { throw 'unguarded native PowerShell launch' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEST_HOOK"
+exit $LASTEXITCODE`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hook pipes ' "));
+  try {
+    const hook = path.join(dir, "orbit-session.ps1");
+    fs.writeFileSync(hook, `[Console]::Out.Write([Console]::In.ReadToEnd())
+[Console]::Error.Write('diagnostic')
+exit ([int]$env:TEST_EXIT)`);
+    for (const code of [1, 7, 0]) {
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
+        windowsHide: true, encoding: "utf8", input: "request\r\nbody", timeout: 15000,
+        env: { ...process.env, PATH: fixtureBin + ";" + process.env.PATH, TEST_HOOK: hook, TEST_EXIT: String(code) },
+      });
+      assert.ifError(result.error);
+      assert.deepEqual([result.status, result.signal, result.stdout, result.stderr], [code, null, "request\r\nbody", "diagnostic"]);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("Windows worker hooks belong to the pane's direct or npm Codex launch", { skip: process.platform !== "win32" }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker hook "));
@@ -38,17 +61,21 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
     "$ErrorActionPreference = 'Stop'",
     "[Net.WebRequest]::DefaultWebProxy = $null",
     "$headers = @{ Authorization = 'Bearer ' + $env:ORBIT_SESSION_AUTH }",
-    "try { (Invoke-WebRequest -UseBasicParsing -Uri $env:ORBIT_SESSION_URL -Headers $headers -Method Post -Body $env:HOOK_INPUT -ContentType 'application/json').StatusCode }",
+    "$body = [IO.MemoryStream]::new()",
+    "[Console]::OpenStandardInput().CopyTo($body)",
+    "try { (Invoke-WebRequest -UseBasicParsing -Uri $env:ORBIT_SESSION_URL -Headers $headers -Method Post -Body $body.ToArray() -ContentType 'application/json').StatusCode }",
     "catch { [int]$_.Exception.Response.StatusCode }",
   ].join("\n"));
   const command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + quoteWindows(hook.replaceAll("\\", "/")) +
     "\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1";
-  fs.writeFileSync(runner, `require('node:child_process').execFileSync(${JSON.stringify(shell)}, ["-NoProfile", "-Command", ${JSON.stringify(command)}], {windowsHide:true, stdio:"inherit"});`);
-  const launcher = "process.exit(require('node:child_process').spawnSync(process.env.PROVIDER, process.argv.slice(2), {windowsHide:true, stdio:'inherit'}).status ?? 1);";
+  const forward = `require(${JSON.stringify(path.join(fixtureBin, "forward.cjs"))})`;
+  fs.writeFileSync(runner, `${forward}(${JSON.stringify(shell)}, ["-NoProfile", "-Command", ${JSON.stringify(command)}]);`);
+  const launcher = `${forward}(process.env.PROVIDER, process.argv.slice(2));`;
   fs.writeFileSync(entry, launcher);
   fs.writeFileSync(path.join(dir, "package.json"), '{"type":"commonjs"}');
   fs.writeFileSync(path.join(dir, "codex.js"), launcher);
-  fs.writeFileSync(path.join(dir, "codex.ps1"), "& node.exe " + quoteWindows(entry) + " @args");
+  const hidden = "& " + quoteWindows(path.join(fixtureBin, "Invoke-Fixture.ps1")) + " -PipeInput ";
+  fs.writeFileSync(path.join(dir, "codex.ps1"), "\ufeff" + hidden + quoteWindows(process.execPath) + " " + quoteWindows(entry) + " @args\nexit $LASTEXITCODE");
   const runs = createPaneRuns(path.join(dir, "runs.json"));
   const bridge = createTerminalBridge({ host: {
     readBot() {}, sendBot() {},
@@ -68,21 +95,25 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
       turn: "turn", operation: "a".repeat(64), eventId: randomUUID(), started: Date.now() };
     const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec,
       APPDATA: dir, LOCALAPPDATA: dir, SystemRoot: process.env.SystemRoot, USERPROFILE: dir, HOME: dir, TMP: dir, TEMP: dir,
-      PATH: [program === "direct" ? path.dirname(direct) : dir, path.dirname(process.execPath), path.dirname(shell), system].join(";"),
-      HOOK_INPUT: JSON.stringify(payload), PROVIDER: exe, ...worker.env };
-    const launch = (program === "direct" ? "& " + quoteWindows(direct) : program) + " " + quoteWindows(runner);
-    const wrapper = "powershell.exe -NoProfile -EncodedCommand " + Buffer.from(launch, "utf16le").toString("base64");
+      PATH: [fixtureBin, program === "direct" ? path.dirname(direct) : dir, path.dirname(process.execPath), system].join(";"),
+      PROVIDER: exe, ...worker.env };
+    const target = program === "direct" ? hidden + quoteWindows(direct)
+      : program === "codex" ? "codex" : hidden + quoteWindows(process.execPath) + " ./codex.js";
+    const launch = target + " " + quoteWindows(runner) + "; exit $LASTEXITCODE";
+    const wrapper = hidden + quoteWindows(shell) + " -NoProfile -EncodedCommand " + Buffer.from(launch, "utf16le").toString("base64");
     const child = spawn(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-      (helper ? wrapper : launch) + "; exit $LASTEXITCODE"], { cwd: dir, env, windowsHide: true });
-    child.stdin.end();
-    let response = "";
+      helper ? wrapper + "; exit $LASTEXITCODE" : launch], { cwd: dir, env, windowsHide: true, stdio: "pipe" });
+    child.stdin.end(JSON.stringify(payload));
+    let response = "", errors = "";
     child.stdout.on("data", data => response += data);
+    child.stderr.on("data", data => errors += data);
     const root = unrelated ? process.pid : child.pid;
     const hookTarget = { root: respawn ? (unrelated ? child.pid : process.pid) : root, dir, helper, launch: workerHookLaunch(env, helper) };
     runs.started({ id: pane, cwd: dir, spawnedAt: payload.started, session: { ...worker.run, hookTarget, source: source === "startup" ? undefined : "startup" } });
     if (respawn) assert.equal(runs.respawned(pane, false, root, launchGeneration), true);
-    const [code] = await once(child, "close");
-    assert.equal(code, 0, program);
+    const [code, signal] = await once(child, "close");
+    assert.equal(signal, null, program);
+    assert.equal(code, 0, `${program}\n${errors}`);
     assert.equal(response.trim(), String(status), program);
   }
   await check("direct", "startup", 200);

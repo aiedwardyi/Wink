@@ -140,6 +140,7 @@ export async function refreshTailnetName(
         ["status", "--json"],
         {
           timeout: Math.max(250, left),
+          windowsHide: true,
           // SIGTERM is a request, and the budget above is only worth as much
           // as the thing that enforces it: a wedged CLI that ignores the
           // polite signal would sit there past the deadline it was supposed

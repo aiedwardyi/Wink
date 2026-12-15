@@ -90,8 +90,7 @@ if (args[0] === "auth" && args[1] === "status") {
     process.exit(0);
   }, 25);
 } else {
-  const run = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(FAKE_CLAUDE_CLI)}, ...args], { stdio: "inherit" });
-  process.exit(run.status ?? 1);
+  require(${JSON.stringify(join(ROOT, "test/fixtures/windows/forward.cjs"))})(process.execPath, [${JSON.stringify(FAKE_CLAUDE_CLI)}, ...args]);
 }
 `);
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: { driver: "claudeAgent", displayName: "Fixture Claude", config: { cli } } } }));

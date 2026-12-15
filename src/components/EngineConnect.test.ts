@@ -409,7 +409,13 @@ describe("first engine connection", () => {
           return child;
         }),
       });
-      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows[index]!.file], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
+      const fixtureBin = join(import.meta.dirname, "../../test/fixtures/windows");
+      const run = (index: number) => {
+        const env = windows[index]!.env ?? process.env;
+        return spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows[index]!.file], {
+          encoding: "utf8", windowsHide: true, timeout: 30000, env: { ...env, LOCALAPPDATA: temp, PATH: `${fixtureBin};${env.PATH}` },
+        });
+      };
       Object.assign(window.ogb!, { openEngineInstall: (id: string) => handlers.get("engine:install")!({}, id) });
       fetchMock.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/bots?messages=0" ? { bots: [] } : {
         instances: instances.map((row) => row.instanceId === "codex" && existsSync(process.env.WINK_TEST_INSTALLED!) ? { ...row, snapshot: { state: "available", authenticated: false } } : row),

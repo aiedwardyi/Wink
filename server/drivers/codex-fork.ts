@@ -41,6 +41,7 @@ export function forkCodex(spawn: CodexSpawn, input: SideInput): SideHandle {
   try {
     const child = spawnCli(spawn.cli, spawn.args, { ...spawn.policy, cwd: spawn.cwd, env: spawn.env, stdio: ["pipe", "pipe", "pipe"], direct: codexDirect });
     const live: SideHandle["live"] = { pid: child.pid ?? 0, procStart: Date.now(), cwd: spawn.cwd, tempDir };
+    child.once("spawn", () => { live.pid = child.pid!; });
     const listeners = new Set<(event: SideEvent) => void>();
     const emit = (event: SideEvent) => {
       for (const listener of listeners) listener(event);

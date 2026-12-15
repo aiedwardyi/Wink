@@ -72,32 +72,32 @@ afterEach(async () => {
 });
 
 describe("wslProbeAllowed", () => {
-  it("refuses a passive probe while WSL is down and allows the user-driven ones", () => {
-    expect(wslProbeAllowed("passive")).toBe(false);
-    expect(wslProbeAllowed("turn")).toBe(true);
-    expect(wslProbeAllowed("rescan")).toBe(true);
+  it("refuses a passive probe while WSL is down and allows the user-driven ones", async () => {
+    expect(await wslProbeAllowed("passive")).toBe(false);
+    expect(await wslProbeAllowed("turn")).toBe(true);
+    expect(await wslProbeAllowed("rescan")).toBe(true);
   });
 
-  it("allows a passive probe once a distro is already running", () => {
+  it("allows a passive probe once a distro is already running", async () => {
     listRunning.mockReturnValue("Ubuntu\n");
-    expect(wslProbeAllowed("passive")).toBe(true);
+    expect(await wslProbeAllowed("passive")).toBe(true);
   });
 
-  it("refuses every reason under ORBIT_NO_WSL=1, without listing distros", () => {
+  it("refuses every reason under ORBIT_NO_WSL=1, without listing distros", async () => {
     setWslGateForTests({ platform: "win32", env: { ORBIT_NO_WSL: "1" }, listRunning });
-    expect([wslProbeAllowed("passive"), wslProbeAllowed("turn"), wslProbeAllowed("rescan")]).toEqual([false, false, false]);
+    expect([await wslProbeAllowed("passive"), await wslProbeAllowed("turn"), await wslProbeAllowed("rescan")]).toEqual([false, false, false]);
     expect(listRunning).not.toHaveBeenCalled();
   });
 
-  it("is a no-op off win32", () => {
+  it("is a no-op off win32", async () => {
     setWslGateForTests({ platform: "linux", env: {}, listRunning });
-    expect(wslProbeAllowed("passive")).toBe(true);
+    expect(await wslProbeAllowed("passive")).toBe(true);
     expect(listRunning).not.toHaveBeenCalled();
   });
 
-  it("reads a running distro list as UTF-16LE, the way wsl.exe writes it", () => {
+  it("reads a running distro list as UTF-16LE, the way wsl.exe writes it", async () => {
     listRunning.mockReturnValue(Buffer.from("Ubuntu\n", "utf16le").toString("utf16le"));
-    expect(wslProbeAllowed("passive")).toBe(true);
+    expect(await wslProbeAllowed("passive")).toBe(true);
   });
 });
 
@@ -193,8 +193,8 @@ describe("turns under the gate", () => {
 });
 
 describe("the WSL-side Muse login probe", () => {
-  it("reads as logged out instead of booting WSL for a passive check", () => {
-    expect(museIsAuthenticated({ HOME: "/nonexistent-home", XDG_CONFIG_HOME: "/nonexistent-xdg" }, undefined, { platform: "win32" })).toBe(false);
+  it("reads as logged out instead of booting WSL for a passive check", async () => {
+    expect(await museIsAuthenticated({ HOME: "/nonexistent-home", XDG_CONFIG_HOME: "/nonexistent-xdg" }, undefined, { platform: "win32" })).toBe(false);
     expect(listRunning).toHaveBeenCalled();
   });
 });

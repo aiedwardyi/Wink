@@ -236,6 +236,10 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
     server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
       "--auto-bootstrap-project-from-cwd"], true);
     attach?.(server.child);
+    if (!server.child.pid) await new Promise((resolve, reject) => {
+      server.child.once("spawn", resolve);
+      server.child.once("error", reject);
+    });
     const until = Date.now() + 20000;
     while (Date.now() < until) {
       if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) throw server.failure();

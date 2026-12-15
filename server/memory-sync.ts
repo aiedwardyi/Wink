@@ -6,7 +6,6 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
-import { readOsMachineId } from "./device-sync.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
 import { mergeTimelines, PICKS_FILE } from "./picks.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
@@ -289,8 +288,7 @@ export function tidiesHere(ledger: MemorySyncLedger, botSyncId: string, device: 
 }
 
 /** Kept across a hostname change, different for a copied ~/.orbit; undefined when the OS has no machine id. */
-export function memoryJobMachine(dataDir: string): string | undefined {
-  const id = readOsMachineId();
+export function memoryJobMachine(dataDir: string, id: string | undefined): string | undefined {
   return id && createHash("sha256").update(`wink-memory-jobs\0${id}\0${resolve(dataDir)}`).digest("hex").slice(0, 12);
 }
 

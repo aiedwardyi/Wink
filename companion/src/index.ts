@@ -38,6 +38,8 @@ import {
 import { createProxyHandler } from "./proxy.ts";
 import { companionOriginSocket, listenCompanionOrigin } from "./origin.ts";
 
+await import(new URL(import.meta.filename.endsWith(".ts") ? "../../shared/process-launcher.mjs" : "../shared/process-launcher.mjs", import.meta.url).href);
+
 /** A port from the environment, or the default. Anything that is not a whole
  * number in range is the default — a typo'd port must not become port 0. */
 const num = (value: string | undefined, fallback: number): number => {

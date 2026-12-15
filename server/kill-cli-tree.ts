@@ -2,6 +2,11 @@ import { execFile, type ChildProcess } from "node:child_process";
 
 export function killCliTree(child: ChildProcess, stopped?: () => void): void {
   const pid = child.pid;
+  if (!pid && "winkLaunch" in child) {
+    child.once("spawn", () => killCliTree(child, stopped));
+    child.once("error", () => { if (!child.pid) stopped?.(); });
+    return;
+  }
   if (!pid || child.exitCode !== null || child.signalCode !== null) { stopped?.(); return; }
 
   if (process.platform === "win32") {

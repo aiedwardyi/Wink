@@ -17,6 +17,7 @@
 // dev and falling back to the sibling .js in the packaged tree. outbase keeps
 // drivers/ nested; import.meta.url still resolves to the same location, so
 // that lookup is unaffected.
+import "../shared/process-launcher.mjs";
 import { build } from "esbuild";
 import { execFile } from "node:child_process";
 import { copyFileSync, readdirSync } from "node:fs";

@@ -5,6 +5,7 @@
 // pipe reaches EOF; the guardian invalidates forwarding, kills cloudflared,
 // and only then releases port 8812. An orphan connector can therefore never
 // expose whatever process happens to bind a reusable local port later.
+import "../shared/process-launcher.mjs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

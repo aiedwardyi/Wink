@@ -1,6 +1,7 @@
 // Wink server: the harness host. Clients hold no transports
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
+import "../shared/process-launcher.mjs";
 import { chatRuntime } from "./t3/platform.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -404,6 +405,7 @@ import {
   recordDeviceLoad,
   loadDeviceName,
   machineKey,
+  readOsMachineId,
   namedDevicePeers,
   pickerDevices,
   saveDeviceName,
@@ -2621,7 +2623,8 @@ let profilePublishTimer: ReturnType<typeof setTimeout> | undefined;
 const memorySyncLedger = loadMemorySyncLedger(DATA_DIR);
 const legacyMemoryLedger = loadLegacyMemoryLedger(DATA_DIR);
 let savedMemoryLedger = JSON.stringify(memorySyncLedger);
-const memoryJobDevice = memoryJobMachine(DATA_DIR);
+const osMachineId = await readOsMachineId();
+const memoryJobDevice = memoryJobMachine(DATA_DIR, osMachineId);
 if (memorySyncLedger.device) ensureMemorySyncDevice(memorySyncLedger, memoryJobDevice);
 
 function publishProfileChangesSafely(): void {
@@ -2644,7 +2647,7 @@ function scheduleProfilePublish(): void {
 let deviceName = loadDeviceName(DATA_DIR);
 let deviceLaptop = false;
 const removedPcs: Record<string, number> = {};
-const deviceMachine = machineKey(DATA_DIR);
+const deviceMachine = machineKey(DATA_DIR, osMachineId);
 const pcLoad = createPcLoadSampler();
 const pcLoadPeerAuth = createPcLoadPeerAuth(DATA_DIR);
 const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);

@@ -285,14 +285,15 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const effectiveCli = () => wslCli ?? baseCli;
       let cliVersion: string | null = null;
       const isWslCli = () => /^\s*wsl(\.exe)?(\s|$)/i.test(effectiveCli());
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
-        new Promise((resolve) => {
-          if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
+      const probe = async (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> => {
+        if (isWslCommand(target) && !await wslProbeAllowed()) return null;
+        return new Promise<string | null>((resolve) => {
           execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
             if (!err) cliVersion = stdout.trim();
             resolve(err ? null : stdout.trim());
           });
         });
+      };
       // Same 3-step fallback as the ACP core: bare, wrapped, resolved — one
       // resolution steers snapshot probes and every turn alike.
       const resolveCli = async (probeEnv: NodeJS.ProcessEnv) => {
@@ -310,7 +311,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               return true;
             }
           }
-          if (!wslProbeAllowed()) return false;
+          if (!await wslProbeAllowed()) return false;
           const resolved = await support.wslResolveCli?.(baseCli, probeEnv);
           if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv))) {
             wslCli = resolved;
@@ -692,7 +693,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
-              message: wslProbeAllowed("turn") ? `\`${effectiveCli()}\` CLI not found` : wslBlockedReason(support.displayName),
+              message: await wslProbeAllowed("turn") ? `\`${effectiveCli()}\` CLI not found` : wslBlockedReason(support.displayName),
               setup: true,
             });
             active.delete(threadId);
@@ -1526,7 +1527,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         snapshot: (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
           withWslProbeReason(opts?.rescan ? "rescan" : "passive", async (): Promise<ProviderSnapshot> => {
             const env = childEnv();
-            const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
+            const gated = support.wslProbeWrapper !== undefined && !await wslProbeAllowed();
             const resolved = await resolveCli(env);
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {

@@ -1,6 +1,6 @@
 // Per-PC presence records in the sync folder so a phone can jump between PCs.
 // Presence records can carry a public device key for peer checks.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname, platform, userInfo } from "node:os";
@@ -149,17 +149,19 @@ function samePc(a: DeviceRecord, b: DeviceRecord): boolean {
   return a.host !== a.relayHost && a.host === b.host;
 }
 
-export function readOsMachineId(): string | undefined {
-  const options = { encoding: "utf8", stdio: "pipe", timeout: 1_000 } as const;
+export async function readOsMachineId(): Promise<string | undefined> {
+  const query = (file: string, args: string[]) => new Promise<string>((resolve, reject) => {
+    execFile(file, args, { timeout: 1_000, windowsHide: true }, (error, out) => error ? reject(error) : resolve(out));
+  });
   let value: string | undefined;
   try {
     switch (platform()) {
       case "win32":
-        value = execFileSync("reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"], { ...options, windowsHide: true })
+        value = (await query("reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"]))
           .match(/\bMachineGuid\s+REG_SZ\s+(\S+)/i)?.[1];
         break;
       case "darwin":
-        value = execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { ...options, windowsHide: true })
+        value = (await query("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]))
           .match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1];
         break;
       case "linux":
@@ -174,8 +176,7 @@ export function readOsMachineId(): string | undefined {
 }
 
 /** Stable across a reinstall on one PC; different on a PC that got a copied ~/.orbit, or for a second data dir on one PC. */
-export function machineKey(dataDir: string): string | undefined {
-  const id = readOsMachineId();
+export function machineKey(dataDir: string, id: string | undefined): string | undefined {
   if (!id) return undefined;
   let user = "";
   try {

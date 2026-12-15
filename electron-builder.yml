@@ -29,6 +29,7 @@ afterPack: ./scripts/after-pack.mjs
 files:
   - electron/**
   - shared/claude-launch-env.mjs
+  - shared/process-launcher.mjs
   - shared/windows-path.mjs
   - shared/error-report.mjs
   - shared/map-empty-tree.mjs
@@ -48,6 +49,11 @@ files:
 asar: true
 
 extraResources:
+  - from: shared/process-launcher.mjs
+    to: shared/process-launcher.mjs
+  - from: scripts
+    to: scripts
+    filter: [hidden-runner.mjs, node-test-windows.cjs]
   - from: node_modules/node-pty
     to: terminal/node-pty
     filter:

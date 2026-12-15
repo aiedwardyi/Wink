@@ -382,13 +382,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // A later bare success clears it, so a native install always wins.
       let wslCli: string | null = null;
       const effectiveCli = () => wslCli ?? config.cli;
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
-        new Promise((resolve) => {
-          if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
+      const probe = async (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> => {
+        if (isWslCommand(target) && !await wslProbeAllowed()) return null;
+        return new Promise<string | null>((resolve) => {
           execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) =>
             resolve(err ? null : stdout.trim()),
           );
         });
+      };
       const childEnv = (extraAllowed: readonly string[] = []) => {
         const source = { ...process.env, ...input.environment, PATH: augmentedPath() };
         return acpChildEnv(support, config, input.account ? accountLaunch(input.account, DRIVER_KIND, [], source).env : source, extraAllowed);
@@ -411,8 +412,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // probes fresh and refreshes the memo; turns reuse the memo.
       let cliProbe: Promise<{ cli: string; version: string } | null> | null = null;
       let cliProbeSawWsl = true;
-      const resolveCli = (probeEnv: NodeJS.ProcessEnv) => {
-        const allowWsl = support.wslProbeWrapper === undefined || wslProbeAllowed();
+      const resolveCli = async (probeEnv: NodeJS.ProcessEnv) => {
+        const allowWsl = support.wslProbeWrapper === undefined || await wslProbeAllowed();
         const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, probe, allowWsl ? support.wslResolveCli : undefined).then(
           (probed) => {
             // Side-effect, not a pure read: steers effectiveCli() for all
@@ -430,7 +431,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const ensureCli = async (probeEnv: NodeJS.ProcessEnv): Promise<{ cli: string; version: string } | null> => {
         const pending = cliProbe;
         if (!pending) return resolveCli(probeEnv);
-        if (cliProbeSawWsl || !wslProbeAllowed()) return pending;
+        if (cliProbeSawWsl || !await wslProbeAllowed()) return pending;
         return (await pending) ?? resolveCli(probeEnv);
       };
 
@@ -815,7 +816,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const ctx = context(turn, captured);
             const cliReady = await wait(withWslProbeReason("turn", () => ensureCli(env)), controller.signal, checkCaptured);
             ctx.eligibility.cli = effectiveCli();
-            if (!cliReady && support.wslProbeWrapper && !wslProbeAllowed("turn")) {
+            if (!cliReady && support.wslProbeWrapper && !await wslProbeAllowed("turn")) {
               emit({ ...base(threadId, turnId), type: "turn.started" });
               emit({ ...base(threadId, turnId), type: "runtime.error", message: wslBlockedReason(support.displayName), setup: true });
               turnTimer.mark("turnDone");
@@ -1507,7 +1508,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const snapshot = async (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
         withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
           const env = childEnv();
-          const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
+          const gated = support.wslProbeWrapper !== undefined && !await wslProbeAllowed();
           const probed = await resolveCli(env);
           if (!probed && gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
           if (!probed) return cliNotFound(effectiveCli());

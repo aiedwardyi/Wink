@@ -84,6 +84,7 @@ export function forkClaude(spawn: ClaudeSpawn, input: SideInput): SideHandle {
       configDir: env.CLAUDE_CONFIG_DIR || join(env.HOME || env.USERPROFILE || homedir(), ".claude"),
       mcpLogDir: mcpLogDir(env, spawn.cwd),
     };
+    child.once("spawn", () => { live.pid = child.pid!; });
     const listeners = new Set<(event: SideEvent) => void>();
     const emit = (event: SideEvent) => {
       for (const listener of [...listeners]) listener(event);

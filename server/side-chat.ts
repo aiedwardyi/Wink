@@ -130,7 +130,7 @@ const usable = (threadId: string, answer: string, reads: string[]) =>
   Boolean(answer) && !answer.startsWith("HANDOFF") && answer.length <= MAX_CHARS && !quotesUnread(threadId, answer, reads);
 
 function viaFork(handle: SideHandle, threadId: string, started: number, attached: string[]): Promise<QuickResult> {
-  const live: Live = { ...handle.live };
+  const live = handle.live;
   record(live);
   return new Promise((resolve) => {
     let text = "";

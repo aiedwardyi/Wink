@@ -71,7 +71,7 @@ export function createVerifyHost({ log = () => {}, probe = activeVerifyProbe(), 
       if (c.proc?.pid && !c.exited) {
         await new Promise((resolve) => { try { d.execFile("taskkill", ["/PID", String(c.proc.pid), "/T", "/F"], { windowsHide: true, timeout: 1000 }, () => resolve()); } catch { resolve(); } });
         try { c.proc.kill(); } catch {}
-      }
+      } else if (c.proc?.winkLaunch && !c.exited) c.proc.kill();
       c.socket?.destroy();
       c.server?.close();
     })();
@@ -202,6 +202,7 @@ export function createVerifyHost({ log = () => {}, probe = activeVerifyProbe(), 
         })();
       }));
       if (c.proc.pid) d.setPriority(c.proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      else c.proc.once("spawn", () => d.setPriority(c.proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL));
       c.readyTimer = setTimeout(() => void kill(c), 10000);
       c.pingTimer = setInterval(() => {
         if (d.now() - c.pongAt >= 10000) return void kill(c);

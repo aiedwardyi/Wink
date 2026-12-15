@@ -48,8 +48,9 @@ export function spawnCli(
   if (process.platform === "win32") options.env = withPathExt(options.env ?? process.env);
   if (account && accountBaseHome) shareUserSetup(accountDriver ?? "", account, accountBaseHome);
   const launch = accountLaunch(account, accountDriver ?? "", resolved.args, options.env ?? process.env, Boolean(accountBaseHome));
-  const start = (command: string, argv: string[], env?: NodeJS.ProcessEnv) => spawn(command, argv, {
+  const start = (command: string, argv: string[], env?: NodeJS.ProcessEnv, fallback = false) => spawn(command, argv, {
     ...options,
+    ...(fallback ? { winkFallback: { command: resolved.command, args: launch.args, env: account ? launch.env : options.env ?? { ...process.env } } } : {}),
     ...(env ? { env } : {}),
     // posix: own process group so kill(-pid) reaps child MCP servers;
     // win32: taskkill /T does the reaping instead (see killCliTree)
@@ -60,8 +61,8 @@ export function spawnCli(
     const fast = direct?.({ command: resolved.command, args: launch.args }, launch.env);
     if (!fast) return null;
     try {
-      const started = start(fast.command, fast.args, fast.env);
-      if (started.pid !== undefined) return started;
+      const started = start(fast.command, fast.args, fast.env, true);
+      if (started.pid !== undefined || "winkLaunch" in started) return started;
       started.once("error", () => {});
     } catch {
       // fall through to the CLI
@@ -87,8 +88,12 @@ export function spawnCli(
 
 /** Windows only: POSIX cannot raise a lowered nice again, and a turn may adopt the host. Never lowers a launcher
  * (Muse's PowerShell): its engine inherits the class at start and restoring the launcher leaves the engine low. */
-export function setCliPriority(child: Pick<ChildProcess, "pid" | "spawnfile">, priority: "low" | "normal"): void {
-  if (process.platform !== "win32" || !child.pid) return;
+export function setCliPriority(child: Pick<ChildProcess, "pid" | "spawnfile" | "once">, priority: "low" | "normal"): void {
+  if (process.platform !== "win32") return;
+  if (!child.pid) {
+    if ("winkLaunch" in child) child.once("spawn", () => setCliPriority(child, priority));
+    return;
+  }
   if (priority === "low" && /(^|[\\/])(powershell|pwsh|cmd|wsl)(\.exe)?$/i.test(child.spawnfile)) return;
   try { os.setPriority(child.pid, priority === "low" ? os.constants.priority.PRIORITY_BELOW_NORMAL : os.constants.priority.PRIORITY_NORMAL); } catch {}
 }
