@@ -8,7 +8,7 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Agentic Mode has no daily limit.
 
 ### Fixed
-- Very long chats open in about half the time. A message sent there gets its answer while your PCs sync. It could wait for minutes.
+- Very long chats open in seconds while your PCs sync, and messages sent there get their answers. These chats could stay blank for minutes, and slow every other chat.
 
 ## [1.0.338] - 2026-12-16
 

@@ -36,7 +36,7 @@ import { preferredStartupSelectionId } from "@/lib/sidebar-order";
 import { loadReplyStyle } from "@/lib/reply-style";
 import { nextTurnOrigins, turnOriginRow } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
-import { createBotPatchQueue, isRankMove } from "./bot-patch-queue";
+import { createBotPatchQueue, isRankMove, readBot } from "./bot-patch-queue";
 import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
@@ -1517,10 +1517,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }));
           return result.bot;
         },
-        reconcile: async (botId, signal) => {
-          const result: { bots: BotAnnouncement[] } = await api("/api/bots?messages=0", { signal });
-          return result.bots.find((candidate) => candidate.id === botId) ?? null;
-        },
+        reconcile: (botId, signal) => readBot(api, botId, signal),
         onAuthoritative: (bot, optimisticOverlay) => {
           rawDispatch({ type: "botPatched", bot: { ...bot, ...rankSaves.overlay("bot:" + bot.id, bot), ...optimisticOverlay } });
         },

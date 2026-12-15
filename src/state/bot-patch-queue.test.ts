@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
+import { createBotPatchQueue, readBot, type BotUpdatePatch } from "./bot-patch-queue";
 import type { Bot, BotAnnouncement } from "./store";
 
 const bot = (overrides: Partial<Bot> = {}): Bot => ({
@@ -243,4 +243,16 @@ describe("bot patch queue", () => {
     await queue.flush("bot-1");
     expect(sent).toEqual([{ title: "still saves" }]);
   });
+});
+
+it("reads a bot again without the empty page of messages", async () => {
+  // A chat can have moved to another thread meanwhile. An empty page would then replace what is on screen.
+  const read = vi.fn(async () => ({ bots: [bot(), { ...bot({ id: "bot-2", threadId: "thread-2" }), hasMore: true }] }));
+  const { signal } = new AbortController();
+  const found = await readBot(read, "bot-2", signal);
+  expect(read).toHaveBeenCalledExactlyOnceWith("/api/bots?messages=0", { signal });
+  expect(found).toMatchObject({ id: "bot-2", threadId: "thread-2" });
+  expect(found).not.toHaveProperty("messages");
+  expect(found).not.toHaveProperty("hasMore");
+  expect(await readBot(read, "gone", signal)).toBeNull();
 });
