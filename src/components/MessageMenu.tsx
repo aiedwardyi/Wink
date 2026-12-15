@@ -620,7 +620,7 @@ export function MessageMenu({
             branches.fork(message.id);
           }}>
           <GitFork size={16} className="text-ink-secondary" />
-          Fork from here
+          {t("chat.forkHere")}
         </button>
       )}
       {onTakeHome && message.kind === "text" && Boolean(message.text?.trim()) && (
