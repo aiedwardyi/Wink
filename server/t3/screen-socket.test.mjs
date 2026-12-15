@@ -22,7 +22,7 @@ test("native picks go through the bot's account router with model options intact
 function fixture(cwd) {
   const frames = [], replies = [];
   const res = Object.assign(new EventEmitter(), { end() {}, write(line) { replies.push(JSON.parse(line.slice(5))); } });
-  const socket = { send(data) { frames.push(JSON.parse(data)); }, close() {} };
+  const socket = { send(data) { frames.push(JSON.parse(data)); }, close() { this.closed = true; }, closed: false };
   const screen = { host: { origin: "http://127.0.0.1:8799", providers: [], access: { rpc: () => socket } },
     t3ThreadId: "native", projectId: "project", current: () => ({ cwd }) };
   const channel = screenSocket(screen, res, "?orchestrationProtocol=2", () => {});
@@ -32,7 +32,7 @@ function fixture(cwd) {
   function receive(value) {
     socket.onmessage({ data: JSON.stringify({ _tag: "Chunk", requestId: "1", values: [value] }) });
   }
-  return { frames, replies, request, receive };
+  return { frames, replies, request, receive, socket };
 }
 
 for (const [tag, payload] of [
@@ -59,6 +59,21 @@ test("the native shell sees one thread and one project", async () => {
     projects: [{ id: "project" }, { id: "other" }] } });
   assert.deepEqual(replies[0].values[0].snapshot, { threads: [{ id: "native" }], projects: [{ id: "project" }] });
 });
+
+for (const [tag, payload] of [
+  ["orchestration.subscribePromptSuggestion", { threadId: "native" }],
+  ["orchestration.subscribeCommandOutput", { threadId: "native", itemId: "item" }],
+  ["subscribeServerConfig"], ["subscribeServerLifecycle"],
+]) {
+  test(tag + " passes null through and keeps the stream open", async () => {
+    const { request, frames, replies, receive, socket } = fixture();
+    await request(tag, payload);
+    assert.equal(frames[0]?.tag, tag);
+    receive(null);
+    assert.deepEqual(replies, [{ _tag: "Chunk", requestId: "1", values: [null] }]);
+    assert.equal(socket.closed, false);
+  });
+}
 
 test("configuration does not expose accounts, endpoints or settings", async () => {
   const { request, replies, receive } = fixture();

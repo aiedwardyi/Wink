@@ -99,7 +99,9 @@ export async function screenRoute(req, res, url, owner, lookup, getChat) {
     return screens.get(chat);
   });
   const { t3ThreadId: threadId } = screen;
-  if (!resource || resource[3] === "/" || resource[3] === "/api/auth/session") await screen.reconnect?.();
+  if (!resource || ["/", "/api/auth/session", "/.well-known/t3/environment"].includes(resource[3])) {
+    await screen.reconnect?.();
+  }
   if (lookup(id)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
   res.setHeader("cache-control", "no-store");
   if (resource) {

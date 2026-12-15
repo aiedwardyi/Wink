@@ -13,7 +13,7 @@ function deny(requestId) {
   return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect: "Outside chat" }] } };
 }
 
-function restrict(packet, projectId, providers) {
+function restrict(packet, tag, projectId, providers) {
   function config(value) {
     if (!value) return;
     if (value.settings) value.settings = {};
@@ -36,8 +36,9 @@ function restrict(packet, projectId, providers) {
   function projects(value) {
     if (value?.projects) value.projects = value.projects.filter(p => p.id === projectId);
   }
-  if (packet._tag === "Chunk") {
+  if (packet._tag === "Chunk" && ["subscribeServerConfig", "subscribeServerLifecycle", "orchestration.subscribeShell"].includes(tag)) {
     for (const [index, item] of packet.values.entries()) {
+      if (item === null) continue;
       if (item.type === "snapshot" || item.type === "compactSnapshot") config(item.config);
       if (item.type === "providerStatuses") config(item.payload);
       if (item.type === "welcome") {
@@ -92,11 +93,13 @@ export function screenSocket(screen, res, query, dispose) {
     try {
       current();
       const scoped = scope.response(data instanceof ArrayBuffer ? Buffer.from(data) : data);
-      approvals.observe(scoped);
-      const packet = restrict(JSON.parse(scoped.toString()), projectId, host.providers);
+      const packet = JSON.parse(scoped.toString());
       const tag = pending.get(packet.requestId);
+      if (tag === "orchestration.subscribeThread") approvals.observe(scoped);
+      restrict(packet, tag, projectId, host.providers);
       if (tag === "subscribeServerConfig" && packet._tag === "Chunk") {
-        packet.values = packet.values.filter(item => ["snapshot", "compactSnapshot", "providerStatuses"].includes(item.type));
+        packet.values = packet.values.filter(item => item === null ||
+          ["snapshot", "compactSnapshot", "providerStatuses"].includes(item.type));
         if (!packet.values.length) {
           socket.send(JSON.stringify({ _tag: "Ack", requestId: packet.requestId }));
           return;

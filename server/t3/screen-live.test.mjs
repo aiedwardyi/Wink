@@ -81,21 +81,34 @@ async function connect(call, { url, threadId }) {
   assert.equal(stream.statusCode, 200);
   const lines = createInterface({ input: stream })[Symbol.asyncIterator]();
   assert.equal((await lines.next()).value, ":open");
-  async function rpc(tag, payload) {
-    const frame = { _tag: "Request", id: randomUUID(), tag, payload, headers: [] };
-    const sent = await call(url + "send", { id, data: [JSON.stringify(frame)] });
-    assert.equal(sent.status, 200);
+  const answers = [];
+  async function receive(match) {
     for (;;) {
       const { value, done } = await lines.next();
       assert.equal(done, false, "Stream closed");
       if (!value.startsWith("data:")) continue;
       const result = JSON.parse(value.slice(5));
-      if (result.requestId === frame.id) return result;
+      if (result._tag === "Chunk") {
+        const ack = { _tag: "Ack", requestId: result.requestId };
+        await call(url + "send", { id, data: [JSON.stringify(ack)] });
+        for (const update of result.values) {
+          const row = update.event?.payload;
+          if (row?.type === "assistant_message" && row.status === "completed") answers.push(row.text);
+        }
+      }
+      if (match(result)) return result;
     }
   }
-  const snapshot = await rpc("orchestration.subscribeThread", { threadId });
+  async function rpc(tag, payload) {
+    const frame = { _tag: "Request", id: randomUUID(), tag, payload, headers: [] };
+    const sent = await call(url + "send", { id, data: [JSON.stringify(frame)] });
+    assert.equal(sent.status, 200);
+    return receive(result => result.requestId === frame.id);
+  }
+  await rpc("orchestration.subscribeShell", {});
+  const snapshot = await rpc("orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
   assert.equal(snapshot.values[0].projection.thread.id, threadId);
-  return { rpc, close: () => stream.destroy() };
+  return { rpc, close: () => stream.destroy(), answer: text => answers.includes(text) || receive(() => answers.includes(text)) };
 }
 
 test("one owner thread on desktop, phone and a second PC survives sleep and engine exit", { timeout: 120000 }, async t => {
@@ -145,6 +158,7 @@ test("one owner thread on desktop, phone and a second PC survives sleep and engi
         dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
       });
       assert.equal(result.exit._tag, "Success", JSON.stringify(result));
+      await channel.answer("reply " + name);
       await client.until(() => messages().at(-1)?.text === "reply " + name, "native reply in history");
       const started = (await client.trace()).filter(row => row.method === "turn/start").at(-1);
       assert.equal(started.cwd, cwd);
@@ -160,6 +174,8 @@ test("one owner thread on desktop, phone and a second PC survives sleep and engi
       const [engine] = client.engines;
       engine.kill();
       await once(engine, "close");
+      // The shipped client probes the existing URL before it opens a replacement socket.
+      assert.equal((await call(url + ".well-known/t3/environment")).status, 200);
     }
   }
   assert.equal(client.engines.length, 2);
