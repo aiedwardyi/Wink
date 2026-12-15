@@ -1,0 +1,13 @@
+[data-wink-shell="wink"] [data-mid] > [data-orbit-message] {
+  border-block-width: 0;
+}
+
+/* Use the adjacent row padding so a switch does not shrink the phone history window. */
+[data-mid]:has(+ [data-mid] > [data-model-change]:first-child) > [data-orbit-message] {
+  border-bottom-color: transparent;
+  padding-bottom: 0;
+}
+
+[data-model-change] + [data-orbit-message] {
+  padding-top: 0;
+}

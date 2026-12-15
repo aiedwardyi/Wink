@@ -92,6 +92,23 @@ const until = async (test: () => boolean, ms = 3_000) => {
   }
 };
 
+describe("read-only rooms", () => {
+  it("never streams or writes to a joined room, but keeps its history readable", async () => {
+    route = quietDoor;
+    saveJoined("r1", HOST, STATE.me, KEY);
+    addJoinedEntries("r1", [{ seq: 1, id: "e1", at: 1, text: "Hi", author: { kind: "host", id: "host", name: "Host" } }], 1);
+    const c = guest({ readOnly: true });
+    c.start();
+    expect(c.room("r1")).toMatchObject({ link: "offline", entries: [{ id: "e1" }] });
+    expect(await c.send("r1", "Hello")).toMatchObject({ ok: false, status: 409, error: "this room is read-only" });
+    expect(await c.join(CODE)).toMatchObject({ ok: false, status: 409, error: "this room is read-only" });
+    expect(await c.leave("r1")).toMatchObject({ ok: false, status: 409 });
+    await c.nameChanged();
+    expect(seen).toEqual([]);
+    expect(c.room("r1")?.link).toBe("offline");
+  });
+});
+
 describe("room codes", () => {
   it("returns all unread teammate lines and the last entry in list and detail", () => {
     saveJoined("r1", HOST, STATE.me, KEY);

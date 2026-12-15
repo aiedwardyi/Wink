@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CommsCallers } from "./comms-caller.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
@@ -52,6 +52,17 @@ const wake = (h: ReturnType<typeof harness>, at: string, note = "resume the depl
   setWake(h.manager, { botId, threadId, at, note }, START);
 
 describe("self-wake", () => {
+  it("is refused in Wink Preview, which never rings a schedule", () => {
+    vi.stubEnv("WINK_PREVIEW", "1");
+    try {
+      const h = harness();
+      expect(wake(h, iso(START + 5 * 60_000))).toMatchObject({ ok: false, error: expect.stringContaining("Wink Preview") });
+      expect(h.manager.listRoutines()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("validates the time window, the offset and the note", () => {
     const h = harness();
     expect(wake(h, iso(START + 30_000))).toMatchObject({ ok: false });

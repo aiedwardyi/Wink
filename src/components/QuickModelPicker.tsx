@@ -491,6 +491,7 @@ export function QuickModelPicker({
       tabIndex={-1}
       data-model-picker-content={!closing || undefined}
       data-quick-model-picker=""
+      data-native-catalog={selectedRow?.instance.models.nativeCatalog || undefined}
       data-look={look}
       data-skin={borrowedSkin}
       data-light={light || undefined}

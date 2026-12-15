@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { parse } from "smol-toml";
+import { desktopSupportDir } from "./data-dir.ts";
 import { currentModelEffort } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { OFFICIAL_CODEX_PROVIDER, readCodexModelProvider } from "./drivers/codex-catalog.ts";
@@ -194,7 +195,7 @@ export function workerCommand(command: string, unmanaged = false, plain?: { envi
 }
 
 function withoutWorkerSettings(args: string[]) {
-  const settings = canonicalAccountHome(join(homedir(), ".orbit", "bin", "claude-worker.json"));
+  const settings = canonicalAccountHome(join(desktopSupportDir(), "bin", "claude-worker.json"));
   let workerSettings = false;
   const rest = args.filter((arg, index) => {
     if (index > 0 && args[index - 1] === "--settings" && canonicalAccountHome(arg) === settings) return false;

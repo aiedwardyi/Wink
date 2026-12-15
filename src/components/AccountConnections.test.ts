@@ -460,6 +460,36 @@ it("drops Sign Out from an open phone menu when the account starts draining", as
   expect(buttons("Retry Sign Out")).toHaveLength(0);
 });
 
+it("keeps two return prompts bound to their own accounts across a reorder and cancellation", async () => {
+  const pending = (id: string) => ({ ...engine(id, false), loginState: "pending" as const });
+  state.instances = [engine("claude"), pending("one"), pending("two")];
+  let target = "";
+  request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("/code")) {
+      target = JSON.parse(String(init?.body)).generation === 2 ? path : "";
+      return {};
+    }
+    return { state: "pending", inputGeneration: path.includes("/two/") ? 2 : 1 };
+  });
+  await update();
+  const row = (id: string) => host.querySelector(`[data-connection-account="${id}"]`)!;
+  const field = (id: string) => row(id).querySelector<HTMLInputElement>("input")!;
+  const input = field("two");
+  await act(async () => {
+    input.value = "fixture";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  state.instances = [engine("claude"), pending("two"), pending("one")];
+  await update();
+  expect(field("two") === input).toBe(true);
+  expect(field("one").value.length).toBe(0);
+  await act(async () => buttons("Cancel").find((button) => row("one").contains(button))!.click());
+  await act(async () => row("two").querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  expect(target).toBe("/api/accounts/two/sign-in/code");
+  expect(row("two").textContent).toContain("Verifying");
+  expect(row("one").textContent).toContain("Sign In");
+});
+
 it.each(["en", "ko"] as const)("submits a managed Claude browser code without exposing it in %s", async (locale) => {
   persistPreference(locale);
   await render();

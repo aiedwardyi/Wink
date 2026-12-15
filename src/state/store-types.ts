@@ -72,6 +72,7 @@ export interface SecretRequestCardData {
 }
 
 export interface Message {
+  trialSelection?: ModelSelection;
   verify?: import("../../shared/live-verify").VerifyCardData;
   id: string;
   role: "bot" | "user";
@@ -333,6 +334,7 @@ export interface TaskUsage {
 }
 
 export interface Bot {
+  trialMessage?: string | null;
   id: string;
   threadId: string;
   /** every context this bot has, newest first */
@@ -507,7 +509,7 @@ export interface InstanceInfo {
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
   };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean }> };
+  models: { default: string; nativeCatalog?: boolean; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; effortLevels?: readonly EffortLevel[] }> };
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;
@@ -558,6 +560,8 @@ export type AppSettingsSection =
   | "sync";
 
 export interface AppState {
+  /** Live chat selections are separate from the models used in groups. */
+  t3SidebarModels?: Record<string, { selection: ModelSelection; instance: InstanceInfo }>;
   bots: Bot[];
   groups: Group[];
   instances: InstanceInfo[];
@@ -801,6 +805,7 @@ export type Action =
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
+  | { type: "t3SidebarModel"; threadId: string; selection: ModelSelection; instance: InstanceInfo }
   | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; onApplied?: (bot: Bot) => void; onFailure?: () => void }
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }

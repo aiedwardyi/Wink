@@ -1,7 +1,7 @@
 // Scoped terminal MCP proxy. The bot id is injected by Orbit and is never
 // accepted as a tool argument, so a model cannot switch its terminal target.
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { desktopSupportDir } from "../data-dir.ts";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
@@ -47,9 +47,9 @@ const CLAUDE_BUSY_RE = /^[·✢✳✶✻✽*][\s─]+\S[^\n]*…(?:\s+\(|\s*$)/m
 const CLAUDE_PROMPT_RE = /^──[^\n]*\n(?:❯|>(?!>))/mu;
 const MUSE_SCREEN_RE = /^\s*Muse Code\b|^── Voice input \(Alt\+V to start\) ─/mu;
 // Where electron/main.mjs installs orbit-msg.
-const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(/\\/g, "/");
+const ORBIT_MSG_PS1 = join(desktopSupportDir(), "bin", "orbit-msg.ps1").replace(/\\/g, "/");
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
-const CLAUDE_WORKER_SETTINGS = join(homedir(), ".orbit", "bin", "claude-worker.json").replace(/\\/g, "/");
+const CLAUDE_WORKER_SETTINGS = join(desktopSupportDir(), "bin", "claude-worker.json").replace(/\\/g, "/");
 
 // orbit-msg is installed on Windows only, so elsewhere no report arrives on its own.
 export function workerReportText(platform: NodeJS.Platform, claudeSettings = existsSync(CLAUDE_WORKER_SETTINGS)) {

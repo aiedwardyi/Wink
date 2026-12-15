@@ -54,6 +54,7 @@ export interface LiveEventsPlatform {
 }
 
 export interface LiveEventsHandlers {
+  url?: (cursor: string | null) => string;
   onFrame: (frame: LiveFrame) => void;
   /** Rebuild the consumer's complete snapshot after the server says its
    * replay gap cannot be filled. The transport commits the new cursor only
@@ -293,7 +294,7 @@ export function openLiveEvents(
     let current: LiveEventSourceLike;
     try {
       current = platform.createEventSource(
-        liveEventsUrl({ since: cursor, screens: handlers.screens, coldOpen: firstStreamId() }),
+        handlers.url?.(cursor) ?? liveEventsUrl({ since: cursor, screens: handlers.screens, coldOpen: firstStreamId() }),
       );
     } catch {
       reportLost();

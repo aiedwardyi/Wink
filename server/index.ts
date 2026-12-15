@@ -1,6 +1,7 @@
 // Wink server: the harness host. Clients hold no transports
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
+import "./t3/environment.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -231,7 +232,7 @@ import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, disca
 import { hasPeerWatch, watchPeerTurn, peerInputJoined, takePeerReplyStamp } from "./peer-takeover.ts";
 import { drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies, stripStrayUserTags } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
-import { waitForPeerReply, type AskReply } from "./ask-bot.ts";
+import { ASK_BOT_TIMEOUT_MS, askTimeoutText, waitForPeerReply, type AskReply } from "./ask-bot.ts";
 import {
   clearSendRunning,
   continueQueuedDrainIfIdle,
@@ -420,6 +421,7 @@ import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerCha
 import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
+import { isPreview } from "./preview-mode.ts";
 import { effectiveModelDial } from "./model-dial-default.ts";
 import { readErrorReportConsent, TeamSnags } from "./team-snags.ts";
 import { chiefSnagIds, postChiefNote, startTeamSnagOwner } from "./team-snags-owner.ts";
@@ -585,6 +587,8 @@ const accountNames = createAccountNames(DATA_DIR);
 accountNames.sync(accounts.list());
 // Before registry.load: a prewarmed engine child would inherit the token.
 const googleEnv = takeGoogleEnv(process.env);
+// Wink Preview's profile is a copy of this PC's: nothing here may act as this PC outside the app.
+const PREVIEW = isPreview();
 const crashOrigin = process.env.WINK_CRASH_REPORTS?.trim() || null;
 const crashCount = crashCounter({ origin: crashOrigin, project: process.env.WINK_CRASH_PROJECT?.trim() || null, key: () => (crashOrigin ? cfg.customKeys?.[new URL(crashOrigin).host] : null) });
 let profileSyncSettings: ProfileSyncSettings = loadProfileSyncSettings(DATA_DIR);
@@ -876,6 +880,27 @@ function askBotAndWait(
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
+  if (t3 && peer && !peer.channel?.hosted) {
+    if (peer.reservation) commit(peer.reservation);
+    const pending = t3.ask(targetBotId, message, peer.commsRoot).catch(() => ({ replied: false, text: "The bot could not start." }));
+    const taskId = peer.taskId;
+    if (!taskId) return pending;
+    return new Promise(resolve => {
+      let adopted = false;
+      const timer = setTimeout(() => {
+        adopted = true;
+        updateReceipt(taskId, { state: "running", status: "running" });
+        resolve({ replied: false, taskId, text: askTimeoutText(target.name, taskId) });
+      }, ASK_BOT_TIMEOUT_MS);
+      void pending.then(reply => {
+        clearTimeout(timer);
+        if (!adopted) return resolve(reply);
+        finishDelegatedTurn(commsBus, { channelId: peer.channel?.id, toBotId: targetBotId, taskId,
+          sourceThreadId: peer.sourceThreadId, sourceBotId: peer.sender.id, ask: true, inline: true },
+          reply.replied, reply.text, reply.text);
+      });
+    });
+  }
   const threadId = target.threadId;
   if (peer) peerTurnSource.set(threadId, peer.sourceThreadId);
   const collected = peer ? peerReplies.start(threadId) : undefined;
@@ -2625,7 +2650,8 @@ const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
 const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
 
 function publishDeviceRecord(removing?: string): boolean {
-  const folder = profileSyncSettings.folder;
+  // Preview shares this PC's device id, so it never lists itself as a second copy of this PC.
+  const folder = PREVIEW ? null : profileSyncSettings.folder;
   if (!folder) return false;
   try {
     const now = Date.now();
@@ -5400,6 +5426,15 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
     const targetThreadId = store.bot(toBotId)?.threadId;
     const ask = findDelegationReceipt(taskId)?.kind === "ask" ? true : undefined;
     updateReceipt(taskId, { state: "running", status: "running" });
+    if (t3 && !channel?.hosted) {
+      if (reservation) commit(reservation);
+      void t3.ask(toBotId, text, root).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
+        // T3 publishes the reply in the source chat. Do not wake a second Wink turn.
+        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask, inline: true },
+          reply.replied, reply.text, reply.text);
+      });
+      return Promise.resolve();
+    }
     if (targetThreadId) watchDelegatedTurn(targetThreadId, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask, reply: peerReplies.start(targetThreadId) });
     let failureReported = false;
     const reportStartFailure = (error: unknown) => {
@@ -8006,6 +8041,7 @@ const guestClient: GuestClient = new GuestClient({
   botTurn: (roomId, id) => myRoomBotTurns.turn(roomId, id),
   botChain: (roomId) => myRoomBotTurns.chain(roomId),
   alert: roomAlert,
+  readOnly: PREVIEW,
 });
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") void myRoomBotTurns.settled(event.threadId, event.ok);
@@ -9403,6 +9439,48 @@ applyBrandLeadBot({
   applyProfile: botRoutes.applyProfile,
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
+const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createApp({
+  root: DATA_DIR,
+  copiedHistory: process.env.OMB_PACKAGED === "1"
+    ? (threadId) => store.activePath(threadId).map(clientMessage) : undefined,
+  lookup(id, byThread) {
+    const bot = byThread ? store.bots.find(row => row.threadId === id) : store.bot(id);
+    if (!bot || !ownerChats(bot, notOwnerChats()).includes(bot.threadId)) return;
+    const pinned = store.taskByThread(bot.id, bot.threadId)?.cwd;
+    const cwd = (pinned === undefined ? bot.cwd ?? bot.lastProjectCwd : pinned) ?? ensureWorkspace(bot.id);
+    return { ...bot, cwd };
+  },
+  context({ id, cwd }) {
+    const bot = store.bot(id)!;
+    return projectFolderPrompt(cwd, ensureWorkspace(id)) + projectNotesPrompt(bot.projectNotes) +
+      aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
+  },
+  pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
+  integrations: (id, threadId) => ({
+    agents: agentsIntegration(id, threadId, 0, true),
+    terminal: terminalIntegration(id),
+  }),
+  started({ id, threadId }, turnId, root) {
+    const peer = root !== undefined;
+    turnRegistry.start(turnId, { botId: id, threadId, owner: peer ? "peer" : "user", depth: peer ? 1 : 0,
+      rootId: peer ? root : rootForStart(threadId, { kind: "human", messageKey: turnId }) });
+  },
+  settled({ id, threadId }, turnId, ok) {
+    turnRegistry.settle(turnId);
+    if (ok) drainDelegations(commsBus, approvalBus, threadId, runDelegatedTurn, id);
+    else discardDelegations(commsBus, threadId, id, turnId);
+    drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
+  },
+}) : undefined;
+if (t3) store.onChange(change => {
+  if (change.type === "message" && change.message.comm?.peer === "reply" && change.message.text && !change.imported) {
+    const { withBotId, withName, withColor } = change.message.comm;
+    t3.reply(change.threadId, change.message.id, { botId: withBotId, name: withName, color: withColor }, change.message.text);
+  }
+  if (change.type === "message" && change.message.kind === "launch" && !change.imported) {
+    t3.launch(change.threadId, change.message);
+  }
+});
 const botChatRoutes = createBotChatRoutes({
   continuations: bus,
   liveDivertedThread,
@@ -9550,6 +9628,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
+    }
+    if (t3 && (path.startsWith("/api/t3/") ||
+        /^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path))) {
+      return await t3.handle(req, res, url);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;
     if (verifyRunId) return await verifySite.handleDecision(req, res, verifyRunId, { relay, phoneSession: credentials.phoneSession });
@@ -11149,13 +11231,14 @@ const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (star
 void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
   const bot = openChat ? store.bot(openChat) : undefined;
   const instance = bot && !bot.busy ? botAccounts.instance(bot, bot.threadId) : null;
-  if (bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
+  if (!t3 && bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
 });
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
 const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => bot.busy), log: (line) => console.warn(line) });
-startTeamSnagOwner({
+// A claim moves a teammate's report to whichever install takes it first; regular Wink keeps them.
+if (!PREVIEW) startTeamSnagOwner({
   enrolledBase: () => phoneAccess.base(),
   baked: googleEnv.teamRelay,
   ownerHash: googleEnv.teamOwner,
@@ -11167,7 +11250,7 @@ startTeamSnagOwner({
   postedIds: () => chiefSnagIds(store),
   warn: (line) => console.warn(line),
 });
-startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => phoneAccess.base(), baked: googleEnv.teamRelay,
+if (!PREVIEW) startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => phoneAccess.base(), baked: googleEnv.teamRelay,
   owner: googleEnv.teamOwner, email: () => googleAccount.owner()?.email ?? null, tokens: googleAccount,
   ...reportOwnerPost(store, profileSyncSettings.deviceId, (botId, threadId) => paneWake.noteArrived(botId, threadId)), warn: (line) => console.warn(line) });
 // Wake timers die with the process; re-arm teachers whose stored notes are
@@ -11262,7 +11345,8 @@ hostShutdown = () => {
   memorySleep.dispose();
   accountRuntime.dispose();
   // a close saved just before quitting still reaches the bot's done log
-  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
+  const flushed = flushDoneLogAfter(registry.disposeAll());
+  void (t3 ? Promise.allSettled([flushed, t3.close()]) : flushed).finally(() => {
     store.flushSaves();
     process.exit(0);
   });
@@ -11270,3 +11354,4 @@ hostShutdown = () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, hostShutdown);
 }
+if (t3) process.on("message", message => { if (isUtilityShutdownMessage(message)) hostShutdown(); });

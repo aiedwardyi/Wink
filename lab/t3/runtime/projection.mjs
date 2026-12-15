@@ -1,0 +1,137 @@
+import { withActiveTurn } from "./active-turn.mjs";
+
+const confirmedSteer = Symbol("observed steer confirmation");
+
+export function threadProjection(threadId) {
+  const runs = new Map();
+  const attempts = new Map();
+  const nodes = new Map();
+  const turns = new Map();
+  const items = new Map();
+  let cursor = -1;
+  const barriers = new Set();
+  async function through(sequence) {
+    if (cursor >= sequence) return;
+    const barrier = Promise.withResolvers();
+    const finish = () => { if (cursor >= sequence) barrier.resolve(); };
+    barriers.add(finish);
+    const signal = AbortSignal.timeout(10000);
+    const abort = () => barrier.reject(new Error("T3 event sequence not confirmed"));
+    signal.addEventListener("abort", abort);
+    try {
+      await barrier.promise;
+    } finally {
+      barriers.delete(finish);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  const tables = {
+    "run.created": runs, "run.updated": runs,
+    "run-attempt.created": attempts, "run-attempt.updated": attempts,
+    "node.updated": nodes, "provider-turn.updated": turns, "turn-item.updated": items,
+  };
+
+  function update(frames) {
+    for (const frame of frames) {
+      if (frame.kind === "snapshot" && frame.snapshotSequence > cursor) {
+        const projection = frame.projection;
+        if (projection.thread.id !== threadId) throw new Error("Unexpected T3 thread snapshot");
+        cursor = frame.snapshotSequence;
+        for (const [table, entries] of [[runs, projection.runs], [attempts, projection.attempts],
+          [nodes, projection.nodes], [turns, projection.providerTurns], [items, projection.turnItems]]) {
+          table.clear();
+          for (const entry of entries) table.set(entry.id, entry);
+        }
+      }
+      if (frame.kind !== "event" || frame.sequence <= cursor || frame.event.threadId !== threadId) continue;
+      cursor = frame.sequence;
+      const { type, payload } = frame.event;
+      if (!Object.hasOwn(tables, type)) continue;
+      const table = tables[type];
+      if (table === runs && frame.event.nodeId && frame.event.nodeId !== payload.rootNodeId) continue;
+      // T3 initially records the user's steer as completed, before the adapter processes it.
+      // Keep the subsequent pending-to-completed transition even if both arrive in one batch.
+      if (table === items && payload.type === "user_message" && payload.inputIntent === "steer") {
+        const prior = table.get(payload.id);
+        const same = prior?.type === "user_message" && prior.inputIntent === "steer" &&
+          prior.messageId === payload.messageId && prior.threadId === threadId && payload.threadId === threadId &&
+          prior.runId === payload.runId && prior.nodeId === payload.nodeId;
+        const read = same && payload.status === "completed" && (prior.status === "pending" || prior[confirmedSteer] === true);
+        table.set(payload.id, { ...payload, [confirmedSteer]: read });
+      } else {
+        table.set(payload.id, payload);
+      }
+    }
+    for (const check of barriers) check();
+  }
+
+  function read(runId) {
+    const run = runs.get(runId);
+    if (!run) return;
+    const attempt = withActiveTurn(run, attempts.get(run.activeAttemptId), turns);
+    const records = [];
+    for (const item of items.values()) {
+      if (item.runId !== runId || item.threadId !== threadId) continue;
+      // An in-flight text item can precede its node. The provider turn already has the root.
+      const rootNodeId = nodes.get(item.nodeId)?.rootNodeId ?? turns.get(item.providerTurnId)?.nodeId ?? item.nodeId;
+      records.push({ ...item, rootNodeId });
+    }
+    return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal) };
+  }
+  return { update, read, through };
+}
+
+export function observe(state, { run, attempt, items }) {
+  if (state.finished || run.threadId !== state.threadId || run.id !== state.runId) return [];
+  if (run.status === "queued" || run.status === "preparing") return [];
+  if (attempt) {
+    if (attempt.id !== run.activeAttemptId || attempt.runId !== run.id || attempt.status === "superseded" ||
+        attempt.rootNodeId !== run.rootNodeId || attempt.attemptOrdinal < (state.ordinal ?? 0) ||
+        (attempt.attemptOrdinal === state.ordinal && state.attemptId !== attempt.id)) return [];
+  } else if (run.activeAttemptId || state.attemptId) {
+    return [];
+  }
+  const current = items.filter(item => item.rootNodeId === run.rootNodeId);
+  const input = current.find(item => item.type === "user_message" && item.messageId === state.messageId);
+  const inPlace = state.delivery === "steered" && input?.inputIntent === "steer";
+  if (run.userMessageId !== state.messageId && !inPlace) return [];
+  if (state.owner && state.owner !== run.userMessageId) return [];
+  state.owner = run.userMessageId;
+  state.ordinal = attempt?.attemptOrdinal;
+  state.attemptId = attempt?.id;
+
+  const events = [];
+  // A steering restart owns the next attempt as its primary input. Only an additional,
+  // confirmed input on the existing attempt means that the running provider read it.
+  if (inPlace && attempt && run.userMessageId !== state.messageId && input[confirmedSteer] === true && !state.confirmed) {
+    state.confirmed = true;
+    events.push({ type: "steer-confirmed" });
+  }
+  // A provider can finish one answer item and start another in the same attempt.
+  // Keep the same ordered text for the live stream and the persisted final row.
+  const answer = current.filter(item => item.type === "assistant_message" &&
+    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal))
+    .map(item => item.text).join("");
+  const prior = state.answer ?? "";
+  if (answer.length > prior.length && answer.startsWith(prior)) {
+    events.push({ type: "delta", text: answer.slice(prior.length) });
+    state.answer = answer;
+  }
+  const prompt = current.findLast(item => item.status === "waiting" && item.requestId);
+  if (prompt && prompt.requestId !== state.waiting) {
+    events.push({ type: "waiting", text: prompt.questions?.[0]?.question ?? prompt.title ?? "" });
+  }
+  state.waiting = prompt?.requestId;
+  const terminal = ["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(run.status);
+  if (!terminal || (attempt && run.status !== "rolled_back" && attempt.status !== run.status)) return events;
+  if (run.status === "completed") {
+    events.push({ type: "done", text: answer });
+  } else if (run.status === "failed") {
+    const error = current.findLast(item => item.type === "error");
+    events.push({ type: "error", text: error?.failure?.message ?? error?.title ?? "T3 run failed" });
+  } else {
+    events.push({ type: "interrupted", text: "" });
+  }
+  state.finished = true;
+  return events;
+}

@@ -1,13 +1,14 @@
 // Each PC's CPU and memory load, sampled with OS counters.
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { cpus, freemem, homedir, totalmem } from "node:os";
+import { cpus, freemem, totalmem } from "node:os";
 import { join } from "node:path";
 
 import { z } from "zod";
 
 import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { desktopSupportDir } from "./data-dir.ts";
 import { awakeInterval } from "./pc-wake.ts";
 import { deviceSharedKey, seatKey } from "./rooms/seat-key.ts";
 
@@ -174,7 +175,7 @@ const remoteHostsSchema = z.record(z.string(), z.object({ enabled: z.boolean().o
 type RemoteHosts = z.infer<typeof remoteHostsSchema>;
 
 /** The same file the desktop app reads for terminal_spawn hosts. */
-export function loadRemoteHosts(file = join(homedir(), ".orbit", "remote-hosts.json")): RemoteHosts {
+export function loadRemoteHosts(file = join(desktopSupportDir(), "remote-hosts.json")): RemoteHosts {
   try {
     return remoteHostsSchema.parse(JSON.parse(readFileSync(file, "utf8")));
   } catch {

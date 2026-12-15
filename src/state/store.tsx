@@ -747,6 +747,12 @@ export function reducer(state: AppState, action: Action): AppState {
         ...(action.on ? withMascotMotion(state, action.botId, "launch") : state),
         provisioning: { ...state.provisioning, [action.botId]: action.on },
       };
+    case "t3SidebarModel": {
+      const { threadId, selection, instance } = action;
+      const cached = state.t3SidebarModels?.[threadId];
+      if (cached?.instance === instance && sameModelSelection(cached.selection, selection)) return state;
+      return { ...state, t3SidebarModels: { ...state.t3SidebarModels, [threadId]: { selection, instance } } };
+    }
     case "setModel":
       return updateBot(state, action.botId, (b) =>
         b.busy
@@ -2391,6 +2397,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
       const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
+      if (import.meta.env.WINK_T3 && sending.botId) continue;
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);
