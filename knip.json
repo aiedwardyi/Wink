@@ -31,6 +31,7 @@
     "server/testing/roomy-host.cjs",
     "server/testing/slow-version-cli.ts",
     "server/testing/spawn-log-hook.ts",
+    "server/testing/task-read-fault-hook.ts",
     "site/signin/signin.js",
     "relay/src/main.ts",
     "relay/scripts/mint-invite.ts",

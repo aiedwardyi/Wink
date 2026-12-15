@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
 import {
@@ -10,6 +11,7 @@ import {
   lastUserInstruction,
   owedRoomResponders,
   packetAfterInterruption,
+  persistPendingAtClose,
   shouldStampRecoveryDismiss,
   shutdownStampsForClose,
   turnCompletionDisposition,
@@ -224,6 +226,46 @@ describe("normal-reopen shutdown stamps", () => {
     expect(indexSource).toContain("if (packet && !hostShutdownStarted)");
   });
 
+  it("stamps every other thread and still saves when one record will not read at close", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const packets: Record<string, typeof turnEnd> = { "idle-thread": { ...turnEnd, botId: "idle" }, "room-idle": { ...turnEnd, botId: "idle" } };
+    try {
+      expect(shutdownStampsForClose({
+        bots: [{ id: "held", busy: false, threadId: "held-thread" }, { id: "idle", busy: false, threadId: "idle-thread" }],
+        groups: [{ threadId: "held-room", busyBotId: null, memberIds: ["idle"] }, { threadId: "room-idle", busyBotId: null, memberIds: ["idle"] }],
+        packetFor: (threadId) => {
+          if (threadId.startsWith("held")) throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+          return packets[threadId] ?? null;
+        },
+      })).toEqual([
+        { threadId: "idle-thread", botId: "idle", reason: "shutdown" },
+        { threadId: "room-idle", botId: "idle", reason: "shutdown" },
+      ]);
+      expect(log.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining("held-thread"), expect.stringContaining("held-room")]);
+    } finally {
+      log.mockRestore();
+    }
+    // a stamp that fails still lets the pending records and the store's saves run
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/for \(const stamp of shutdownStampsForClose\([\s\S]*?\}\)\) \{\n\s*try \{\n\s*flushInterruptedTask\(stamp\.threadId, stamp\.botId, stamp\.reason\);\n\s*\} catch \(error\) \{[\s\S]*?\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\][\s\S]*?store\.flushSaves\(\);/);
+  });
+
+  it("saves every other waiting record and still makes the final save when one save throws at close", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const waiting: Record<string, { threadId: string } | undefined> = { first: { threadId: "first" }, held: { threadId: "held" }, gone: undefined, last: { threadId: "last" } };
+    const saved: string[] = [];
+    try {
+      persistPendingAtClose(Object.keys(waiting), (threadId) => waiting[threadId], (packet) => {
+        if (packet.threadId === "held") throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+        saved.push(packet.threadId);
+      });
+      expect(saved).toEqual(["first", "last"]);
+      expect(log.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining("held")]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\], [^\n]*\);\n {2}store\.flushSaves\(\);/);
+  });
+
   it("waits for the done log before quitting", () => {
     expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => \{\n\s*store\.flushSaves\(\);\n\s*process\.exit\(0\);/);
   });
@@ -384,6 +426,20 @@ describe("turn completion disposition after stop", () => {
     expect(indexSource.slice(send, spent)).not.toContain("clearResumeCursors");
   });
 
+  it("retains a staged send on a failed write without having to request retention twice", () => {
+    const source = indexSource.slice(indexSource.indexOf("function persistTaskPacket(")).split(/\r?\n}/, 1)[0] + "\n}";
+    const queue = vi.fn();
+    const writeTaskPacket = vi.fn(() => { throw new Error("write failed"); });
+    const persist = new Function("store", "pendingTaskPackets", "queueTaskPacket", "console",
+      stripTypeScriptTypes(source) + "\nreturn persistTaskPacket;")({ writeTaskPacket }, new Map(), queue, { error: vi.fn() });
+    const packet = { threadId: "staged" };
+    expect(persist(packet, { staged: true })).toBeNull();
+    expect(writeTaskPacket).toHaveBeenCalledWith(packet, { staged: true }, []);
+    expect(queue).toHaveBeenCalledWith(packet, []);
+    persist({ threadId: "ordinary" });
+    expect(queue).toHaveBeenCalledTimes(1);
+  });
+
   it("stages the send's record before dispatch and settles it when the dispatch ends", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
     const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true });", claimed);
@@ -394,7 +450,7 @@ describe("turn completion disposition after stop", () => {
     const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
     expect(send).toBeGreaterThan(dispatch);
     expect(settle).toBeGreaterThan(send);
-    expect(indexSource.split("{ staged: true }")).toHaveLength(2);
+    expect(indexSource.split("{ staged: true")).toHaveLength(2);
   });
 
   it("settles the staged record on every early return before the dispatch", () => {

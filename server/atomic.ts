@@ -10,10 +10,14 @@ import { extname } from "node:path";
 
 /** renameSync, retried a few times while a brief Windows lock holds either file. */
 export function renameRetrying(from: string, to: string): void {
+  retryingBusy(() => renameSync(from, to));
+}
+
+/** Runs file work again while a brief Windows lock answers EPERM or EBUSY: six tries over 375 ms, then the last error. */
+export function retryingBusy<T>(work: () => T): T {
   for (let attempt = 0; ; attempt++) {
     try {
-      renameSync(from, to);
-      return;
+      return work();
     } catch (e) {
       if (!(e instanceof Error && "code" in e && (e.code === "EPERM" || e.code === "EBUSY")) || attempt === 5) throw e;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));

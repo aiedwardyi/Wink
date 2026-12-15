@@ -921,6 +921,8 @@ describe("native send path", () => {
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, OFFICIAL_CODEX_PROVIDER,
+      // the send reads the task record before its line is saved
+      taskPacketForWrite: (thread: string) => store.taskPacket(thread),
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(scope.describeInstances).toHaveBeenCalledOnce();
