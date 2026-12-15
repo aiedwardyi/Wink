@@ -10,7 +10,7 @@ import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, recentRoomEntries, roomEntry, roomPeople, RoomError, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, recentRoomEntries, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
 import { chainWorks } from "./member-access.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
@@ -75,8 +75,6 @@ const NEXT: Record<AskState, readonly AskState[]> = {
 let deps: RoomAskDeps | null = null;
 /** A running ask's riders: queued asks to the same only bot that its one turn answers too. */
 const riding = new Map<string, string[]>();
-/** The lines of every rider a running ask's turn started with, one that ended alone too. */
-const took = new Map<string, string[]>();
 
 export function configureRoomAsks(next: RoomAskDeps | null): void {
   deps = next;
@@ -244,7 +242,7 @@ export function askRiders(id: string): RoomAsk[] {
 }
 
 /** Queued > running, right before the engine is called. `riders` from askRiders start with it, off the queue. */
-export function startAsk(id: string, riders: readonly RoomAsk[] = []): boolean {
+export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly = false): boolean {
   const ask = askById(id);
   if (ask?.state !== "queued") return false;
   const invalid = askInvalid(ask);
@@ -262,10 +260,8 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = []): boolean {
     cancelQueuedAsk(rider.id);
     return true;
   });
-  if (started.length) {
-    riding.set(id, started.map((rider) => rider.id));
-    took.set(id, started.map((rider) => rider.entryId));
-  }
+  if (started.length) riding.set(id, started.map((rider) => rider.id));
+  runningRequests.set(id, readOnly ? [] : [ask.entryId, ...started.map((rider) => rider.entryId)]);
   return true;
 }
 
@@ -273,12 +269,12 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = []): boolean {
 function endRiders(id: string, answered: boolean): void {
   const riders = riding.get(id);
   riding.delete(id);
-  took.delete(id);
+  runningRequests.delete(id);
   for (const rider of riders ?? []) settleAsk(rider, answered);
 }
 
-/** Every request a running ask's turn answers: its own line, then each rider's. */
-export const askRequests = (ask: RoomAsk) => [ask.entryId, ...(took.get(ask.id) ?? [])];
+/** A read-only answer cannot pass work on, even if the people involved are trusted elsewhere. */
+export const askRequests = (ask: RoomAsk) => runningRequests.get(ask.id) ?? [];
 
 /** A native step may run only inside a running ask; stopping denies. */
 export function askAllowsRequest(id: string): boolean {
@@ -305,7 +301,8 @@ function chainWorksHere(ask: RoomAsk, people: readonly RoomPerson[]): boolean {
 }
 
 /** A chained hop asks as every request its chain's ask took along, as the answer it follows names them; with no answer it can't tell. */
-export function hopWorks(ask: RoomAsk, follows: string | undefined): boolean {
+export function hopWorks(ask: RoomAsk | null, follows: string | undefined): boolean {
+  if (!ask || (ask.state !== "done" && ask.state !== "failed") || askInvalid(ask)) return false;
   const answer = follows ? roomEntry(ask.roomId, follows) : null;
   return Boolean(answer) && lineWorksHere(ask.roomId, answer!, roomPeople(ask.roomId, true));
 }

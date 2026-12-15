@@ -609,6 +609,7 @@ describe("a room bot's @ to this PC's bot", () => {
     setJoinedWorks(ROOM, "p2", true);
     expect((await ask(mini, { replyToId: edward.id })).readOnly).toBe(false);
     expect((await ask(edbot, { replyToId: mina.id, requestIds: [mina.id] })).readOnly).toBe(false);
+    expect((await ask(edbot, { replyToId: mina.id, requestIds: [] })).readOnly).toBe(true);
   });
 
   it("keeps a quoted request inside the line that asks, so it can't pass for another asker", async () => {
@@ -722,6 +723,21 @@ describe("a room bot's @ to this PC's bot", () => {
     fetched({ ok: true, value: { path: "C:\\cache\\q3.pdf" } });
     await settle();
     expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([readOnly]);
+  });
+
+  it("does not treat the previous seat as this PC after rejoining during a download", async () => {
+    let fetched!: (value: unknown) => void;
+    deps.client.file.mockImplementation(() => new Promise((resolve) => (fetched = resolve)));
+    const request = line(peter, "@Pete-Coder read this", { ...now(), files: [FILE] });
+    new MyRoomBotTurns(deps).sent(ROOM, request);
+    await settle();
+    const me = { id: "p3", name: "Peter" };
+    saveJoined(ROOM, "abcdefghijklmnop.wink.test", me, `wkg_${"k".repeat(43)}`);
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me, people: [me], bots: [], teamBots: [{ ...PETE, owner: me.id }] });
+    saveMyRoomBot(ROOM, PETE.id, "local-pete");
+    fetched({ ok: true, value: { path: "C:\\cache\\q3.pdf" } });
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[5])).toEqual([true]);
   });
 
   it("starts read-only from a line whose owner, seat or links the room can't vouch for", async () => {

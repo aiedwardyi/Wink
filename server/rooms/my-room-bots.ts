@@ -213,8 +213,8 @@ export class MyRoomBotTurns {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
     const local = this.deps.bot(bot.botId);
-    const room = joinedRoom(roomId);
-    if (!local || !room?.state) {
+    const initial = joinedRoom(roomId);
+    if (!local || !initial?.state) {
       this.active.delete(bot.botId);
       return this.set(roomId, bot.id, { error: "failed" });
     }
@@ -223,7 +223,7 @@ export class MyRoomBotTurns {
     try {
       let threadId = bot.threadId && this.deps.hasTask(local.id, bot.threadId) ? bot.threadId : null;
       if (!threadId) {
-        threadId = this.deps.createTask(local.id, room.state.roomName)?.threadId ?? null;
+        threadId = this.deps.createTask(local.id, initial.state.roomName)?.threadId ?? null;
         if (!threadId) throw new Error("couldn't create the room task");
         setMyRoomBotTurn(roomId, bot.id, threadId, 0);
       }
@@ -235,8 +235,9 @@ export class MyRoomBotTurns {
       }
       const window = since(roomId, row.after, entry.seq);
       // the room as it is now: it can change while the files download
-      const state = joinedRoom(roomId)?.state;
-      if (!state) throw new Error("left the room");
+      const room = joinedRoom(roomId);
+      const state = room?.state;
+      if (room?.status !== "joined" || !state) throw new Error("left the room");
       const ownerOf = (owner?: string) => (!owner || state.hostSeats?.includes(owner) ? state.host : state.people.find((person) => person.id === owner)?.name);
       const others = [
         ...state.bots.map((other) => [other.name, state.host] as const),

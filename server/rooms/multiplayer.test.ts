@@ -712,6 +712,71 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, ask.id), ask.id)).toEqual({ approval: "auto" });
   });
 
+  it("follows a picture-only hand-off with all its riders and no extra chat line", async () => {
+    const room = group.hosted.roomId;
+    const mina = addPerson(room, "Mina", ["Wink"]);
+    for (const person of [sora, mina]) setPersonWorks(room, person.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink chart Q3").ask!;
+    const rider = hostedSend(group, said(mina), "@Wink include Q2").ask!;
+    expect(startAsk(lead.id, askRiders(lead.id))).toBe(true);
+    const bot = store.bot(wink)!;
+    const since = store.messagesFor(group.threadId).length;
+    const path = join(DATA_DIR, "chart.png");
+    writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(64, 1)]));
+    const picture = await captureHostBotPicture(store, bot, group.threadId, () => false, lead.entryId)!(path, "chart.png", "Chart");
+    botRow("Chart", { kind: "screen", ...picture });
+    expect(askAnswer(lead.id)).toBeUndefined();
+    expect(publishTurnAnswer(store, group, group.threadId, bot, since, lead.id)).toBe(true);
+    expect(botEntries().map((entry) => entry.id)).toEqual([picture.roomEntryId]);
+    expect(askAnswer(lead.id)).toBe(picture.roomEntryId);
+    expect(doorEntry(botEntries()[0]!).requestIds).toEqual([lead.entryId, rider.entryId]);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+    setPersonWorks(room, mina.id, false);
+    expect(turnWorks(undefined, lead.id)).toBe(false);
+  });
+
+  it("publishes no writable requests for a trusted guest's read-only turn", () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const ask = hostedSend(group, said(sora), "@Wink review").ask!;
+    expect(startAsk(ask.id, [], true)).toBe(true);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("@Relay check this");
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, ask.id);
+    expect(doorEntry(botEntries().at(-1)!).requestIds).toEqual([]);
+    expect(turnWorks(undefined, ask.id)).toBe(false);
+  });
+
+  it("keeps a host seat's hop read-only when a rider loses access", () => {
+    const room = group.hosted.roomId;
+    const device = "owner-pc-0123456789";
+    const { id, secret } = ownerRoomCode(room, device);
+    const joined = joinRoom(id, secret, ["Edward", "Wink"], { device });
+    if (!joined.ok) throw new Error(joined.error);
+    const lead = hostedSend(group, said(joined.person), "@Wink review").ask!;
+    setPersonWorks(room, sora.id, true);
+    hostedSend(group, said(sora), "@Wink check mine");
+    answered(lead);
+    expect(turnWorks(undefined, lead.id)).toBe(true);
+    setPersonWorks(room, sora.id, false);
+    expect(turnAccess(undefined, { autoApprove: true }, false, turnWorks(undefined, lead.id), lead.id)).toEqual({ approval: "ask", readOnly: true });
+  });
+
+  it("checks the chain again at dispatch after connected app discovery", () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink review").ask!;
+    answered(lead);
+    const works = turnWorks(undefined, lead.id);
+    expect(works).toBe(true);
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
+    const dispatch = runner.getText(index).split("dispatchAdapterTurn(threadId, () => {")[1]!;
+    const guard = dispatch.slice(0, dispatch.indexOf("const live ="));
+    const deps = { chainAsk: lead.id, works, askById, askAnswer, hopWorks, authority: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, isCancelled: undefined };
+    const allowed = new Function(...Object.keys(deps), js(guard.replace(/return Promise.reject.*;/, "return false;") + "return true;"));
+    expect(allowed(...Object.values(deps))).toBe(true);
+    setPersonWorks(group.hosted.roomId, sora.id, false);
+    expect(allowed(...Object.values(deps))).toBe(false);
+  });
+
   it("holds a silent lane hand-off to its ask and every request that ask took along", () => {
     const room = group.hosted.roomId;
     setPersonWorks(room, sora.id, true);
@@ -1040,7 +1105,7 @@ describe("the answer", () => {
       ts.forEachChild(node, visit);
     };
     visit(run);
-    expect(publish!.arguments.at(-1)!.getText(index)).toBe("chainAsk ? askAnswer(chainAsk) : turnRootId");
+    expect(publish!.arguments.slice(7).map((arg) => arg.getText(index))).toEqual(["chainAsk ? askAnswer(chainAsk) : turnRootId", "!works || guestReadOnly"]);
   });
 
   it("keeps an ask's own end line out of the answer that follows it", async () => {

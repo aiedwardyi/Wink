@@ -56,7 +56,7 @@ export interface RoomEntry {
   text: string;
   replyToId?: string;
   turnRootId?: string;
-  /** Every request a host bot's line answers: its ask's line and each rider's, or the answer a chained hop follows. */
+  /** Requests that may pass work to the next bot. An empty list marks a read-only turn. */
   requestIds?: string[];
   askId?: string;
   /** An ask's line that ended it without an answer. */
@@ -348,6 +348,9 @@ export function committedAs(entryText: string, text: string): boolean {
   return entryText === sent || (entryText.length === OLDER_TEXT_MAX && sent.startsWith(entryText));
 }
 
+/** Pictures go into the log before the answer. Both use the same requests from dispatch. */
+export const runningRequests = new Map<string, string[]>();
+
 /** The only insert into the room log. Entries are never updated. `at` is set only for carried history. */
 export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date.now()): RoomEntry {
   if (draft.author.kind !== "bot") checkRoomText(draft.text);
@@ -355,6 +358,7 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
   if (!text && !draft.files?.length) throw new RoomError(400, "message is empty");
   if (!roomById(roomId)) throw new RoomError(404, "no such room");
   const parentId = draft.turnRootId ?? draft.replyToId;
+  const requests = draft.requestIds ?? (draft.askId && draft.files?.length ? runningRequests.get(draft.askId) : undefined);
   if (parentId !== undefined && !roomEntry(roomId, parentId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
     INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why, request_ids)
@@ -367,7 +371,7 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
     draft.typed === undefined ? null : committedRoomText(draft.seat ? "person" : draft.author.kind, draft.typed),
     draft.askEnd ?? null,
     (draft.askEnd && draft.askWhy) ?? null,
-    draft.requestIds ? JSON.stringify(draft.requestIds) : null,
+    requests ? JSON.stringify(requests) : null,
   ) as LogRow;
   return rowToEntry(row);
 }

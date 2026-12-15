@@ -68,15 +68,17 @@ export function teammatesLine(group: { hosted?: { roomId: string } }): string {
 const shown = (message: Message, botId: string) =>
   message.role === "bot" && message.kind === "text" && message.from?.botId === botId && !message.summarized && !message.queued && !message.quick && !message.comm && !message.roomEntryId && Boolean(message.text?.trim());
 
-/** Pictures share the ask ID. Only the answer or a silent turn's end line names the requests to follow. */
+/** Prefer the text answer. Only a settled picture-only turn hands off through a picture. */
 export function askAnswer(askId: string): string | undefined {
   const ask = askById(askId);
   const asked = ask && roomEntry(ask.roomId, ask.entryId);
-  return asked ? roomBotReplies(ask.roomId, ask.botId, asked.seq).find((reply) => reply.askId === askId && reply.requestIds?.length)?.id : undefined;
+  if (!asked || (ask.state !== "done" && ask.state !== "failed")) return undefined;
+  const replies = roomBotReplies(ask.roomId, ask.botId, asked.seq).filter((reply) => reply.askId === askId && reply.requestIds);
+  return (replies.find((reply) => !reply.files?.length) ?? (ask.state === "done" ? replies.at(-1) : undefined))?.id;
 }
 
 /** A settled turn's shown words as one bot entry. Its thread row is linked by `roomEntryId`, never copied. A chained hop without `follows` names no request. */
-export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string): boolean {
+export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string, readOnly = false): boolean {
   if (threadId !== group.threadId) return false;
   const turn = store.messagesFor(threadId).slice(since);
   const rows = turn.filter((message) => shown(message, bot.id));
@@ -92,7 +94,8 @@ export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessa
   const entry = appendRoomEntry(group.hosted.roomId, {
     author: { kind: "bot", id: bot.id, name: bot.name },
     text,
-    ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean, requestIds: askRequests(ask) } : { turnRootId, ...(turnRootId && follows ? { requestIds: [follows] } : {}) }),
+    ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean } : { turnRootId }),
+    requestIds: readOnly ? [] : ask ? askRequests(ask) : turnRootId && follows ? [follows] : undefined,
     ...(end ? { askEnd: end } : {}),
   });
   if (ask) settleAsk(ask.id, true);
