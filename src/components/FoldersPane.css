@@ -1,4 +1,6 @@
 .verify-watch.show-pane[data-file-drag] { z-index: 51; }
+/* The shared menu sits at 40, under the side pane that covers a phone at 50. */
+.folders-menu { z-index: 51; }
 .folders-pane { --folders-line: var(--color-hairline); --folders-hair: color-mix(in oklab, var(--color-hairline) 72%, transparent); --folders-mark: color-mix(in oklab, var(--color-accent) 18%, var(--color-panel)); --folders-blue: var(--color-accent-text); --folders-cols: minmax(0, 1fr) 98px 64px 34px; display: flex; flex-direction: column; min-height: 0; container: folders / inline-size; font-size: 14px; }
 .folders-pane button:focus-visible, .folders-incoming:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .folders-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -128,7 +130,7 @@ button.folders-expander:hover { background: var(--folders-line); }
 .folders-restore:disabled { opacity: .5; }
 
 @container folders (max-width: 620px) {
-  .folders-pane { --folders-cols: minmax(0, 1fr) 76px 56px 32px; }
+  .folders-heading, .folders-entry { --folders-cols: minmax(0, 1fr) 76px 56px 32px; }
   .folders-heading { padding: 0 4px; }
   .folders-entry { padding: 0 4px; }
   .folders-group { margin-left: min(calc(12px * var(--level)), 22%); }
@@ -139,7 +141,7 @@ button.folders-expander:hover { background: var(--folders-line); }
   .folders-status { padding: 0 10px; }
 }
 @container folders (max-width: 490px) {
-  .folders-pane { --folders-cols: minmax(0, 1fr) 58px 31px; }
+  .folders-heading, .folders-entry { --folders-cols: minmax(0, 1fr) 58px 31px; }
   .folders-path { gap: 2px; padding: 8px; }
   .folders-up, .folders-date, .folders-heading [data-order="modified"], .folders-crumb[data-root] > svg, .folders-cap { display: none; }
   .folders-heading { margin: 0 8px; }
