@@ -285,7 +285,10 @@ const TOOLS = [
     description: DEPTH > 0
       ? "Inspect the other bots in your Wink workspace, your own section first, with their section, model and whether they're busy."
       : "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability, not to survey the team before answering.",
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: { type: "object", properties: {
+      groupJobs: { type: "boolean", description: "Only shared helper statuses in this group, without terminal content." },
+      jobId: { type: "string", description: "Look up one shared round by ID in this group." },
+    } },
   },
   {
     name: "update_task_state",
@@ -844,6 +847,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: JSON.stringify(r), ...(r.error ? { isError: true } : {}) };
   }
   if (name === "list_bots") {
+    if (args.groupJobs === true || args.jobId !== undefined) {
+      const result = await api("/api/internal/helper-jobs", { method: "POST", body: JSON.stringify({ lookup: args.jobId }) });
+      return { text: JSON.stringify(result.helpers ?? []) };
+    }
     const r = await api(`/api/internal/agents?self=${encodeURIComponent(BOT_ID)}`);
     const bots = (r.bots as Array<Json>) ?? [];
     if (!bots.length) return { text: "No other bots yet." };

@@ -55,6 +55,8 @@ export interface LineReactions {
 }
 
 /** A bot answering now, on any PC in the room; `since` is when the host first saw it. A host bot also says whose ask ("host" or "person:<id>") and its step; older hosts send neither. */
+import type { HelperStatus } from "../../shared/helper-job.ts";
+
 export interface RoomWorking {
   id: string;
   since: number;
@@ -64,7 +66,7 @@ export interface RoomWorking {
 
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
 export type DoorFrame =
-  | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[] }
+  | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[]; offset?: number; more?: boolean }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
@@ -231,8 +233,20 @@ export function sendDoorState(roomId: string, stateFor: (personId: string) => Do
   }
 }
 
-export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[]; waiting?: string[] }): void {
-  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "status", ...status });
+type RoomStatus = { working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[] };
+export function statusFrames(status: RoomStatus): DoorFrame[] {
+  const { helpers, ...base } = status;
+  if (!helpers || helpers.length <= 200) return [{ kind: "status", ...status }];
+  const frames: DoorFrame[] = [];
+  for (let offset = 0; offset < helpers.length; offset += 200) {
+    frames.push({ kind: "status", ...base, helpers: helpers.slice(offset, offset + 200), offset, more: offset + 200 < helpers.length });
+  }
+  return frames;
+}
+
+export function broadcastDoorStatus(roomId: string, status: RoomStatus): void {
+  const frames = statusFrames(status);
+  for (const stream of roomStreams(roomId)) for (const frame of frames) deliver(stream, frame);
 }
 
 const teamWorking = new Map<string, Map<string, { owner: string; since: number }>>();

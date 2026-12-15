@@ -476,6 +476,8 @@ function exitNoteText(screenText, exitCode) {
   return tail ? `${text} Last lines:\n${tail}` : text;
 }
 
+import { helperLine } from "./helper-runner.mjs";
+
 function commandHash(command) {
   return createHash("sha256").update(command.trim()).digest("base64");
 }
@@ -1495,7 +1497,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     try { marksDir ??= writeShellMarks(); } catch { return null; }
     return unixShellMarks(shell, marksDir, platform === "darwin", paneEnv);
   };
-  const start = async ({ key, event, input, folder, cwd, cancelPromise, botPane = false, worker = null }) => {
+  const start = async ({ key, event, input, folder, cwd, cancelPromise, botPane = false, worker = null, prepareCommand }) => {
     const shell = platform === "win32"
       ? [path.join(env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe"), path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")].find((file) => fs.existsSync(file))
       : (worker?.kind === "managed" ? "/bin/sh" : env.SHELL || "/bin/sh");
@@ -1529,6 +1531,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (marks) Object.assign(paneEnv, marks.env);
     const shellArgs = platform === "win32" ? (botPane ? workerShellArgs(id, managed) : ["-NoLogo"]) : marks ? marks.args : platform === "darwin" && !managed ? ["-l"] : [];
     const options = { name: "xterm-256color", cols: input.cols, rows: input.rows, cwd, env: paneEnv, useConptyDll: platform === "win32" };
+    // Render against the final pane environment before allocating or publishing a PTY.
+    prepareCommand?.(paneEnv, mail);
     const local = () => loadPty().spawn(shell, shellArgs, options);
     // A bot pane runs in the worker host when one is connected; it never waits for one.
     const spawn = () => (botPane && hostPty?.({ id, tag: input.botId, shell, args: shellArgs, options }, local)) || local();
@@ -1665,7 +1669,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.contextCompactPending = false;
         watchStalls(session);
       }
-      if (session.botPane) paneRuns?.started({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, session: session.workerFinished ? undefined : session.workerSession?.run,
+      if (session.botPane) paneRuns?.started({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, session: session.workerFinished || session.registeredHelper ? undefined : session.workerSession?.run,
         worker: { engine: session.engine, executable: session.workerEngine, account: session.workerAccount, shell: session.shell, remote: session.remote, local: session.pty.hosted?.() ? null : true } });
       if (session.registeredHelper && !session.workerFinished && session.workerSession?.run.engine === "codex") {
         paneRuns?.registerHelperHook(session.id, session.workerSession.run);
@@ -2160,7 +2164,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (held && paneRuns.closed(held.id)) return Promise.resolve({ alreadyClosed: true });
       throw new Error("Unknown terminal");
     },
-    async openForBot(botId, input = {}, recovery = null) {
+    async openForBot(botId, input = {}, recovery = null, onDispatch) {
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
       if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
       if (deletedBots.has(botId)) throw new Error("Terminal bot was deleted");
@@ -2174,6 +2178,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hosts cross the local proxy boundary.
       if (input.host !== undefined && (typeof input.host !== "string" || !remote)) throw new Error("Invalid terminal host");
       if (input.host !== undefined && platform !== "win32") throw new Error("Remote terminals need Windows");
+      if (input.helperRun && (platform !== "win32" || !/^[a-f0-9-]{36}$/.test(input.helperRun))) throw new Error("Shared jobs need a registered Windows pane");
       if (disposed) throw new Error("Terminal host is shutting down");
       const sender = paneOwner();
       if (!sender || sender.isDestroyed?.()) throw new Error("Wink window is not available");
@@ -2195,6 +2200,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       let session;
       let worker;
       let commandText = input.command;
+      let command;
+      let rendered;
       let remoteLine;
       let claimed = false;
       try {
@@ -2205,7 +2212,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const launchInput = { botId, label, command: input.command ?? "", environment: terminalEnvironment(env) };
         if (recovery) launchInput.resume = recovery.blocked ? { ...recovery.session, blocked: recovery.blocked } : recovery.session;
         else if (!workerAccountsEnabled && workerLaunch && input.command) launchInput.unrouted = true;
-        if (slot) remoteLine = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot });
+        if (slot) remoteLine = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot, ...(input.helperRun ? { run: input.helperRun } : {}) });
         else if (launchInput.unrouted) {
           const launch = await Promise.resolve(launchInput).then(workerLaunch).catch(error => {
             if (/\bcodex\b/i.test(input.command)) throw error;
@@ -2233,7 +2240,18 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         if (disposed) throw new Error("Terminal host is shutting down");
         if (deletedBots.has(botId)) throw new Error("Terminal bot was deleted");
         const key = `${sender.id}:${botId}:pane:${randomUUID()}`;
-        session = await start({ key, event: { sender }, input: { botId, label, cols: 120, rows: 30 }, folder, cwd, cancelPromise: new Promise(() => {}), botPane: true, worker });
+        rendered = worker?.kind === "managed" || (worker?.kind === "unrouted" && worker.executable) ? worker : null;
+        const prepareCommand = (environment, mail) => {
+          if (!input.command) return;
+          if (input.helperRun && !slot && rendered) {
+            command = helperLine(input.helperRun, rendered, mail?.profile, environment, mail?.binDir) + "\r";
+            return;
+          }
+          const line = normalizeTerminalText(slot ? remoteLine : rendered ? managedWorkerCommand(rendered, environment, platform, mail?.binDir)
+            : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, commandText, mail?.binDir) : commandText);
+          command = input.helperRun && !slot ? helperLine(input.helperRun, line, mail?.profile, environment) + "\r" : line.endsWith("\r") ? line : `${line}\r`;
+        };
+        session = await start({ key, event: { sender }, input: { botId, label, cols: 120, rows: 30 }, folder, cwd, cancelPromise: new Promise(() => {}), botPane: true, worker, prepareCommand });
         if (disposed) {
           await retire(session, true);
           throw new Error("Terminal host is shutting down");
@@ -2255,18 +2273,18 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         else loadingPanes = loadingPanes.filter((pane) => pane !== loading);
         reservedPanes -= 1;
       }
+      // Once visible, the pane may receive input even if the first write or its reply fails.
+      onDispatch?.();
       emit(session, "terminal:opened", { id: session.id, botId, label: label ?? null, generation: session.generation });
       if (input.command) {
-        const rendered = worker?.kind === "managed" || (worker?.kind === "unrouted" && worker.executable) ? worker : null;
+        session.registeredHelper = Boolean(input.helperRun);
         if (session.workerSession?.run.engine === "codex") {
           const helper = Boolean(input.helperRun);
           session.workerSession.run.hookTarget = { root: session.pty.pid, dir: session.mail?.binDir, helper,
             launch: workerHookLaunch(session.workerEnvironment, helper) };
         }
-        const command = normalizeTerminalText(slot ? remoteLine : rendered ? managedWorkerCommand(rendered, session.workerEnvironment, platform, session.mail?.binDir)
-          : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, commandText, session.mail?.binDir) : commandText);
-        session.command = command.endsWith("\r") ? command : `${command}\r`;
-        await botWrite(session, session.command, rendered, slot && input.command);
+        session.command = command;
+        await botWrite(session, session.command, rendered, slot || input.helperRun ? input.command : null);
       }
       return { sessionId: session.id, generation: session.generation, ...(worker?.line ? { line: worker.line } : {}) };
     },

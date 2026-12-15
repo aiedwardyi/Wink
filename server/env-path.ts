@@ -11,11 +11,11 @@
 // real login shell reports.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, extname, join } from "node:path";
-import { windowsKnownDirs } from "../shared/windows-path.mjs";
+import { delimiter, dirname, extname, join } from "node:path";
+import { parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
 
@@ -289,76 +289,15 @@ export function splitCliString(cli: string): string[] {
   return out;
 }
 
-function isFile(p: string): boolean {
-  try {
-    return statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
-  } catch {
-    return false;
-  }
-}
-
-/** PATHEXT-aware `which`. A path-ish cli is probed where it points. */
 function whichWin(cli: string): string | null {
-  augmentedPath();
+  const path = augmentedPath();
   if (preferred.has(cli)) return preferred.get(cli)!;
   if (windowsFiles.has(cli)) return windowsFiles.get(cli)!;
-  const exts = (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  // an extensionless name is not runnable on Windows, so PATHEXT wins over
-  // the bare file — npm installs both `claude` (a sh script) and `claude.cmd`
-  const probe = (base: string) => {
-    const order = extname(base) ? [base, ...exts.map((e) => base + e)] : [...exts.map((e) => base + e), base];
-    return order.find(isFile) ?? null;
-  };
-  if (/[\\/]/.test(cli) || /^[a-zA-Z]:/.test(cli)) return probe(cli);
-  for (const dir of augmentedPath().split(delimiter)) {
-    if (!dir) continue;
-    const hit = probe(join(dir, cli));
-    if (hit) return hit;
-  }
-  return null;
+  return windowsFile(cli, path, process.env.PATHEXT);
 }
 
-/** node.exe to run a script with: the one npm's shim would pick, else PATH,
- * else this executable only when it really is Node. In a packaged app,
- * process.execPath is Electron and must never be mistaken for node.exe. */
 function nodeExe(near: string): string | null {
-  const local = join(near, "node.exe");
-  if (isFile(local)) return local;
-  // Ask for the executable explicitly so a custom PATHEXT ordering cannot
-  // make a stray node.cmd hide the real node.exe beside it.
-  const onPath = whichWin("node.exe");
-  if (onPath && extname(onPath).toLowerCase() === ".exe") return onPath;
-  return (process.versions as Record<string, string | undefined>).electron ? null : process.execPath;
-}
-
-/** npm/pnpm .cmd shims all spell their target as "%dp0%\..." (or
- * "%~dp0\..."). Whatever of those exists on disk is what the shim runs. */
-function parseCmdShim(shim: string): ResolvedSpawn | null {
-  let text: string;
-  try {
-    text = readFileSync(shim, "utf8");
-  } catch {
-    return null;
-  }
-  const dir = dirname(shim);
-  const powershellScript = text.match(/(?:-File|\/File)\s+"%~?dp0([^"\r\n]+\.ps1)"/i)?.[1];
-  if (powershellScript) {
-    const script = join(dir, powershellScript);
-    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    if (isFile(script) && isFile(powershell)) {
-      return { command: powershell, args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] };
-    }
-  }
-  const targets = [...text.matchAll(/"%~?dp0%?\\?([^"]+)"/g)]
-    .map((m) => join(dir, m[1]))
-    .filter((p) => isFile(p) && basename(p).toLowerCase() !== "node.exe");
-  const script = targets.find((p) => /\.[cm]?js$/i.test(p));
-  if (script) {
-    const node = nodeExe(dir);
-    if (node) return { command: node, args: [script] };
-  }
-  const exe = targets.find((p) => extname(p).toLowerCase() === ".exe");
-  return exe ? { command: exe, args: [] } : null;
+  return windowsNode(near, whichWin);
 }
 
 /** `#!/usr/bin/env node` → `node <script>`. Only node: nothing else has a
@@ -399,7 +338,7 @@ function resolveWord(cli: string, args: string[]): ResolvedSpawn {
   if (!file) return { command: cli, args };
   const ext = extname(file).toLowerCase();
   if (ext === ".cmd" || ext === ".bat") {
-    const direct = parseCmdShim(file);
+    const direct = parseCmdShim(file, nodeExe);
     return direct ? { command: direct.command, args: [...direct.args, ...args] } : { command: file, args };
   }
   if (ext === ".exe" || ext === ".com") return { command: file, args };

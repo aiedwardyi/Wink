@@ -2,6 +2,11 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { helperJobs } from "./helper-jobs.ts";
+import { deviceDisplayName, deviceNameSchema } from "./device-sync.ts";
+import { callTool } from "./drivers/terminal-proxy.ts";
 import { afterEach, expect, it, vi } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -34,6 +39,59 @@ const rows = [
 ];
 const report = (usedPercent: number, observedAt = "2026-11-05T10:00:00.000Z") => ({
   windows: [{ id: "five_hour", usedPercent, resetsAt: Date.parse(observedAt) + 300 * 60_000, windowMinutes: 300 }], observedAt,
+});
+
+it("scopes terminal credentials to the invoking thread and excludes direct messages from registration", async () => {
+  const run = compile(section("function terminalIntegration(", "\n}\n") + "\n}\nreturn terminalIntegration('pixel', threadId)?.env;");
+  const scope = {
+    terminalBridgeAccess: { url: "http://fixture", token: "bridge" }, terminalReadGrant: () => "grant",
+    terminalProxyPath: "fixture", PORT: 1234, AGENTS_NODE_FLAG: {}, COMMS_TOKEN: "boot", accounts: { list: () => [] },
+    commsCallers: { token: (bot: string, thread: string) => bot + "/" + thread },
+    joinedRoomThreads: new Set(["joined"]), store: { groupByThread: (id: string) => id === "joined" ? undefined : ({ hosted: {}, dm: id === "dm" }) },
+  };
+  const host = await run({ ...scope, threadId: "room" });
+  expect(host.OMB_COMMS_TOKEN).toBe("pixel/room");
+  expect(host.OMB_SHARED_ROOM).toBe("1");
+  const dm = await run({ ...scope, threadId: "dm" });
+  expect(dm.OMB_SHARED_ROOM).toBeUndefined();
+  expect(dm.OMB_COMMS_TOKEN).toBe("pixel/dm");
+  expect((await run({ ...scope, threadId: "joined" })).OMB_SHARED_ROOM).toBe("1");
+  expect(await run({ ...scope, terminalBridgeAccess: null, threadId: "room" })).toBeUndefined();
+});
+
+it.each(["Mina's PC", "Seoul (Work)", "Home"])("reserves local rounds on %s and retries only a confirmed rejection", async deviceName => {
+  const route = compile(section('if (method === "POST" && path === "/api/internal/helper-jobs")', "// terminal_spawn:"));
+  const db = new DatabaseSync(":memory:");
+  const jobs = helperJobs(db, { member: () => true, owns: () => true });
+  const botId = "pixel";
+  const owner = { roomId: "room", personId: "host", botId };
+  const runs: string[] = [];
+  const config = { platform: "win32" as const, sharedRoom: true, requestId: 21, host: "http://bridge", token: "grant", botId, harness: "http://fixture", commsToken: "scoped" };
+  const fetcher: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (String(url).endsWith("/helper-jobs")) return route({
+      method: "POST", path: "/api/internal/helper-jobs", z, req: { headers: {} }, res: {},
+      readBody: () => body, json: (_res: unknown, status: number, data: unknown) => Response.json(data, { status }),
+      commsCallers: { resolve: () => ({ botId, threadId: "thread" }) },
+      store: { bot: () => ({}), groupByThread: () => ({ hosted: { roomId: owner.roomId }, memberIds: [botId] }) },
+      deviceDisplayName, deviceName: deviceNameSchema.parse(deviceName), osHostname: () => "Home",
+      readOnlyRoomTurn: () => false, roomHelpers: () => jobs, pushRoomStatus: () => {},
+    });
+    if (!String(url).endsWith("/open")) return Response.json({});
+    runs.push(body.helperRun);
+    if (runs.length === 1) return Response.json({ error: "Terminal folder is unavailable", notDispatched: true }, { status: 400 });
+    throw new Error("bridge reply lost after write");
+  };
+  const launch = () => callTool("terminal_spawn", fetcher, config, { command: "codex review", label: "Review" });
+  try {
+    expect((await launch()).content[0].text).toContain("Terminal folder is unavailable");
+    expect(jobs.read(owner)).toMatchObject([{ pc: deviceName, state: "queued" }]);
+    expect((await launch()).content[0].text).toContain("launch unconfirmed");
+    expect((await launch()).content[0].text).toContain("No new launch");
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).not.toBe(runs[0]);
+    expect(jobs.read(owner)).toMatchObject([{ pc: deviceName, state: "unreachable" }]);
+  } finally { db.close(); }
 });
 
 async function wired(main = "claude") {
@@ -240,7 +298,7 @@ it("renders one name on every surface", async () => {
   expect(section("const workerLaunch = createWorkerLaunch({", "\n});")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
   expect(section("const accountRoutes = createAccountRoutes(", "\n});")).toContain("names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }");
   const env = compile(`return { ${section("      OMB_ACCOUNT_NAMES:", "\n", section("function terminalIntegration(", "\n}\n"))} }.OMB_ACCOUNT_NAMES;`);
-  const paneName = section("{ nameOf: (account) =>", " }, args)", read("./drivers/terminal-proxy.ts")).slice("{ nameOf: ".length);
+  const paneName = section("nameOf: (account) =>", " }, args)", read("./drivers/terminal-proxy.ts")).slice("nameOf: ".length);
   const { createSpawnUsage } = await import("./spawn-usage.ts");
   const { createAccountNotices } = await import("./account-notice.ts");
   const { terminalSnapshotText } = await import("./drivers/terminal-proxy.ts");

@@ -2,6 +2,7 @@
 // and each bot row names the line its turn answered. A person's line never makes a job, and a row with no tie is not one.
 import { askWhyFits, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
 import type { ToolStep } from "../../shared/tool-step";
+import type { HelperStatus } from "../../shared/helper-job";
 import type { Message } from "@/state/store";
 import type { JoinedEntry } from "./team-rooms";
 
@@ -24,9 +25,22 @@ export interface JobLine {
 export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean; color?: string; mascotStyle?: string | null }
 
 /** A bot the frame lists as answering now; a newer host says whose ask ("host" or "person:<id>") and its step. */
-export interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
+interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
+
+export interface OfflineJob {
+  id: string;
+  owner?: string;
+  since?: number;
+  question?: boolean;
+  /** The last line known when the bot was present. */
+  through?: string;
+  /** When that line was said, to place a later reply once the line is gone. */
+  heard?: number;
+}
 
 export interface GroupJobsInput {
+  offline?: readonly OfflineJob[];
+  helpers?: readonly HelperStatus[];
   lines: readonly JobLine[];
   bots: readonly JobBot[];
   people: ReadonlyArray<{ id: string; name: string }>;
@@ -93,6 +107,9 @@ export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters
 const FINISHED_MAX = 20;
 const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
 
+/** A helper's earlier receipt stands against a later one once it ended, or when the later one is no newer. */
+export const keepsReceipt = (prior: { state: GroupJobState; at: number }, at: number) => ENDED.has(prior.state) || prior.at >= at;
+
 function roomBotHere(bot: JobBot, { here, me }: Pick<GroupJobsInput, "here" | "me">): boolean {
   return here?.has(bot.id) ?? (me.host ? !bot.owner : bot.owner === me.id);
 }
@@ -112,7 +129,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   const nameOf = (author: JobLine["author"]) => author.kind === "host" ? host || author.name : people.find((person) => person.id === author.id)?.name ?? author.name;
   const jobs = new Map<string, GroupJob & { askId: string; line: number }>();
   const rowJob = new Map<string, GroupJob>();
-  const newest = new Map<string, GroupJob>();
+  const newest = new Map<string, GroupJob & { line: number }>();
   // who asked: the asked line's author; a bot's line passes on the asker of the job it is part of
   const askerOf = (line: JobLine) => line.author.kind === "bot" ? rowJob.get(line.id)?.asker ?? line.author.name
     : line.author.kind === "host" ? (me.host ? null : nameOf(line.author)) : line.author.id === me.id ? null : nameOf(line.author);
@@ -120,28 +137,33 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const ask = lines[at]!;
     return { id: `${ask.id}:${bot.id}`, askId: ask.id, botId: bot.id, bot: bot.name, asker: askerOf(ask), pc: roomBotPc(bot, input), state, since: ask.at, line: at };
   };
+  const lastReply = input.offline?.length ? new Map<string, number>() : undefined;
   lines.forEach((row, at) => {
     const bot = row.author.kind === "bot" ? botOf.get(row.author.id) : undefined;
+    if (lastReply && bot && !row.progress && (row.end || row.tie)) lastReply.set(bot.id, at);
     const asked = row.tie === undefined ? undefined : index.get(row.tie);
     if (!bot || asked === undefined || asked >= at || row.progress) return;
     const made = jobs.get(`${row.tie}:${bot.id}`) ?? job(asked, bot, "done");
     jobs.set(made.id, made);
     rowJob.set(row.id, made);
-    newest.set(bot.id, made);
+    // A late end for an older request must not replace the current question.
+    if (asked > (newest.get(bot.id)?.line ?? -1)) newest.set(bot.id, made);
     // the turn's last row says how it ended
     const ended = { stoppedBy: undefined, failReason: undefined };
     if (row.end) Object.assign(made, ended, { state: row.end, answerId: undefined, took: undefined, ...askEndWhy(row.end, row.why, { me, host, people }) });
     else Object.assign(made, ended, { state: "done", answerId: row.id, took: Math.max(0, row.at - made.since) });
   });
   const now: GroupJob[] = [];
-  const add = (entry: LiveBot, state: "working" | "queued") => {
+  // rows that remember when their own bot was last heard; the room's time says nothing about that PC
+  const heardOwn = new Set<GroupJob>();
+  const add = (entry: LiveBot, state: "working" | "queued" | "waiting" | "unreachable") => {
     const bot = botOf.get(entry.id);
     if (!bot || now.some((each) => each.botId === bot.id)) return;
     const asker = entry.asker === undefined ? undefined : roomByName(entry.asker, { me, host, people });
     const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: roomBotPc(bot, input), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
-    if (needs?.has(bot.id)) made.state = "waiting";
-    else if (!roomBotReachable(bot, input)) Object.assign(made, { state: "unreachable", since: Math.max(made.since, heard ?? 0) });
+    if (state !== "unreachable" && needs?.has(bot.id)) made.state = "waiting";
     now.push(made);
+    return made;
   };
   for (const entry of working) add(entry, "working");
   for (const id of queued) add({ id }, "queued");
@@ -149,16 +171,61 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   for (const botId of needs ?? []) {
     const last = newest.get(botId);
     if (last?.state === "done" && !now.some((each) => each.botId === botId)) last.state = "waiting";
+    // An open request may be the only loaded evidence. Never turn a cancellation into a waiting row.
+    if (!last) add({ id: botId }, "waiting");
+  }
+  for (const lost of input.offline ?? []) {
+    const bot = botOf.get(lost.id);
+    if (!bot || bot.hidden || bot.owner !== lost.owner || roomBotHere(bot, input)) continue;
+    const through = lost.through ? index.get(lost.through) : -1;
+    // A line hidden since (a turn's answer covers its notes) or deleted is placed by when it was said.
+    const after = (at: number) => through === undefined ? lost.heard === undefined || lines[at]!.at > lost.heard : at > through;
+    if (!lost.question) {
+      const reply = lastReply?.get(bot.id);
+      if (reply !== undefined && after(reply)) continue;
+      // its last update is the last line heard while it was here, not when it started
+      const row = add({ ...lost, since: Math.max(lost.since ?? 0, lost.heard ?? 0) }, "unreachable");
+      if (row && lost.heard !== undefined) heardOwn.add(row);
+      continue;
+    }
+    // A later answer or cancellation cannot inherit the old question.
+    const last = newest.get(bot.id);
+    if (last?.state !== "done" || !last.answerId || after(index.get(last.answerId)!)) continue;
+    const author = lines[last.line]!.author;
+    if (author.kind === "person" && author.id !== me.id && !people.some(person => person.id === author.id)) continue;
+    if (!now.some(each => each.botId === bot.id)) last.state = "unreachable";
   }
   // newest ask first; of one ask's jobs, the one that started last
   const all = [...jobs.values()].reverse().sort((a, b) => b.line - a.line);
   const active = all.filter((each) => !ENDED.has(each.state));
+  for (const current of [...now, ...active]) {
+    const bot = botOf.get(current.botId);
+    if (bot && (current.state === "unreachable" || !roomBotReachable(bot, input))) {
+      current.state = "unreachable";
+      if (!heardOwn.has(current)) current.since = Math.max(current.since, heard ?? 0);
+    }
+  }
   const finished = all.filter((each) => ENDED.has(each.state)).slice(0, FINISHED_MAX);
   return [...now, ...[...active, ...finished].map(({ line: _line, ...each }) => each)];
 }
 
-/** The Workers tab's rows: workers on now, as a 1:1 chat lists them. A finished job is history, so older pages paging in never add a row. */
-export const workerJobs = (input: GroupJobsInput): GroupJob[] => groupJobs(input).filter((job) => !ENDED.has(job.state));
+/** Only explicit helper receipts can add a finished row to Workers. */
+export function workerJobs(input: GroupJobsInput): GroupJob[] {
+  const live = groupJobs(input).filter((job) => !ENDED.has(job.state));
+  if (!input.helpers?.length) return live;
+  const bots = new Map(input.bots.filter((bot) => !bot.hidden).map((bot) => [bot.id, bot]));
+  const helpers = new Map<string, GroupJob>();
+  for (const { id, botId, pc, state, at } of input.helpers) {
+    const bot = bots.get(botId);
+    if (!bot || !id || !pc || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) continue;
+    const prior = helpers.get(id);
+    if (prior && keepsReceipt({ state: prior.state, at: prior.since }, at)) continue;
+    const offline = !ENDED.has(state) && !roomBotReachable(bot, input);
+    helpers.set(id, { id: `helper:${id}`, botId, bot: bot.name, pc, state: offline ? "unreachable" : state, since: at });
+  }
+  const rows = [...helpers.values()].sort((a, b) => b.since - a.since);
+  return [...live, ...rows.filter((row) => !ENDED.has(row.state)), ...rows.filter((row) => ENDED.has(row.state)).slice(0, FINISHED_MAX)];
+}
 
 /** A joined PC's log lines: a bot entry answers the line it replies to. */
 export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
@@ -173,33 +240,32 @@ export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
 export function hostJobLines(messages: readonly Message[], hostName: string): JobLine[] {
   const out: JobLine[] = [];
   for (const message of messages) {
-    if (message.role === "user" && message.kind === "text" && !message.placeholder) {
-      out.push({ id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName } });
-      continue;
-    }
-    if (message.role !== "bot") continue;
-    const own = !message.author;
-    const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
-    if (author.kind !== "bot") continue;
-    const ended = Boolean(message.roomEntryId || message.turnEnd);
-    const tied = message.turnLineId ?? message.replyToId;
-    const tie = tied ? { tie: tied } : {};
-    if (message.kind === "activity" && message.tool?.name.startsWith("error:")) {
-      out.push({ id: message.id, at: message.at, author, ...tie, end: "failed" });
-      continue;
-    }
-    if (message.kind === "screen") {
-      out.push({ id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) });
-      continue;
-    }
-    if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) continue;
-    const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
-    out.push({
-      id: message.id, at: message.at, author, ...tie,
-      ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
-      ...(end ? { end } : {}),
-      ...(message.askEnd && message.askWhy ? { why: message.askWhy } : {}),
-    });
+    const line = hostJobLine(message, hostName);
+    if (line) out.push(line);
   }
   return out;
+}
+
+/** One host message as a log line; undefined for a message that is none, such as an approval card. */
+export function hostJobLine(message: Message, hostName: string): JobLine | undefined {
+  if (message.role === "user" && message.kind === "text" && !message.placeholder) {
+    return { id: message.id, at: message.at, author: message.author ?? { kind: "host", id: "host", name: hostName } };
+  }
+  if (message.role !== "bot") return;
+  const own = !message.author;
+  const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
+  if (author.kind !== "bot") return;
+  const ended = Boolean(message.roomEntryId || message.turnEnd);
+  const tied = message.turnLineId ?? message.replyToId;
+  const tie = tied ? { tie: tied } : {};
+  if (message.kind === "activity" && message.tool?.name.startsWith("error:")) return { id: message.id, at: message.at, author, ...tie, end: "failed" };
+  if (message.kind === "screen") return { id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) };
+  if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) return;
+  const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
+  return {
+    id: message.id, at: message.at, author, ...tie,
+    ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
+    ...(end ? { end } : {}),
+    ...(message.askEnd && message.askWhy ? { why: message.askWhy } : {}),
+  };
 }
