@@ -64,3 +64,27 @@ it("the four login modes still read differently from one another", async () => {
   for (const snapshot of Object.values(MODES)) rows.add(await connections(snapshot, undefined));
   expect(rows.size).toBeGreaterThan(1);
 });
+
+it("offers a desktop update only for a newer CLI and replaces it with the verified version", async () => {
+  vi.stubGlobal("ogb", { platform: "win32" });
+  const offer = { installed: "1.5.1", latest: "1.5.10", status: "available" };
+  const path = "/api/instances/gemini/update";
+  const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Update Gemini to 1.5.10"]');
+  request.mockResolvedValueOnce({ update: null });
+  await connections({ ...MODES.plan, version: "1.5.10" }, undefined);
+  expect(button()).toBeNull();
+  request.mockResolvedValueOnce({ update: offer });
+  await connections({ ...MODES.plan, version: "1.5.1" }, undefined);
+  expect(button()?.closest("[data-engine-head]")).toBeTruthy();
+  refreshInstances.mockClear();
+  request.mockResolvedValueOnce({ update: { ...offer, status: "busy" } });
+  await act(async () => button()!.click());
+  expect(host.textContent).toContain("In use");
+  expect(refreshInstances).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce({ update: { ...offer, status: "updated", installed: offer.latest } });
+  await act(async () => button()!.click());
+  expect(request).toHaveBeenLastCalledWith(path, { method: "POST" });
+  expect(refreshInstances).toHaveBeenCalledWith(true);
+  expect(button()).toBeNull();
+  expect(host.textContent).toContain("v1.5.10");
+});

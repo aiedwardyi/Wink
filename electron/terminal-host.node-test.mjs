@@ -48,6 +48,7 @@ describe("captured worker account projections", () => {
     owner = f.owner;
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
   });

@@ -51,6 +51,24 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
+it("waits for an update of the requested worker engine only", async () => {
+  let finish!: () => void;
+  const updating = new Promise<void>((resolve) => { finish = resolve; });
+  const prepare = workers!.createWorkerLaunch({
+    enabled: () => false, bases: () => ({}), available: () => true,
+    resolveWorkerTurn: () => undefined, usage: vi.fn(),
+    pendingUpdate: (driver) => driver === "claudeAgent" ? updating : undefined,
+  });
+  const done = vi.fn();
+  const input = { botId: "bot", command: "claude 'task'", environment: {} };
+  const launch = prepare(input).then(done);
+  await prepare({ ...input, command: "grok 'task'" });
+  expect(done).not.toHaveBeenCalled();
+  finish();
+  await launch;
+  expect(done).toHaveBeenCalledOnce();
+});
+
 it("skips an account marked for an API credit promo before refreshing usage", async () => {
   const f = await fixture();
   writeFileSync(join(f.third.home, ".wink-codex-promo.json"), JSON.stringify({ generation: f.third.generation }));

@@ -1930,6 +1930,17 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       };
     },
     liveAccountRuns,
+    // An open CLI can hold its executable even at an idle prompt. Include
+    // engines without account routing and omit finished panes kept for history.
+    activeWorkerEngines() {
+      const engines = new Set();
+      for (const session of sessions.values()) {
+        if (!session.botPane || session.workerFinished || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+        const engine = session.engine ?? session.workerEngine?.toLowerCase();
+        if (engine) engines.add(engine);
+      }
+      return [...engines];
+    },
     watchMap: mapEvents.watch,
     readBot(botId, options = {}) {
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.

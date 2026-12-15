@@ -6,6 +6,15 @@ import * as panes from "./worker-panes.ts";
 const ACCESS = { url: "http://127.0.0.1:52150", token: "bridge-secret" };
 const RUN = { botId: "bot-1", paneId: "pane", label: "builder", engine: "claude", accountId: "claude.fixture", accountGeneration: 3, state: "busy" };
 
+it("checks workers across engines and skips updates if the desktop cannot confirm", async () => {
+  const workers = async () => Response.json({ engines: ["muse", "agy", "grok"] });
+  expect(await panes.workerEngineInUse(ACCESS, "muse", workers)).toBe(true);
+  expect(await panes.workerEngineInUse(ACCESS, "codex", workers)).toBe(false);
+  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => Response.json({}))).toBe(true);
+  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => { throw Error(); })).toBe(true);
+  expect(await panes.workerEngineInUse(null, "muse", workers)).toBe(false);
+});
+
 describe("live worker runs", () => {
   it("reports an old host as unknown, not empty", async () => {
     expect(panes).toHaveProperty("liveWorkerRuns");

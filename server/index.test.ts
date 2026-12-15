@@ -1243,6 +1243,13 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("never offers or installs an update for a custom CLI or a shadow instance", async () => {
+    for (const method of ["GET", "POST"]) {
+      expect(await api(method, "/api/instances/claude/update")).toMatchObject({ status: 200, body: { update: null } });
+      expect((await api(method, "/api/instances/ghost/update")).status).toBe(404);
+    }
+  });
+
   it("describes the configured fleet, shadows included", async () => {
     const { status, body } = await api("GET", "/api/instances");
     expect(status).toBe(200);

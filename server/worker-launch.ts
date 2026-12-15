@@ -336,6 +336,7 @@ function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unrouted
 }
 
 export function createWorkerLaunch(options: {
+  pendingUpdate?(kind: string): Promise<unknown> | undefined;
   enabled(): boolean; resolveWorkerTurn: WorkerTurnResolver; bases(): InstanceConfigMap;
   available(id: string, generation: number): boolean; usage: ReturnType<typeof createSpawnUsage>;
   resumeAccount?(id: string, generation: number): AccountContext | undefined | Promise<AccountContext | undefined>;
@@ -362,6 +363,9 @@ export function createWorkerLaunch(options: {
     try { requested = workerCommand(input.command, input.mode === "send", plain); } catch (error) {
       if (!input.resume && /\bcodex\b/i.test(input.command)) throw error;
     }
+    const driver = input.resume ? ENGINES.get(input.resume.engine)?.driver : requested?.kind === "managed" && requested.driver;
+    const update = driver && deps.pendingUpdate?.(driver);
+    if (update) await update;
     if (!input.resume && requested?.kind === "managed" && requested.driver === "codex") {
       if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
       if (input.unrouted && enabled) throw new Error("Worker account changed before launch");

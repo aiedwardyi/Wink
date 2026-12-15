@@ -1,0 +1,130 @@
+import { writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { ProviderUpdates, latestRelease, probeProvider, providerVersion } from "./provider-updates.ts";
+
+const row = {
+  driverKind: "codex", cliDefault: "codex",
+  snapshot: { state: "available", version: "codex-cli 0.9.0" },
+  install: { command: { win32: "fake-install", darwin: "fake-install", linux: "fake-install" }, signInCommand: "never-login" },
+};
+
+function fixture() {
+  let version = row.snapshot.version;
+  const release = vi.fn();
+  const deps = {
+    release, hold: vi.fn(() => release), busy: vi.fn(async () => false),
+    latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async () => version),
+    install: vi.fn(async () => { version = "codex-cli 0.10.0"; }),
+  };
+  return { ...deps, service: new ProviderUpdates(deps) };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  ["codex", '{"tag_name":"rust-v0.177.4"}', "0.177.4"],
+  ["claudeAgent", "2.1.9\n", "2.1.9"],
+  ["antigravityAgent", '{"version":"1.5.30"}', "1.5.30"],
+  ["grokAgent", "1.0.112", "1.0.112"],
+  ["museAgent", '{"version":"1.4.28-R10562.1"}', "1.4.28-R10562.1"],
+  ["codex", '{"tag_name":"rust-v0.177.4-beta.1"}', null],
+  ["claudeAgent", "error: expected 2.1.9", null],
+])("reads the %s release feed without executing its contents", async (kind, body, expected) => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+  expect(await latestRelease(kind)).toBe(expected);
+});
+
+it("compares numeric revisions including Muse builds and ignores unknown versions", async () => {
+  expect(providerVersion("2.1.5 (Claude Code)")).toBe("2.1.5");
+  expect(providerVersion("codex-cli 1.2.3-alpha.4")).toBeNull();
+  const f = fixture();
+  f.latest.mockResolvedValue("1.4.28-R10.2");
+  const muse = (version: string) => f.service.check({ ...row, driverKind: "museAgent", snapshot: { state: "available", version } });
+  expect(await muse("muse 1.4.28-R9.3")).toMatchObject({ status: "available" });
+  for (const version of ["1.4.28-R10.2", "1.4.28-R10.11", "1.5.0", "?"]) expect(await muse(version)).toBeNull();
+});
+
+it("dry run shares lookups and never invokes an installer or starts a CLI", async () => {
+  const f = fixture();
+  const results = await Promise.all([f.service.check(row), f.service.check(row)]);
+  expect(results[0]).toEqual({ installed: "0.9.0", latest: "0.10.0", status: "available" });
+  expect(f.latest).toHaveBeenCalledTimes(1);
+  expect(f.probe).not.toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+});
+
+it("probes the working CLI on disk after failure and picks up a replacement on retry", async () => {
+  const file = join(homedir(), "fake-provider.cjs");
+  const write = (version: string) => writeFileSync(file, `if (process.argv[2] !== "--version") process.exit(1); console.log("${version}");`);
+  write("0.9.0");
+  const cli = `"${process.execPath}" "${file}"`;
+  const fake = { ...row, cliDefault: cli };
+  const install = vi.fn(async () => write("0.10.0")).mockRejectedValueOnce(Error("download failed"));
+  const service = new ProviderUpdates({ ...fixture(), probe: probeProvider, install });
+  expect(await service.check(fake, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
+  expect(await probeProvider(cli)).toBe("0.9.0");
+  expect(await service.check(fake, true)).toMatchObject({ status: "updated", installed: "0.10.0" });
+  expect(install).toHaveBeenCalledTimes(2);
+});
+
+it("refuses missing, custom, child account and unsupported installations even on POST", async () => {
+  const f = fixture();
+  for (const change of [{ snapshot: { ...row.snapshot, state: "unavailable" } }, { cli: "wsl codex" },
+    { accountOf: "codex" }, { driverKind: "unknown" }, { install: undefined }]) {
+    expect(await f.service.check({ ...row, ...change }, true)).toBeNull();
+  }
+  expect(f.install).not.toHaveBeenCalled();
+  expect(f.latest).not.toHaveBeenCalled();
+});
+
+it("skips an engine with work in flight and permits a later retry", async () => {
+  const f = fixture();
+  f.busy.mockResolvedValueOnce(true);
+  expect(await f.service.check(row, true)).toMatchObject({ status: "busy" });
+  expect(f.hold).not.toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+  expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
+});
+
+it("also skips work that started while probing the CLI", async () => {
+  const f = fixture();
+  f.busy.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  expect(await f.service.check(row, true)).toMatchObject({ status: "busy" });
+  expect(f.install).not.toHaveBeenCalled();
+});
+
+it("shares the update across simultaneous clicks, runs only the installer, and verifies the new version", async () => {
+  const f = fixture();
+  f.install.mockImplementationOnce(async () => {
+    expect(f.service.pending("codex")).toBeDefined();
+    expect(f.service.pending("claudeAgent")).toBeUndefined();
+    f.probe.mockResolvedValue("codex-cli 0.10.1");
+  });
+  const results = await Promise.all([f.service.check(row, true), f.service.check(row, true)]);
+  expect(f.install).toHaveBeenCalledTimes(1);
+  expect(f.install).toHaveBeenCalledWith("codex", "fake-install");
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  expect(results[0]).toMatchObject({ status: "updated", installed: "0.10.1" });
+  expect(results[1]).toEqual(results[0]);
+  expect(f.service.pending("codex")).toBeUndefined();
+  expect(f.release).toHaveBeenCalledOnce();
+});
+
+it("rechecks stale offers before installing", async () => {
+  const f = fixture();
+  f.probe.mockResolvedValue("codex-cli 0.11.0");
+  expect(await f.service.check(row, true)).toMatchObject({ status: "current", installed: "0.11.0" });
+  expect(f.install).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("keeps the old CLI working after a failed or ineffective installer (throws %s)", async (throws) => {
+  const f = fixture();
+  f.install.mockImplementationOnce(async () => { if (throws) throw Error("offline"); });
+  expect(await f.service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
+  expect(f.release).toHaveBeenCalledOnce();
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  expect(await f.probe()).toBe(row.snapshot.version);
+  expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
+});

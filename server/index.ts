@@ -160,7 +160,7 @@ import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
 import { createResumeAccount } from "./worker-resume.ts";
-import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./worker-panes.ts";
+import { enableWorkerAccounts, liveWorkerRuns, workerEngineInUse, workerLaunchResponse } from "./worker-panes.ts";
 import { ComputerControl } from "./computer-control.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
@@ -255,6 +255,7 @@ import {
 } from "./send-idempotency.ts";
 import { EventBus, INCOMPLETE_LOG_MESSAGE } from "./harness/bus.ts";
 import { ProviderReload } from "./harness/provider-reload.ts";
+import { ProviderUpdates, installProvider, latestRelease, probeProvider } from "./provider-updates.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, type ApprovalBus } from "./peer-approval.ts";
 import {
@@ -3889,7 +3890,20 @@ function playbookSession(botId: string): string {
   const cursor = threadId && instanceId ? store.taskByThread(botId, threadId)?.resumeCursors[instanceId] : undefined;
   return JSON.stringify([botId, threadId, instanceId, cursor]);
 }
+const providerUpdates = new ProviderUpdates({
+  latest: latestRelease, probe: probeProvider, install: installProvider,
+  hold: (engine) => warmPool.barrier({ engine }, "CLI update"),
+  busy: async (kind, cli) => {
+    // Added accounts share the executable. Include captured room turns, even
+    // when the bot's current model selection has since changed.
+    if (registry.instances().some((row) => row.driverKind === kind &&
+      (providerReload.inUse(row.instanceId) || registry.accountBusy(row.instanceId) || registry.signingOutNow(row.instanceId)))) return true;
+    if (store.bots.some((bot) => botHasActiveTurn(bot.id) && registry.get(bot.modelSelection.instanceId)?.driverKind === kind)) return true;
+    return workerEngineInUse(terminalBridgeAccess, cli);
+  },
+});
 const workerLaunch = createWorkerLaunch({
+  pendingUpdate: (kind) => providerUpdates.pending(kind),
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
   enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
@@ -7082,6 +7096,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       watch = watchdog.watch(threadId, bot.id);
       registration = turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", depth: commsDepth, rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen });
       const started = await dispatchAdapterTurn(threadId, async () => {
+        const update = providerUpdates.pending(instance.driverKind);
+        if (update) await update;
         checkPreparation();
         const live = providerReload.started(threadId, instanceId, seed);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
@@ -8476,7 +8492,9 @@ async function runClaimedGroupMemberTurn(
     turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop, rootId: rootForStart(threadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, threadId, text) });
     const accountNote = accountNotices.forTurn(bot.id);
     if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
-    dispatchAdapterTurn(threadId, () => {
+    dispatchAdapterTurn(threadId, async () => {
+      const update = providerUpdates.pending(instance.driverKind);
+      if (update) await update;
       if (currentTurnEpoch(turnKey) !== epoch || isCancelled?.() || (authority && !startAsk(authority, riders))) {
         return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
       }
@@ -10739,6 +10757,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }));
     }
 
+    const engineUpdate = /^\/api\/instances\/([^/]+)\/update$/.exec(path);
+    if (engineUpdate && (method === "GET" || method === "POST")) {
+      if (relay || !credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Update engines on this PC" });
+      const row = registry.describeSaved().find((entry) => entry.instanceId === engineUpdate[1]);
+      if (!row || !registry.get(row.instanceId)) return json(res, 404, { error: "Unknown engine" });
+      const update = await providerUpdates.check(row, method === "POST");
+      return json(res, 200, { update });
+    }
     const engineInstall = /^\/api\/instances\/([^/]+)\/install$/.exec(path);
     if (method === "GET" && engineInstall) {
       if (!isInstanceId(engineInstall[1])) return json(res, 400, { error: "Invalid instance id" });

@@ -68,6 +68,21 @@ function accountRunFixture(t) {
   return { host, bridge, children, owner };
 }
 
+test("provider updates can check active worker engines without account data", async (t) => {
+  const f = accountRunFixture(t);
+  const access = await f.bridge.start();
+  const url = `${access.url}/v1/terminal/active-engines`;
+  const headers = { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` };
+  const engines = async () => (await fetch(url, { headers })).json();
+  assert.equal((await fetch(url)).status, 401);
+  assert.deepEqual(await engines(), { engines: [] });
+  await f.host.openForBot("bot-1", { label: "one", command: "codex" });
+  await f.host.openForBot("bot-2", { label: "two", command: "claude" });
+  assert.deepEqual(await engines(), { engines: ["codex", "claude"] });
+  f.children[0].exit({ exitCode: 0 });
+  assert.deepEqual(await engines(), { engines: ["claude"] });
+});
+
 test("lists live worker runs with account and bot", async (t) => {
   const f = accountRunFixture(t);
   const access = await f.bridge.start();

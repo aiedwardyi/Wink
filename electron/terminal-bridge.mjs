@@ -221,6 +221,12 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         host.enableWorkerAccounts();
         return json(res, 200, { enabled: true });
       }
+      if (parsed.pathname === "/v1/terminal/active-engines") {
+        if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
+        if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
+        if (!host.activeWorkerEngines) return json(res, 503, { error: "Worker engines are unavailable" });
+        return json(res, 200, { engines: host.activeWorkerEngines() });
+      }
       if (parsed.pathname === "/v1/terminal/account-runs") {
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
