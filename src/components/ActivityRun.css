@@ -69,7 +69,7 @@
   }
 
   .term-step details[open] > .term-step-head,
-  .term-step:has(> details[open]) .term-step-out > div,
+  .term-step:has(> details[open]) .term-step-out > .term-step-line,
   [data-term-call] {
     white-space: pre-wrap;
     overflow-wrap: anywhere;

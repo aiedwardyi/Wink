@@ -112,9 +112,9 @@ function TermStep({ name, rawVerb, summary, ok, elapsed, detail, notices }: { na
         <div className="term-step-out">{t("term.step.hidden")}</div>
       ) : block ? (
         <div className="term-step-out">
-          {block.changes && detail?.input && <div data-term-changes>{termUpdatedLine(t, detail.input, block.changes)}</div>}
-          {block.rows.map((row, index) => <div key={index} data-term-row={row.tone}>{row.text}</div>)}
-          {block.more && <div>{t(block.more === 1 ? "term.step.moreOne" : "term.step.moreMany", { count: block.more })}</div>}
+          {block.changes && detail?.input && <div data-term-changes className="term-step-line">{termUpdatedLine(t, detail.input, block.changes)}</div>}
+          {block.rows.map((row, index) => <div key={index} data-term-row={row.tone} className="term-step-line">{row.text}</div>)}
+          {block.more && <div className="term-step-line">{t(block.more === 1 ? "term.step.moreOne" : "term.step.moreMany", { count: block.more })}</div>}
         </div>
       ) : (
         <div className="term-step-result truncate">{termResultLine(t(TERM_STEP_WORD[state]), undefined)}</div>
