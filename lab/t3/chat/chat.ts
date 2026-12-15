@@ -415,7 +415,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   }
 
   async function dispatch(body: Body, requester?: string, fork?: Message, display?: {
-    hidden?: boolean; text?: string; from?: Message["from"]; comm?: Message["comm"]; call?: Message["call"];
+    typed?: boolean; hidden?: boolean; text?: string; from?: Message["from"]; comm?: Message["comm"]; call?: Message["call"];
   }) {
     only(body, ["threadId", "sendId", "text", "replyToId", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale"]);
     const { sendId, text, deliver } = body;
@@ -455,7 +455,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const startedAt = Date.now();
     const receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
       // A spoken message has a call tag but is still a visible user send.
-      ...(display && (display.call && display.text === undefined && !display.hidden ? { spoken: true } : { internal: true })),
+      ...(display && !display.typed && (display.call && display.text === undefined && !display.hidden ? { spoken: true } : { internal: true })),
       ...(replyToId && { replyToId }),
       engine: target.instanceId, model: target.model,
       ...(target.effort !== undefined && { effort: target.effort }) }, requester).catch(error => {

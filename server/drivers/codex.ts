@@ -591,6 +591,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       }
       let abandoned = false;
       let showedWork = false;
+      let draftId: string | undefined;
       // no_reply_needed ended the turn; frames still in flight belong to nobody
       let ending = false;
       let initialized = false;
@@ -878,8 +879,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             if (delta) {
               showedWork = true;
               announceSession?.();
+              // A steer can abandon an item without sending its completion.
+              const replace = draftId !== undefined && typeof p.itemId === "string" && draftId !== p.itemId;
+              if (typeof p.itemId === "string") draftId = p.itemId;
               state.sawStreamDelta = true;
-              emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
+              emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta, ...(replace && { replace: true }) });
             }
             break;
           }
@@ -928,9 +932,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 showedWork = true;
                 announceSession?.();
                 if (item.phase !== "commentary") state.lastText = item.text;
-                if (!state.sawStreamDelta) {
-                  emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: item.text });
+                const replace = draftId !== undefined && typeof item.id === "string" && draftId !== item.id;
+                if (!state.sawStreamDelta || replace) {
+                  emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: item.text, ...(replace && { replace: true }) });
                 }
+                draftId = undefined;
                 state.sawStreamDelta = false;
                 emit({
                   ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: item.text,

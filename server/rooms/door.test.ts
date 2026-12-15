@@ -260,6 +260,48 @@ afterEach(() => {
 });
 
 describe("door routes", () => {
+  it("shows a local group's helper receipts only in the task that started it", () => {
+    const botId = store.createBot().id;
+    const group = store.createGroup("Breakfast", [botId], false);
+    const roomId = `local:${group.threadId}`;
+    const owner = { roomId, personId: "host", botId };
+    const jobs = roomDoor.roomHelpers();
+    const run = jobs.reserveRun(owner, "menu", "Home")?.run;
+    expect(run).toBeTruthy();
+    const changes: string[] = [];
+    const off = store.onChange(change => {
+      if (change.type === "group") changes.push(change.groupId);
+    });
+    try {
+      expect(roomDoor.helperReceipt(botId, "pane", run!, "start")).toBe(true);
+      expect(roomDoor.sharedHelpers(roomId)).toMatchObject([{ id: "menu", state: "working" }]);
+      expect(roomDoor.helperReceipt(botId, "pane", run!, "exit", 0)).toBe(true);
+      expect(roomDoor.sharedHelpers(roomId)).toMatchObject([{ id: "menu", state: "done" }]);
+      expect(changes).toContain(group.id);
+      expect(roomDoor.sharedHelpers(`local:${store.createGroup("Lunch", [botId], false).threadId}`)).toEqual([]);
+      expect(jobs.read({ ...owner, personId: "guest" })).toEqual([]);
+    } finally { off(); }
+  });
+
+  it("shows a local helper's report without treating it as process exit", () => {
+    const botId = store.createBot().id;
+    const group = store.createGroup("Breakfast", [botId], false);
+    const roomId = `local:${group.threadId}`;
+    const owner = { roomId, personId: "host", botId };
+    const jobs = roomDoor.roomHelpers();
+    const run = jobs.reserveRun(owner, "menu", "Home")!.run!;
+    expect(roomDoor.helperReceipt(botId, "pane", run, "start")).toBe(true);
+    const report = "DONE menu branch=none sha=none dirty=none";
+    roomDoor.localHelperReport(botId, "other", report);
+    expect(roomDoor.sharedHelpers(roomId)[0]?.state).toBe("working");
+    roomDoor.localHelperReport(botId, "pane", report);
+    expect(roomDoor.sharedHelpers(roomId)[0]?.state).toBe("done");
+    expect(jobs.read(owner)[0]?.state).toBe("working");
+    expect(jobs.reserveRun(owner, "next", "Home", "menu")?.run).toBeUndefined();
+    expect(roomDoor.helperReceipt(botId, "pane", run, "exit", 0)).toBe(true);
+    expect(jobs.reserveRun(owner, "next", "Home", "menu")?.run).toBeTruthy();
+  });
+
   it("keeps receipts for 40 concurrent helpers separate from presence updates", async () => {
     const group = peopleRoom();
     const owner = await joined(group, "Mina");

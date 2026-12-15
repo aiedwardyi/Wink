@@ -8,6 +8,7 @@ import { z } from "zod";
 import { askStates, isAskUserCard, isOpenRequest } from "../../shared/open-question.ts";
 import { optionRows } from "../message-db.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
+import { parsePaneNote } from "../../shared/pane-note.ts";
 import { toolStep } from "../../shared/tool-step.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
@@ -171,14 +172,23 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
 /** Which bots answer now, on the host's PC or a teammate's, who has the room open, and which host bots wait on a person. */
 const registries = new WeakMap<ReturnType<typeof roomsDatabase>, ReturnType<typeof helperJobs>>();
 
+// A local task has no room on the network. Keep its receipts separate from every shared room.
+function localTask(id: string) {
+  if (!id.startsWith("local:")) return;
+  const thread = id.slice(6);
+  return door?.deps.store.groups.find(group => !group.hosted && !group.dm && group.threadId === thread);
+}
+
 export function roomHelpers() {
   const db = roomsDatabase();
   let registry = registries.get(db);
   if (!registry) {
     registry = helperJobs(db, {
-      member: (room, person) => !!doorGroup(room) && (person === "host" || roomPeople(room, true).some(p => p.id === person)),
+      member: (room, person) => person === "host"
+        ? !!(localTask(room) ?? doorGroup(room))
+        : !!doorGroup(room) && roomPeople(room, true).some(p => p.id === person),
       owns: (room, person, bot) => person === "host"
-        ? !!doorGroup(room)?.memberIds.includes(bot) && !!door?.deps.store.bot(bot)
+        ? !!(localTask(room) ?? doorGroup(room))?.memberIds.includes(bot) && !!door?.deps.store.bot(bot)
         : teamBot(room, bot)?.owner === person,
     });
     registries.set(db, registry);
@@ -203,10 +213,20 @@ export function helperReceipt(bot: string, pane: string, run: string, event: "st
   return true;
 }
 
+export function localHelperReport(botId: string, pane: string, text: string) {
+  const { status } = parsePaneNote(text);
+  if (status !== "done" && status !== "failed") return;
+  if (!door?.deps.store.groups.some(group => !group.hosted && !group.dm && group.memberIds.includes(botId))) return;
+  const room = roomHelpers().localReport(botId, pane, status);
+  if (room) pushRoomStatus(room);
+}
+
 export function sharedHelpers(roomId: string, botId?: string, lookup?: string): HelperStatus[] {
-  if (!doorGroup(roomId)) return [];
+  if (!localTask(roomId) && !doorGroup(roomId)) return [];
   const seat: RoomSeat = { roomId, personId: "host", ...(botId ? { botId } : {}) };
-  return roomHelpers().read(seat, lookup);
+  const jobs = roomHelpers();
+  const rows = jobs.read(seat, lookup);
+  return !botId && rows.length && localTask(roomId) ? jobs.localView(roomId, rows) : rows;
 }
 
 function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[] } {
@@ -238,6 +258,11 @@ function busyTurn(group: HostedGroup, busy: string, messages: readonly Message[]
 }
 
 export function pushRoomStatus(roomId: string): void {
+  const task = localTask(roomId);
+  if (task) {
+    door!.deps.store.emit({ type: "group", groupId: task.id });
+    return;
+  }
   const group = door && doorGroup(roomId);
   if (!group) return;
   const status = roomStatus(group);

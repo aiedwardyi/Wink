@@ -70,7 +70,7 @@ import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.ts";
-import { sharedHelpers, roomHelpers, pushRoomStatus, helperReceipt } from "./rooms/door.ts";
+import { sharedHelpers, roomHelpers, pushRoomStatus, helperReceipt, localHelperReport } from "./rooms/door.ts";
 import { rememberHelperOrigin, helperOrigin } from "./rooms/helper-origin.ts";
 import { mailboxScope, readMailboxBody } from "./mailbox.ts";
 import { ghRun } from "./map-pr.ts";
@@ -867,7 +867,7 @@ function terminalIntegration(botId: string, threadId: string) {
   if (!terminalBridgeAccess) return null;
   const grant = terminalReadGrant(terminalBridgeAccess.token, botId);
   const group = store.groupByThread(threadId);
-  const sharedRoom = group ? group.hosted && !group.dm : joinedRoomThreads.has(threadId);
+  const sharedRoom = group ? !group.dm : joinedRoomThreads.has(threadId);
   return {
     command: process.execPath,
     args: [terminalProxyPath],
@@ -2387,7 +2387,7 @@ function publicGroupState(group: GroupRecord) {
     working: groupIsWorking(group),
     waitingBotIds: group.hosted ? queuedRoomBotIds(group.id, group.threadId) : [],
     taskState: viewTaskState(group.threadId, (threadId) => store.taskPacket(threadId)),
-    ...(group.hosted && !group.dm ? { helpers: sharedHelpers(group.hosted.roomId) } : {}),
+    ...(!group.dm ? { helpers: sharedHelpers(group.hosted?.roomId ?? `local:${group.threadId}`) } : {}),
     ...(group.hosted ? { room: hostedRoomView(group.hosted, group.notice, roomAskDeps().hostName()), botChain: liveBotChain(group as HostedGroup) } : {}),
   };
   if (group.dm) return next;
@@ -4677,7 +4677,14 @@ bus.subscribe((event: RuntimeEvent) => {
   // keeps a finished room turn from making this bot look busy once the NEXT
   // speaker takes the same thread.
   if (event.type === "turn.completed") {
-    if (turnOwnerId && dispatchedThreads.get(turnOwnerId) === event.threadId) dispatchedThreads.delete(turnOwnerId);
+    // Stop can drop the speaker before the driver releases its thread. In
+    // that gap wireBot still reports busy, so send the settled snapshot too.
+    const owner = turnOwnerId ?? (event.turnId ? turnRegistry.get(event.turnId)?.botId : undefined) ?? roomTurnLines.get(event.threadId)?.from.botId;
+    if (owner && dispatchedThreads.get(owner) === event.threadId) {
+      dispatchedThreads.delete(owner);
+      const released = !turnOwnerId && group && store.bot(owner);
+      if (released) broadcast({ kind: "bot", bot: wireBot(released) });
+    }
     peerReplyComm.delete(event.threadId);
   }
 
@@ -9841,7 +9848,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         label: scope => paneLabel(terminalBridgeAccess, scope.bot, scope.pane),
         auto: (scope, text, identity) => deferMailboxAuto(terminalBridgeAccess, scope, text, undefined, identity),
         attention: (scope, kind, text) => raisePaneAttention(terminalBridgeAccess, scope.bot, scope.pane, kind, text),
-        reported: (scope, text, source) => { usageStats.workerReported(scope.pane, text); void unlandedWork.refresh(source.id, source.threadId); },
+        reported: (scope, text, source) => {
+          usageStats.workerReported(scope.pane, text);
+          localHelperReport(scope.bot, scope.pane, text);
+          void unlandedWork.refresh(source.id, source.threadId);
+        },
         refresh: text => refreshCodexPromo(text, usageBoard.touch),
         notify: (source, text) => phonePing(source.id, pingForMailbox(source.name || source.id, text, botNotifyIconPath(source)), { botId: source.id, threadId: source.threadId }),
         arrived: (scope, source) => { void noteSteer.noteArrived(source.id, source.threadId, scope.pane); },
@@ -10009,7 +10020,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if ((lookup && jobId) || (release && (!jobId || after || host !== undefined))) return json(res, 400, { error: "conflicting request" });
         if (jobId && (readOnlyRoomTurn(source.botId, source.threadId) || store.bot(source.botId)?.shareTerminalWithChat === false)) return json(res, 403, { error: "read-only turn" });
         const pc = host ?? deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname());
-        if (!group?.hosted || group.dm || !group.memberIds.includes(source.botId)) {
+        if (!group || group.dm || !group.memberIds.includes(source.botId)) {
           const helpers = guestClient.helperRows(source.botId, source.threadId);
           if (helpers && lookup) {
             const result = await guestClient.helperPost(source.botId, source.threadId, { lookup });
@@ -10029,7 +10040,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           return json(res, 403, { error: "no shared room for this turn" });
         }
-        const roomId = group.hosted.roomId;
+        const roomId = group.hosted?.roomId ?? `local:${source.threadId}`;
         if (!jobId) return json(res, 200, { helpers: sharedHelpers(roomId, source.botId, lookup) });
         const owner = { roomId, personId: "host", botId: source.botId };
         const jobs = roomHelpers();

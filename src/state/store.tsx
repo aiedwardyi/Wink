@@ -2809,6 +2809,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           if (event.type === "content.delta") {
             if (!isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId)) break;
+            if (event.replace && event.streamKind === "assistant_text") clearStream(event.threadId);
             // Batch token deltas per animation frame (t3code-style): a fast
             // stream dispatches once per frame instead of once per token, so
             // the app tree re-renders at most ~60x/s while streaming.

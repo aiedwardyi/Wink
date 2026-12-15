@@ -10,7 +10,8 @@ import { chatFolder } from "../server/t3/record-file.ts";
 const exe = path.resolve(process.argv[2] ?? "release/win-unpacked/Orbit.exe");
 const started = Date.now();
 const elapsed = () => ((Date.now() - started) / 1000).toFixed(1) + "s";
-const base = fs.mkdtempSync(path.join(os.tmpdir(), "wink-chat-"));
+// GitHub's temporary folder has a short name (RUNNER~1). Claude reports the full one.
+const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "wink-chat-"));
 const root = path.join(base, "wink-lv0-host", "window");
 const data = path.join(root, "data");
 const bin = path.join(root, "bin");
@@ -249,6 +250,16 @@ async function explain(client) {
   }
 }
 
+// Windows keeps the file locked while the window is still writing it.
+function windowPort(file) {
+  try {
+    return Number(fs.readFileSync(file, "utf8").split("\n")[0]);
+  } catch (error) {
+    if (["ENOENT", "EBUSY"].includes(error.code)) return 0;
+    throw error;
+  }
+}
+
 async function launch(restart) {
   const file = path.join(root, "sessionData", "DevToolsActivePort");
   if (fs.existsSync(file)) fs.unlinkSync(file);
@@ -259,7 +270,7 @@ async function launch(restart) {
   async function run() {
     const target = await until(async () => {
       if (proc.exitCode !== null) throw new Error("Wink exited during startup");
-      const port = fs.existsSync(file) && Number(fs.readFileSync(file, "utf8").split("\n")[0]);
+      const port = windowPort(file);
       if (!port) return;
       const pages = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
       return pages.find(p => p.type === "page" && p.url.startsWith("http://127.0.0.1:"));

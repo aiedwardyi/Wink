@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
+import { personMessage } from "./pickup.mjs";
 
 const autoModes = ["full-access", "auto", "auto-accept-edits"];
 
@@ -146,7 +147,9 @@ export function threadStarts(bot, options, stream) {
     }
     if (pending.has(sendId) || active?.id === sendId) throw new Refusal(409, "Message already running");
     const visible = source.userMessage?.text ?? source.transcriptText ?? body.text;
-    const display = { hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
+    // Words a person typed that waited through a restart. They go out unchanged, so the page can show them.
+    const typed = !input && !source.cardContinuation && personMessage(source) && source.userMessage?.text === body.text;
+    const display = { typed, hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
       from: source.peerSender, comm: source.peerComm, call: source.call };
     pending.set(sendId, { source, resolve, accepted: input?.accepted });
     try {

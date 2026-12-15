@@ -47,11 +47,12 @@ it("scopes terminal credentials to the invoking thread and excludes direct messa
     terminalBridgeAccess: { url: "http://fixture", token: "bridge" }, terminalReadGrant: () => "grant",
     terminalProxyPath: "fixture", PORT: 1234, AGENTS_NODE_FLAG: {}, COMMS_TOKEN: "boot", accounts: { list: () => [] },
     commsCallers: { token: (bot: string, thread: string) => bot + "/" + thread },
-    joinedRoomThreads: new Set(["joined"]), store: { groupByThread: (id: string) => id === "joined" ? undefined : ({ hosted: {}, dm: id === "dm" }) },
+    joinedRoomThreads: new Set(["joined"]), store: { groupByThread: (id: string) => id === "joined" ? undefined : ({ hosted: id === "local" ? undefined : {}, dm: id === "dm" }) },
   };
   const host = await run({ ...scope, threadId: "room" });
   expect(host.OMB_COMMS_TOKEN).toBe("pixel/room");
   expect(host.OMB_SHARED_ROOM).toBe("1");
+  expect((await run({ ...scope, threadId: "local" })).OMB_SHARED_ROOM).toBe("1");
   const dm = await run({ ...scope, threadId: "dm" });
   expect(dm.OMB_SHARED_ROOM).toBeUndefined();
   expect(dm.OMB_COMMS_TOKEN).toBe("pixel/dm");

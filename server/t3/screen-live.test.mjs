@@ -394,6 +394,33 @@ test("Stop leaves a waiting phone message idle until the person resumes it", { t
   } finally { channel.close(); }
 });
 
+test("words that waited through an update are on the page, and a private wake is not", { timeout: 90000 }, async t => {
+  const client = await openFixture(t);
+  const local = (await clients(t, client.app))("desktop");
+  const path = "/api/t3/screen?botId=one";
+  await local(path);
+  await client.follow("one");
+  const waiting = { id: randomUUID(), text: "say it again", role: "user", kind: "text", at: Date.now(), queueId: "held" };
+  for (const [text, source] of [
+    [waiting.text, { userMessage: waiting, excludeMessageIds: [waiting.id] }],
+    ["say it again with a service note", { userMessage: { ...waiting, id: randomUUID() } }],
+    ["check the helper", { cardContinuation: true }],
+  ]) {
+    await client.app.start("one", text, source);
+    await client.idle("one");
+  }
+  const contract = JSON.parse((await local(path)).text);
+  const channel = await connect(local, contract);
+  try {
+    const { values: [{ projection }] } = await channel.rpc("orchestration.subscribeThread",
+      { threadId: contract.threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
+    const typed = projection.messages.filter(row => row.role === "user").map(row => row.text);
+    assert.equal(typed.length, 3);
+    assert.equal(typed[0], waiting.text);
+    for (const text of typed.slice(1)) assert.match(text, /^\[wink:[a-f0-9-]{36}\]$/);
+  } finally { channel.close(); }
+});
+
 test("engine exit ends a background page reply and the next message resumes once", { timeout: 90000 }, async t => {
   const ended = [], writers = new Map();
   const client = await openFixture(t, { services: { writers,

@@ -17,6 +17,13 @@ import type { SyncChange } from "./thread-sync-v2.ts";
 afterEach(() => vi.restoreAllMocks());
 
 const fresh = () => new Store(() => ({ instanceId: "claude", model: "opus" }));
+/** A long chat in one disk write. One write per row can take a slow disk past the time limit. */
+function fill(store: Store, threadId: string, rows: number) {
+  messageDatabase().exec("BEGIN");
+  for (let n = 0; n < rows; n++) store.appendMessage(threadId, { role: "bot", kind: "text", text: `step ${n}` });
+  messageDatabase().exec("COMMIT");
+}
+
 type Chat = { unread?: boolean; readAt?: number };
 
 function fullPage(threadId: string, limit: number, chat?: Chat) {
@@ -396,7 +403,7 @@ describe("loading a chat off the server thread", () => {
   it("loads what the store would read, with the rows written meanwhile", async () => {
     const setup = fresh();
     const bot = setup.createBot({}, { seedMessages: false });
-    for (let n = 0; n < 2_500; n++) setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `step ${n}` });
+    fill(setup, bot.threadId, 2_500);
     const [first, second] = setup.messagesFor(bot.threadId);
     const store = fresh();
     const load = coldLoad(store, bot.threadId);
@@ -478,7 +485,7 @@ describe("loading a chat off the server thread", () => {
   it("takes a send made during the load by key, and loads it with the chat", async () => {
     const setup = fresh();
     const bot = setup.createBot({});
-    for (let n = 0; n < 2_500; n++) setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `step ${n}` });
+    fill(setup, bot.threadId, 2_500);
     const head = setup.activeLeaf(bot.threadId);
     const store = fresh();
     const load = coldLoad(store, bot.threadId);

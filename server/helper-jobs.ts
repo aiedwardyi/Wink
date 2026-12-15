@@ -25,6 +25,7 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
       pc TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, predecessor TEXT,
       claimed INTEGER NOT NULL DEFAULT 0, run TEXT UNIQUE, pane TEXT, attempt TEXT, PRIMARY KEY(roomId, id)
     );
+    CREATE TABLE IF NOT EXISTS local_helper_reports (run TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS helper_jobs_recent ON helper_jobs(roomId, at DESC);
     CREATE INDEX IF NOT EXISTS helper_jobs_active ON helper_jobs(roomId, at DESC) WHERE state IN ('queued','working');
   `);
@@ -120,6 +121,28 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     }
     return rows.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
   }
+  // An interactive helper can report and stay open. Successors still require a confirmed exit.
+  const record = db.prepare(`INSERT OR IGNORE INTO local_helper_reports(run,state,at)
+    SELECT run,?,? FROM helper_jobs WHERE personId='host' AND roomId GLOB 'local:*'
+    AND botId=? AND pane=? AND state='working' AND run IS NOT NULL
+    RETURNING (SELECT roomId FROM helper_jobs WHERE run=local_helper_reports.run) AS roomId`);
+  const reports = db.prepare(`SELECT j.id, r.state, r.at FROM helper_jobs j JOIN local_helper_reports r ON j.run=r.run
+    WHERE j.roomId=? AND j.state='working'`);
+  function localReport(botId: string, pane: string, state: "done" | "failed") {
+    const room = record.get(state, now(), botId, pane)?.roomId;
+    return typeof room === "string" ? room : undefined;
+  }
+  function localView(roomId: string, rows: HelperStatus[]) {
+    const byId = new Map(rows.map(row => [row.id, row]));
+    for (const report of reports.iterate(roomId)) {
+      const row = byId.get(String(report.id));
+      if (row) {
+        row.state = report.state === "done" ? "done" : "failed";
+        row.at = Number(report.at);
+      }
+    }
+    return rows;
+  }
   const byRun = db.prepare("SELECT roomId, personId, botId, id, pane, state FROM helper_jobs WHERE run=?");
   const bind = db.prepare("UPDATE helper_jobs SET pane=? WHERE run=? AND pane IS NULL");
   function receipt(botId: string, pane: string, run: string, event: "start" | "pulse" | "exit", code?: number, origin?: RoomSeat) {
@@ -147,5 +170,5 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     }
     return rooms;
   }
-  return { reserve, reserveRun, take, release, started, disconnected, exited, read, receipt, expire, active: () => connected.size };
+  return { reserve, reserveRun, take, release, localReport, localView, started, disconnected, exited, read, receipt, expire, active: () => connected.size };
 }
