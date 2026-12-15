@@ -55,7 +55,7 @@ export function createApp(options, services = { openTools, startHost }) {
     await options.restoreAccounts();
     // Running chats stay bound to these tools while the engine restarts.
     tools ??= await services.openTools(options.integrations);
-    return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, options.codexAccounts, contexts);
+    return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts, options);
   });
   async function server() {
     const current = engine.current();

@@ -51,10 +51,11 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       prepareProvider(persona, text, replyToId, internal) {
         const bot = current();
         const previous = runtime.context() || remoteContext(chat.snapshot().bots[0].messages, store.local);
-        const instructions = persona + context(bot) + previous;
         pin(bot);
-        const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         const host = getHost();
+        if (host.prepareTurn) return host.prepareTurn(bot, text, replyToId, internal, previous);
+        const instructions = persona + context(bot) + previous;
+        const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
         return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
