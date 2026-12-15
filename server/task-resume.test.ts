@@ -33,7 +33,8 @@ function load(name: string, deps: Record<string, unknown>, file = parsed) {
     || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(file) === name)));
   if (!node) return undefined;
   const javascript = ts.transpileModule(node.getText(file), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(deps), `${javascript}\nreturn ${name};`)(...Object.values(deps));
+  const scope = { t3: undefined, ...deps };
+  return new Function(...Object.keys(scope), `${javascript}\nreturn ${name};`)(...Object.values(scope));
 }
 
 function route(pattern: string, deps: Record<string, unknown>, binding = "m", end = "\n    m = path.match(") {
