@@ -7768,9 +7768,6 @@ const sideThreads = sideThreadIds();
 for (const bot of store.bots) {
   if (!botHasActiveTurn(bot.id)) store.followNewestTask(bot.id, sideThreads);
 }
-startupTiming.mark("boot.routinesStart");
-routines.start();
-
 // Chat tools can prepare routine changes, but the harness applies them only
 // after the user confirms a durable card. Keeping this beside the scheduler
 // makes the card resolvable after an app restart without involving the model.
@@ -11336,6 +11333,9 @@ if (t3) {
   await recoverChatRecords(DATA_DIR, { store });
 }
 startupTiming.measure("sync", syncAllThreads);
+// A due wake can dispatch synchronously, so chat routing and history must be ready first.
+startupTiming.mark("boot.routinesStart");
+routines.start();
 limitWaits.reconcile();
 void limitWaits.restoreLogins(id => registry.accountChecking(id) && registry.get(id)?.driverKind === "codex", startupTiming.waitFor("accounts"))
   .catch(error => console.error("limit-waits: account restoration failed", error));
