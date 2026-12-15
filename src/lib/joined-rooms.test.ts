@@ -2,7 +2,7 @@ import "@/components/ProfileFields.test-dom.ts";
 import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { noteJoinedFrame, useJoinedRooms } from "./joined-rooms";
+import { noteJoinedFrame, useJoinedRoom, useJoinedRooms } from "./joined-rooms";
 import { openLiveEvents } from "./live-events";
 
 vi.mock("./live-events", () => ({ openLiveEvents: vi.fn(() => () => {}) }));
@@ -48,5 +48,27 @@ describe("joined room list", () => {
     });
     await act(async () => noteJoinedFrame(null));
     expect(requests.filter((url) => url.includes("/api/joined/rooms"))).toHaveLength(2);
+  });
+});
+
+describe("an open joined room", () => {
+  it("shows each reply it reads while newer changes keep arriving", async () => {
+    const replies: ((seq: number) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      replies.push((seq) => resolve(Response.json({ room: { roomId: "r1", entries: [{ seq }] } })));
+    })));
+    function Room() {
+      return createElement("p", null, useJoinedRoom("r1")?.entries.at(-1)?.seq);
+    }
+    await act(async () => root.render(createElement(Room)));
+    for (let seq = 1; seq <= 3; seq++) {
+      await act(async () => {
+        noteJoinedFrame("r1");
+        noteJoinedFrame("r1");
+        replies[seq - 1](seq);
+      });
+      await vi.waitFor(() => expect(host.textContent).toBe(String(seq)));
+      expect(replies).toHaveLength(seq + 1);
+    }
   });
 });
