@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { testHome } from "../server/testing/test-home.ts";
 import { basename, join } from "node:path";
@@ -8,7 +9,7 @@ import * as providers from "../server/t3/providers.mjs";
 import { seedPreview } from "./preview-profile.mjs";
 import { applyPendingModel, modelPickPatch } from "../server/pending-model.ts";
 
-let app, root, bot, codex, claude, runs, complete, starts, instructions;
+let app, root, bot, codex, claude, runs, complete, starts;
 let engines, interrupt;
 const settings = () => JSON.parse(readFileSync(join(root, "t3/userdata/settings.json"), "utf8")).providerInstances;
 
@@ -16,21 +17,24 @@ const settings = () => JSON.parse(readFileSync(join(root, "t3/userdata/settings.
 vi.mock("../lab/t3/runtime/release.mjs", () => ({ scratch: testHome(), verify: async () => {} }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- no terminal sessions.
 vi.mock("../server/t3/tools.mjs", () => ({ openTools: () => ({ close() {} }) }));
-// oxlint-disable-next-line anti-slop/no-module-mocking -- acknowledge provider context in memory.
+// oxlint-disable-next-line anti-slop/no-module-mocking -- request provider context in memory.
 vi.mock("../lab/t3/runtime/host.mjs", () => ({
   freePort: () => 0,
-  launchConfigured({ attach }) {
+  async launchConfigured({ attach }) {
     const stdout = new PassThrough();
     const stdin = new PassThrough();
-    stdin.on("data", data => {
-      const message = JSON.parse(data);
-      instructions = message.instructions;
-      stdout.write("wink:" + message.id + "\n");
-    });
+    function pickup(text) {
+      const [, id] = /^\[wink:([a-f0-9-]{36})\]\n/.exec(text);
+      const request = randomUUID();
+      stdout.write(`wink:pickup:${request}:${id}\n`);
+      const reply = JSON.parse(stdin.read());
+      expect(reply).toEqual({ request, id, instructions: expect.any(String) });
+      return reply.instructions;
+    }
     attach({ stdin, stdout });
     const exit = Promise.withResolvers();
     engines.push(exit);
-    return { closed: exit.promise, close() { stdin.end(); stdout.end(); } };
+    return { pickup, closed: exit.promise, close() { stdin.end(); stdout.end(); } };
   },
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- project only the configured synthetic sign-ins.
@@ -64,7 +68,9 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
       async send(input) {
         const { messageId, threadId, engine: providerInstanceId, model } = input;
         live.select({ instanceId: providerInstanceId, model });
-        await live.prepare(input);
+        const { pickup } = await live.startServer();
+        const { text } = await live.prepare(input);
+        const instructions = pickup(text);
         live.resume.registry.bind(this.scope());
         const marker = readFileSync(join(cwd, "marker"), "utf8");
         runs.push({ providerInstanceId, home: settings()[providerInstanceId].config.homePath, marker, instructions });
@@ -113,7 +119,7 @@ afterEach(async () => { await app.close(); });
 async function call(path, body, method = body ? "POST" : "GET") {
   const req = Object.assign(Readable.from(body ? [JSON.stringify(body)] : []), { headers: {}, method });
   const res = { writeHead(status) { this.status = status; }, end(data) { this.body = JSON.parse(data); } };
-  await app.handle(req, res, new URL("/api/t3/" + path, "http://localhost"));
+  await app.handle(req, res, new URL("/api/t3/" + path, "http://localhost"), "desktop");
   return res;
 }
 const send = sendId => call("bots/bot/messages", { threadId: "thread", sendId, text: "Read marker" });

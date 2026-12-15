@@ -80,16 +80,24 @@ afterEach(async () => {
 describe("engine sign-in row", () => {
   it("keeps a slow private prompt read alive across the next account poll", async () => {
     const row = instance("claudeAgent", { loginState: "pending" });
+    let resolve!: (reply: Response) => void;
+    let polls = 0;
     let reads = 0;
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/api/instances") return json({ instances: [row] });
+      if (url === "/api/instances") {
+        polls++;
+        return json({ instances: [row] });
+      }
       reads++;
-      await new Promise((done) => setTimeout(done, 3000));
-      return json({ inputGeneration: 2 });
+      return new Promise<Response>((done) => { resolve = done; });
     }));
     await render(createElement(EngineSignIn, { instance: row }));
+    const before = polls;
     await act(async () => vi.advanceTimersByTimeAsync(3100));
+    expect(polls).toBeGreaterThan(before);
     expect(reads).toBe(1);
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    await act(async () => resolve(json({ inputGeneration: 2 })));
     expect(host.querySelector('input[type="password"]')).not.toBeNull();
   });
 

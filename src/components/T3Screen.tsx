@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type ComponentProps } from "react";
 import { useSkin } from "@/lib/skins";
 import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
-import { useStore, visibleMessages } from "@/state/store";
+import { useStore, useStoreDispatch, visibleMessages } from "@/state/store";
 import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
 import type { ChatView } from "./ChatView";
 import { ModelPickerControl } from "./ModelPicker";
@@ -81,7 +81,7 @@ function Thread({ bot, active, ...props }: Props & { active: boolean }) {
 }
 
 function Header({ bot, hidden, picker, onOpenTerminalPane, onOpenTerminal }: Props & { picker?: ThreadPicker }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const { workers, panes } = useChatWorkers(bot.id, visibleMessages(bot), bot.workerHistory, !!onOpenTerminalPane && !hidden);
   useLayoutEffect(() => {
     if (picker) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection: picker.selection, instance: picker.instance });
