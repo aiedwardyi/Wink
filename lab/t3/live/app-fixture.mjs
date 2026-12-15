@@ -33,9 +33,8 @@ registerHooks({
       return { ...result, source };
     }
     if (url.endsWith("/lab/t3/runtime/folders.mjs")) {
-      const create = 'return await tools.call("t3_project_create",';
-      return { ...result, source: replaced(result.source.toString(), create,
-        create.replace("return await", "if (globalThis.winkTestFolderTaken) await") + " { title: \"Taken\", workspaceRoot: cwd });\n    " + create) };
+      return { ...result, source: replaced(result.source.toString(), "return await add(server, cwd);",
+        "if (globalThis.winkTestFolderTaken) await add(server, cwd);\n    return await add(server, cwd);") };
     }
     if (url.endsWith("/lab/t3/runtime/host.mjs")) {
       let source = result.source.toString().replace('"--ttl", "1h", ', "");

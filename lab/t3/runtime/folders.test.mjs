@@ -8,22 +8,26 @@ import { projectFor } from "./folders.mjs";
 
 const folder = name => join(tmpdir(), name);
 
-function engine(folders, refuse) {
+function engine(t, folders, refuse) {
   const projects = folders.map((workspaceRoot, n) => ({ id: "p" + n, workspaceRoot }));
   const created = [];
-  return { projects, created, async call(name, { cursor = 0, limit = 20, workspaceRoot, title }) {
-    if (name === "t3_project_list") {
-      const end = cursor + limit;
-      return { projects: projects.slice(cursor, end), nextCursor: end < projects.length ? end : null };
-    }
-    assert.equal(name, "t3_project_create");
-    refuse?.(workspaceRoot, projects);
-    const project = { id: "new", workspaceRoot, title };
+  t.mock.method(globalThis, "fetch", async (url, { headers, body }) => {
+    assert.equal(url, "http://127.0.0.1:5090/api/projects/mutate");
+    assert.equal(headers.authorization, "Bearer pass");
+    const { type, projectId: id, title, workspaceRoot } = JSON.parse(body);
+    assert.equal(type, "project.create");
+    if (refuse?.(workspaceRoot, projects)) return Response.json({}, { status: 400 });
+    const project = { id, workspaceRoot, title };
     created.push(project);
-    projects.push(project);
-    return project;
+    return Response.json(project);
+  });
+  return { created, async call(name, { cursor = 0, limit = 20 }) {
+    assert.equal(name, "t3_project_list");
+    const end = cursor + limit;
+    return { projects: projects.slice(cursor, end), nextCursor: end < projects.length ? end : null };
   } };
 }
+const chat = (cwd, spare = folder("spare")) => ({ origin: "http://127.0.0.1:5090", token: "pass", cwd, spare });
 
 function sample(t) {
   const cwd = mkdtempSync(folder("Chat-Folder-"));
@@ -31,39 +35,39 @@ function sample(t) {
   return cwd;
 }
 
-test("a folder beyond the first page of projects is found", async () => {
-  const tools = engine(Array.from({ length: 230 }, (_, n) => folder("many-" + n)));
-  assert.equal((await projectFor(tools, { cwd: folder("many-205"), spare: folder("many-0") })).id, "p205");
-  assert.equal((await projectFor(tools, { cwd: folder("moved"), spare: folder("many-0") }, "p229")).id, "p229");
+test("a folder beyond the first page of projects is found", async t => {
+  const tools = engine(t, Array.from({ length: 230 }, (_, n) => folder("many-" + n)));
+  assert.equal((await projectFor(tools, chat(folder("many-205")))).id, "p205");
+  assert.equal((await projectFor(tools, chat(folder("moved")), "p229")).id, "p229");
   assert.deepEqual(tools.created, []);
 });
 
-test("another spelling of a Windows folder is the same project", { skip: process.platform !== "win32" }, async () => {
-  const tools = engine(["C:\\Sample\\Work"]);
+test("another spelling of a Windows folder is the same project", { skip: process.platform !== "win32" }, async t => {
+  const tools = engine(t, ["C:\\Sample\\Work"]);
   for (const cwd of ["c:\\sample\\work", "C:/Sample/Work", "C:\\Sample\\Work\\"]) {
-    assert.equal((await projectFor(tools, { cwd, spare: "C:\\spare" })).id, "p0");
+    assert.equal((await projectFor(tools, chat(cwd))).id, "p0");
   }
 });
 
 test("a new folder is added through the running engine", async t => {
   const cwd = sample(t);
-  const tools = engine([]);
-  assert.equal((await projectFor(tools, { cwd, spare: folder("spare") })).workspaceRoot, cwd);
+  const tools = engine(t, []);
+  assert.equal((await projectFor(tools, chat(cwd))).workspaceRoot, cwd);
   assert.equal(tools.created.length, 1);
 });
 
 test("a folder that another chat just added is used", async t => {
   const cwd = sample(t);
-  const tools = engine([], (workspaceRoot, projects) => {
+  const tools = engine(t, [], (workspaceRoot, projects) => {
     projects.push({ id: "theirs", workspaceRoot });
-    throw new Error("already exists");
+    return true;
   });
-  assert.equal((await projectFor(tools, { cwd, spare: folder("spare") })).id, "theirs");
+  assert.equal((await projectFor(tools, chat(cwd))).id, "theirs");
 });
 
 test("a folder that is not on this computer leaves the chat open in the spare one", async t => {
-  const refuse = () => { throw new Error("refused"); };
-  const tools = engine([folder("spare")], refuse);
-  assert.equal((await projectFor(tools, { cwd: folder("not-on-this-computer"), spare: folder("spare") })).id, "p0");
-  await assert.rejects(projectFor(tools, { cwd: sample(t), spare: folder("spare") }), /refused/);
+  const refuse = () => true;
+  const tools = engine(t, [folder("spare")], refuse);
+  assert.equal((await projectFor(tools, chat(folder("not-on-this-computer")))).id, "p0");
+  await assert.rejects(projectFor(tools, chat(sample(t))), /refused/);
 });
