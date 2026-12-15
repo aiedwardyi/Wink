@@ -171,6 +171,25 @@ describe("launch rows while streaming", () => {
     expect(stream.streaming.t1).toBeUndefined();
   });
 
+  it("keeps the live reply on screen while worker notes land under it", async () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    await mountOriginStore([{ id: "u1", at: 1, role: "user", kind: "text", text: "Start a long task" }], true);
+    await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+    await delta("Opening ");
+    const notes = [
+      { id: "n1", workerPermission: "open", workerSessionId: "aaaaaaaa-1", text: "[pane aaaaaaaa] PERMISSION: Review the request in the worker." },
+      { id: "n2", workerPermission: "closed", workerSessionId: "aaaaaaaa-1", text: "[pane aaaaaaaa] PERMISSION CLOSED: The worker has moved on." },
+      { id: "n3", workerSessionId: "aaaaaaaa-1", text: "[pane aaaaaaaa] DONE JOB" },
+    ];
+    for (const [index, note] of notes.entries()) {
+      await emit({ kind: "message", threadId: "t1", message: { parentId: index ? notes[index - 1]!.id : "u1", at: index + 2, role: "bot", kind: "note", ...note } });
+      expect.soft(buffersForTurn(stream, "t1", note.id).streaming).toBe("Opening ");
+    }
+    await delta("more");
+    expect(buffersForTurn(stream, "t1", "n3").streaming).toBe("Opening more");
+  });
+
   it("keeps streamed text through three launch rows and chat switches", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("EventSource", FakeEventSource);

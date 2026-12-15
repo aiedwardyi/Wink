@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -110,21 +111,33 @@ export async function mapTrunkFork(cwd: string): Promise<string | null> {
   return /^[a-f0-9]{40,64}$/.test(fork) ? fork : head;
 }
 
-export async function mapFiles(cwd: string, base: string, common?: string): Promise<{ files: MapFile[]; more: number }> {
-  const [numstat, untracked, { ranges }] = await Promise.all([
+export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number; repoRevision?: string }> {
+  const [numstat, changes, { ranges }] = await Promise.all([
     mapGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", base, "--"]),
-    mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], LIST_LIMIT),
+    mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z", ...writes ? ["--deleted", "-t"] : []], LIST_LIMIT),
     mapRanges(cwd, [base], RANGE_LIMIT),
   ]);
   // Workers launched at different commits compare on one: each range moves onto the common launch commit's lines.
   const shift = common && common !== base && ranges.size ? await mapRanges(cwd, [common, base], Infinity, [...ranges.keys()]) : undefined;
+  // Only the bot's own row is scoped to recorded writes. Apply that scope before
+  // counting or reading untracked files so unrelated paths consume no preview budget.
+  const key = (path: string) => process.platform === "win32" || process.platform === "darwin" ? path.toLowerCase() : path;
+  const own = writes && new Set(writes.map(key));
+  const include = (path: string) => !own || own.has(key(path));
+  // ls-files tags unstaged deletions, but staged removals have left the index.
+  const pathHash = own && createHash("sha256").update(base).update(changes).update("\0");
   const files: MapFile[] = [];
   for (const line of numstat.split("\0").filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
-    if (match) {
-      const file: MapFile = { path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 };
+    if (!match) continue;
+    const path = match[3];
+    const added = Number(match[1]) || 0;
+    const deleted = !added && await lstat(resolve(cwd, path)).then(() => false, () => true);
+    pathHash?.update(deleted ? "D " : "M ").update(path).update("\0");
+    if (include(path)) {
+      const file: MapFile = { path, added, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
-      if (!file.added && await lstat(resolve(cwd, file.path)).then(() => false, () => true)) file.deleted = true;
+      if (deleted) file.deleted = true;
       const lines = ranges.get(file.path)?.map(launch);
       const moved = shift?.ranges.get(file.path);
       // A failed or cut-off move would publish launch lines as common ones.
@@ -132,7 +145,12 @@ export async function mapFiles(cwd: string, base: string, common?: string): Prom
       files.push(file);
     }
   }
-  const fresh = untracked.split("\0").filter(Boolean);
+  const fresh: string[] = [];
+  for (const entry of changes.split("\0")) {
+    if (!entry || (own && !entry.startsWith("? "))) continue;
+    const path = own ? entry.slice(2) : entry;
+    if (include(path)) fresh.push(path);
+  }
   let shown = 0;
   for (let bytes = 0; shown < Math.min(fresh.length, NEW_FILES); shown++) {
     bytes += fresh[shown].length;
@@ -143,7 +161,7 @@ export async function mapFiles(cwd: string, base: string, common?: string): Prom
       files.push(file);
     } catch {}
   }
-  return { files, more: fresh.length - shown };
+  return { files, more: fresh.length - shown, repoRevision: pathHash?.digest("hex") };
 }
 
 type Hunk = [start: number, count: number, at: number, length: number];
@@ -205,8 +223,19 @@ export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<{ p
   return seen > limit || queue.length ? { paths, partial: true } : { paths };
 }
 
-export async function mapRepoFiles(cwd: string): Promise<string[]> {
-  return [...new Set((await mapGit(cwd, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], LIST_LIMIT)).split("\0").filter(Boolean))];
+export async function mapRepoFiles(cwd: string, workingTree = false): Promise<string[]> {
+  const args = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
+  if (workingTree) args.push("--deleted", "-t");
+  const entries = (await mapGit(cwd, args, LIST_LIMIT)).split("\0").filter(Boolean);
+  if (!workingTree) return [...new Set(entries)];
+  // Git emits both the cached entry and an R entry for an unstaged deletion.
+  const paths = new Set<string>();
+  for (const entry of entries) {
+    const path = entry.slice(2);
+    if (entry.startsWith("R ")) paths.delete(path);
+    else paths.add(path);
+  }
+  return [...paths];
 }
 
 interface MapLatest { path?: string; at: number }

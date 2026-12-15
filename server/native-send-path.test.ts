@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
-import { resolveAutomaticSelection } from "./automatic-selection.ts";
+import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
+import { SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { closeMessageDb } from "./message-db.ts";
@@ -55,7 +56,9 @@ const selectionDeps = {
     resolve: (bot: { modelSelection: ModelSelection }) => bot.modelSelection,
     catalogInstanceId: (choice: ModelSelection) => choice.instanceId,
     normalizeEffort: (choice: ModelSelection) => choice,
+    automaticRoute: async (choice: ModelSelection) => choice,
   },
+  hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
 };
 
 const MODEL = "claude-opus-5-5";
@@ -346,7 +349,7 @@ describe("native send path", () => {
 
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
-    ["chat dispatch failure", '      store.setActivity(bot.id, "idle");\n      clearSendRunning(bot.id);\n      opts?.onDispatchError', "\n    } finally {"],
+    ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
     ["room dispatch failure", "  if (store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
     ["a stopped room releases the driver", "    releaseTurnStart();\n    if (lane)", "\n  }\n}"],
@@ -899,7 +902,7 @@ describe("native send path", () => {
     const bot = store.createBot();
     const { id, threadId } = bot;
     const other = store.createTask(id, "Remaining", false)!;
-    const engine = { instanceId: "alternate", driverKind: "claudeAgent", defaultModel: MODEL, available: true, capabilities: {} };
+    const engine = { instanceId: "alternate", driverKind: "claudeAgent", defaultModel: MODEL, available: true, authenticated: true, capabilities: {} };
     let release!: () => void;
     const delayed = new Promise<void>(resolve => { release = resolve; });
     const reload = action === "delete during reload";
@@ -914,7 +917,7 @@ describe("native send path", () => {
     const claim = new Function("scope", "with (scope) { return (async () => {" + ts.transpile(beforeRoot, { target: ts.ScriptTarget.ESNext }) + "return { userMessage }; })(); }");
     const wait = vi.fn(async () => { if (reload) await delayed; });
     const sending = claim({
-      currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0,
+      currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, OFFICIAL_CODEX_PROVIDER,

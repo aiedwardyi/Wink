@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -577,6 +577,110 @@ it("reads nothing off the server thread for a bot on a brand-new task", async ()
   const reads = post.mock.calls.filter(([request]) => (request as { threadId?: string }).threadId === bot.threadId);
   post.mockRestore();
   expect(reads).toEqual([]);
+});
+
+it("marks only recorded writes and keeps unrelated changes in All files", async () => {
+  const { root } = repo();
+  writeFileSync(join(root, "personal.txt"), "manual");
+  writeFileSync(join(root, "other.ts"), "manual");
+  writeFileSync(join(root, "task.txt"), "automated");
+  const map = await open([edited(["task.txt"])], root);
+  const [worker] = (await map.until(() => true)).workers;
+  expect(worker.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(await fetch(`${map.url}/repo?worker=${worker.id}`).then(res => res.json())).toMatchObject({
+    paths: expect.arrayContaining(["personal.txt", "other.ts", "task.txt"]),
+  });
+  // A write record can arrive after the filesystem event.
+  map.add(edited(["other.ts"]));
+  const updated = await map.until(data => data.workers[0]?.files.length === 2);
+  expect(updated.workers[0].files.map(file => file.path).sort()).toEqual(["other.ts", "task.txt"]);
+  map.close();
+});
+
+it("lists a new manual file on the first read after a bot snapshot without marking it", async () => {
+  const { root } = repo();
+  writeFileSync(join(root, "task.txt"), "automated");
+  const map = await open([edited(["task.txt"])], root);
+  const [first] = (await map.until(() => true)).workers;
+  const list = () => fetch(`${map.url}/repo?worker=${first.id}`).then(res => res.json());
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["task.txt"]) });
+
+  writeFileSync(join(root, "personal.txt"), "manual");
+  const [next] = (await map.until(data => data.workers[0]?.revision !== first.revision)).workers;
+  expect(next.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["personal.txt", "task.txt"]) });
+  expect(next.repoRevision).not.toBe(first.repoRevision);
+  expect(await fetch(`${map.url}/raw?worker=${first.id}&path=personal.txt`).then(res => res.text())).toBe("manual");
+
+  writeFileSync(join(root, "task.txt"), "revised\ntask");
+  const [editedTask] = (await map.until(data => data.workers[0]?.files[0]?.added === 2)).workers;
+  expect(editedTask.repoRevision).toBe(next.repoRevision);
+  map.close();
+});
+
+it.each([
+  { state: "clean", content: undefined, staged: false },
+  { state: "modified", content: "manual", staged: false },
+  { state: "staged modified", content: "manual", staged: true },
+  { state: "staged empty", content: "", staged: true },
+  { state: "staged binary", content: "\0manual", staged: true },
+])("updates All files on manual deletion and restoration of a tracked file ($state)", async ({ content, staged }) => {
+  const { root, git } = repo();
+  const path = join(root, "file.ts");
+  if (content !== undefined) writeFileSync(path, content);
+  writeFileSync(join(root, "task.txt"), "automated");
+  const map = await open([edited(["task.txt"])], root);
+  const [first] = (await map.until(() => true)).workers;
+  const list = () => fetch(`${map.url}/repo?worker=${first.id}`).then(res => res.json());
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["file.ts", "task.txt"]) });
+
+  if (staged) git("rm", "-f", "--", "file.ts");
+  else unlinkSync(path);
+  const [deleted] = (await map.until(data => data.workers[0]?.revision !== first.revision)).workers;
+  expect(deleted.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(deleted.repoRevision).not.toBe(first.repoRevision);
+  expect(await list()).toMatchObject({ paths: expect.not.arrayContaining(["file.ts"]) });
+
+  if (staged) git("restore", "--staged", "--", "file.ts");
+  if (content !== undefined) writeFileSync(path, content);
+  else git("restore", "file.ts");
+  const [restored] = (await map.until(data => data.workers[0]?.revision !== deleted.revision)).workers;
+  expect(restored.files.map(file => file.path)).toEqual(["task.txt"]);
+  expect(restored.repoRevision).toBe(first.repoRevision);
+  expect(await list()).toMatchObject({ paths: expect.arrayContaining(["file.ts", "task.txt"]) });
+  map.close();
+});
+
+it("finds a bot write beyond 200 unrelated untracked files", async () => {
+  const { root } = repo();
+  for (let i = 0; i < 200; i++) writeFileSync(join(root, `out-${i}.txt`), "");
+  writeFileSync(join(root, "z-task.txt"), "automated");
+  const map = await open([edited(["z-task.txt"])], root);
+  const first = await map.until(() => true);
+  map.close();
+  expect(first.workers).toMatchObject([{ files: [{ path: "z-task.txt" }] }]);
+  expect(first.workers[0].more).toBeUndefined();
+});
+
+it("does not replay another task's marks when reopening the same checkout", async () => {
+  const { root } = repo();
+  writeFileSync(join(root, "first.txt"), "first");
+  writeFileSync(join(root, "second.txt"), "second");
+  const messages = [edited(["first.txt"])];
+  const map = await open(messages, root);
+  expect((await map.until(() => true)).workers[0].files.map(file => file.path)).toEqual(["first.txt"]);
+  map.close();
+  messages[0] = edited(["second.txt"]);
+  const reader = (await fetch(`${map.url}/live`)).body!.getReader();
+  let data = "";
+  while (!data.includes("\n\n")) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error("Map stream ended");
+    data += new TextDecoder().decode(value);
+  }
+  await reader.cancel();
+  const reopened: MapSnapshot = JSON.parse(data.slice(6, data.indexOf("\n\n")));
+  expect(reopened.workers[0].files.map(file => file.path)).toEqual(["second.txt"]);
 });
 
 it("shows no row for a bot that only chats, or whose edit failed or left no change", async () => {

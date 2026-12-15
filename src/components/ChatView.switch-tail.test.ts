@@ -50,6 +50,30 @@ afterEach(() => {
 });
 
 describe("ChatView switch tail", () => {
+  it.each(["tui", "terminal", "precision-arcade"])("keeps a long run of tool steps bounded on the %s theme", async (skin) => {
+    localStorage.setItem("omb-skin", skin);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const steps: Message[] = [{ id: "ask", at: 1, role: "user", kind: "text", text: "run the checks" }];
+    for (let i = 1; i <= 400; i++) steps.push({ id: `b${i}`, at: 1 + i, role: "bot", kind: "activity", tool: { name: "Bash", summary: `check ${i}`, ok: true } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot: bot("Steps", steps) }))));
+      expect(new Set(host.textContent!.match(/check \d+/g)).size).toBeLessThanOrEqual(SWITCH_ROW_BUDGET);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("switching to a 1,000-step thread mounts only its newest rows, ending on the last one", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));

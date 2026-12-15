@@ -714,12 +714,19 @@ describe("ModelDial", () => {
       expect(selected()).toBe("claude-opus-5-5");
     });
 
-    it.each([-1, 1])("swipes effort in chat order with direction %s", async (dir) => {
+    it.each([
+      ["right", "ArrowRight", 1, "Extra high"],
+      ["left", "ArrowLeft", -1, "medium"],
+    ])("swipes effort %s the way %s turns it", async (_side, arrow, dir, landed) => {
       vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame"] });
       media({ phone: true });
       await mount();
       await drag(dir * 160, 0, 4, 30);
-      expect(effort()).toBe(dir < 0 ? "Extra high" : "medium");
+      expect(effort()).toBe(landed);
+      await drag(-dir * 160, 0, 4, 30);
+      expect(effort()).toBe("high");
+      await key(arrow);
+      expect(effort()).toBe(landed);
       expect(selected()).toBe("claude-opus-5-5");
     });
 
@@ -759,7 +766,7 @@ describe("ModelDial", () => {
       await pointer("pointermove", 200 + dir * 80, 400);
       await pointer("pointermove", 200 - dir * 160, 400);
       await pointer("pointerup", 200 - dir * 160, 400);
-      expect(effort()).toBe(dir < 0 ? "Extra high" : "medium");
+      expect(effort()).toBe(dir > 0 ? "Extra high" : "medium");
       expect(selected()).toBe("claude-opus-5-5");
     });
 
@@ -812,10 +819,10 @@ describe("ModelDial", () => {
     it("moves effort one notch per horizontal swipe", async () => {
       media({ phone: true });
       await mount();
-      await drag(-200, 0);
+      await drag(200, 0);
       expect(effort()).toBe("Extra high");
-      await drag(200, 0);
-      await drag(200, 0);
+      await drag(-200, 0);
+      await drag(-200, 0);
       expect(effort()).toBe("medium");
       expect(selected()).toBe("claude-opus-5-5");
     });
@@ -870,11 +877,11 @@ describe("ModelDial", () => {
       await settle();
       expect(selected()).toBe("claude-opus-5-5");
       expect(vibrate).toHaveBeenCalledTimes(2);
-      await drag(-200, 0);
-      await drag(-200, 0);
+      await drag(200, 0);
+      await drag(200, 0);
       expect(effort()).toBe("max");
       expect(vibrate.mock.calls.map(([pattern]) => pattern)).toEqual([10, 10, 10, [10, 40, 30]]);
-      await drag(-200, 0);
+      await drag(200, 0);
       expect(vibrate).toHaveBeenCalledTimes(4);
     });
 
@@ -883,14 +890,14 @@ describe("ModelDial", () => {
       Object.defineProperty(window.navigator, "vibrate", { configurable: true, value: vibrate });
       media({ phone: true, reduced: true });
       await mount();
-      await drag(-200, 0);
+      await drag(200, 0);
       expect(effort()).toBe("Extra high");
       expect(vibrate).not.toHaveBeenCalled();
       Reflect.deleteProperty(window.navigator, "vibrate");
       await act(async () => root.unmount());
       media({ phone: true });
       await mount();
-      await drag(-200, 0);
+      await drag(200, 0);
       expect(effort()).toBe("Extra high");
     });
 

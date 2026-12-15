@@ -33,12 +33,14 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
+import { useRoomPortraits } from "@/lib/room-portraits";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
-import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { isEmptyEngineLaunch, isFriendsEngine } from "@/lib/engine-rail";
+import { defaultModelSelection } from "@/lib/default-engine";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
@@ -155,6 +157,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     latestState.current = state;
   }, [state]);
   const joinedRooms = useJoinedRooms();
+  useRoomPortraits(joinedRooms, state.bots);
   const latestJoined = useRef(joinedRooms);
   useLayoutEffect(() => {
     latestJoined.current = joinedRooms;
@@ -341,7 +344,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // first /api/instances response has not arrived yet. A first bot also waits
   // for the install window's sign-in, so naming it never covers that sign-in.
   const installSigningIn = useInstallSignIns(state.instances).length > 0;
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || installSigningIn && state.hydrated && state.bots.length === 0);
+  const firstBot = state.hydrated && state.bots.length === 0 && !state.botsUnreadable;
+  const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
+    state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
+    !defaultModelSelection(state.instances, { connectedOnly: true });
+  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
 
   const nativeViewOverlayOpen =
     drawerOpen ||
@@ -350,7 +357,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     state.inspectorOpen ||
     state.appSettingsOpen ||
     state.pluginsOpen ||
-    state.createBotOpen;
+    Boolean(state.createBotOpen);
   const watch = useVerifyWatch();
   const show = useShowItem();
   const media = useMediaThread();
@@ -714,8 +721,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const board = usePresence(forum && !noEngines && !botsUnreadable);
   const boardShown = phoneMenuVisible ? forum && !noEngines && !botsUnreadable : board.mounted;
   const boardClosing = !phoneMenuVisible && board.closing;
-  const createBotRequired = !noEngines && state.bots.length === 0 && !botsUnreadable;
-  const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated && (state.createBotOpen || createBotRequired);
+  // Keep the chosen provider list even if a cloud login finishes while naming the bot.
+  const providerKind = typeof state.createBotOpen === "string" ? state.createBotOpen : undefined;
+  const createBotRequired = !providerKind && !noEngines && state.bots.length === 0 && !botsUnreadable;
+  const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated &&
+    (!!providerKind || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
   const secondaryViewOpen =
     onboardingOpen ||
     terminalOpen ||
@@ -847,7 +857,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     add(state.inspectorOpen, "inspector", () => dispatch({ type: "toggleInspector", open: false }));
     add(state.appSettingsOpen, "app-settings", () => dispatch({ type: "toggleAppSettings", open: false }));
     add(state.pluginsOpen, "plugins", () => dispatch({ type: "togglePlugins", open: false }));
-    add(state.createBotOpen, "create-bot", () => dispatch({ type: "closeCreateBot" }));
+    add(Boolean(state.createBotOpen), "create-bot", () => dispatch({ type: "closeCreateBot" }));
     add(paletteOpen, "palette", () => window.dispatchEvent(new Event("orbit:close-palette")));
     add(modelPickerOpen, "model-picker", () => window.dispatchEvent(new Event("orbit:close-model-picker")));
     add(messageMenuOpen, "message-menu", () => window.dispatchEvent(new Event("orbit:close-message-menu")));
@@ -945,7 +955,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       {boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}
       {noEngines ? (
         <LazyView fallback={<BootFallback />}>
-          <NoEngines />
+          <NoEngines allowProviders={firstWindowsSignIn} />
         </LazyView>
       ) : botsUnreadable ? (
         <main role="alert" className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app px-6 text-center text-ink-secondary">
@@ -1043,7 +1053,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Presence open={createBotSheetOpen}>
         {(closing) => (
           <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
-            <CreateBotSheet required={createBotRequired} closing={closing} />
+            <CreateBotSheet required={createBotRequired} providerKind={providerKind} closing={closing} />
           </LazyView>
         )}
       </Presence>

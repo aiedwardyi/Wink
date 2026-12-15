@@ -1,6 +1,7 @@
-import type { CloudBackend, EffortLevel, RateLimitWindow } from "../../server/contracts.ts";
+import type { CloudBackend, EffortLevel, ModelCatalog, RateLimitWindow } from "../../server/contracts.ts";
 import type { MausColor, MausMotion } from "@/lib/mascot";
 import type { BotAvatarChoice, BotAvatarCrop } from "../../shared/bot-avatar";
+import type { ProviderKind } from "../../shared/local-models";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { ToolDetail } from "../../shared/tool-detail";
@@ -12,7 +13,6 @@ import type { SkinId } from "@/lib/skins";
 import type { BotUpdatePatch } from "./bot-patch-queue";
 import type { AcceptedSends } from "@/lib/send-accept";
 import type { StreamBuffers, StreamRamp } from "@/lib/turn-stage";
-import type { TranscriptAnchor } from "@/lib/bottom-follow";
 
 export interface OptionCardData {
   title: string;
@@ -248,6 +248,7 @@ export interface Group {
 
 /** A teammate's own bot in a team room; it runs on its owner's PC. */
 export interface TeamBot {
+  portrait?: string;
   id: string;
   name: string;
   color: string;
@@ -507,7 +508,7 @@ export interface InstanceInfo {
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
   };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean }> };
+  models: ModelCatalog;
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;
@@ -570,7 +571,7 @@ export interface AppState {
   workspaceOpen: boolean;
   routines: Routine[];
   routineRuns: RoutineRun[];
-  createBotOpen: boolean;
+  createBotOpen: boolean | ProviderKind;
   /** Bumps when a tapped notification asks for its chat, so whatever is open over the chat closes. */
   revealed: number;
   composerFocusBotId: string | null;
@@ -593,7 +594,7 @@ export interface AppState {
   provisioning: Record<string, boolean>;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
    * same message be focused twice in a row */
-  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string; scrollAnchor?: TranscriptAnchor; quiet?: true } | null;
+  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string } | null;
   connected: boolean;
   hasConnected: boolean;
   /** true once the first `hydrate` action has landed and state.bots reflects the real snapshot */
@@ -777,7 +778,7 @@ export type Action =
       updatedAt: number;
       flushReason: TaskResumePacket["flushReason"];
     }
-  | { type: "newBot" }
+  | { type: "newBot"; providerKind?: ProviderKind }
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }
@@ -812,7 +813,7 @@ export type Action =
   | { type: "toggleInspector"; open?: boolean }
   | { type: "setWorkspaceOpen"; open: boolean }
   | { type: "windowActivated" }
-  | { type: "focusMessage"; threadId: string; messageId: string; query?: string; scrollAnchor?: TranscriptAnchor; quiet?: true }
+  | { type: "focusMessage"; threadId: string; messageId: string; query?: string }
   | { type: "focusMessageConsumed"; nonce: number }
   | { type: "mascotMotionDone"; nonce: number }
   | { type: "toggleAppSettings"; open?: boolean; section?: AppSettingsSection; skins?: SkinId[] }

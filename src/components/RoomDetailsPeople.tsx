@@ -1,10 +1,10 @@
-// Room details' People: the code and Remove for the host, the list for everyone.
+// Room details' People: the code and Remove for the host on any of their PCs, the list for everyone.
 import { useEffect, useId, useRef, useState } from "react";
 import { UserPlus } from "lucide-react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { hostRoster, joinedRoster } from "@/lib/room-roster";
-import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, removeTeamBot, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
+import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, type Group } from "@/state/store";
 import type { TeamBot } from "@/state/store-types";
@@ -179,14 +179,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
               </>
             }
           >
-            <button
-              type="button"
-              onClick={() => setRemoving({ id: person.id, name: person.name })}
-              aria-label={t("teamRoom.removeNamed", { name: person.name })}
-              className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
-            >
-              {t("teamRoom.remove")}
-            </button>
+            <RemovePersonButton name={person.name} onClick={() => setRemoving({ id: person.id, name: person.name })} />
           </PersonRow>
         ))}
         {shared && people.length === 0 && <li className={`${DETAILS_ROW} text-[13px] text-ink-secondary`}>{t("teamRoom.nobody")}</li>}
@@ -203,20 +196,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
           </PersonRow>
         ))}
         {roster && roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removeBot(bot)} />)}</StrayBots>}
-        {!code && !(shared && busy) && (
-          <li className={DETAILS_ROW}>
-            <button
-              type="button"
-              data-group-invite
-              onClick={() => void invite(true)}
-              disabled={busy}
-              className="flex w-full items-center gap-2.5 text-left text-[14px] font-medium text-accent hover:brightness-110 disabled:opacity-40"
-            >
-              <UserPlus size={18} />
-              {t("teamRoom.invite")}
-            </button>
-          </li>
-        )}
+        {!code && !(shared && busy) && <InviteRow busy={busy} onInvite={() => void invite(true)} />}
       </ul>
       {code && <div className="mt-3"><RoomCode key={code.code} {...code} /></div>}
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
@@ -261,6 +241,58 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   const [problem, setProblem] = useState<Problem | null>(null);
   const autoAsk = useSwitchToAutoConfirm(room.myBots?.map((bot) => bot.botId) ?? [], (said) => setProblem({ said }));
   useEffect(() => setWorks(new Set(room.works)), [room.works]);
+  // this PC is one of the host's: Invite and Remove ask the host PC
+  const owner = room.status === "joined" && Boolean(room.me.host);
+  const [code, setCode] = useState<RoomInviteCode | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const [codeChanged, setCodeChanged] = useState(false);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  const confirm = usePresence(removing);
+  const botRemove = useRemoveBotConfirm();
+  useEffect(() => {
+    setCode(null);
+    setCodeChanged(false);
+  }, [room.roomId]);
+  const invite = async () => {
+    setInviting(true);
+    setProblem(null);
+    const result = await inviteToRoom(room.roomId, true);
+    setInviting(false);
+    if ("code" in result) setCode(result);
+    else setProblem(inviteErrorKey(result.status));
+  };
+  const remove = async (gone: { id: string; name: string }) => {
+    setProblem(null);
+    try {
+      await removeJoinedPerson(room.roomId, gone.id);
+    } catch {
+      return setProblem("errors.request");
+    }
+    setCode(null);
+    setCodeChanged(true);
+  };
+  const removeButton = (person: { id: string; name: string }) => owner && <RemovePersonButton name={person.name} onClick={() => setRemoving({ id: person.id, name: person.name })} />;
+  const removeBot = (bot: { id: string; name: string }) => (owner ? botRemove.ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(() => setProblem("errors.request"))) : undefined);
+  const inviteRow = owner && !code && <InviteRow busy={inviting} onInvite={() => void invite()} />;
+  const ownerParts = (
+    <>
+      {code && <div className="mt-3"><RoomCode key={code.code} {...code} /></div>}
+      {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
+      {confirm.mounted && confirm.value && (
+        <ConfirmDialog
+          closing={confirm.closing}
+          title={t("teamRoom.removeTitle", { name: confirm.value.name })}
+          confirmLabel={t("teamRoom.remove")}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            setRemoving(null);
+            void remove(confirm.value!);
+          }}
+        />
+      )}
+      {botRemove.dialog}
+    </>
+  );
   // only this PC's bots are switched, so the switch shows once one of them is in the room
   const mine = room.status === "joined" && Boolean(room.myBots?.length);
   const toggle = async (id: string) => {
@@ -304,15 +336,19 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
             const yours = host && Boolean(room.me.host);
             const list = yours ? <JoinedBots room={room} draft={nested} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id), toggle: foldToggle(id, row.name, bots) }} /> : bots.length > 0 && (
               <RosterBots id={`${foldId}-${id}`} open={folds.isOpen(id)} name={row.name} toggle={foldToggle(id, row.name, bots)}>
-                {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}
+                {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={host ? undefined : removeBot(bot)} />)}
               </RosterBots>
             );
             return (
-              <PersonRow key={id} name={row.name} online={host ? room.link === "live" : room.online?.includes(row.id)} tag={host && t("teamRoom.host")} below={<>{list}{canWork(id, row.name)}</>} />
+              <PersonRow key={id} name={row.name} online={host ? room.link === "live" : room.online?.includes(row.id)} tag={host && t("teamRoom.host")} below={<>{list}{canWork(id, row.name)}</>}>
+                {!host && removeButton(row)}
+              </PersonRow>
             );
           })}
-          {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
+          {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removeBot(bot)} />)}</StrayBots>}
+          {inviteRow}
         </ul>
+        {ownerParts}
         {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{typeof problem === "string" ? t(problem) : problem.said}</p>}
         {autoAsk.dialog}
       </>
@@ -322,11 +358,45 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
     <>
       <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
         <PersonRow name={room.state?.host ?? ""} online={room.link === "live"} tag={t("teamRoom.host")} below={canWork("host", room.state?.host ?? "")} />
-        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
+        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)}>{removeButton(person)}</PersonRow>)}
+        {inviteRow}
       </ul>
+      {ownerParts}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{typeof problem === "string" ? t(problem) : problem.said}</p>}
       {autoAsk.dialog}
     </>
+  );
+}
+
+function InviteRow({ busy, onInvite }: { busy: boolean; onInvite: () => void }) {
+  const { t } = useI18n();
+  return (
+    <li className={DETAILS_ROW}>
+      <button
+        type="button"
+        data-group-invite
+        onClick={onInvite}
+        disabled={busy}
+        className="flex w-full items-center gap-2.5 text-left text-[14px] font-medium text-accent hover:brightness-110 disabled:opacity-40"
+      >
+        <UserPlus size={18} />
+        {t("teamRoom.invite")}
+      </button>
+    </li>
+  );
+}
+
+function RemovePersonButton({ name, onClick }: { name: string; onClick: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={t("teamRoom.removeNamed", { name })}
+      className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
+    >
+      {t("teamRoom.remove")}
+    </button>
   );
 }
 

@@ -1,4 +1,4 @@
-// Room details' Bots: the bots in the room, and Add bot for the rest, applied at once.
+// Room details' Bots: the bots in the room, and Add bot for the rest, added together.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-wizard";
@@ -11,21 +11,26 @@ import type { TeamBot } from "@/state/store-types";
 import { BotAvatar } from "./Avatar";
 import { BotModelLine, useBotModel } from "./BotModelLine";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
-import { BotPickerList } from "./BotPickerList";
+import { AddBotPicker } from "./BotPickerList";
 import { NewBotRow, type NameFocus, type NewRow } from "./GroupWizard";
 import { RemoveBotButton, useRemoveBotConfirm, type AskedRemove } from "./RemoveBotConfirm";
 import { WhoAnswersRow } from "./RoomDetailsRows";
 import { OwnBots, SUB_ROW } from "./RoomRoster";
 import { TeammateBotRows } from "./RoomTeamBots";
 
-/** Add bot's open picker, typed new bots and the name box's focus, held by the panel: the first teammate's join moves the list into People. */
+/** Add bot's open picker, its ticked bots, typed new bots and the name box's focus, held by the panel: the first teammate's join moves the list into People. */
 export function useBotsDraft() {
   const [rows, setRows] = useState<NewRow[]>([]);
   const [addedNew, setAddedNew] = useState(0);
-  const [adding, setAdding] = useState(false);
+  const [adding, show] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const setAdding = (open: boolean) => {
+    if (!open) setPicked([]);
+    show(open);
+  };
   const nextRowKey = useRef(1);
   const nameFocus: NameFocus = useRef(null);
-  return { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus };
+  return { rows, setRows, addedNew, setAddedNew, adding, setAdding, picked, setPicked, nextRowKey, nameFocus };
 }
 export type BotsDraft = ReturnType<typeof useBotsDraft>;
 
@@ -130,36 +135,43 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
       {problem && <p role="alert" className="mt-1 px-1 text-[12.5px] text-danger">{t("errors.request")}</p>}
       {adding && (
         <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}>
-          <BotPickerList
+          <AddBotPicker
             bots={bots}
-            picked={new Set(group.memberIds)}
+            members={group.memberIds}
+            draft={draft}
             emptyHint={t("chrome.createBotFirst")}
-            onToggle={(id) => setMember(id, !group.memberIds.includes(id))}
-          />
-          {rows.map((row, rowIndex) => (
-            <NewBotRow
-              key={row.key}
-              row={row}
-              preferIndex={addedNew + rowIndex}
-              instances={state.instances}
-              onPatch={(patch) => patchRow(row.key, patch)}
-              onAdd={(pick) => void addBot(row, pick)}
-              taken={state.bots.filter((bot) => !bot.hidden).map((bot) => bot.name)}
-              focus={nameFocus}
-            />
-          ))}
-          <button
-            type="button"
-            data-manage-create-bot
-            onClick={() => {
-              const key = nextRowKey.current++;
-              nameFocus.current = { key, start: 0, end: 0 };
-              setRows((prev) => [...prev, { key, name: "", instanceId: null, model: null, saving: false, error: null }]);
+            save={(ids) => {
+              const next = [...new Set([...memberIds.current, ...ids])];
+              memberIds.current = next;
+              dispatch({ type: "patchGroup", groupId: group.id, patch: { memberIds: next } });
+              return true;
             }}
-            className="mt-1 px-2 py-1 text-[13px] font-medium text-accent hover:brightness-110"
           >
-            {t("groupWizard.newBot")}
-          </button>
+            {rows.map((row, rowIndex) => (
+              <NewBotRow
+                key={row.key}
+                row={row}
+                preferIndex={addedNew + rowIndex}
+                instances={state.instances}
+                onPatch={(patch) => patchRow(row.key, patch)}
+                onAdd={(pick) => void addBot(row, pick)}
+                taken={state.bots.filter((bot) => !bot.hidden).map((bot) => bot.name)}
+                focus={nameFocus}
+              />
+            ))}
+            <button
+              type="button"
+              data-manage-create-bot
+              onClick={() => {
+                const key = nextRowKey.current++;
+                nameFocus.current = { key, start: 0, end: 0 };
+                setRows((prev) => [...prev, { key, name: "", instanceId: null, model: null, saving: false, error: null }]);
+              }}
+              className="mt-1 px-2 py-1 text-[13px] font-medium text-accent hover:brightness-110"
+            >
+              {t("groupWizard.newBot")}
+            </button>
+          </AddBotPicker>
         </div>
       )}
       {!nested && <RoomWhoAnswers group={group} />}

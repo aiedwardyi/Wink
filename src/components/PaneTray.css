@@ -39,14 +39,15 @@
 .show-pane .show-pane-tab > [role="tab"] > * {
   --label-center: calc((21px + var(--tray-tab-left) - var(--tab-label-inset)) / 2);
   --label-with-close: calc(5.5px + var(--tray-tab-left) - var(--tab-label-inset));
-  translate: calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center)));
+  translate: var(--label-translate, calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center))));
   pointer-events: none;
 }
 @media (max-width: 767px) {
   /* Phone tabs leave room for the x on both sides, so a shown x keeps the label in place; a face cut short on the left moves the label and the x by half the cut. */
   .show-pane .show-pane-tab { --tab-shift: calc((var(--tray-tab-left) + 8px - var(--tab-label-inset)) / 2); }
   .show-pane .show-pane-tab > [role="tab"] > * { --label-center: calc((23px + var(--tray-tab-left) - var(--tab-label-inset)) / 2); --label-with-close: var(--tab-shift); }
-  .show-pane .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] > * { translate: none; }
+  /* Set on the tab, not its children: a :has() rule whose subject is any child makes Chrome restyle the whole pane on every node added inside it. */
+  .show-pane .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] { --label-translate: none; }
   .show-pane .show-pane-tab-close { translate: var(--tab-shift); }
   :where(.show-pane .show-pane-tab[data-selected]) > .show-pane-tab-close { background: var(--tray-face); }
 }

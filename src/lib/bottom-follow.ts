@@ -104,7 +104,7 @@ export function captureTranscriptAnchor(el: HTMLElement | null): TranscriptAncho
   return null;
 }
 
-export function transcriptAnchorRow(el: HTMLElement, anchor: TranscriptAnchor): Element | undefined {
+function transcriptAnchorRow(el: HTMLElement, anchor: TranscriptAnchor): Element | undefined {
   return Array.from(el.querySelectorAll(`[${anchor.attribute}]`)).find((row) => row.getAttribute(anchor.attribute) === anchor.id);
 }
 

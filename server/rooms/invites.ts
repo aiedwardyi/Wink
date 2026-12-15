@@ -185,15 +185,15 @@ export function ownerRoomCode(roomId: string, device: string): { id: string; sec
   return { id, secret: ownerSecret(secret, device) };
 }
 
-/** The room's short code with a day or more left, else a fresh one from `mint`, else null. */
-export async function shortRoomCode(roomId: string, mint: () => Promise<{ code: string; exp: number } | null>): Promise<string | null> {
+/** The room's short code with a day or more left, else a fresh one from `mint` while `allowed` still holds, else null. */
+export async function shortRoomCode(roomId: string, mint: () => Promise<{ code: string; exp: number } | null>, allowed: () => boolean = () => true): Promise<string | null> {
   const { id } = roomCode(roomId);
   const live = db().prepare("SELECT code FROM short_codes WHERE room_id = ? AND code_id = ? AND expires_at > ? ORDER BY expires_at DESC")
     .get(roomId, id, Date.now() + SHORT_CODE_REFRESH_MS) as { code: string } | undefined;
   if (live) return live.code;
   const minted = await mint();
   // A Remove during the mint retired the code it was minted for.
-  if (!minted || !ROOM_CODE_RE.test(minted.code) || minted.exp <= Date.now() || roomCode(roomId).id !== id) return null;
+  if (!minted || !ROOM_CODE_RE.test(minted.code) || minted.exp <= Date.now() || roomCode(roomId).id !== id || !allowed()) return null;
   const database = db();
   database.prepare("DELETE FROM short_codes WHERE expires_at <= ?").run(Date.now());
   database.prepare("INSERT OR REPLACE INTO short_codes (code, room_id, code_id, expires_at) VALUES (?, ?, ?, ?)")

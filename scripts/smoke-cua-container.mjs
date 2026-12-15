@@ -31,7 +31,7 @@ const child = spawn(
     "--socket",
     socket,
   ],
-  { stdio: ["pipe", "pipe", "pipe"] },
+  { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
 );
 
 const pending = new Map();

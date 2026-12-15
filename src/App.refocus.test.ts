@@ -76,7 +76,7 @@ describe("a surface reopened during its fade takes focus again", () => {
 
   it("focuses the new section field when the section picker reopens inside its fade", async () => {
     await act(async () => root.render(createElement(App)));
-    const field = () => input('[data-section-picker] input[aria-label="New section name"]');
+    const field = () => input('[data-section-picker] input[aria-label="Section name"]');
     const row = (await until(() => document.querySelector('[data-sidebar-row-kind="bot"]')))!;
     await contextmenu(row);
     await clickText("[data-bot-menu]", "Move to section");

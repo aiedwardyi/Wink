@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import { botAvatarChoiceSchema } from "../../shared/bot-avatar.ts";
+import { isRoomPortrait, PORTRAIT_PREFIX } from "../../shared/room-portrait.ts";
 import { roomsDatabase, RoomError } from "./db.ts";
 import { checkedRoomName } from "./names.ts";
 
@@ -13,6 +14,7 @@ export interface TeamBot {
   name: string;
   color: string;
   mascotStyle?: string;
+  portrait?: string;
 }
 
 const TEAM_BOTS_PER_PERSON = 5;
@@ -36,14 +38,41 @@ function db(): DatabaseSync {
     `);
     const columns = (database.prepare("PRAGMA table_info(room_bots)").all() as Array<{ name: string }>).map((column) => column.name);
     if (!columns.includes("mascot")) database.exec("ALTER TABLE room_bots ADD COLUMN mascot TEXT");
+    if (!columns.includes("portrait")) database.exec("ALTER TABLE room_bots ADD COLUMN portrait TEXT");
     ready.add(database);
   }
   return database;
 }
 
 export function teamBots(roomId: string): TeamBot[] {
-  const rows = db().prepare("SELECT id, owner, name, color, mascot FROM room_bots WHERE room_id = ? ORDER BY at, rowid").all(roomId) as Array<Omit<TeamBot, "mascotStyle"> & { mascot: string | null }>;
-  return rows.map(({ mascot, ...bot }) => (mascot ? { ...bot, mascotStyle: mascot } : bot));
+  const rows = db().prepare("SELECT id, owner, name, color, mascot, portrait FROM room_bots WHERE room_id = ? ORDER BY at, rowid").all(roomId) as Array<Omit<TeamBot, "mascotStyle" | "portrait"> & { mascot: string | null; portrait: string | null }>;
+  return rows.map(({ mascot, portrait, ...bot }) => ({ ...bot, ...(mascot ? { mascotStyle: mascot } : {}), ...(portrait ? { portrait } : {}) }));
+}
+
+/** Only a 64 px square WebP with no animation: anything else could be a tracker or a large file in disguise. */
+function validPortrait(value: unknown): value is string {
+  if (!isRoomPortrait(value)) return false;
+  const b = Buffer.from(value.slice(PORTRAIT_PREFIX.length), "base64");
+  if (b.length < 30 || b.toString("latin1", 0, 4) !== "RIFF" || b.readUInt32LE(4) !== b.length - 8 || b.toString("latin1", 8, 12) !== "WEBP") return false;
+  const kind = b.toString("latin1", 12, 16);
+  if (kind === "VP8 ") return !(b[20]! & 1) && b.toString("hex", 23, 26) === "9d012a" && b.readUInt16LE(26) === 64 && b.readUInt16LE(28) === 64;
+  return kind === "VP8X" && !(b[20]! & 2) && b.readUIntLE(24, 3) === 63 && b.readUIntLE(27, 3) === 63;
+}
+
+/** The owner's new picture and pick for their bot; false when nothing changed. */
+export function updateTeamBotLook(roomId: string, owner: string, id: string, fields: Record<string, unknown>): boolean {
+  const bots = teamBots(roomId);
+  const bot = bots.find((each) => each.owner === owner && each.id === id);
+  if (!bot) throw new RoomError(404, "not found");
+  const style = botAvatarChoiceSchema.safeParse(fields.mascotStyle).data;
+  const portrait = fields.portrait;
+  if (portrait !== undefined && !validPortrait(portrait)) throw new RoomError(400, "bad portrait");
+  if (bot.mascotStyle === style && bot.portrait === portrait) return false;
+  // the whole roster stays well inside the stream's 256 KB frame
+  const total = bots.reduce((sum, each) => sum + (each.id === id ? 0 : each.portrait?.length ?? 0), 0);
+  if (total + (portrait?.length ?? 0) > 96 * 1024) throw new RoomError(413, "room portraits too large");
+  db().prepare("UPDATE room_bots SET mascot = ?, portrait = ? WHERE room_id = ? AND owner = ? AND id = ?").run(style ?? null, portrait ?? null, roomId, owner, id);
+  return true;
 }
 
 export const teamBot = (roomId: string, id: string): TeamBot | null => teamBots(roomId).find((bot) => bot.id === id) ?? null;

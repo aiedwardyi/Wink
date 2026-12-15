@@ -55,7 +55,7 @@ export function timingsFromReports(reports) {
 }
 
 function vitestFiles(root) {
-  const out = execFileSync(process.execPath, [path.join(root, "node_modules/vitest/vitest.mjs"), "list", "--filesOnly", "--json"], {
+  const out = execFileSync(process.execPath, ["--require=./scripts/node-test-windows.cjs", path.join(root, "node_modules/vitest/vitest.mjs"), "list", "--filesOnly", "--json"], {
     cwd: root,
     encoding: "utf8",
     windowsHide: true,

@@ -3,7 +3,10 @@ import { roomAuthorIsMine } from "../../shared/room-routing";
 
 import { useI18n } from "@/lib/i18n";
 import { useJoinedRooms, useLoadedJoinedRooms } from "@/lib/joined-rooms";
-import { loadJoinedRoomLayout, ROOM_LAYOUT_EVENT, saveJoinedRoomLayout, type JoinedRoomLayout } from "@/lib/sidebar-order";
+import {
+  bindLegacyPin, isRoomLayoutKey, loadJoinedRoomLayout, loadJoinedRoomPin, ROOM_LAYOUT_EVENT,
+  saveJoinedRoomLayout, saveJoinedRoomPin, type JoinedRoomLayout,
+} from "@/lib/sidebar-order";
 import { joinedPhase, joinedRoomBase, joinedRoomIdOf, joinedSelection, roomPictureUrl } from "@/lib/team-rooms";
 import { useStore, type Group } from "@/state/store";
 
@@ -15,14 +18,28 @@ export function useSidebarRooms() {
   const rooms = useJoinedRooms();
   const [layout, setLayout] = useState(loadJoinedRoomLayout);
   useEffect(() => {
-    const changed = (event: Event) => setLayout((event as CustomEvent<JoinedRoomLayout>).detail);
+    for (const room of rooms) {
+      if (layout[room.roomId]?.pinned !== undefined) bindLegacyPin(room.roomId, room.me.id);
+    }
+  }, [layout, rooms]);
+  useEffect(() => {
+    const changed = (event: Event) => setLayout((event as CustomEvent<JoinedRoomLayout>).detail ?? loadJoinedRoomLayout());
+    const stored = (event: StorageEvent) => {
+      if (isRoomLayoutKey(event.key)) setLayout(loadJoinedRoomLayout());
+    };
     window.addEventListener(ROOM_LAYOUT_EVENT, changed);
-    return () => window.removeEventListener(ROOM_LAYOUT_EVENT, changed);
+    window.addEventListener("storage", stored);
+    return () => {
+      window.removeEventListener(ROOM_LAYOUT_EVENT, changed);
+      window.removeEventListener("storage", stored);
+    };
   }, []);
   // Sidebar models only; joined rooms never enter the application store.
   const groups = useMemo<Group[]>(() => rooms.map((room) => {
     const phase = joinedPhase(room);
     const last = room.lastEntry;
+    const me = room.state?.me;
+    const inherited = room.me.host && me?.host && me.id === room.me.id ? me.pinned : undefined;
     const preview = phase === "removed" ? t("teamRoom.removed") : phase === "left" ? t("teamRoom.left") : last ? t(roomAuthorIsMine(last.author, room.me) ? "chrome.youPrefix" : "chrome.speakerPrefix", {
       name: last.author.kind === "host" ? room.state?.host ?? last.author.name : last.author.name, text: last.text || last.files?.map((file) => file.name).join(", ") || "",
     }) : (room.state?.host ?? "");
@@ -30,17 +47,24 @@ export function useSidebarRooms() {
       id: joinedSelection(room.roomId), threadId: joinedSelection(room.roomId),
       name: room.state?.roomName ?? "", memberIds: [], messages: [], bulletin: preview, createdAt: 0, unread: false,
       defaultResponder: { kind: "everyone" }, ...layout[room.roomId],
+      pinned: loadJoinedRoomPin(room.roomId, room.me.id, layout[room.roomId]?.pinned) ?? inherited,
     };
   }), [rooms, layout, t]);
   const merged = useMemo(() => ({ ...state, groups: [...state.groups, ...groups] }), [state, groups]);
   const patch = useCallback<typeof dispatch>((action) => {
     const id = action.type === "patchGroup" ? joinedRoomIdOf(action.groupId) : null;
     if (id && action.type === "patchGroup") {
-      const next = { ...layout, [id]: { ...layout[id], ...action.patch } };
-      setLayout(next);
-      saveJoinedRoomLayout(next);
+      const room = rooms.find((each) => each.roomId === id);
+      if (!room) return;
+      const { pinned, ...patch } = action.patch;
+      if (typeof pinned === "boolean") saveJoinedRoomPin(id, room.me.id, pinned);
+      if (Object.keys(patch).length) {
+        const next = loadJoinedRoomLayout();
+        next[id] = { ...next[id], ...patch };
+        saveJoinedRoomLayout(next);
+      }
     } else dispatch(action);
-  }, [layout, dispatch]);
+  }, [rooms, dispatch]);
   return { state: merged, dispatch: patch };
 }
 

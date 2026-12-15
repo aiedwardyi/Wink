@@ -39,6 +39,15 @@ describe("room bot faces", () => {
     expect(bare, "a room record ({ name, color, mascotStyle }) goes through RoomBotAvatar").toEqual([]);
   });
 
+  it("draws a teammate's shared picture over the default, and never a picture from a URL", async () => {
+    const { RoomBotAvatar } = await import("./Avatar");
+    const face = (portrait: string) => renderToStaticMarkup(createElement(RoomBotAvatar, { bot: { name: "Helper", portrait, mascotStyle: "icon-31" }, size: 24 }));
+    const image = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+    expect(face(image)).toContain(image);
+    expect(face("https://example.com/avatar")).not.toContain("example.com");
+    expect(face(image.replace("UklGRk", "UklGRE"))).not.toContain("UklGRE");
+  });
+
   it("draws a teammate's pick, and one default for a record without one", async () => {
     const { RoomBotAvatar } = await import("./Avatar");
     const face = (bot: { name: string; color?: string; mascotStyle?: string }) => renderToStaticMarkup(createElement(RoomBotAvatar, { bot, size: 24 }));

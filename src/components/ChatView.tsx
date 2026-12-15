@@ -6,9 +6,8 @@ import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
 import {
-  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,6 +21,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 import {
   api,
   useStore,
@@ -35,7 +35,7 @@ import {
   type Message,
 } from "@/state/store";
 import { CodexAstraUpdateNotice, EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
-import { CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
@@ -108,7 +108,7 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -127,6 +127,10 @@ import { useReplyDraft } from "@/lib/drafts";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
+import { defaultModelSelection } from "@/lib/default-engine";
+import { firstLaunchConnectInstances } from "@/lib/engine-rail";
+import { providerDestination } from "../../shared/local-models";
+import { hasEngineAccess } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
@@ -138,6 +142,7 @@ import { parsePaneNote } from "../../shared/pane-note";
 import { noteTitle } from "@/lib/pane-note";
 import { activeWorker, finishedWorker, paneActivities, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
 import { listedRuns, shownWorkers, workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
 
@@ -255,41 +260,23 @@ export function ErrorRow({
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
-    <button
-      onClick={onRetry}
-      disabled={retryDisabled}
-      className={cn(
-        "mt-1.5 flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px]",
-        "border-danger/30 hover:bg-danger/10",
-        "disabled:pointer-events-none disabled:opacity-50",
-      )}
-    >
+    <button onClick={onRetry} disabled={retryDisabled} className={cn("mt-1.5", GUIDE_BUTTON)}>
       <RefreshCw size={12} /> {t("composer.retry")}
     </button>
   );
   return (
-    <div className="flex justify-start">
-      <div
-        className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink"
-      >
-        <div className="flex items-start gap-2">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
-          <span className="min-w-0 break-words">
-            {setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}
-          </span>
-        </div>
-        {!setupInstance && <ErrorDetails raw={shown?.raw} />}
-        {action === "cli" && setupInstance ? (
-          <>
-            <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
-            {/* a sign-in made outside Wink shows only at the next engine check */}
-            {signIn && retryButton}
-          </>
-        ) : (
-          retryButton
-        )}
-      </div>
-    </div>
+    <ChatGuide text={setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
+      {!setupInstance && <ErrorDetails raw={shown?.raw} />}
+      {action === "cli" && setupInstance ? (
+        <>
+          <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
+          {/* a sign-in made outside Wink shows only at the next engine check */}
+          {signIn && retryButton}
+        </>
+      ) : (
+        retryButton
+      )}
+    </ChatGuide>
   );
 }
 
@@ -862,6 +849,7 @@ const MessagesList = memo(function MessagesList({
               if (m.tool?.name === CODEX_ASTRA_UPDATE) {
                 return <CodexAstraUpdateNotice instanceId={m.tool.updateInstanceId} />;
               }
+              if (m.tool?.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
               if (m.tool?.name.startsWith("error:")) {
                 const accountId = m.tool.accountId;
                 return (
@@ -926,7 +914,9 @@ const MessagesList = memo(function MessagesList({
         // a call line that opens a day keeps the divider, now that the card may sit further down
         if (!row && !callHere && !(callId && newDay)) return null;
         const slot = m.role === "bot" && m.kind === "text" && !isVoiceLine(m) ? replySlot(bot.threadId, m, transcript) : null;
-        const fallbackKey = slot ? m.id : m.sendId ?? m.id;
+        const worker = workerAt.get(m.id);
+        // a worker's row moves to its newest note; a new key there would drop the row and build it again
+        const fallbackKey = worker ? `worker:${worker.run.id}` : slot ? m.id : m.sendId ?? m.id;
         const key = (slot && replyKey(slot, slots, m)) || fallbackKey;
         slots.add(key);
         return (
@@ -996,29 +986,6 @@ export function PinnedBanner({
   );
 }
 
-type ReadingPosition = { anchor: TranscriptAnchor; messageId: string };
-
-class TranscriptSwitch extends Component<{
-  threadId: string;
-  reading: boolean;
-  scroller: RefObject<HTMLDivElement | null>;
-  firstMessageId?: string;
-  positions: Map<string, ReadingPosition>;
-}> {
-  getSnapshotBeforeUpdate(before: Readonly<typeof this.props>): ReadingPosition | null {
-    if (before.threadId === this.props.threadId || !before.reading) return null;
-    const anchor = captureTranscriptAnchor(before.scroller.current);
-    const messageId = anchor?.attribute === "data-mid" ? anchor.id : before.firstMessageId;
-    return anchor && messageId ? { anchor, messageId } : null;
-  }
-
-  componentDidUpdate(before: Readonly<typeof this.props>, _state: unknown, position: ReadingPosition | null) {
-    if (position) before.positions.set(before.threadId, position);
-  }
-
-  render() { return null; }
-}
-
 export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
@@ -1046,7 +1013,18 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
   const shownEngine = usageAccount(state.instances, shownModelSelection(bot).instanceId);
   // Turns run on the routed Main account, so the base row's sign-in says nothing about this bot.
-  const signInEngine = usageAccount(state.instances, bot.modelSelection.instanceId);
+  // An automatic bot created before any subscription is ready has no route yet.
+  // Offer a login without assigning that engine or bypassing dispatch verification.
+  const needsConnection = bot.modelSelection.mode === "automatic" && !bot.modelSelection.instanceId &&
+    !defaultModelSelection(state.instances);
+  const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
+    (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
+  const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
+  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
+    signInEngine.snapshot.state === "available" &&
+    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
+  const showSignIn = signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
+    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
@@ -1116,7 +1094,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // an old jump shows its own window; the live pages below keep taking arrivals
   const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
-  const runs = useMemo(() => workerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
+  const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
   const workers = useMemo(() => shownWorkers(runs, livePanes, lastActivities.get(bot.id)), [runs, livePanes, bot.id]);
@@ -1150,11 +1128,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const sceneSend = useRef<(() => void) | null>(null);
   const terminal = isTerminalSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
-  const showActivities = showToolCalls || isTerminalToolSkin(skin);
-  const renders = useCallback(
-    (index: number) => messageVisible(messages[index], { showToolCalls, showActivities, transcript: messages }),
-    [messages, showToolCalls, showActivities],
-  );
+  // Count rows the way MessagesList draws them, or a long run of tool steps counts as one.
+  const flatTools = isTerminalToolSkin(skin);
+  const showActivities = showToolCalls || flatTools;
+  const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
+    terminal: flatTools, workers: runs, renders: (message) => messageVisible(message, { showToolCalls, showActivities, transcript: list }),
+  }), [flatTools, showToolCalls, showActivities]);
+  const liveWindow = useMemo(() => createWindow(messages, workers), [createWindow, messages, workers]);
+  const earlier = useMemo(() => shown === messages ? liveWindow : createWindow(shown, rowWorkers), [shown, messages, liveWindow, createWindow, rowWorkers]);
+  const renders = liveWindow.renders;
   // `expanded`: scrollback the reader asked for, held until they follow the bottom again.
   const [transcriptWindow, setTranscriptWindow] = useState<{
     key: string;
@@ -1174,12 +1156,12 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, renders), end: null, size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined });
   }
   if (!compactWindow && windowSize < TRANSCRIPT_WINDOW_SIZE) setTranscriptWindow((w) => ({ ...w, size: TRANSCRIPT_WINDOW_SIZE }));
-  const [windowTerminal, setWindowTerminal] = useState(terminal);
-  if (windowTerminal !== terminal) {
-    setWindowTerminal(terminal);
+  const [windowTerminal, setWindowTerminal] = useState(flatTools);
+  if (windowTerminal !== flatTools) {
+    setWindowTerminal(flatTools);
     setTranscriptWindow({
       key: transcriptKey,
-      start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, (index) => messageVisible(shown[index], { showToolCalls, showActivities, transcript: shown })),
+      start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, earlier.renders),
       end: null,
       size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined,
     });
@@ -1195,9 +1177,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   if (rehydrated) setSeenSnapshot(state.snapshots);
   const head = shown[0]?.id;
   const [windowHead, setWindowHead] = useState(head);
-  const earlier = useMemo(() => createEarlierWindow(shown, {
-    terminal, workers: rowWorkers, renders: (message) => messageVisible(message, { showToolCalls, showActivities, transcript: shown }),
-  }), [shown, terminal, rowWorkers, showToolCalls, showActivities]);
   if (windowHead !== head) {
     setWindowHead(head);
     const prepended = windowHead ? shown.findIndex((message) => message.id === windowHead) : -1;
@@ -1264,7 +1243,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     followRef.current = next;
     setFollow(next);
   }, []);
-  const [readingPositions] = useState(() => new Map<string, ReadingPosition>());
   // older rows mounting above a box mid-scroll would leave it short of view
   const [revealing, setRevealing] = useState(false);
   useEffect(() => onStopFollow(scrollRef.current, () => { setBottomFollow(false); setRevealing(true); }, () => setRevealing(false)), [setBottomFollow]);
@@ -1448,18 +1426,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   }), [wakeRuns, shown]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
-  useEffect(() => {
-    if (hidden || preview) return;
-    const saved = readingPositions.get(bot.threadId);
-    readingPositions.delete(bot.threadId);
-    const focus = state.focusMessage;
-    if (focus?.threadId === bot.threadId && !focus.consumed) return;
-    const wake = wakeTargets[0];
-    if (wake) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: wake.messageId, quiet: true });
-    else if (saved && !wakeRuns.length) {
-      dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
-    }
-  }, [bot.threadId, dispatch, hidden, preview, readingPositions]);
 
   // A focus target may sit hundreds of rows before the mounted tail. Fit the
   // window to it first; useFocusMessage scrolls and flashes only once React
@@ -1489,7 +1455,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     }
     appliedFocus.current = focus.nonce;
     if (liveIndex >= 0) closeJump();
-    const listRenders = (index: number) => messageVisible(list[index], { showToolCalls, showActivities, transcript: list });
+    const listRenders = list === messages ? renders : earlier.renders;
     // a jump page fetched for this target has no window yet; a jump closing for a live target leaves the plain tail
     const switching = list !== shown;
     const current = requestedFocus.current === focus.nonce
@@ -1501,7 +1467,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     setBottomFollow(false);
     if (switching || next !== current) setTranscriptWindow({ key: transcriptKey, ...next, expanded: next.end === null });
     setFocusWindowNonce(focus.nonce);
-  }, [bot.threadId, bot.hasMore, closeJump, endIndex, messages, openJump, setBottomFollow, showActivities, showToolCalls, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
+  }, [bot.threadId, bot.hasMore, closeJump, endIndex, messages, openJump, setBottomFollow, renders, earlier, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
   const focusPaging =
     Boolean(bot.hasMore) &&
     state.focusMessage?.threadId === bot.threadId &&
@@ -1511,23 +1477,26 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   useEffect(() => {
     const pane = scrollRef.current;
     if (!pane || !chatOnScreen || !wakeTargets.length) return;
-    const rows = wakeTargets.flatMap(({ runId, messageId }) => {
-      const row = pane.querySelector(`[data-mid="${CSS.escape(messageId)}"]`)?.lastElementChild;
-      return row ? [{ runId, row }] : [];
-    });
-    if (!rows.length) return;
+    const rows = wakeTargets.map(({ runId, messageId }) =>
+      ({ runId, row: pane.querySelector(`[data-mid="${CSS.escape(messageId)}"]`)?.lastElementChild }));
     const settle = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       const viewport = pane.getBoundingClientRect();
       for (const { runId, row } of rows) {
-        const box = row.getBoundingClientRect();
-        if (box.height && box.bottom > viewport.top && box.top < viewport.bottom) {
+        // a chat opens at its newest message, so a reply above that was opened along with it
+        if (followRef.current && viewport.height) {
+          dispatch({ type: "markRoutineRunSeen", runId });
+          continue;
+        }
+        const box = row?.getBoundingClientRect();
+        if (box?.height && box.bottom > viewport.top && box.top < viewport.bottom) {
           dispatch({ type: "markRoutineRunSeen", runId });
         }
       }
     };
     const observer = new IntersectionObserver(settle, { root: pane });
-    for (const { row } of rows) observer.observe(row);
+    if (contentRef.current) observer.observe(contentRef.current);
+    for (const { row } of rows) if (row) observer.observe(row);
     window.addEventListener("focus", settle);
     document.addEventListener("visibilitychange", settle);
     return () => {
@@ -1583,6 +1552,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     if (!content) return;
     const observer = new ResizeObserver(() => {
       pinBottom();
+      // rows settling above the reader move the scroll too; only the reader's own move can reach the end
+      if (scrollRef.current) previousScrollTop.current = scrollRef.current.scrollTop;
       measure();
     });
     observer.observe(content);
@@ -1655,7 +1626,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const advanceLater = useForwardWindow({
     key: transcriptKey, window: transcriptWindow, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop,
     setWindow: setTranscriptWindow, pauseFollow: () => setBottomFollow(false),
-    renders: (rows, index) => messageVisible(rows[index], { showToolCalls, showActivities, transcript: rows }),
+    renders: (rows) => createWindow(rows, rowWorkers).renders,
   });
   const showLater = () => advanceLater(true, true);
 
@@ -1888,13 +1859,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {arcadeBanner && (
         <PromptBanner key={transcriptKey} transcriptKey={`chat:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />
       )}
-      <TranscriptSwitch
-        threadId={bot.threadId}
-        reading={!follow && !hidden && !preview}
-        scroller={scrollRef}
-        firstMessageId={windowedMessages[0]?.id}
-        positions={readingPositions}
-      />
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
         ref={scrollRef}
@@ -2092,7 +2056,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
+        <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
             ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>

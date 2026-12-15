@@ -7,8 +7,8 @@ import { isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { CODEX_ASTRA, currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import type { AccountService } from "./accounts.ts";
-import { resolveAutomaticSelection } from "./automatic-selection.ts";
-import { BotAccounts } from "./bot-accounts.ts";
+import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
+import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { coldLoad } from "./cold-thread.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -100,6 +100,7 @@ async function fixture(selection: ModelSelection) {
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), signInWarm: { observe },
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
@@ -119,6 +120,8 @@ async function fixture(selection: ModelSelection) {
   observe.mockClear();
   await registry.load({ claude: { driver: "claudeAgent" } });
   const engine = registry.get("claude")!;
+  // A first automatic send needs a confirmed sign-in.
+  engine.snapshot = async () => ({ state: "available", version: "0.0.0-fake", authenticated: true });
   Object.assign(engine.adapter.capabilities, { resumeCursor: true, sessionModelSwitch: "in-session" });
   const send = (sendId = "request") => turn.startTurn(id, "Continue", { sendId });
   const drain = (userMessage: Message) => turn.startTurn(id, "Continue", { userMessage });
@@ -164,7 +167,7 @@ it.each(["stop", "send ID", "epoch", "delete", "normal", "switch"])("first Auto 
   f.engine.snapshot = async () => {
     entered.resolve();
     await probe.promise;
-    return { state: "available" };
+    return { state: "available", authenticated: true };
   };
   try {
     if (!sibling) throw new Error("expected a sibling task");
@@ -259,7 +262,7 @@ it.each([["sendId", false], ["queueId", false], ["sendId", true], ["queueId", tr
   f.engine.snapshot = async () => {
     entered.resolve();
     await probe.promise;
-    return { state: "available" };
+    return { state: "available", authenticated: true };
   };
   try {
     const sent = f.drain(message);

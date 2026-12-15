@@ -277,7 +277,7 @@ describe("AA refresh integration", () => {
       `);
       const env = { ...process.env, AA_API_KEY: "", USERPROFILE: dir, HOME: dir };
       const script = join(dir, "scripts/model-index/refresh.mjs");
-      const run = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-raw", fixture], { encoding: "utf8", env });
+      const run = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-raw", fixture], { windowsHide: true, encoding: "utf8", env });
       assert.equal(run.status, 2, run.stderr + run.stdout);
       for (const name of ["rams-index", "vals-legal-research", "vals-cyberbench", "list-prices", "aa-intelligence-index"]) assert.match(run.stdout, new RegExp(`${name}: (CHANGED|no change)`));
       for (const name of ["aa-gdpval", "aa-frontiercode", "aa-terminal-bench", "vals-legalbench", "lmarena-webdev"]) {
@@ -298,16 +298,16 @@ describe("AA refresh integration", () => {
       assert.match(run.stdout, /needs hand check: cost:/);
       assert(intelligence.rows.every((row) => row.source_url.startsWith("https://artificialanalysis.ai/models/")));
       assert.match(readFileSync(join(dir, "shared/model-index-data.ts"), "utf8"), /score: 62.9/);
-      const skipped = spawnSync(process.execPath, ["--import", stub.href, script], { encoding: "utf8", env });
+      const skipped = spawnSync(process.execPath, ["--import", stub.href, script], { windowsHide: true, encoding: "utf8", env });
       assert.equal(skipped.status, 0, skipped.stderr + skipped.stdout);
       assert.match(skipped.stdout, /AA: skipped/);
-      const charts = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-public"], { encoding: "utf8", env });
+      const charts = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-public"], { windowsHide: true, encoding: "utf8", env });
       assert.equal(charts.status, 2, charts.stderr + charts.stdout);
       assert.doesNotMatch(charts.stdout, /MANUAL|AA: skipped/);
       for (const name of ["aa-intelligence-index", "aa-terminal-bench", "aa-frontiercode", "aa-gdpval"]) {
         assert.match(charts.stdout, new RegExp(name + ": CHANGED, 1 rows"));
       }
-      const bad = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-raw", "--typo"], { encoding: "utf8", env });
+      const bad = spawnSync(process.execPath, ["--import", stub.href, script, "--aa-raw", "--typo"], { windowsHide: true, encoding: "utf8", env });
       assert.equal(bad.status, 1);
       assert.match(bad.stderr, /usage/);
     } finally {

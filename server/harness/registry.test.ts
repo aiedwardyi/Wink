@@ -280,6 +280,47 @@ describe("ProviderRegistry", () => {
     } finally { await registry.disposeAll(); }
   });
 
+  it.each(["stall", "focus", "cancel"] as const)("bounds Claude verification while a refresh can join the same renewal (%s)", async (scenario) => {
+    const dir = mkdtempSync(join(testHome(), "login-check-"));
+    const script = join(dir, "login.cjs");
+    writeFileSync(script, "process.exit(0)");
+    const registry = new ProviderRegistry([BUILT_IN_DRIVERS.find((driver) => driver.driverKind === "claudeAgent")!]);
+    let answer!: Parameters<typeof procs.execCli>[3];
+    try {
+      await registry.load({ a: { driver: "claudeAgent", config: { cli: `"${process.execPath}" "${script}"` } } });
+      await registry.startSignIn("a", false, "pc:", true);
+      await registry.logins.wait("a");
+      vi.useFakeTimers();
+      const check = vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, cb) => { answer = cb; });
+      const settled = registry.settleSignIn("a", registry.logins.generation("a"));
+      await vi.advanceTimersByTimeAsync(4500);
+      const refresh = scenario === "stall" ? undefined : registry.describe({ refresh: true });
+      if (scenario === "cancel") await registry.logins.cancel("a");
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(check.mock.calls[0][2].timeout).toBeUndefined();
+      if (scenario !== "cancel") expect.soft((await registry.describeKnown())[0]).toMatchObject({ loginState: "failed", snapshot: { state: "available", authChecked: true } });
+      await vi.advanceTimersByTimeAsync(250);
+      answer(null, JSON.stringify({ loggedIn: true }));
+      await settled;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check).toHaveBeenCalledTimes(1);
+      if (scenario === "focus") {
+        expect((await refresh)![0]!.snapshot.authenticated).toBe(true);
+        expect(registry.signedIn("a")).toBe(true);
+      } else {
+        expect((await refresh)?.[0]?.snapshot.authenticated).not.toBe(true);
+        expect(registry.logins.state("a")).toBe(scenario === "cancel" ? "cancelled" : "failed");
+        expect(registry.signedIn("a")).not.toBe(true);
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      await registry.disposeAll();
+      removeTestData(dir);
+    }
+  });
+
   it("gates Claude login listeners while keeping cancellation scoped", async () => {
     const dir = mkdtempSync(join(testHome(), "login-instances-"));
     const script = join(dir, "cli.cjs");
@@ -711,6 +752,27 @@ describe("ProviderRegistry", () => {
     expect(await registry.signOut("missing")).toBeNull();
     await registry.disposeAll();
   });
+  it("uses the current Codex provider destination even with a saved boot probe", async () => {
+    const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
+    const configs = { a: { driver: "codex" } };
+    try {
+      for (const local of [true, false]) {
+        const registry = new ProviderRegistry([makeFakeDriver({ kind: "codex" }).driver], { cacheDir });
+        try {
+          await registry.load(configs);
+          const instance = registry.get("a")!;
+          instance.models.providerLoopback = { llamacpp: local };
+          const [row] = await registry.describeCached();
+          expect(row.models.providerLoopback).toEqual({ llamacpp: local });
+        } finally {
+          await registry.disposeAll();
+        }
+      }
+    } finally {
+      removeTestData(cacheDir);
+    }
+  });
+
   it("answers from the persisted boot probe while its replacement is pending", async () => {
     const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
     const configs = { a: { driver: "fake" } };
