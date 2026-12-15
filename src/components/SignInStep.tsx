@@ -51,7 +51,7 @@ function ReturnCode({ onSubmit }: { onSubmit: SignIn["submitCode"] }) {
       <input id={id} ref={input} type="password" disabled={sending} autoComplete="off" autoCapitalize="none" spellCheck={false}
         aria-label={t("accounts.loginCode")} placeholder={t("accounts.loginCode")} maxLength={4096}
         onInput={(event) => setFilled(Boolean(event.currentTarget.value.trim()))}
-        className="h-9 w-60 min-w-0 max-w-full flex-[1_1_14rem] rounded-lg border border-hairline bg-control px-3 text-[13px] text-ink [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:text-[16px]" />
+        className="h-9 w-60 min-w-0 max-w-full flex-[1_1_14rem] rounded-lg border border-hairline bg-control px-3 text-[13px] text-ink max-md:text-[16px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:text-[16px]" />
       <button type="submit" disabled={sending || !filled} className={cn(SETUP_ACTION, "h-9 grow sm:grow-0 [@media(pointer:coarse)]:h-11")}>
         {t(sending ? "accounts.sendingCode" : "accounts.submitCode")}
       </button>

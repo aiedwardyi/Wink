@@ -33,8 +33,9 @@ export async function startHost(root, mcpServers, claudeAccounts, contexts = new
   if (process.platform === "win32") await verify(binary, "52c0821f746e3711fad704f3f0233b7600aca0fa8d1f8018661f9c34bec682e8");
   const cwd = join(root, "work");
   const home = join(root, "t3");
+  const userData = join(home, "userdata");
   await mkdir(cwd, { recursive: true });
-  await mkdir(join(home, "userdata"), { recursive: true });
+  await mkdir(userData, { recursive: true });
   const providerInstances = Object.fromEntries([...enabled, ...disabled].map(driver =>
     [driver, { driver, enabled: enabled.includes(driver), config: driver === "codex" ? { setupMode: "existing" } : {} }]));
   providerInstances.claudeAgent.enabled = false;
@@ -51,7 +52,7 @@ export async function startHost(root, mcpServers, claudeAccounts, contexts = new
     if (commandPath) providerInstances[id] = { driver: "acpRegistry", displayName, enabled: true,
       config: { source: "local", commandPath, commandArgs } };
   }
-  await writeFile(join(home, "userdata/settings.json"), JSON.stringify({
+  await writeFile(join(userData, "settings.json"), JSON.stringify({
     providerInstances, mcpServers, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
     defaultRuntimeMode: "approval-required", backgroundCompactionEnabled: true,
     // After the engine exits, the chat shows the reply as ended. The engine must not resume or resend it unseen.
