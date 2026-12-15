@@ -9,6 +9,7 @@ import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
 import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
+import { memberLineWorks } from "./member-access.ts";
 import { collabLine, REACH_LINE } from "./multiplayer.ts";
 import { roomTurnRoot } from "./turn-root.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
@@ -35,7 +36,7 @@ export interface MyRoomBotDeps {
 
 /** `main`: the ask or its engine requires the bot's own turn. */
 type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; main?: boolean };
-type Running = Waiting & { since: number; pictureAbort: AbortController };
+type Running = Waiting & { since: number; pictureAbort: AbortController; starterLimited: boolean };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
 
@@ -43,10 +44,6 @@ const DAY = 24 * 60 * 60 * 1000;
 
 const lineOf = (entry: JoinedEntry) => `${entry.author.name}: ${entry.text}`;
 const senderId = (entry: JoinedEntry) => entry.seat ?? entry.author.id;
-const readOnlyAsk = (entry: JoinedEntry, me: string, works: ReadonlySet<string>) => {
-  const sender = senderId(entry);
-  return entry.author.kind === "bot" || (sender !== me && !works.has(sender));
-};
 
 const shown = (message: Message) =>
   message.role === "bot" && message.kind === "text" && !message.stopped && !message.summarized && !message.queued && !message.quick && !message.comm && Boolean(message.text?.trim());
@@ -202,7 +199,7 @@ export class MyRoomBotTurns {
       const busy = this.active.has(row.botId) || this.deps.busy(row.botId);
       // a bot busy with its own turn answers a read-only ask on its room lane, as the host's bots do
       const lane = busy && !this.active.has(row.botId) && !held.has(row.botId) && !row.main &&
-        this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true && readOnlyAsk(row.entry, room.me.id, joinedWorks(row.roomId));
+        this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true && !memberLineWorks(row.roomId, room.me.id, room.state!, row.entry);
       if (busy && !lane) {
         held.add(row.botId);
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, { waiting: true });
@@ -233,8 +230,8 @@ export class MyRoomBotTurns {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
     const local = this.deps.bot(bot.botId);
-    const room = joinedRoom(roomId);
-    if (!local || !room?.state) {
+    const initial = joinedRoom(roomId);
+    if (!local || !initial?.state) {
       this.active.delete(bot.botId);
       return this.set(roomId, bot.id, { error: "failed" });
     }
@@ -243,7 +240,7 @@ export class MyRoomBotTurns {
     try {
       let threadId = bot.threadId && this.deps.hasTask(local.id, bot.threadId) ? bot.threadId : null;
       if (!threadId) {
-        threadId = this.deps.createTask(local.id, room.state.roomName)?.threadId ?? null;
+        threadId = this.deps.createTask(local.id, initial.state.roomName)?.threadId ?? null;
         if (!threadId) throw new Error("couldn't create the room task");
         setMyRoomBotTurn(roomId, bot.id, threadId, 0);
       }
@@ -254,7 +251,10 @@ export class MyRoomBotTurns {
         return queueMicrotask(() => this.drain());
       }
       const window = since(roomId, row.after, entry.seq);
-      const { state } = room;
+      // the room as it is now: it can change while the files download
+      const room = joinedRoom(roomId);
+      const state = room?.state;
+      if (room?.status !== "joined" || !state) throw new Error("left the room");
       const ownerOf = (owner?: string) => (!owner || state.hostSeats?.includes(owner) ? state.host : state.people.find((person) => person.id === owner)?.name);
       const others = [
         ...state.bots.map((other) => [other.name, state.host] as const),
@@ -263,11 +263,14 @@ export class MyRoomBotTurns {
       const me = JSON.stringify(room.me.name);
       const works = joinedWorks(roomId);
       const sender = senderId(entry);
-      const readOnly = readOnlyAsk(entry, room.me.id, works);
+      const find = (id: string) => joinedEntry(roomId, id);
+      const rootId = entry.author.kind === "bot" ? roomTurnRoot(entry, find) : undefined;
+      const root = rootId ? find(rootId) : null;
+      const readOnly = !memberLineWorks(roomId, room.me.id, state, entry);
       // The owner may have granted full access during the download.
       if (lane && !readOnly) return this.requeue(row, true);
       if (readOnly && !this.deps.readOnlyTurns(local.id, threadId)) {
-        const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id);
+        const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id, true);
         setMyRoomBotTurn(roomId, bot.id, threadId, posted.ok ? posted.value.seq : entry.seq);
         this.active.delete(bot.botId);
         this.set(roomId, bot.id, posted.ok ? undefined : { error: "failed" });
@@ -278,7 +281,7 @@ export class MyRoomBotTurns {
         ? inert` "Can make bots work" on ${JSON.stringify(state.host)}'s Wink: ${state.people.map((person) => `${JSON.stringify(person.name)} ${person.works ? "on" : "off"}`).join(", ")}; your @ to ${JSON.stringify(state.host)}'s bots asks as ${me}.`
         : "";
       const owner = entry.author.kind === "bot" ? ownerOf(entry.author.owner) : undefined;
-      const asker = `${JSON.stringify(entry.author.name)}${owner ? ` (${JSON.stringify(owner)}'s bot)` : ""}`;
+      const asker = `${JSON.stringify(entry.author.name)}${owner ? ` (${JSON.stringify(owner)}'s bot)` : ""}${root ? ` on behalf of ${JSON.stringify(root.author.name)}` : ""}`;
       // only this PC's person may name a file on it with @: every other name and word goes in inert
       const ours = (line: JoinedEntry) => line.author.kind !== "bot" && senderId(line) === room.me.id;
       const said = (line: JoinedEntry, text: string) => (ours(line) ? asIs(text) : text);
@@ -290,10 +293,11 @@ export class MyRoomBotTurns {
         ...(window.length ? [inert`Room lines since your last answer:`, ...window.map((line) => inert`${said(line, lineOf(line))}`)] : []),
         ...(quote ? [inert`They replied to: ${said(quote, lineOf(quote))}`] : []),
         ...(files.length ? [inert`Files on these lines, saved on this PC:`, ...files] : []),
-        inert`${asker} asked you: ${said(entry, entry.text)}`,
+        // someone else's words stay one quoted string, so no line of theirs reads as another request
+        inert`${asker} asked you: ${ours(entry) ? asIs(entry.text) : JSON.stringify(entry.text)}`,
       ];
       const prompt = lines.map((line) => line.text).join("\n");
-      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController() }));
+      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController(), starterLimited: readOnly }));
       await this.deps.startTurn(local.id, threadId, prompt, entry.text, () => {
         if (this.running.get(threadId) === mine) void this.settled(threadId, false);
       }, readOnly, readOnly || sender !== room.me.id, quote?.author.name, lane);
@@ -327,7 +331,7 @@ export class MyRoomBotTurns {
       if (this.running.get(threadId) !== run || run.pictureAbort.signal.aborted) throw refused(409, "the turn was stopped");
       const bytes = await readFile(path);
       if (this.running.get(threadId) !== run || run.pictureAbort.signal.aborted) throw refused(409, "the turn was stopped");
-      const posted = await this.deps.client.botPicture(run.roomId, run.id, caption, run.entry.id, name, bytes, run.pictureAbort.signal);
+      const posted = await this.deps.client.botPicture(run.roomId, run.id, caption, run.entry.id, name, bytes, run.pictureAbort.signal, run.starterLimited);
       if (!posted.ok) throw refused(posted.status, posted.status === 404 && posted.error === "not found" ? "the host's Wink is too old for pictures from teammates' bots" : posted.error);
       const file = posted.value.files?.[0];
       if (!file) throw refused(503, "unavailable");
@@ -346,7 +350,7 @@ export class MyRoomBotTurns {
       if (stopped || !ok) return this.set(run.roomId, run.id, stopped ? undefined : { error: "failed" });
       const text = this.deps.messagesFor(threadId).slice(run.since).filter(shown).map((message) => message.text!.trim()).join("\n\n");
       if (!text) return this.set(run.roomId, run.id, undefined);
-      const posted = await this.deps.client.botSend(run.roomId, run.id, text, run.entry.id);
+      const posted = await this.deps.client.botSend(run.roomId, run.id, text, run.entry.id, run.starterLimited);
       setMyRoomBotTurn(run.roomId, run.id, threadId, posted.ok ? posted.value.seq : run.entry.seq);
       this.set(run.roomId, run.id, posted.ok ? undefined : { error: "failed" });
     } catch {

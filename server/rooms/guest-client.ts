@@ -95,6 +95,7 @@ const entrySchema = z.object({
   text: z.string().max(20_000),
   replyToId: id.optional(),
   turnRootId: id.optional(),
+  requestIds: z.array(id).max(1_000).optional().catch(undefined),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
   askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
@@ -569,13 +570,13 @@ export class GuestClient {
   }
 
   /** Posts this PC's bot answer under the bot's room name. */
-  botSend(roomId: string, id: string, text: string, replyToId?: string): Promise<GuestResult<JoinedEntry>> {
-    const body = JSON.stringify({ botId: id, text: text.slice(0, 20_000), ...(replyToId ? { replyToId } : {}), sendId: randomBytes(18).toString("base64url") });
+  botSend(roomId: string, id: string, text: string, replyToId?: string, starterLimited?: boolean): Promise<GuestResult<JoinedEntry>> {
+    const body = JSON.stringify({ botId: id, text: text.slice(0, 20_000), ...(replyToId ? { replyToId } : {}), starterLimited, sendId: randomBytes(18).toString("base64url") });
     return this.sendBotEntry(roomId, "bot-send", body);
   }
 
-  botPicture(roomId: string, id: string, text: string, replyToId: string, name: string, bytes: Buffer, signal: AbortSignal): Promise<GuestResult<JoinedEntry>> {
-    const metadata = Buffer.from(JSON.stringify({ botId: id, text: text.slice(0, 500), replyToId, name: name.slice(0, 200), sendId: randomBytes(18).toString("base64url") })).toString("base64url");
+  botPicture(roomId: string, id: string, text: string, replyToId: string, name: string, bytes: Buffer, signal: AbortSignal, starterLimited?: boolean): Promise<GuestResult<JoinedEntry>> {
+    const metadata = Buffer.from(JSON.stringify({ botId: id, text: text.slice(0, 500), replyToId, starterLimited, name: name.slice(0, 200), sendId: randomBytes(18).toString("base64url") })).toString("base64url");
     return this.sendBotEntry(roomId, "bot-picture", bytes, { metadata, signal });
   }
 

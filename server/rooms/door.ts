@@ -472,7 +472,8 @@ async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string
   const guest = still();
   if (guest?.roomId !== roomId || guest.person.id !== person.id) return answer(401, { error: "unauthorized" });
   const fields = record(body.value);
-  const { botId, text, replyToId, name } = fields ?? {};
+  const { botId, text, replyToId, name, starterLimited } = fields ?? {};
+  if (starterLimited !== undefined && typeof starterLimited !== "boolean") return answer(400, { error: "bad request" });
   const pictureName = typeof name === "string" ? name : null;
   const fileIds = picture && !upload ? fileIdsOf(fields?.fileIds) : [];
   if (typeof botId !== "string" || typeof text !== "string" || (replyToId !== undefined && typeof replyToId !== "string")) return answer(400, { error: "bad request" });
@@ -509,7 +510,7 @@ async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string
       earlier = sentAlready();
     }
     const entry = earlier?.roomEntryId ? roomEntry(roomId, earlier.roomEntryId)
-      : earlier ? null : teamBotSend(group, person, bot, text, replyToId, sendId, uploaded ? [uploaded] : fileIds);
+      : earlier ? null : teamBotSend(group, person, bot, text, replyToId, sendId, uploaded ? [uploaded] : fileIds, starterLimited);
     if (upload && earlier && (!entry?.files?.length || entry.replyToId !== replyToId || entry.text !== committedRoomText("bot", text))) {
       throw new RoomError(409, "sendId was used for another message");
     }

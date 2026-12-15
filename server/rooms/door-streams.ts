@@ -24,6 +24,7 @@ export interface DoorEntry {
   text: string;
   replyToId?: string;
   turnRootId?: string;
+  requestIds?: string[];
   files?: RoomFile[];
   typed?: string;
   askEnd?: AskEnd;
@@ -109,6 +110,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   text: entry.text,
   ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
   ...(bots && entry.turnRootId ? { turnRootId: entry.turnRootId } : {}),
+  ...(bots && entry.requestIds ? { requestIds: entry.requestIds } : {}),
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
   ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
@@ -148,7 +150,7 @@ function write(stream: DoorStream, chunk: string): void {
 }
 
 function frameText(stream: DoorStream, frame: DoorFrame): string {
-  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined }, stream.largeFiles !== false, stream.media !== false) } : frame;
+  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined, requestIds: stream.bots ? frame.entry.requestIds : undefined }, stream.largeFiles !== false, stream.media !== false) } : frame;
   return `data: ${JSON.stringify(sent)}\n\n`;
 }
 

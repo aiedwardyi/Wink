@@ -18,6 +18,8 @@ export interface JoinedEntry {
   text: string;
   replyToId?: string;
   turnRootId?: string;
+  /** Every request a host bot's line answers; an older host sends none. */
+  requestIds?: string[];
   files?: JoinedFile[];
   /** From a host that shows an unshared file by name; an older host sends none. */
   typed?: string;
