@@ -92,7 +92,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       };
     }
     try {
-      runtime = await openT3({ ...hooks, live });
+      runtime = await (host().openT3 ?? openT3)({ ...hooks, live });
       await runtime.resume(threadId);
       transfer = name && !binding.receipts.hasBinding(threadId) ? handoff(snapshot().messages) : "";
     } catch (error) {

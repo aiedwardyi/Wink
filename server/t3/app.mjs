@@ -45,14 +45,14 @@ function turns(bot) {
   return turnIndex(path.reverse().map(({ id, role, kind, text, at }) => ({ id, role, kind, text, at })));
 }
 
-export function createApp(options) {
+export function createApp(options, services = { openTools, startHost }) {
   const chats = new Map();
   let closing, tools;
   const engine = createEngine(async contexts => {
     await options.restoreAccounts();
     // Running chats stay bound to these tools while the engine restarts.
-    tools ??= await openTools(options.integrations);
-    return startHost(options.root, tools.mcpServers, options.claudeAccounts, options.codexAccounts, contexts);
+    tools ??= await services.openTools(options.integrations);
+    return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, options.codexAccounts, contexts);
   });
   async function server() {
     const current = engine.current();
@@ -78,7 +78,7 @@ export function createApp(options) {
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
     const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current,
-      bind: (...args) => tools.bind(...args), emit: starts.emit });
+      omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), emit: starts.emit });
     let commands = Promise.resolve();
     return {
       chat, stream, starts,
@@ -106,7 +106,7 @@ export function createApp(options) {
   }
   async function page(threadId, limit) {
     const session = await chats.get(threadId);
-    if (!session) return savedPage(options.root, threadId, limit);
+    if (!session) return options.record ? undefined : savedPage(options.root, threadId, limit);
     const { messages, activeLeafId } = session.chat.snapshot().bots[0];
     const start = Math.max(0, messages.length - (limit ?? messages.length));
     return { messages: messages.slice(start), hasMore: start > 0, activeLeafId };
@@ -137,6 +137,7 @@ export function createApp(options) {
     if (closing) throw new Refusal(409, "Chat unavailable");
     return run(async () => {
       await server();
+      await chat.beforeSend?.(source?.userMessage?.id);
       if (closing || target(bot.id, source)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
       return starts.send(chat, body, page, source, resolve);
@@ -145,7 +146,7 @@ export function createApp(options) {
   async function start(botId, text, source = {}, resolve) {
     const bot = target(botId, source);
     if (closing || !bot) throw new Refusal(409, "Chat unavailable");
-    const sendId = source.sendId ?? source.userMessage?.sendId ?? source.userMessage?.id ?? randomUUID();
+    const sendId = source.userMessage?.id ?? source.sendId ?? randomUUID();
     const body = { threadId: bot.threadId, sendId, text, replyToId: source.replyTo?.id ?? source.userMessage?.replyToId };
     return dispatch(bot, body, { source, resolve });
   }
@@ -225,7 +226,10 @@ export function createApp(options) {
           return chat.stop(target, body, false, page);
         }
         const edit = /^\/messages\/([\w.-]+)\/edit$/.exec(action);
-        if (method === "POST" && edit) return chat.retry(edit[1], body, page);
+        if (method === "POST" && edit) {
+          await chat.beforeSend?.();
+          return chat.retry(edit[1], body, page);
+        }
         const cancel = /^\/queue\/([\w.-]+)$/.exec(action);
         if (method === "DELETE" && cancel) return chat.stop(cancel[1], body, true, page);
       }

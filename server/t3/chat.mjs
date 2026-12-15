@@ -7,14 +7,15 @@ import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { chatFolder, history } from "./history.ts";
 import { createWorkers } from "./workers.mjs";
+import { mergeHistory, remoteContext } from "./record.ts";
 import { promptWithReply } from "../replies.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
 
-export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory }) {
+export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported }) {
   const { id: botId, threadId } = bot;
   const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });
-  const store = history(folder);
+  const store = history(folder, record && { ...record, threadId, omit });
   let connection, chat;
   const workers = createWorkers(botId, threadId, row => chat.worker(row));
   const current = () => {
@@ -48,14 +49,15 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       loadMemory: () => [],
       prepareProvider(persona, text, replyToId, internal) {
         const bot = current();
-        const instructions = persona + context(bot) + runtime.context();
+        const previous = runtime.context() || remoteContext(chat.snapshot().bots[0].messages, store.local);
+        const instructions = persona + context(bot) + previous;
         pin(bot);
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         const host = getHost();
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
         return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
-      history: store.recover(source && (() => source)),
+      history: await store.recover(source && (() => source)),
       command: (payload, scope) => runtime.approve(payload, scope),
       openRuntime: runtime.open,
     });
@@ -75,7 +77,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       }
       store.record(frame);
       emit(frame, page);
-    }, chatOptions);
+    }, { ...chatOptions, protectOutput: true, takeHistory: true });
     // A pane can report before its chat reopens after a restart.
     if (source) {
       const saved = new Set(chat.snapshot().bots[0].messages.map(row => row.id));
@@ -89,6 +91,14 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       refreshChoice() {
         const { messages: _, ...bot } = chat.snapshot().bots[0];
         emit({ kind: "bot", bot: decorate(bot) });
+      },
+      async beforeSend(exclude) {
+        await record?.pull?.(threadId);
+        await record?.settle?.(threadId);
+        if (store.refresh && !chat.snapshot().bots[0].busy) {
+          const rows = await store.refresh(exclude);
+          if (rows) await mergeHistory(chat, rows, threadId, imported);
+        }
       },
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);

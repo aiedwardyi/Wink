@@ -5,11 +5,13 @@ import type { ModelSelection } from "../contracts.ts";
 import type { StartTurnOptions } from "../index.ts";
 import type { StartedTurn } from "../send-receipt.ts";
 import type { chatLifecycle } from "./lifecycle.ts";
+import type { ChatRecord } from "./record.ts";
 
 type ChatBot = { id: string; threadId: string; name: string; cwd: string; modelSelection: object };
 
 export function createApp(options: {
   root: string;
+  record?: ChatRecord;
   restoreAccounts: () => Promise<unknown>;
   claudeAccounts: () => ReturnType<typeof claudeAccounts>;
   codexAccounts: () => ReturnType<typeof codexAccounts>;

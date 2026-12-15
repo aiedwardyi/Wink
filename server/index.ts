@@ -2,6 +2,7 @@
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
 import { chatRuntime } from "./t3/platform.ts";
+import { recoverChatRecords } from "./t3/history.ts";
 import { chatLifecycle } from "./t3/lifecycle.ts";
 import { chatBranch } from "./chat-branches.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -9502,6 +9503,11 @@ const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacke
 const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
   root: DATA_DIR,
+  record: {
+    store, clientMessage, pull: pullSyncedThread,
+    settle: threadId => threadSyncGate.enabled ? syncHold.settle(threadId) : Promise.resolve(),
+    schedule: threadId => { if (!threadSyncGate.enabled && threadSyncTarget(threadId)) scheduleThreadUpload(threadId); },
+  },
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
   codexAccounts: () => codexAccounts(cfg, accounts, botAccounts, registry),
@@ -9510,7 +9516,6 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
     if (!sameModelSelection(bot.pendingModelSelection ?? bot.modelSelection, selection)) limitWaits.cancel(id);
     store.patchBot(id, modelPickPatch(bot, selection));
   },
-  copiedHistory: (threadId) => store.activePath(threadId).map(clientMessage),
   lookup(id, byThread) {
     const bot = byThread ? store.botByThread(id) : store.bot(id);
     if (!bot) return;
@@ -11298,6 +11303,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 };
 
 startupTiming.mark("boot.sync");
+if (t3) {
+  if (threadSyncGate.enabled) initializeThreadSyncV2();
+  await recoverChatRecords(DATA_DIR, { store });
+}
 startupTiming.measure("sync", syncAllThreads);
 limitWaits.reconcile();
 void limitWaits.restoreLogins(id => registry.accountChecking(id) && registry.get(id)?.driverKind === "codex", startupTiming.waitFor("accounts"))

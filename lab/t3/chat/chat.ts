@@ -4,6 +4,7 @@ import { registerBranches, type Branch } from "./branches.ts";
 import { isEffortLevel, type RuntimeEvent } from "../../../server/contracts.ts";
 import { isEffortOffered } from "../../../shared/model-effort.ts";
 import { sameModelSelection } from "../../../shared/model-selection.ts";
+import { redactSecrets, redactSecretsInText, StreamSecretMasker } from "../../../shared/redact.ts";
 import type { Bot, InstanceInfo, Message, ModelSelection } from "../../../src/state/store-types.ts";
 
 export type Send = {
@@ -128,6 +129,8 @@ export const botId = "trial-bot";
 const trial = { botId, threadId };
 
 export type ChatOptions = {
+  protectOutput?: boolean;
+  takeHistory?: boolean;
   identity?: { botId: string; threadId: string };
   sidebar?: true;
   engine?: "codex" | "acp";
@@ -165,7 +168,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   let stopping: RunEvent[] | undefined;
   let closed = false;
   let readAt = 0;
-  const messages: Message[] = structuredClone(live?.history ?? []);
+  let messages: Message[] = options.takeHistory ? live?.history ?? [] : structuredClone(live?.history ?? []);
+  let output = options.protectOutput ? new StreamSecretMasker() : undefined;
   const paneReports = new Map<string, Message[]>();
   let latest = messages.findLast(row => row.role === "user");
   const queued = new Map<string, Attempt>();
@@ -199,6 +203,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   }
 
   function append(row: Message) {
+    if (output && row.from && row.text) row.text = redactSecretsInText(row.text);
     if (row.parentId === undefined) row.parentId = messages.at(-1)?.id ?? null;
     if (row.role === "user") latest = row;
     messages.push(row);
@@ -206,8 +211,14 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     live?.onMessages?.(structuredClone(messages));
   }
 
+  function protectedFrame(frame: Parameters<Publish>[0]) {
+    // SAFETY: a frame is an object at the root, where the filter only rewrites its fields.
+    return redactSecrets(frame) as Parameters<Publish>[0];
+  }
+
   // Wink's own chat keeps a question in the transcript as a card row, not in the activity feed.
   function project(frame: object, page?: string) {
+    if (output) frame = protectedFrame(frame);
     const event = (frame as { kind?: string; event?: Record<string, unknown> }).kind === "runtime"
       ? (frame as { event: Record<string, unknown> }).event : undefined;
     const requestId = event?.requestId as string;
@@ -232,7 +243,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (active.partial) write(runtimeFrame(active, {
       type: "content.delta", streamKind: "assistant_text", delta: active.partial,
     }));
-    if (page) live?.connection?.replay(write, page);
+    if (page) live?.connection?.replay(output ? (frame, target) => write(protectedFrame(frame), target) : write, page);
   }
 
   function finish(turn: Attempt, ok: boolean, usage?: RunEvent["usage"], retrying = false) {
@@ -242,7 +253,20 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     publish({ ...runtimeFrame(turn, { type: "turn.completed", ok, ...(usage && { usage }) }), ...(retrying && { retrying }) });
   }
 
+  function delta(turn: Attempt, text: string) {
+    if (!text) return;
+    turn.partial += text;
+    publish(runtimeFrame(turn, { type: "content.delta", streamKind: "assistant_text", delta: text }));
+  }
+
+  function endOutput(turn: Attempt) {
+    if (!output) return;
+    delta(turn, output.flush());
+    output = new StreamSecretMasker();
+  }
+
   function keepPartial(turn: Attempt, retrying = false) {
+    endOutput(turn);
     if (turn.partial.trim() || options.identity) {
       append({ id: randomUUID(), role: "bot", kind: "text", text: turn.partial, stopped: true, at: Date.now() });
     }
@@ -335,12 +359,14 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
         turn.waiting = false;
         announce();
       }
-      turn.partial += event.text;
-      publish(runtimeFrame(turn, { type: "content.delta", streamKind: "assistant_text", delta: event.text }));
-      onDelta?.(event, turn.partial);
+      const text = output ? output.push(event.text) : event.text;
+      delta(turn, text);
+      onDelta?.({ ...event, text }, turn.partial);
       return;
     }
     if (event.type === "interrupted") return interrupt(turn);
+    endOutput(turn);
+    if (output && event.text) event = { ...event, text: redactSecretsInText(event.text) };
     if (event.type === "done" && typeof event.text === "string") {
       append({ id: randomUUID(), role: "bot", kind: "text", text: event.text, at: Date.now() });
     } else if (event.type === "error" || event.type === "done") {
@@ -495,7 +521,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
             if (event.runId !== turn.runId || event.messageId !== id || event.attemptId !== turn.attemptId ||
                 event.attemptOrdinal !== turn.ordinal) continue;
             if (event.type === "interrupted" || event.type === "done" || event.type === "error") break;
-            if (event.type === "delta" && typeof event.text === "string") turn.partial += event.text;
+            if (event.type === "delta" && event.text) turn.partial += output ? output.push(event.text) : event.text;
           }
         }
         interrupt(turn);
@@ -531,6 +557,11 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       saved.helper = row.helper;
       publish({ kind: "message.patch", threadId, message: saved });
       live?.onMessages?.(structuredClone(messages));
+    },
+    replaceHistory(rows: Message[]) {
+      if (currentTurn()) throw new Refusal(409, "The chat has changed");
+      messages = rows;
+      latest = rows.findLast(row => row.role === "user");
     },
     peerReply(id: string, from: NonNullable<Message["from"]>, text: string) {
       if (!closed && text && !messages.some(row => row.id === id)) {

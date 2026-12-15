@@ -6,13 +6,14 @@ import { z } from "zod";
 
 import { closeMessageDb, messageDatabase } from "../message-db.ts";
 import { Store, type BotRecord, type Message, type StoreChange, type TaskRecord } from "../store.ts";
-import { CONFLICT_NOTICE, loadThreadSyncLedger, pullThread, saveThreadSyncLedger, uploadThread, type ThreadSyncHost } from "../thread-sync.ts";
+import { CONFLICT_NOTICE, loadThreadSyncLedger, markThreadDirty, pullThread, saveThreadSyncLedger, uploadThread, type ThreadSyncHost } from "../thread-sync.ts";
 import { ThreadSyncV2 } from "../thread-sync-v2.ts";
 import { createThreadSyncV2Store } from "../thread-sync-v2-store.ts";
 import { createThreadSyncV2Gate } from "../thread-sync-v2-gate.ts";
 import { createSyncEngine } from "../thread-sync-v2-engine.ts";
 import type { ContextCompactionV1 } from "../../shared/context-compaction.ts";
 import { testBootReads } from "./boot-rows.ts";
+import { chatFolder, history } from "../t3/history.ts";
 
 export interface TestArgs {
   threadId?: string;
@@ -82,6 +83,9 @@ const host = () => ({
 });
 const gate = createThreadSyncV2Gate(input.dataDir, "");
 const ledger = loadThreadSyncLedger(input.dataDir);
+if (!input.enabled && !input.auto) store.onBeforeWrite(threadId => {
+  if (markThreadDirty(ledger, threadId)) saveThreadSyncLedger(input.dataDir, ledger);
+});
 const v1: ThreadSyncHost = {
   folder: input.folder, dataDir: input.dataDir, deviceId: input.deviceId, ledger,
   saveLedger: () => saveThreadSyncLedger(input.dataDir, ledger),
@@ -139,6 +143,20 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
     let value: TestResult;
     const threadId = args.threadId ?? "thread";
     switch (method) {
+      case "chatRecord": {
+        const folder = chatFolder(input.dataDir, threadId);
+        mkdirSync(folder, { recursive: true });
+        const chat = history(folder, { store, threadId });
+        try {
+          const rows = await chat.recover(() => store.activePath(threadId));
+          if (args.text) chat.record({ kind: "message", message: { id: "native", at: Date.now(),
+            role: "user", kind: "text", text: args.text, parentId: rows.at(-1)?.id ?? null } });
+          value = rows.map(row => row.text).join("|");
+        } finally { chat.close(); }
+        break;
+      }
+      case "v1Upload": value = uploadThread(v1, "bot", threadId); break;
+      case "v1Pull": value = pullThread(v1, bot.id, "bot", threadId); break;
       case "seed": store.adoptSyncedTask(bot.id, { threadId, title: "Chat", createdAt: 1 }, args.rows ?? [], args.leaf ?? null, true); break;
       case "append": value = store.appendMessage(threadId, { role: args.role ?? "user", kind: "text", text: args.text, at: args.at ?? Date.now(), ...args.patch }); break;
       case "compaction": value = store.appendCompaction(threadId, args.compaction!); break;

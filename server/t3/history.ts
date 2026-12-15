@@ -1,17 +1,30 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
+import { setImmediate as yieldToServer } from "node:timers/promises";
 import { toggledReactions } from "../../shared/reactions.ts";
+
 import type { ModelSelection } from "../contracts.ts";
+import { redactBotAuthored, type Message as Row } from "../store.ts";
+import { redactSecretsInText } from "../redact.ts";
+import { chatRecord, transcriptRow, type ChatRecord, type Destination } from "./record.ts";
+import { chatFolder } from "./record-file.ts";
 
-type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null; from?: object;
-  replyToId?: string; reactions?: { emoji: string; by: string }[];
-  at: number; card?: { requestId?: string; dismissed?: boolean; answered?: string } };
-type Frame = { kind: string; message?: Row; event?: { type: string; delta?: string } };
+export { chatFolder };
+type Frame = { kind: string; message?: Row; event?: { type: string; streamKind?: string; delta?: string } };
 
-export function chatFolder(root: string, threadId: string) {
-  return join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
+export async function recoverChatRecords(root: string, record: ChatRecord) {
+  if (!existsSync(join(root, "chats"))) return;
+  for (const bot of record.store.bots) {
+    for (const { threadId } of record.store.tasks(bot.id)) {
+      const folder = chatFolder(root, threadId);
+      if (!existsSync(join(folder, "chat.sqlite")) || record.store.groupByThread(threadId)) continue;
+      const chat = history(folder, { ...record, threadId });
+      try { await chat.repair(); } finally { chat.close(); }
+      await yieldToServer();
+    }
+  }
 }
 
 // A phone refresh must not boot the engine or open a session for every bot.
@@ -31,17 +44,29 @@ export function savedPage(root: string, threadId: string, limit?: number) {
   }
 }
 
-export function history(root: string) {
+type Session = ReturnType<typeof createHistory>;
+export function history(root: string): Omit<Session, "recover"> & { recover(copiedHistory?: () => Row[]): Row[] };
+export function history(root: string, destination: Destination): Session;
+export function history(root: string, destination?: Destination) {
+  return createHistory(root, destination);
+}
+
+function createHistory(root: string, destination?: Destination) {
   const db = new DatabaseSync(join(root, "chat.sqlite"));
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
   `);
+  const copy = destination && chatRecord(db, destination);
   const get = db.prepare("SELECT body FROM state WHERE key = ?");
   const put = db.prepare("INSERT INTO state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body");
   const save = db.prepare("INSERT INTO messages VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body");
   const lookup = db.prepare("SELECT body FROM messages WHERE id = ?");
   function message(id: string): Row | undefined {
+    if (destination) {
+      const item = destination.store.row(destination.threadId, id);
+      if (item) return (destination.clientMessage ?? redactBotAuthored)(item);
+    }
     const row = lookup.get(id);
     return row && JSON.parse(String(row.body));
   }
@@ -55,35 +80,61 @@ export function history(root: string) {
     return db.prepare("SELECT body FROM messages ORDER BY rowid").all().map(row => JSON.parse(String(row.body)));
   }
   function record(frame: Frame) {
-    const { event, message } = frame;
-    if (message && (frame.kind === "message" || frame.kind === "message.patch")) {
+    const { event, kind } = frame;
+    if (frame.message && ["message", "message.patch", "message.deleted"].includes(kind)) {
+      copy?.drain();
+      if (copy && kind === "message" && frame.message.role === "user") {
+        // A legacy queue can have recorded this line already. Its attachment,
+        // timestamp and receipt belong in the native snapshot as well.
+        const accepted = message(frame.message.id);
+        if (accepted) Object.assign(frame.message, accepted);
+      }
+      const previous = kind === "message.patch" ? message(frame.message.id) : undefined;
+      const saved: Row = kind === "message.deleted"
+        ? { id: frame.message.id, at: frame.message.at, parentId: frame.message.parentId, role: "bot", kind: "text", summarized: true }
+        : redactBotAuthored(previous ? { ...previous, ...frame.message } : frame.message);
+      frame.message = saved;
       db.exec("BEGIN IMMEDIATE");
       try {
-        save.run(message.id, JSON.stringify(message));
-        if (frame.kind === "message" && !message.from) {
-          if (message.role === "user") {
-            if (read("partial") === null) put.run("partial", '""');
-          } else if (message.kind === "text" || message.kind === "activity") put.run("partial", "null");
+        save.run(saved.id, JSON.stringify(saved));
+        if (copy) put.run("pending", JSON.stringify({ key: randomUUID(), kind, message: saved }));
+        if (frame.kind === "message" && !saved.from) {
+          if (saved.role === "user") {
+            if (!copy && read("partial") === null) put.run("partial", '""');
+          } else if (saved.kind === "text" || saved.kind === "activity") put.run("partial", "null");
         }
         db.exec("COMMIT");
       } finally {
         if (db.isTransaction) db.exec("ROLLBACK");
       }
+      copy?.drain();
     } else if (event?.type === "turn.started" && read("partial") === null) {
       put.run("partial", '""');
-    } else if (event?.type === "content.delta" && event.delta) {
-      put.run("partial", JSON.stringify((read("partial") ?? "") + event.delta));
+    } else if (event?.type === "content.delta" && event.delta && (!event.streamKind || event.streamKind === "assistant_text")) {
+      put.run("partial", JSON.stringify(redactSecretsInText((read("partial") ?? "") + event.delta)));
     }
   }
+  async function recoverShared() {
+    await copy!.repair();
+    const rows = await copy!.readPath(destination!.omit);
+    const partial = read("partial");
+    if (partial !== null) {
+      const stopped: Row = { id: randomUUID(), parentId: rows.at(-1)?.id ?? null,
+        role: "bot", kind: "text", stopped: true, text: redactSecretsInText(partial), at: Date.now() };
+      record({ kind: "message", message: stopped });
+      rows.push(stopped);
+    }
+    return rows;
+  }
   function recover(copiedHistory?: () => Row[]) {
+    if (copy) return recoverShared();
     // Import the visible branch on first open. Old prompts are transcript
     // entries only. They do not belong to a live provider request here.
     if (copiedHistory && !read("imported") && !db.prepare("SELECT 1 FROM messages LIMIT 1").get()) {
       db.exec("BEGIN IMMEDIATE");
       try {
         for (const row of copiedHistory()) {
-          const item = row.card?.requestId && !row.card.answered
-            ? { ...row, card: { ...row.card, dismissed: true } } : row;
+          const item = transcriptRow(row);
           save.run(item.id, JSON.stringify(item));
         }
         put.run("imported", "true");
@@ -106,7 +157,14 @@ export function history(root: string) {
     }
     return rows();
   }
-  return { record, recover, message, react, selection: () => read("selection"),
+  function local(row: Row) {
+    const item = lookup.get(row.id);
+    if (!item) return false;
+    const prior: Row = JSON.parse(String(item.body));
+    return prior.text === row.text && prior.role === row.role && prior.parentId === row.parentId;
+  }
+  return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local,
+    message, react, selection: () => read("selection"),
     binding: () => read("binding"), bind: (value: { name?: string; cwd: string }) => put.run("binding", JSON.stringify(value)),
     meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),
     select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
