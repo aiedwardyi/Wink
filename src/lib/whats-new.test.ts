@@ -94,6 +94,11 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.338", "1.0.335")).toBe("1.0.338");
     expect(unseenRelease("1.0.338", "1.0.338")).toBeNull();
   });
+
+  it("shows the 1.0.338 tiles on 1.0.339 to whoever skipped 1.0.338, and to nobody twice", () => {
+    expect(unseenRelease("1.0.339", "1.0.335")).toBe("1.0.338");
+    expect(unseenRelease("1.0.339", "1.0.338")).toBeNull();
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {
