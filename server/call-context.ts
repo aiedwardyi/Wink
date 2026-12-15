@@ -24,10 +24,20 @@ function cappedLines<T>(items: readonly T[], bytes: number, label: string, lineF
 
 const needsUser = (ask: TaskAsk) => ask.status === "waiting-for-user" || ask.kind === "question";
 
+/** `read` may throw for one chat whose record will not read: the call gets the rest, told the list is incomplete. */
 export function callTaskContext(bot: Pick<BotRecord, "threadId" | "tasks">, read: (threadId: string) => TaskResumePacket | null): string {
   const threads = new Set(bot.tasks?.map((task) => task.threadId));
   threads.add(bot.threadId);
-  const records = [...threads].map((threadId) => read(threadId)).filter((record) => record !== null);
+  let unread = 0;
+  const records = [...threads].flatMap((threadId) => {
+    try {
+      return read(threadId) ?? [];
+    } catch (error) {
+      unread += 1;
+      console.error(`task state: ${threadId} could not be read for a call; left out`, error);
+      return [];
+    }
+  });
   if (!records.length) return "TASK RECORD: unavailable.";
   const selected = records.find((record) => record.threadId === bot.threadId);
   const blockers = selected?.blockers ?? [];
@@ -51,5 +61,6 @@ export function callTaskContext(bot: Pick<BotRecord, "threadId" | "tasks">, read
     }),
     ...cappedLines(blockers, 300, "blockers", (blocker) => `- blocker ${blocker.kind}: ${recordText(blocker.note)}`),
     ...(next ? [`Next action: ${recordText(next)}`] : []),
+    ...(unread ? [`Incomplete: ${unread} chat${unread === 1 ? "'s task record" : "s' task records"} could not be read.`] : []),
   ].join("\n");
 }

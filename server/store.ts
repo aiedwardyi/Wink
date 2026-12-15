@@ -19,7 +19,7 @@ import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
-import { latestTaskAsks } from "../shared/task-ask-list.ts";
+import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
 export { mentionedBots, roomResponders };
@@ -2437,13 +2437,12 @@ export class Store {
   otherChatAsks(botId: string, threadId: string, notOwner: ReadonlySet<string>): TaskAsk[] {
     const bot = this.bot(botId);
     if (!bot || notOwner.has(threadId)) return [];
-    const key = (ask: TaskAsk) => `${ask.at}\0${ask.ask}`;
-    const own = new Set((this.taskPacket(threadId)?.asks ?? []).map(key));
+    const own = this.taskPacket(threadId)?.asks ?? [];
     const threads = new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)]);
     threads.delete(threadId);
     // a chat whose record will not read sits out this turn's nudge
     const records = [...threads].filter((id) => !notOwner.has(id)).map((id) => viewTaskState(id, (thread) => this.taskPacket(thread))).filter((record) => record !== undefined);
-    return latestTaskAsks(records, (ask) => ask.ask).filter((ask) => isOpenAsk(ask) && !own.has(key(ask)));
+    return latestTaskAsks(records, (ask) => ask.ask).filter((ask) => isOpenAsk(ask) && !own.some((mine) => mine.at === ask.at && mine.ask === ask.ask && sameTaskAsk(mine, ask)));
   }
 
   /** `staged` is a send's write: readers have the record at once, and settleTaskPacket pays its fsync after the dispatch. `seen` holds the asks of queued records this one replaced and the closed asks its update trimmed. */

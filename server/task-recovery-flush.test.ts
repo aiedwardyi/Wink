@@ -427,7 +427,7 @@ describe("turn completion disposition after stop", () => {
 
   it("stages the send's record before dispatch and settles it when the dispatch ends", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
-    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true });", claimed);
+    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true, retain: true });", claimed);
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
     const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId, stagedPacket);");
     expect(staged).toBeGreaterThan(claimed);
@@ -435,11 +435,11 @@ describe("turn completion disposition after stop", () => {
     const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
     expect(send).toBeGreaterThan(dispatch);
     expect(settle).toBeGreaterThan(send);
-    expect(indexSource.split("{ staged: true }")).toHaveLength(2);
+    expect(indexSource.split("{ staged: true")).toHaveLength(2);
   });
 
   it("settles the staged record on every early return before the dispatch", () => {
-    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true });");
+    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true, retain: true });");
     const early = indexSource.slice(staged, indexSource.indexOf("const releaseStarting = takeStartingHold(bot.id);", staged));
     const exits = early.split("logSummaryWait();").slice(1);
     expect(exits).toHaveLength(6);

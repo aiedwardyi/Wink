@@ -1,10 +1,8 @@
-import type { TaskResumePacket } from "./task-state.ts";
-
 const unreadable = new Set<string>();
 
 /** A thread's task record for a view or a prompt: one that will not read is left out this time, logged once until it
  * reads again, and read afresh next time. Never for a write: there null means no record, and a new one would replace it. */
-export function viewTaskState(threadId: string, read: (threadId: string) => TaskResumePacket | null): TaskResumePacket | undefined {
+export function viewTaskState<T>(threadId: string, read: (threadId: string) => T | null): T | undefined {
   try {
     const packet = read(threadId) ?? undefined;
     unreadable.delete(threadId);

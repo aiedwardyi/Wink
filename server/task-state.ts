@@ -310,7 +310,7 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
     add(text, packet.asks);
     setMarks(path, kept);
   }
-  return { packet, next, text, alreadyStaged: stage?.text === text, superseded };
+  return { packet, next, text, alreadyStaged: stage?.text === text, superseded, marksPrepared: staging || text !== committed };
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
@@ -398,7 +398,14 @@ function commitPacket(path: string, serialized: string, saved: TaskResumePacket)
   writeFileAtomic(path, serialized, { mode: 0o600 });
   // An unchanged header cannot invalidate a different stage. Keep a matching one until its marks land.
   if (prepared.superseded) unlinkSync(stagedPath(path));
-  setMarks(path, prepared.next);
+  try {
+    setMarks(path, prepared.next);
+  } catch (error) {
+    // unchanged bytes: replacing the marks is the commit itself
+    if (!prepared.marksPrepared) throw error;
+    // the record landed with its versioned marks already beside it, so pruning them waits for the next save
+    console.error("task state: marks cleanup after a save failed; the next save prunes them", error);
+  }
   if (!prepared.superseded) dropStaged(path);
   return prepared.packet;
 }

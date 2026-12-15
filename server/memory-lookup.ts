@@ -20,6 +20,7 @@ import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 import { parseJson } from "./schema.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
+import { viewTaskState } from "./task-view.ts";
 import { DONE_LOG, IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
 
 // Its own file: bots.json and profile-sync.json are parsed strictly by older builds.
@@ -444,7 +445,8 @@ export function botAsks(
 ): TaskAsk[] {
   if (!bot) return [];
   const threads = new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)].filter((threadId) => !notOwner.has(threadId)));
-  return latestTaskAsks([...threads].flatMap((threadId) => read(threadId) ?? []), (ask) => ask.ask);
+  // a chat whose record will not read sits out; the rest still reach memory and the repos they cite
+  return latestTaskAsks([...threads].flatMap((threadId) => viewTaskState(threadId, read) ?? []), (ask) => ask.ask);
 }
 
 function parkedAsksFile(asks: readonly TaskAsk[], now: number): NoteFile | null {

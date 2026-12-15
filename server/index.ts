@@ -3325,14 +3325,18 @@ function fileTurnLeftovers(threadId: string, rows: readonly Message[]): void {
   if (left.length) saveHarnessAsks(threadId, (book) => fileLeftovers(book, left, Date.now()));
 }
 
-function persistTaskPacket(packet: TaskResumePacket, opts?: { staged?: boolean }, seen: readonly TaskAsk[] = []): TaskResumePacket | null {
+/** `retain`: a send whose line is already saved keeps its packet waiting when the save fails, so its prompt and
+ * completion read the new instruction; a packet already waiting is never dropped by a failed save. */
+function persistTaskPacket(packet: TaskResumePacket, opts?: { staged?: boolean; retain?: boolean }, seen: readonly TaskAsk[] = []): TaskResumePacket | null {
   const pending = pendingTaskPackets.get(packet.threadId);
   if (pending) clearTimeout(pending.timer);
   pendingTaskPackets.delete(packet.threadId);
+  const replaced = [...(pending?.seen ?? []), ...(pending?.packet.asks ?? []), ...seen];
   try {
-    return store.writeTaskPacket(packet, opts, [...(pending?.seen ?? []), ...(pending?.packet.asks ?? []), ...seen]);
+    return store.writeTaskPacket(packet, { staged: opts?.staged }, replaced);
   } catch (error) {
     console.error("task state: write failed", error);
+    if (pending || opts?.retain) queueTaskPacket(packet, replaced);
     return null;
   }
 }
@@ -3374,7 +3378,7 @@ function closeMergedAsks(botId: string, threadId: string, record: TaskResumePack
   };
 }
 
-function queueTaskPacket(packet: TaskResumePacket): void {
+function queueTaskPacket(packet: TaskResumePacket, seen?: TaskAsk[]): void {
   const pending = pendingTaskPackets.get(packet.threadId);
   if (pending) {
     pending.seen = [...(pending.seen ?? []), ...(pending.packet.asks ?? [])];
@@ -3386,7 +3390,7 @@ function queueTaskPacket(packet: TaskResumePacket): void {
     if (queued) persistTaskPacket(queued.packet);
   }, TASK_PACKET_FLUSH_MS);
   timer.unref?.();
-  pendingTaskPackets.set(packet.threadId, { packet, timer });
+  pendingTaskPackets.set(packet.threadId, { packet, timer, ...(seen?.length ? { seen } : {}) });
 }
 
 let turnClock = 0;
@@ -6172,7 +6176,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           now: userMessage.at,
           turnsAtWrite: task.usage?.turns ?? 0,
         });
-    stagedPacket = persistTaskPacket(packet, { staged: true });
+    stagedPacket = persistTaskPacket(packet, { staged: true, retain: true });
   }
 
   let summaryWait: SummaryWait | undefined;
@@ -8635,17 +8639,40 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
   const group = store.group(groupId);
   if (!group) throw Object.assign(new Error("no such group"), { status: 404 });
   const peopleOnly = Boolean(group.hosted && peopleOnlyRoom((group as HostedGroup).hosted.roomId));
-  // read before the line is saved: a record that will not read fails the send, never leaves a line unanswered
-  const previousTaskRecord = peopleOnly ? null : taskPacketForWrite(group.threadId);
-  // A shared group commits the host's line to the room, then answers it like any group.
-  const shared = group.hosted ? hostSend(group as HostedGroup, text, replyTo, sendId, roomFileIds, { answersCard, actedAt, waited, mentionIds, ...(answersCard ? { askedBy: askerId, sendSeq, sentAfterId } : {}) }).message : null;
-  if (shared && peopleOnly) return shared;
-  if (!shared && roomSetupPending(group, store.messagesFor(group.threadId).length)) {
-    throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
-  }
   // Capture the active thread once. Every queued responder below is bound to
   // this task even if another client asks to switch later.
   const threadId = group.threadId;
+  const members = group.memberIds
+    .map((id) => store.bot(id))
+    .filter((b): b is NonNullable<typeof b> => Boolean(b));
+  const availableMembers = members.filter((member) => !member.hidden);
+  const archived = members.filter((member) => member.hidden);
+  // a reply to an archived member addresses it unless the line tags someone else
+  const repliedArchived = archived.find((member) => member.id === replyTo?.from?.botId);
+  const addressedArchived = answersCard || !archived.length ? undefined : mentionedBots(text, members, mentionIds, [], "archived")[0]
+    ?? (repliedArchived && !roomResponders(text, members, { kind: "mentions" }, null, mentionIds).length ? repliedArchived : undefined);
+  const asker = availableMembers.find((member) => member.id === askerId);
+  // a people-only room never routes to a bot
+  let responders = peopleOnly ? [] : answersCard
+    ? (asker ? [asker] : [])
+    : groupResponders(group, text, members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, mentionIds);
+  // bot⇄bot channels: chipping in without a tag addresses the last speaker
+  if (!responders.length && group.dm && !answersCard && !addressedArchived) {
+    const lastSpeakerId = [...store.messagesFor(threadId)]
+      .reverse()
+      .find((msg) => msg.kind === "text" && msg.from)?.from?.botId;
+    const last = availableMembers.find((b) => b.id === lastSpeakerId) ?? availableMembers[0];
+    responders = last ? [last] : [];
+  }
+  // read before the line is saved, and only when a member here will answer it: a record that will not read fails the
+  // send, never leaves a line unanswered, and a line that wakes no one never needs it
+  const previousTaskRecord = responders.length ? taskPacketForWrite(threadId) : null;
+  // A shared group commits the host's line to the room, then answers it like any group.
+  const shared = group.hosted ? hostSend(group as HostedGroup, text, replyTo, sendId, roomFileIds, { answersCard, actedAt, waited, mentionIds, ...(answersCard ? { askedBy: askerId, sendSeq, sentAfterId } : {}) }).message : null;
+  if (shared && peopleOnly) return shared;
+  if (!shared && roomSetupPending(group, store.messagesFor(threadId).length)) {
+    throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
+  }
   const message = shared ?? store.appendMessage(threadId, {
     role: "user",
     kind: "text",
@@ -8664,15 +8691,6 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
   for (const memberId of group.memberIds) noteTalked(memberId);
   if (!group.dm) store.titleGroupTaskFromFirstMessage(group.id, text, threadId);
 
-  const members = group.memberIds
-    .map((id) => store.bot(id))
-    .filter((b): b is NonNullable<typeof b> => Boolean(b));
-  const availableMembers = members.filter((member) => !member.hidden);
-  const archived = members.filter((member) => member.hidden);
-  // a reply to an archived member addresses it unless the line tags someone else
-  const repliedArchived = archived.find((member) => member.id === replyTo?.from?.botId);
-  const addressedArchived = answersCard || !archived.length ? undefined : mentionedBots(text, members, mentionIds, [], "archived")[0]
-    ?? (repliedArchived && !roomResponders(text, members, { kind: "mentions" }, null, mentionIds).length ? repliedArchived : undefined);
   if (addressedArchived) {
     store.appendMessage(threadId, {
       role: "bot",
@@ -8682,18 +8700,6 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
         ok: false,
       },
     });
-  }
-  const asker = availableMembers.find((member) => member.id === askerId);
-  let responders = answersCard
-    ? (asker ? [asker] : [])
-    : groupResponders(group, text, members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, mentionIds);
-  // bot⇄bot channels: chipping in without a tag addresses the last speaker
-  if (!responders.length && group.dm && !answersCard && !addressedArchived) {
-    const lastSpeakerId = [...store.messagesFor(threadId)]
-      .reverse()
-      .find((msg) => msg.kind === "text" && msg.from)?.from?.botId;
-    const last = availableMembers.find((b) => b.id === lastSpeakerId) ?? availableMembers[0];
-    responders = last ? [last] : [];
   }
   if (!responders.length) {
     const defaultArchivedId = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
@@ -8732,7 +8738,7 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
         now: message.at,
         turnsAtWrite: 0,
       });
-  persistTaskPacket(taskRecord);
+  persistTaskPacket(taskRecord, { retain: true });
 
   const operation = beginGroupTurnOperation(groupId, threadId, taskRecord.instructionId);
   const prev = groupQueues.get(groupId) ?? Promise.resolve();

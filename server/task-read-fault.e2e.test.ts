@@ -2,7 +2,7 @@
 // loads with every other record, a send fails before its message is saved instead of leaving it unanswered, a room turn
 // does not stay working, and everything comes back once the record reads. task-read-fault-hook.ts injects the fault.
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -77,6 +77,7 @@ let held: { id: string; threadId: string };
 let other: { id: string; threadId: string };
 let room: { id: string; threadId: string };
 let tasked: { id: string; threadId: string; oldThreadId: string };
+let quiet: { id: string; threadId: string };
 
 beforeAll(async () => {
   home = createFixtureHome("omb-task-read-fault-");
@@ -119,12 +120,21 @@ beforeAll(async () => {
   const next = await api("POST", `/api/groups/${first.id}/tasks`, { title: "Next task" });
   expect(next.status, JSON.stringify(next.body)).toBe(201);
   tasked = { id: first.id, threadId: next.body.group.threadId, oldThreadId: first.threadId };
-  for (const threadId of [held.threadId, other.threadId, room.threadId, tasked.oldThreadId]) {
+  // a room that wakes only a tagged member; its tagged line made its record
+  const made = await api("POST", "/api/groups", { name: "Notes room", memberIds: [other.id], setup: { bulletin: "Be brief.", defaultResponder: { kind: "mentions" } } });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  quiet = made.body.group;
+  expect((await api("POST", `/api/groups/${quiet.id}/messages`, { text: "@Other say hello", mentionIds: [other.id] })).status).toBe(202);
+  await waitFor(async () => {
+    const row = (await list()).groups.find((candidate) => candidate.id === quiet.id);
+    return !row.working && replied(row.messages, "@Other say hello");
+  }, "the tagged reply in Notes room");
+  for (const threadId of [held.threadId, other.threadId, room.threadId, tasked.oldThreadId, quiet.threadId]) {
     await waitFor(() => existsSync(record(threadId)), `the saved record of ${threadId}`);
   }
   // a fresh start has read no record yet
   await stop();
-  for (const threadId of [held.threadId, room.threadId, tasked.oldThreadId]) writeFileSync(join(faults, threadId), "");
+  for (const threadId of [held.threadId, room.threadId, tasked.oldThreadId, quiet.threadId]) writeFileSync(join(faults, threadId), "");
   await start();
 }, 120_000);
 
@@ -197,3 +207,37 @@ it("brings every record back once it reads, and the send goes through", async ()
   expect((await api("POST", `/api/bots/${held.id}/messages`, { text: "and the pricing page" })).status).toBe(202);
   await waitFor(async () => replied((await list()).bots.find((row) => row.id === held.id).messages, "and the pricing page"), "the reply once the record reads");
 }, 60_000);
+
+it("keeps a room line that wakes no member while the room's record will not read", async () => {
+  const text = "FYI, the launch starts at noon";
+  const sent = await api("POST", `/api/groups/${quiet.id}/messages`, { text });
+  expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+  const row = (await list()).groups.find((candidate) => candidate.id === quiet.id);
+  expect(row.messages.filter((message: any) => message.text === text)).toHaveLength(1);
+  expect(row.working).toBe(false);
+}, 60_000);
+
+// a record already read: the send's own save is the first read that touches the disk (an older build's room save
+// never read it, so the fault may still be waiting once the reply is in)
+const answeredAgainst = async (threadId: string, text: string, send: () => Promise<{ status: number }>, rows: () => Promise<any>) => {
+  await list();
+  writeFileSync(join(faults, threadId), "1");
+  expect((await send()).status).toBe(202);
+  await waitFor(async () => {
+    const row = await rows();
+    return !(row.busy || row.working) && replied(row.messages, text);
+  }, `the reply to ${text}`);
+  rmSync(join(faults, threadId), { force: true });
+  const asked = (await rows()).messages.find((message: any) => message.role === "user" && message.text === text);
+  await waitFor(() => JSON.parse(readFileSync(record(threadId), "utf8")).instructionId === asked.id, `the record to name ${text}`);
+};
+
+it("answers a send and saves its record against the new message when that save fails once", async () => {
+  await answeredAgainst(other.threadId, "review the pricing", () => api("POST", `/api/bots/${other.id}/messages`, { text: "review the pricing" }),
+    async () => (await list()).bots.find((candidate) => candidate.id === other.id));
+}, 90_000);
+
+it("answers a room line and saves its record against the new line when that save fails once", async () => {
+  await answeredAgainst(tasked.threadId, "review the room pricing", () => api("POST", `/api/groups/${tasked.id}/messages`, { text: "review the room pricing" }),
+    async () => (await list()).groups.find((candidate) => candidate.id === tasked.id));
+}, 90_000);

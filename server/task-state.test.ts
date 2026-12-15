@@ -312,17 +312,20 @@ describe("task resume packets", () => {
       ["first stage stat", "lstatSync", ".json.staged", 1, true],
       ["marks read before the main write", "readFileSync", ".promises.json", 2, true],
       ["marks read after the main write", "readFileSync", ".promises.json", 3, false],
-    ] as const)("keeps a valid stage and its marks together when its %s fails during settlement", (_, call, end, nth, stillStaged) => {
+    ] as const)("keeps a valid stage and its marks together when its %s fails during settlement", (_, call, end, nth, beforeWrite) => {
       for (const delta of [0, 1]) {
         rmSync(dir, { recursive: true, force: true });
         mkdirSync(dir);
         const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
         const renamed = stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir });
-        const error = failRead(join(dir, "thread-1" + end), nth, "EIO", () => settleTaskResumePacket("thread-1", { dir }), { call });
+        let settled: unknown;
+        const error = failRead(join(dir, "thread-1" + end), nth, "EIO", () => (settled = settleTaskResumePacket("thread-1", { dir })), { call });
         expect(outcome(readTaskResumePacket("thread-1", { dir })), `+${delta} ms`).toEqual(["job-2", "A2", "A1"]);
-        expect(error).toMatchObject({ code: "EIO" });
-        // a fault after the main write already saved the record: its stage no longer matches and is dropped, not committed again
-        expect(settleTaskResumePacket("thread-1", { dir })).toEqual(stillStaged ? renamed : null);
+        // a fault after the main write is cleanup: the record and its versioned marks landed, so the save stands
+        if (beforeWrite) expect(error).toMatchObject({ code: "EIO" });
+        else expect([error, settled]).toEqual([undefined, renamed]);
+        // after the main write the stage no longer matches and is dropped, not committed again
+        expect(settleTaskResumePacket("thread-1", { dir })).toEqual(beforeWrite ? renamed : null);
         expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
         expect(existsSync(join(dir, "thread-1.json.staged"))).toBe(false);
       }
