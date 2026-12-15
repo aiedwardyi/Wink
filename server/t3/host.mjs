@@ -1,8 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
-import { randomUUID } from "node:crypto";
+import { createPickup } from "./pickup.mjs";
 import { freePort, launchConfigured } from "../../lab/t3/runtime/host.mjs";
 import { verify } from "../../lab/t3/runtime/release.mjs";
 import { chatRuntime } from "./platform.ts";
@@ -21,7 +20,7 @@ function ordered({ accounts, main, order }) {
   return accounts.filter(row => row.ready).sort((a, b) => rank(a.id) - rank(b.id));
 }
 
-export async function startHost(root, mcpServers, claudeAccounts) {
+export async function startHost(root, mcpServers, claudeAccounts, contexts = new Map(), options) {
   const runtime = chatRuntime();
   if (!runtime) throw new Error("Chat runtime unavailable on this platform");
   const binary = process.env.OMB_PACKAGED === "1"
@@ -60,19 +59,18 @@ export async function startHost(root, mcpServers, claudeAccounts) {
     T3CODE_PORT_DISCOVERY: "0", T3CODE_HOST: "127.0.0.1", T3CODE_PORT: String(port),
     DO_NOT_TRACK: "1", NO_COLOR: "1", DISABLE_AUTOUPDATER: "1",
   });
-  let input;
-  const pending = new Map();
+  let pickup;
   const server = await launchConfigured({
     root, port, env, cwd, executable: binary, browser: true,
     servingEnv: { NODE_OPTIONS: '--require="' + join(import.meta.dirname, "provider.cjs").replaceAll("\\", "/") + '"' },
     attach(child) {
-      input = child.stdin;
-      input.on("error", () => {});
-      createInterface({ input: child.stdout }).on("line", line => {
-        if (line.startsWith("wink:")) pending.get(line.slice(5))?.();
-      });
+      pickup = createPickup(root, options, contexts);
+      pickup.attach(child);
     },
-  });
+  }).catch(error => { pickup?.close(); throw error; });
+  async function close() {
+    try { await server.close(); } finally { pickup?.close(); }
+  }
   try {
     const { picker, native } = await hostCatalog(server, snapshot => {
       const providers = snapshot.providers.filter(p => p.enabled);
@@ -101,22 +99,9 @@ export async function startHost(root, mcpServers, claudeAccounts) {
         ? { type: "usage_limit_reached", message } : message;
       return chatUsageLimit("claude", failure, account.windows)?.usageLimit;
     }
-    async function prepare(instructions, text) {
-      const id = randomUUID();
-      try {
-        await new Promise((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error("Provider context unavailable")), 5000);
-          pending.set(id, () => { clearTimeout(timeout); resolve(); });
-          input.write(JSON.stringify({ id, instructions }) + "\n");
-        });
-      } finally {
-        pending.delete(id);
-      }
-      return { text: "[wink:" + id + "]\n" + text };
-    }
-    return { ...server, instances: picker, providers: native, route, usageLimit, prepare };
+    return { ...server, instances: picker, providers: native, route, usageLimit, prepareTurn: pickup?.prepareTurn, close };
   } catch (error) {
-    await server.close();
+    await close();
     throw error;
   }
 }

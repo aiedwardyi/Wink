@@ -35,6 +35,10 @@ function persona(bot, groupName, budget) {
   return result;
 }
 
+export function personalInstructions(bot, length) {
+  return persona(bot, undefined, maxMessage - reply.length - length);
+}
+
 function recall(rows, scope, budget) {
   if (!Array.isArray(rows)) throw new TypeError("Invalid memory");
   const mask = scope.groupId ? redactRoomMemory : redactSecretsInText;

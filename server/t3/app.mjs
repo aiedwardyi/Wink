@@ -49,7 +49,7 @@ export function createApp(options) {
   async function boot() {
     await options.restoreAccounts();
     tools = await openTools(options.integrations);
-    try { return await startHost(options.root, tools.mcpServers, options.claudeAccounts); }
+    try { return await startHost(options.root, tools.mcpServers, options.claudeAccounts, undefined, options); }
     catch (error) { tools.close(); throw error; }
   }
   function server() {

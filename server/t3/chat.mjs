@@ -55,6 +55,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       prepareProvider(persona, text, replyToId, internal) {
         const bot = current();
         pin(bot);
+        if (host.prepareTurn) return host.prepareTurn(bot, text, replyToId, internal);
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         const instructions = persona + context(bot);
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
