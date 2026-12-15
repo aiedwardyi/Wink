@@ -5,6 +5,9 @@ main[data-wink-inner] {
   font-size: 14px;
   --chat-content-max-width: 920px;
 }
+main[data-wink-inner] [data-orbit-transcript] [data-orbit-message] {
+  border-bottom-width: 0;
+}
 main[data-wink-inner] [data-user-message-bubble] {
   background: color-mix(in srgb, var(--color-accent) 10%, var(--color-app));
   border-color: color-mix(in srgb, var(--color-accent) 25%, var(--color-app));

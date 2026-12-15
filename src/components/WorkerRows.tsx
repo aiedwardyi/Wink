@@ -142,15 +142,18 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
   const open = expanded ?? localOpen;
   const jump = live && run.sessionId && onOpenTerminalPane ? run.sessionId : null;
   const direct = run.keepInList && jump;
+  // New chat leaves the transcript plain. In the Workers pane the list sets
+  // the border width on the whole row, including any expanded record.
+  const divider = !run.keepInList && "border-b border-hairline/40";
   const finished = state === "done" || state === "failed" || state === "ended";
   const where = finished ? "chat.launchRanIn" : live ? "chat.launchRunningIn" : "chat.launchFolder";
   return (
-    <div data-worker-run={run.id} className="flex w-full flex-col">
+    <div data-worker-run={run.id} className={cn("flex w-full flex-col", run.keepInList && "border-hairline/40")}>
       <button
         type="button"
         onClick={direct ? () => onOpenTerminalPane?.(direct) : onToggle ?? (() => setLocalOpen((v) => !v))}
         aria-expanded={direct ? undefined : open}
-        className="group flex w-full border-b border-hairline/40 py-0.5 text-left text-[13px]"
+        className={cn("group flex w-full", divider, "py-0.5 text-left text-[13px]")}
       >
         {/* A rounded fill on the button itself would curl the divider at its corners. */}
         <span className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-3 py-1.5 group-hover:bg-raised/50">
@@ -160,8 +163,8 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
       </button>
       <Fold open={open}>
         {/* pane text is untrusted; plain text only, never markdown */}
-        <div data-orbit-worker className={cn("flex flex-col gap-2 border-b border-hairline/40 py-2 pl-11.5 pr-3 text-[12.5px] leading-relaxed text-ink-secondary",
-          run.keepInList && "h-28 overflow-y-auto")}>
+        <div data-orbit-worker className={cn("flex flex-col gap-2", divider, "py-2 pl-11.5 pr-3 text-[12.5px] leading-relaxed text-ink-secondary",
+          run.keepInList && "max-h-28 overflow-y-auto")}>
           {run.folder && (jump ? (
             <button type="button" onClick={() => onOpenTerminalPane?.(jump)} className="self-start text-left underline-offset-2 hover:text-ink hover:underline">
               {t(where, { folder: run.folder })}

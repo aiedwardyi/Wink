@@ -137,7 +137,7 @@ describe("Wink Preview chat", () => {
     }
   });
 
-  it("lists native and delegated helpers and opens the record in either surface without a terminal", async () => {
+  async function helperRecords() {
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const host = document.createElement("div");
     const root = createRoot(host);
@@ -162,12 +162,17 @@ describe("Wink Preview chat", () => {
         await act(async () => button!.click());
         expect(host.querySelector(surface)?.textContent).toContain("Reviewed.");
       }
+      return host.innerHTML;
     } finally {
       await act(async () => root.unmount());
       rows.splice(2);
       bot.activeLeafId = "m2";
       vi.unstubAllGlobals();
     }
+  }
+
+  it("lists native and delegated helpers and opens the record in either surface without a terminal", async () => {
+    await helperRecords();
   });
 
   it("offers Usage and retry for a confirmed limit without the raw provider error", async () => {
@@ -205,6 +210,47 @@ describe("Wink Preview chat", () => {
   });
 
   const PLAYWRIGHT = process.env.PLAYWRIGHT;
+  async function chatStyles(html: string) {
+    const require = createRequire(import.meta.url);
+    const { compile } = await import("tailwindcss");
+    const sheet = (path: string) => ({ path, base: dirname(path), content: readFileSync(path, "utf8") });
+    const compiler = await compile(["styles.css", "components/T3Chat.css", "components/PaneTray.css"].map((css) => `@import "./src/${css}";`).join("\n"), {
+      base: process.cwd(),
+      loadStylesheet: async (id, base) => sheet(id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id)),
+    });
+    return compiler.build([...html.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) => names!.split(" ")));
+  }
+
+  it.skipIf(!PLAYWRIGHT)("leaves transcript rows unlined and draws only soft hairlines between listed helpers", async () => {
+    const html = await helperRecords();
+    const css = await chatStyles(html);
+    const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+    try {
+      const tab = await browser.newPage();
+      for (const skin of ["precision-arcade-light", "astra-dark", "github-dimmed"]) {
+        await tab.setContent(`<html data-skin="${skin}"><style>${css}</style><body>${html}</body></html>`);
+        const result = await tab.evaluate(() => {
+          const borders = (selector: string) => [...document.querySelectorAll(selector)].map(el => getComputedStyle(el))
+            .filter(style => style.borderBottomWidth !== "0px").map(style => style.borderBottom);
+          const sample = document.createElement("div");
+          sample.style.borderBottom = "1px solid color-mix(in oklab, var(--color-hairline) 40%, transparent)";
+          document.body.append(sample);
+          const record = document.querySelector("[data-worker-list] [data-orbit-worker]")!;
+          return {
+            chat: borders("[data-orbit-transcript] :is([data-worker-run], [data-worker-run] > button, [data-orbit-worker], [data-orbit-message])"),
+            list: borders("[data-worker-list] :is(li, [data-worker-run], [data-worker-run] > button, [data-orbit-worker])"),
+            soft: getComputedStyle(sample).borderBottom,
+            short: record.clientHeight < parseFloat(getComputedStyle(record).maxHeight),
+          };
+        });
+        expect.soft(result.chat, skin).toEqual([]);
+        expect.soft(result.list, skin).toEqual([result.soft, result.soft]);
+        expect.soft(result.short, skin).toBe(true);
+      }
+    } finally { await browser.close(); }
+  });
+
   it.skipIf(!PLAYWRIGHT)("paints a bot reply with the theme's bot bubble, the same as the regular chat", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
     vi.stubGlobal("fetch", () => new Promise(() => {}));
@@ -215,13 +261,7 @@ describe("Wink Preview chat", () => {
     }));
     vi.unstubAllGlobals();
     const require = createRequire(import.meta.url);
-    const { compile } = await import("tailwindcss");
-    const sheet = (path: string) => ({ path, base: dirname(path), content: readFileSync(path, "utf8") });
-    const compiler = await compile(["styles.css", "components/T3Chat.css"].map((css) => `@import "./src/${css}";`).join("\n"), {
-      base: process.cwd(),
-      loadStylesheet: async (id, base) => sheet(id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id)),
-    });
-    const css = compiler.build([...(preview + regular).matchAll(/class="([^"]*)"/g)].flatMap(([, names]) => names!.split(" ")));
+    const css = await chatStyles(preview + regular);
     const { chromium } = require(PLAYWRIGHT!);
     const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
     try {
