@@ -169,13 +169,14 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     publish(thread);
   }
 
-  async function resume(threadId) {
+  async function resume(threadId, initial) {
     ready();
     if (!validId(threadId)) throw new TypeError("Invalid threadId");
     const thread = getThread(threadId);
     const result = thread.pending.then(async () => {
       ready();
       await reconnect(thread);
+      if (!thread.id && initial) await openThread(thread, await select(live, initial));
       return scope(threadId);
     });
     thread.pending = result.catch(() => {});
@@ -200,6 +201,14 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       clientRequestId = reserved.key;
     }
     ready();
+    await openThread(thread, modelSelection);
+    const sent = await tools.call("t3_thread_send", {
+      threadId: thread.id, message, mode, clientRequestId,
+    });
+    return accept(thread, request, sent, clientRequestId, requesterId);
+  }
+
+  async function openThread(thread, modelSelection) {
     if (!thread.id) {
       const id = await launch(thread.key, modelSelection);
       const route = claim(thread, id);
@@ -223,9 +232,9 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     thread.selection = modelSelection;
     live?.onThread?.(thread.scope, thread.projection);
     ready();
-    const sent = await tools.call("t3_thread_send", {
-      threadId: thread.id, message, mode, clientRequestId,
-    });
+  }
+
+  async function accept(thread, { threadId, messageId, engine }, sent, clientRequestId, requesterId) {
     if (!validId(sent.messageId) || sent.threadId !== thread.id) throw new Error("Unexpected T3 send result");
     const result = receipt(sent);
     const { runId, delivery } = result;

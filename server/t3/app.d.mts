@@ -28,7 +28,7 @@ export function createApp(options: {
   ask: (botId: string, text: string, root?: string | null, source?: StartTurnOptions) => Promise<{ text: string; replied: boolean }>;
   reply: (threadId: string, id: string, from: { botId: string; name: string; color: string }, text: string) => void;
   launch: (threadId: string, row: object) => void;
-  handle: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
+  handle: (req: IncomingMessage, res: ServerResponse, url: URL, owner?: string) => Promise<void>;
   messageLookup: (method: string, url: URL) => boolean;
   page: (threadId: string, limit?: number) => Promise<{ messages: Message[]; activeLeafId: string | null; hasMore: boolean } | undefined>;
   react: (threadId: string, messageId: string, emoji: string, by: string) => Promise<Message | null | undefined>;

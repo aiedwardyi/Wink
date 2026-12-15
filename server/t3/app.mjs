@@ -7,6 +7,7 @@ import { startHost } from "./host.mjs";
 import { openTools } from "./tools.mjs";
 import { phoneMessage, threadStarts } from "./starts.mjs";
 import { savedPage } from "./history.ts";
+import { screenRoute } from "./screen.mjs";
 
 function channel() {
   const listeners = new Map();
@@ -141,11 +142,14 @@ export function createApp(options) {
     if (!session) return false;
     return session.run(() => session.starts.interrupt(session.chat, turnId));
   }
-  async function route(req, res, url) {
+  async function route(req, res, url, owner) {
     const { method, headers } = req;
     const path = url.pathname.replace(/^\/api(?:\/t3)?\//, "");
     const query = new URLSearchParams(url.search);
     if (closing) throw new Refusal(503, "Closing");
+    if (path === "screen" || path.startsWith("screen/")) {
+      return screenRoute(req, res, url, owner, options.lookup, getChat);
+    }
     if (path === "instances" && method === "GET") return json(res, 200, { instances: (await server()).instances });
     const match = /^(bots|threads)\/([\w.-]+)(\/.*)?$/.exec(path);
     const page = headers["x-trial-page"] ?? (path === "events" ? query.get("page") : null) ?? "local";
@@ -209,9 +213,9 @@ export function createApp(options) {
     json(res, 200, result);
   }
 
-  async function handle(req, res, url) {
+  async function handle(req, res, url, owner) {
     try {
-      await route(req, res, url);
+      await route(req, res, url, owner);
     } catch (error) {
       if (res.headersSent) return res.end();
       if (error instanceof Refusal) return json(res, error.status, { error: error.message });
