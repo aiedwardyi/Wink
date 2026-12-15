@@ -6,7 +6,14 @@ export function createApp(options: {
   root: string;
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;
   context: (bot: ChatBot) => string;
+  pin: (bot: ChatBot) => void;
+  integrations: (botId: string, threadId: string) => { agents: object; terminal: object | null };
+  started: (bot: ChatBot, turnId: string, root?: string | null) => void;
+  settled: (bot: ChatBot, turnId: string, ok: boolean) => void;
 }): {
+  ask: (botId: string, text: string, root?: string | null) => Promise<{ text: string; replied: boolean }>;
+  reply: (threadId: string, id: string, name: string, text: string) => void;
+  launch: (threadId: string, row: object) => void;
   handle: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
   close: () => Promise<void>;
 };

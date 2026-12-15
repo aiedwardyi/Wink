@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { recoverProjection } from "./resume-stream.mjs";
 
-const scratch = resolve(import.meta.dirname, "../../../.omb-scratch");
+import { scratch } from "../runtime/release.mjs";
 const registries = new WeakMap();
 const schema = `CREATE TABLE threads (
   threadId TEXT PRIMARY KEY,

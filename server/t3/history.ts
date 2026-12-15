@@ -28,7 +28,7 @@ export function history(root: string) {
         if (frame.kind === "message") {
           if (message.role === "user") {
             if (read("partial") === null) put.run("partial", '""');
-          } else if (message.kind !== "options") put.run("partial", "null");
+          } else if (message.kind === "text" || message.kind === "activity") put.run("partial", "null");
         }
         db.exec("COMMIT");
       } finally {
