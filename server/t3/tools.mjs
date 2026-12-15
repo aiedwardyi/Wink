@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { scrubbedEnv } from "../config.ts";
 
 // T3 supplies the native thread id. Keep Wink grants in the existing proxy processes.
 const relay = [
@@ -36,7 +37,7 @@ export async function openTools(integrations) {
         const tool = integrations(binding.botId, binding.threadId)[key];
         if (!tool) throw new Error();
         const child = spawn(tool.command, tool.args, { windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
-          env: { ...process.env, ...tool.env } });
+          env: { ...scrubbedEnv(process.env), ...tool.env } });
         child.once("error", () => socket.destroy());
         child.stdin.on("error", () => socket.destroy());
         socket.once("close", () => child.kill());
