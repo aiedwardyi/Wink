@@ -17,9 +17,11 @@ import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
 import { storedHead } from "./message-db.ts";
 import { mediaType } from "./linked-files.ts";
+import { workspaceDir } from "./workspace.ts";
+import { readProject } from "./map-project.ts";
 
 /** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
-export const MAP_ROUTES = ["live", "file", "repo", "flow", "commit", "raw"] as const;
+export const MAP_ROUTES = ["live", "file", "repo", "flow", "commit", "raw", "project"] as const;
 
 const paneSchema = z.object({ sessionId: z.string(), cwd: z.string(), label: z.string().nullable().optional(), baseHead: z.string().nullable().optional(), host: z.string().nullable().optional(), main: z.boolean().optional(), exited: z.boolean().optional() });
 
@@ -57,6 +59,7 @@ export interface MapPaneDeps {
   /** Where the last Git rows per checkout are kept across restarts. */
   flows?: string;
   folder?(botId: string): string | null | undefined;
+  project?(botId: string, threadId: string): string | undefined;
 }
 
 // The bot's own row lasts while a file it wrote is still unshipped there: uncommitted, unpushed or on an unmerged branch.
@@ -242,6 +245,12 @@ export function createMapPane(deps: MapPaneDeps) {
 
   async function handle(req: IncomingMessage, res: ServerResponse, botId: string, route: string, url: URL) {
     if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+    if (route === "project") {
+      const root = deps.project?.(botId, url.searchParams.get("threadId") ?? "");
+      if (!root) return json(res, 404, { error: "No such project" });
+      try { return json(res, 200, await readProject(root, url.searchParams)); }
+      catch { return json(res, 503, { error: "Could not read the project" }); }
+    }
     if (route === "live") return live(res, botId);
     const sessionId = url.searchParams.get("worker") ?? "";
     const path = url.searchParams.get("path") ?? "";
@@ -340,6 +349,7 @@ export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess
   return createMapPane({
     flows: join(DATA_DIR, "map-flows.json"),
     folder,
+    project: (botId, threadId) => store.bot(botId)?.threadId === threadId ? folder(botId) ?? workspaceDir(botId) : undefined,
     panes: async botId => {
       const bot = store.bot(botId);
       const bridge = access();
