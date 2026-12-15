@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 import { build, type Plugin } from "vite";
 import { pictureContext, shootPicture } from "../../../.claude/skills/verify-wink/picture-shots.mjs";
 import type { Message } from "../../../src/state/store-types.ts";
+import { TRANSCRIPT_TAIL_SIZE } from "../../../src/lib/transcript-window.ts";
 import { startBridge, type Assets } from "./bridge.ts";
 import { botId, instance } from "./chat.ts";
 import { eventFixture } from "./fixture.ts";
@@ -37,6 +38,7 @@ function history() {
   const launch = (id: string, name: string, extra?: Partial<Message>) =>
     add("launch", "Launched " + name + "\nWorking folder: private\nSession: " + id, extra);
   add("text", "릴리스 검토를 부탁합니다. " + ["fixture-project", "example.invalid"].join("@"), { role: "user" });
+  for (let i = 0; i < TRANSCRIPT_TAIL_SIZE; i++) add("text", "Update " + i);
   launch(sessionId, label);
   for (let i = 0; i < 100; i++) {
     add("note", "[pane aaaaaaaa] [" + label + "] from Wink (trial): Prompt", {
@@ -136,7 +138,7 @@ test("the isolated Wink row stays inert and only a confirmed worker opens in the
     const buttons = rows.locator("button");
     await rows.first().waitFor();
     assert.equal(await rows.count(), 5);
-    assert.equal(await rows.first().evaluate(el => el.closest("[data-mid]")?.getAttribute("data-mid")), "101");
+    assert.equal(await rows.first().evaluate(el => el.closest("[data-mid]")?.getAttribute("data-mid")), String(TRANSCRIPT_TAIL_SIZE + 101));
     assert.equal(await rows.locator("[aria-expanded], [data-fold], [data-orbit-worker], .lucide-chevron-down").count(), 0);
     assert.doesNotMatch((await rows.allTextContents()).join(""), /Prompt|private|Session:|\[pane/);
     assert.match(await rows.first().innerText(), /REVIEW[\s\S]+Sonnet 5\.5[\s\S]+Working/);
