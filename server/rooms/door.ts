@@ -92,10 +92,10 @@ let door: {
   snapshots: RateLimiter;
   connects: RateLimiter;
   names: RateLimiter;
+  helperUpdates: RateLimiter;
   reacts: RateLimiter;
   notices: RateLimiter;
   statuses: RateLimiter;
-  helperUpdates: RateLimiter;
   versions: Map<string, { version: number; shared: string }>;
   /** Group id to room id, for rooms that had a stream. */
   watched: Map<string, string>;
@@ -117,11 +117,11 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     snapshots: new RateLimiter(30, MINUTE, now),
     connects: new RateLimiter(10, MINUTE, now),
     names: new RateLimiter(10, MINUTE, now),
+    // Each helper sends two pulses a minute, plus reservations, starts and exits.
+    helperUpdates: new RateLimiter(1_200, MINUTE, now),
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
     statuses: new RateLimiter(60, MINUTE, now),
-    // Each helper sends two pulses a minute, plus reservations, starts and exits.
-    helperUpdates: new RateLimiter(1_200, MINUTE, now),
     versions: new Map(),
     watched: new Map(),
     status: new Map(),
