@@ -15,6 +15,7 @@ import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { hasEngineAccess } from "../../shared/model-selection.ts";
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
+import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -179,13 +180,22 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
   const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
     ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
+  const button = !ready && command;
+  const line = ready && instance && engineReady(instance) ? <><Check size={12} className="shrink-0 text-success" />{t("chat.engineReady", { name: instance.displayName })}</>
+    : failed ? t("engines.didntFinish") : null;
   return (
-    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-[13px] text-ink-secondary">
-      <span>{t("chat.codexAstraUpdate")}</span>
-      {!ready && command && <button type="button" className="text-accent underline disabled:opacity-60" title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
-        {status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
-      </button>}
-    </div>
+    <ChatGuide text={t("chat.codexAstraUpdate")}>
+      {(button || line) && (
+        <div aria-live="polite" className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-secondary">
+          {button && (
+            <button type="button" className={GUIDE_BUTTON} title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
+              <Download size={12} />{status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+            </button>
+          )}
+          {line && <span className="flex items-center gap-1.5">{line}</span>}
+        </div>
+      )}
+    </ChatGuide>
   );
 }
 
