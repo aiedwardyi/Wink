@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Atom, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hexagon, Leaf, MoonStar, Mountain, Orbit, Sparkle, Sparkles, Sun, X } from "lucide-react";
 import { shownModelSelection, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import { usageAccount } from "@/lib/accounts";
-import { modelLimitReached } from "@/lib/usage";
+import { modelLimitReached } from "../../shared/usage-limits.ts";
 import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { meterTarget } from "./ChatPlanMeters";

@@ -8,28 +8,9 @@ import { join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 
-export interface LocalHost {
-  id: string;
-  label: string;
-  baseUrl: string;
-  apiKey?: string;
-  apiKeyEnv?: string;
-}
+import { decodeInjectId, INJECT_SEP, LOCAL_HOSTS, LOCAL_MODEL_ID as MODEL_ID, localHost, type LocalHost } from "../../shared/local-models.ts";
 
-export const LOCAL_HOSTS: LocalHost[] = [
-  { id: "omlx", label: "oMLX", baseUrl: "http://127.0.0.1:8080/v1", apiKey: "omlx" },
-  { id: "ollama", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "ollama" },
-  { id: "local_ollama", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "ollama" },
-  { id: "exo", label: "EXO", baseUrl: "http://127.0.0.1:52415/v1", apiKey: "exo" },
-  { id: "lmstudio", label: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1", apiKey: "lm-studio" },
-  { id: "unsloth", label: "Unsloth", baseUrl: "http://127.0.0.1:8888/v1", apiKeyEnv: "UNSLOTH_STUDIO_AUTH_TOKEN" },
-  { id: "unsloth_api", label: "Unsloth", baseUrl: "http://127.0.0.1:8888/v1", apiKeyEnv: "UNSLOTH_STUDIO_AUTH_TOKEN" },
-];
-
-export const INJECT_SEP = "::";
-
-const HOST_BY_ID = new Map(LOCAL_HOSTS.map((host) => [host.id, host]));
-const MODEL_ID = /^[\w][\w./:+-]*$/;
+export { decodeInjectId, INJECT_SEP, LOCAL_HOSTS, localHost, type LocalHost };
 
 export interface InjectedModel {
   id: string;
@@ -68,20 +49,6 @@ export function contextWindowsFromPs(extra: unknown): Map<string, number> {
 
 export function encodeInjectId(host: string, model: string): string {
   return `${host}${INJECT_SEP}${model}`;
-}
-
-export function decodeInjectId(id: string | null | undefined): { host: string; model: string } | null {
-  if (!id) return null;
-  const sep = id.indexOf(INJECT_SEP);
-  if (sep <= 0) return null;
-  const host = id.slice(0, sep);
-  const model = id.slice(sep + INJECT_SEP.length);
-  if (!HOST_BY_ID.has(host) || !MODEL_ID.test(model)) return null;
-  return { host, model };
-}
-
-export function localHost(id: string): LocalHost | undefined {
-  return HOST_BY_ID.get(id);
 }
 
 export function injectedApiModel(id: string | null | undefined): string | null {
@@ -363,9 +330,8 @@ export async function mergeLocalInject(
   if (vitest === "true" && probe !== "1") return catalog;
   const extras = await probeLocalInjects(env, fetchImpl);
   if (!extras.length) return catalog;
-  const liveApiIds = new Set(extras.map((extra) => extra.model));
-  // A settings leftover that is just the API id of a live inject is not a
-  // second model — Custom should only offer the host:: row.
+  // A bare slug aliases the live inject only when it has no endpoint of its own.
+  const liveApiIds = new Set(catalog.baseUrlLoopback === undefined ? extras.map((extra) => extra.model) : []);
   const options = catalog.options
     .filter((option) => decodeInjectId(option.id) || !option.custom || !liveApiIds.has(option.id))
     .map((option) => ({ ...option }));
@@ -386,7 +352,7 @@ export async function mergeLocalInject(
       ...(extra.contextWindow ? { contextWindow: extra.contextWindow } : {}),
     });
   }
-  return { default: catalog.default, options };
+  return { ...catalog, options };
 }
 
 /** Point an OpenAI-compatible CLI at the injected host. */

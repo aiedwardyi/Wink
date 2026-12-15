@@ -16,10 +16,10 @@ import {
   sumUsage,
   usageDetail,
   usageLimitReset,
-  windowExpired,
   windowFillPercent,
   windowKind,
 } from "./usage";
+import { windowExpired } from "../../shared/usage-limits.ts";
 
 describe("usage formatting", () => {
   it("formats token counts compactly", () => {

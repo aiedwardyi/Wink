@@ -89,6 +89,25 @@ describe("joined.db", () => {
     expect(joinedRoom("r1")?.state?.roomName).toBe("New");
   });
 
+  it("fills an older owner's missing pin once and rejects stale or foreign state", () => {
+    saveJoined("r1", HOST, ME, KEY);
+    const owner = { ...ME, host: true as const };
+    setJoinedState("r1", { ...state(5), me: owner });
+    expect(setJoinedState("r1", { ...state(5, "Stale"), me: { ...owner, pinned: false } })).toBe(true);
+    expect(joinedRoom("r1")?.state?.roomName).toBe("Team");
+    setJoinedState("r1", { ...state(4), me: { ...owner, pinned: true } });
+    setJoinedState("r1", { ...state(5), teamBots: [], me: { ...owner, pinned: true } });
+    expect(joinedRoom("r1")?.state?.me.pinned).toBe(false);
+    setJoinedState("r1", { ...state(6), me: owner });
+    closeJoinedDb();
+    expect(joinedRoom("r1")?.state?.me.pinned).toBe(false);
+    saveJoined("r1", HOST, { id: "other", name: "Guest" }, KEY);
+    expect(setJoinedState("r1", { ...state(7), me: { ...owner, pinned: true } })).toBe(false);
+    expect(joinedRoom("r1")?.state).toBeNull();
+    setJoinedState("r1", { ...state(8), me: { id: "other", name: "Guest", pinned: true } });
+    expect(joinedRoom("r1")?.state?.me).not.toHaveProperty("pinned");
+  });
+
   it("returns the saved reply id with a joined line", () => {
     saveJoined("reply-room", HOST, ME, KEY);
     addJoinedEntries("reply-room", [entry(1), { ...entry(2), replyToId: "e1" }]);

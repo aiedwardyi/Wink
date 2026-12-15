@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
-import { resolveAutomaticSelection } from "./automatic-selection.ts";
+import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
+import { SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { closeMessageDb } from "./message-db.ts";
@@ -55,7 +56,9 @@ const selectionDeps = {
     resolve: (bot: { modelSelection: ModelSelection }) => bot.modelSelection,
     catalogInstanceId: (choice: ModelSelection) => choice.instanceId,
     normalizeEffort: (choice: ModelSelection) => choice,
+    automaticRoute: async (choice: ModelSelection) => choice,
   },
+  hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
 };
 
 const MODEL = "claude-opus-5-5";
@@ -899,7 +902,7 @@ describe("native send path", () => {
     const bot = store.createBot();
     const { id, threadId } = bot;
     const other = store.createTask(id, "Remaining", false)!;
-    const engine = { instanceId: "alternate", driverKind: "claudeAgent", defaultModel: MODEL, available: true, capabilities: {} };
+    const engine = { instanceId: "alternate", driverKind: "claudeAgent", defaultModel: MODEL, available: true, authenticated: true, capabilities: {} };
     let release!: () => void;
     const delayed = new Promise<void>(resolve => { release = resolve; });
     const reload = action === "delete during reload";

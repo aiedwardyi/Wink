@@ -27,7 +27,7 @@ import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { LanguagePicker } from "./LanguagePicker";
 import { useI18n } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
-import { PhoneLinkSettings } from "./PhoneLinkSettings";
+import { mobileDevices, PhoneLinkSettings } from "./PhoneLinkSettings";
 import { PhoneNotificationSettings } from "./PhoneNotificationSettings";
 import { loadSidebarSide, saveSidebarSide, type SidebarSide } from "@/lib/sidebar-preferences";
 import { isPhone, PHONE_SHEET_MAX, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
@@ -438,8 +438,7 @@ export function SettingsModal({
   const backRef = useRef(back);
   useEffect(() => { backRef.current = back; }, [back]);
   useBackLayer(!closing && phone && page, back);
-  // The Model Index list needs the whole phone screen.
-  const fill = phone && page && section === "models-index";
+  const fill = phone && page && (section === "models-index" || (section === "companion" && mobileDevices(phone)));
   const dialogRef = useRef<HTMLDivElement>(null);
   const activityWaved = useRef(false);
   useSettingsSwipe(dialogRef, phone && !closing, phone && page ? section : false, back);
@@ -650,7 +649,7 @@ export function SettingsModal({
           </div>
           {phone && section === "themes" && <div className="flex justify-end px-5 pb-3"><GeometryPicker /></div>}
 
-          <div className={cn("flex flex-1 flex-col gap-4 overflow-y-auto px-5 pb-5", fill && "px-4 pb-0")}>
+          <div className={cn("flex flex-1 flex-col gap-4 overflow-y-auto px-5 pb-5", fill && section === "models-index" && "px-4 pb-0")}>
             {section === "account" && (
               <>
                 <Card>

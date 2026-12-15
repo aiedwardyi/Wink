@@ -90,7 +90,7 @@ let door: {
   reacts: RateLimiter;
   notices: RateLimiter;
   statuses: RateLimiter;
-  versions: Map<string, { version: number; shared: string }>;
+  versions: Map<string, { version: number; ownerVersion: number; shared: string; pinned: boolean }>;
   /** Group id to room id, for rooms that had a stream. */
   watched: Map<string, string>;
   /** The last status frame per room, and the host's own bot answering now. */
@@ -222,26 +222,36 @@ function sharedState(group: HostedGroup) {
   };
 }
 
-/** Full state for one viewer. The version moves only when what everyone sees changed. */
-function doorState(group: HostedGroup, person: RoomPerson): DoorState {
+/** Pin changes advance only the owner's stream. */
+function versionedState(group: HostedGroup) {
   const roomId = group.hosted.roomId;
   const shared = sharedState(group);
   const text = JSON.stringify(shared);
   const last = door!.versions.get(roomId);
-  const version = last?.shared === text ? last.version : Math.max((last?.version ?? 0) + 1, Date.now());
-  door!.versions.set(roomId, { version, shared: text });
-  return { version, ...shared, me: person.host ? { id: person.id, name: shared.host, host: true } : { id: person.id, name: person.name }, myAsks: [] };
+  const pinned = Boolean(group.pinned);
+  const sameShared = last?.shared === text;
+  const unchanged = sameShared && last.pinned === pinned;
+  const version = sameShared ? last.version : Math.max((last?.version ?? 0) + 1, Date.now());
+  const ownerVersion = unchanged ? last.ownerVersion : Math.max((last?.ownerVersion ?? 0) + 1, Date.now());
+  door!.versions.set(roomId, { version, ownerVersion, shared: text, pinned });
+  return { shared, pinned, version, ownerVersion, sameShared, unchanged };
+}
+
+function doorState(group: HostedGroup, person: RoomPerson, state = versionedState(group)): DoorState {
+  const { shared, pinned, version, ownerVersion } = state;
+  const me = person.host ? { id: person.id, name: shared.host, host: true as const, pinned } : { id: person.id, name: person.name };
+  return { version: person.host ? ownerVersion : version, ...shared, me, myAsks: [] };
 }
 
 function pushRoomState(roomId: string): void {
   const group = doorGroup(roomId);
   if (!group) return;
-  const last = door!.versions.get(roomId);
-  if (last && last.shared === JSON.stringify(sharedState(group))) return;
+  const state = versionedState(group);
+  if (state.unchanged) return;
   const people = roomPeople(roomId, true);
   sendDoorState(roomId, (personId) => {
     const person = people.find((candidate) => candidate.id === personId);
-    return person ? doorState(group, person) : null;
+    return person && (!state.sameShared || person.host) ? doorState(group, person, state) : null;
   });
 }
 

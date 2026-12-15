@@ -90,15 +90,17 @@ describe.each([
         dispatch({ type: "hydrate", bots, groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
       });
     }
-    await act(async () => dispatch(open));
+    // Stay in one turn so even a cached import cannot replace the cover before its exit.
+    act(() => dispatch(open));
     expect(cover()?.className).toContain(`fixed inset-0 ${z}`);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await act(async () => by === "tap"
-      ? cover()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
-      : window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    act(() => {
+      if (by === "tap") cover()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
     expect(cover()?.dataset.closing).toBe("true");
-    await act(async () => vi.advanceTimersByTime(PRESENCE_EXIT_MS));
+    act(() => { vi.advanceTimersByTime(PRESENCE_EXIT_MS); });
     expect(cover()).toBeNull();
 
     vi.useRealTimers();

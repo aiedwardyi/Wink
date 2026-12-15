@@ -17,6 +17,7 @@ import { parseCodexAccount, type CodexAccount } from "./codex-account.ts";
 import { codexDirect } from "./codex-direct.ts";
 
 import type { ModelCatalog } from "../contracts.ts";
+import { isAllowedOrigin } from "../http-helpers.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { mergeLocalInject } from "./local-inject.ts";
 
@@ -251,6 +252,7 @@ interface CodexProvider {
   name?: string;
   baseUrl?: string;
   envKey?: string;
+  requiresOpenAIAuth: boolean;
 }
 
 interface CodexToml {
@@ -278,7 +280,10 @@ function parseCodexToml(text: string): CodexToml {
     .filter(([id]) => PROVIDER_ID.test(id))
     .map(([id, value]) => {
       const fields = tomlTable(value);
-      return { id, name: tomlString(fields.name), baseUrl: tomlString(fields.base_url), envKey: tomlString(fields.env_key) };
+      return {
+        id, name: tomlString(fields.name), baseUrl: tomlString(fields.base_url), envKey: tomlString(fields.env_key),
+        requiresOpenAIAuth: fields.requires_openai_auth === true,
+      };
     });
   return { model: tomlString(config.model), modelProvider: tomlString(config.model_provider), providers };
 }
@@ -478,6 +483,11 @@ export async function readCodexModelCatalog(
   if (!mainText) return mergeLocalInject(official, env, fetchImpl);
 
   const main = parseCodexToml(mainText);
+  // thread/start uses the active config. A cached slug or a provider in a
+  // different profile is not evidence of this CLI's destination.
+  const providerLoopback = Object.fromEntries(main.providers.flatMap(({ id, baseUrl }) =>
+    baseUrl ? [[id, isAllowedOrigin(baseUrl)]] : [],
+  ));
   if (main.model && (!main.modelProvider || main.modelProvider === OFFICIAL_CODEX_PROVIDER)) main.model = currentModel("codex", main.model);
   const known = new Map(main.providers.map((provider) => [provider.id, provider]));
   const named = collectCatalogNames(home);
@@ -546,6 +556,8 @@ export async function readCodexModelCatalog(
   return mergeLocalInject(
     {
       default: configured && seen.has(configured) ? configured : official.default,
+      providerLoopback,
+      openAIAuthProviders: main.providers.filter((provider) => provider.requiresOpenAIAuth).map((provider) => provider.id),
       options,
     },
     env,

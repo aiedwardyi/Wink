@@ -10,7 +10,8 @@ import { EASE_ENTRANCE, EASE_SOFT, MOTION_FAST_MS, MOTION_LARGE_MS } from "@/lib
 import { reducedMotion } from "@/lib/phone-swipe";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
-import { museReading, resetCompact, windowExpired } from "@/lib/usage";
+import { museReading, resetCompact } from "@/lib/usage";
+import { windowExpired } from "../../shared/usage-limits.ts";
 import { refreshUsage, useAutoRefresh, useRefreshKey, useRefreshPending } from "@/lib/usage-auto-refresh";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine, UsageBoardEvent, UsageBoardWindow } from "@/lib/usage-board";
 import { checkedMain, requestMain, type UsageBoardState } from "@/lib/usage-board-client";
