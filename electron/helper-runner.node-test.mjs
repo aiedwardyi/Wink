@@ -7,6 +7,28 @@ import { dirname, join } from "node:path";
 import { helperLine, helperScript } from "./helper-runner.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 
+test("registered helper paths and arguments keep every Windows single quote exactly once", () => {
+  for (const mark of ["'", "‘", "’", "‚", "‛"]) {
+    const executable = `C:\\Users\\O${mark}Connor\\claude.exe`;
+    const args = [`Review A${mark}B and C${mark}${mark}D`, "--settings", `D:\\it${mark}s here.json`];
+    const run = "a".repeat(36);
+    const line = helperLine(run, { executable, args }, undefined, { PATH: "" });
+    assert.equal(Buffer.from(line.split(" ").at(-1), "base64").toString("utf16le"), helperScript(run, [executable, ...args]));
+  }
+});
+
+test("rewritten Windows notifications keep the script policy and the remote mailbox path", async () => {
+  const host = { ssh: "work", root: "D:/work", account: "fixture@example.invalid", enabled: true };
+  const remote = createRemoteHosts({
+    hosts: () => ({ work: host }),
+    ssh: async () => JSON.stringify({ account: host.account, free: 16 * 1024 ** 3 }),
+  });
+  const line = await remote.open({ name: "work", command: "codex -c 'notify=old' 'review'", run: "a".repeat(36), slot: { port: 40123, starting: 0 } });
+  const script = Buffer.from(line.match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
+  assert.doesNotMatch(script, /notify=old/);
+  assert.match(script.replaceAll("''", "'"), /notify=\['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','D:\/work\/bin\/orbit-msg.ps1','--notify','last-assistant-message'\]/);
+});
+
 test("managed helper wraps literal arguments before clearing launch-only variables", () => {
   const worker = { executable: "codex", args: ["review & compare"], clearEnv: ["LAUNCH_ONLY"] };
   const line = helperLine("a".repeat(36), worker, undefined, { PATH: "" });

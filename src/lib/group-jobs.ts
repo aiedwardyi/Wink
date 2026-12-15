@@ -34,6 +34,8 @@ export interface OfflineJob {
   question?: boolean;
   /** The last line known when the bot was present. */
   through?: string;
+  /** Request behind the last update, even if that update is later hidden. */
+  round?: string;
   /** When that line was said, to place a later reply once the line is gone. */
   heard?: number;
 }
@@ -140,7 +142,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   const lastReply = input.offline?.length ? new Map<string, number>() : undefined;
   lines.forEach((row, at) => {
     const bot = row.author.kind === "bot" ? botOf.get(row.author.id) : undefined;
-    if (lastReply && bot && !row.progress && (row.end || row.tie)) lastReply.set(bot.id, at);
+    if (lastReply && bot && !row.progress && row.tie) lastReply.set(`${row.tie}:${bot.id}`, at);
     const asked = row.tie === undefined ? undefined : index.get(row.tie);
     if (!bot || asked === undefined || asked >= at || row.progress) return;
     const made = jobs.get(`${row.tie}:${bot.id}`) ?? job(asked, bot, "done");
@@ -181,7 +183,9 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     // A line hidden since (a turn's answer covers its notes) or deleted is placed by when it was said.
     const after = (at: number) => through === undefined ? lost.heard === undefined || lines[at]!.at > lost.heard : at > through;
     if (!lost.question) {
-      const reply = lastReply?.get(bot.id);
+      const tail = through === undefined ? undefined : lines[through];
+      const round = lost.round ?? tail?.tie ?? lost.through;
+      const reply = round ? lastReply?.get(`${round}:${bot.id}`) : undefined;
       if (reply !== undefined && after(reply)) continue;
       // its last update is the last line heard while it was here, not when it started
       const row = add({ ...lost, since: Math.max(lost.since ?? 0, lost.heard ?? 0) }, "unreachable");

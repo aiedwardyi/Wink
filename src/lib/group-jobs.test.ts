@@ -26,6 +26,21 @@ const hostSays = (id: string, at: number, text: string, more: Partial<Message> =
 const botSays = (id: string, at: number, bot: { id: string; name: string } | null, text: string, more: Partial<Message> = {}) =>
   ({ id, at, role: "bot", kind: "text", text, ...(bot ? { from: { botId: bot.id, name: bot.name, color: "blue" } } : {}), ...more }) as Message;
 
+it.each(["cancelled", "failed"] as const)("keeps disconnected work when an earlier ask ends late as %s", end => {
+  const lines = [say("old", 1, ben), say("current", 2, ben), say("late", 3, pixel, { tie: "old", end })];
+  const read = (rows: JobLine[], live = false) => workerJobs(input(rows, {
+    live, offline: [{ id: pixel.id, since: 2, through: "current", heard: 2 }],
+  }));
+  expect(read(lines)).toMatchObject([{ botId: pixel.id, state: "unreachable" }]);
+  // A reconnect without a fresh presence frame still carries the offline row.
+  expect(read(lines, true)).toMatchObject([{ botId: pixel.id, state: "unreachable" }]);
+  expect(workerJobs(input(lines, { live: true, offline: [] }))).toEqual([]);
+  for (const result of [undefined, "failed", "cancelled"] as const) {
+    const done = say("done", 4, pixel, { tie: "current", end: result });
+    expect(read([...lines, done, say("older", 5, pixel, { tie: "old", end })])).toEqual([]);
+  }
+});
+
 it("G2 paging in an unrelated cancelled ask leaves the current room question waiting", () => {
   const entries: JoinedEntry[] = [
     { seq: 1, id: "old", at: 1, author: ben, text: "@Pixel check the old headline" },

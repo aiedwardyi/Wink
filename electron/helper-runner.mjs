@@ -1,4 +1,4 @@
-import { quoteWindows } from "./worker-session.mjs";
+import { isWindowsQuote, quoteWindows } from "./worker-session.mjs";
 import { managedWorkerCommand } from "./terminal-worker.mjs";
 import { parseCmdShim, windowsFile, windowsNode } from "../shared/windows-path.mjs";
 
@@ -10,7 +10,8 @@ export function helperArgv(command) {
   while (rest) {
     const match = /^(?:'((?:[^']|'')*)'|"([^"$`]*)"|([^\s'"$;&|<>(){}`]+))(?=\s|$)/.exec(rest);
     if (!match) throw new Error("Use literal arguments in a single worker command");
-    argv.push(match[1]?.replaceAll("''", "'") ?? match[2] ?? match[3]);
+    const literal = match[1]?.replace(/(.)\1/gu, (pair, mark) => isWindowsQuote(mark) ? mark : pair);
+    argv.push(literal ?? match[2] ?? match[3]);
     rest = rest.slice(match[0].length).trimStart();
   }
   if (!argv.length) throw new Error("Missing worker executable");

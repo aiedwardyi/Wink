@@ -685,6 +685,22 @@ it.each(['options','text','no-prior'])('real last stream close with %s tail cont
  await delta({room:presence(),messages:[...messages,{...previous,id:'latest',at:ask.at+4,replyToId:'now',roomEntryId:'e-latest'}]})
  expect(rows().find(r=>r[0]==='live:peer')).toBeUndefined()
 })
+it("keeps the disconnected round when a late cancellation was the last presence update", async () => {
+  motion();
+  const old = line("old", { id: "host", kind: "host", name: "Host" }, "Previous task");
+  const current = { ...old, id: "now", roomEntryId: "e-now", at: old.at + 1, text: "New task" };
+  const reply = { id: "late", role: "bot", kind: "text", at: old.at + 2, text: "Cancelled.", author: { kind: "bot", id: "peer", name: "Remote", owner: owner.id }, replyToId: old.id, roomEntryId: "e-late", askEnd: "cancelled" };
+  const room = { ...roomWith(true, true), working: [{ id: "peer", since: current.at }] };
+  await startHost([{ ...groupA, messages: [old, current], room }]);
+  await hot();
+  await delta({ room, messages: [old, current, reply] });
+  await delta({ room: roomWith(false, false) });
+  expect(rows()).toEqual([["live:peer", "unreachable", "-"]]);
+  const done = { ...reply, id: "done", roomEntryId: "e-done", at: old.at + 3, replyToId: current.id, text: "Done.", askEnd: undefined };
+  await delta({ room: roomWith(false, false), messages: [old, current, reply, done] });
+  expect(rows()).toEqual([]);
+});
+
 it('host peer row stays when the line it was lost at is summarized or deleted',async()=>{
  motion()
  const ask=line('old',{id:'host',kind:'host',name:'Host'},'Previous task')

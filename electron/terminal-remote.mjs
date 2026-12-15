@@ -149,7 +149,7 @@ export function createRemoteHosts({ hosts, ssh = runSsh, now = Date.now }) {
         for (let i = 1; i < argv.length; i++) {
           if (argv[i] === "-c" && /^notify\s*=/.test(argv[i + 1])) argv.splice(i--, 2);
         }
-        argv.push("-c", `notify=['powershell.exe','-NoProfile','-File','${bin}/orbit-msg.ps1','--notify','last-assistant-message']`);
+        argv.push("-c", `notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','${bin}/orbit-msg.ps1','--notify','last-assistant-message']`);
       } else argv.push("--settings", bin + "/claude-worker.json", "--strict-mcp-config");
       const launch = run ? helperScript(run, argv) : codex ? "& " + argv.map(quoteWindows).join(" ") : undefined;
       const deadline = now() + OPEN_MS;

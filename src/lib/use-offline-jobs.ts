@@ -36,22 +36,32 @@ function pendingJobs(view: Room | null | undefined, last?: Pending) {
     ? owner !== seat && people.has(owner) && owners.get(id) === owner
     : bots.has(id);
   const offline: OfflineJob[] = [];
+  const previous = new Map<string, OfflineJob>();
   if (last && last.roomId === roomId && last.threadId === threadId && last.seat === seat && last.host === host) {
     for (const job of last.jobs) {
       if (!eligible(job.id, job.owner)) continue;
+      if (!job.question) previous.set(job.id, job);
       if (!confirmed || (job.owner && !online.has(job.owner))) offline.push(job);
     }
   }
   const jobs = new Map(offline.map(job => [job.id, job]));
   if (confirmed) {
-    const tail = joined ? joined.entries.at(-1) : group?.messages.findLast((message) => hostJobLine(message, ""));
+    const entry = joined?.entries.at(-1);
+    const message = group?.messages.findLast((row) => hostJobLine(row, ""));
+    const tail = entry ?? message;
     const through = tail?.id, heard = tail?.at;
+    const round = entry?.author.kind === "bot" ? entry.turnRootId ?? entry.replyToId ?? through
+      : message ? hostJobLine(message, "")?.tie ?? through : through;
     for (const id of waiting) {
       if (bots.has(id) && through) jobs.set(id, { id, through, heard, question: true });
     }
     for (const { id, since } of working) {
       const owner = owners.get(id);
-      if (eligible(id, owner)) jobs.set(id, { id, owner, since, through, heard });
+      if (!eligible(id, owner)) continue;
+      // Later room traffic advances the cursor, not the request this turn is answering.
+      const prior = previous.get(id);
+      const request = prior && prior.since === since ? prior.round ?? round : round;
+      jobs.set(id, { id, owner, since, through, heard, round: request });
     }
   }
   if (jobs.size) return { pending: { roomId, threadId, seat, host, jobs: [...jobs.values()] }, offline };
