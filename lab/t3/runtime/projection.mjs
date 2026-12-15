@@ -119,6 +119,10 @@ export function threadProjection(threadId) {
     idle: () => runs.values().every(run => settled.has(run.status)) };
 }
 
+// An engine talks, uses a tool and talks on. The parts are separate on screen, so one saved text keeps them apart too.
+export const answerText = parts => parts.map(part => part.text ?? "").reduce((text, part) =>
+  text && part && !/\s/.test(text.at(-1) + part[0]) ? text + "\n\n" + part : text + part, "");
+
 export function observe(state, { run, attempt, items, usage }) {
   if (state.finished || run.threadId !== state.threadId || run.id !== state.runId) return [];
   if (run.status === "queued" || run.status === "preparing") return [];
@@ -147,9 +151,8 @@ export function observe(state, { run, attempt, items, usage }) {
   }
   // A provider can finish one answer item and start another in the same attempt.
   // Keep the same ordered text for the live stream and the persisted final row.
-  const answer = current.filter(item => item.type === "assistant_message" &&
-    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal))
-    .map(item => item.text).join("");
+  const answer = answerText(current.filter(item => item.type === "assistant_message" &&
+    item.phase !== "commentary" && item.delivery !== "async" && (!input || item.ordinal > input.ordinal)));
   const prior = state.answer ?? "";
   if (answer.length > prior.length && answer.startsWith(prior)) {
     events.push({ type: "delta", text: answer.slice(prior.length) });

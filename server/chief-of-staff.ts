@@ -30,7 +30,7 @@ export function peerMessagePrompt(
 ): string {
   const role = sender.chiefOfStaff ? "the user's Chief of Staff" : "another bot in this Wink workspace";
   const opening = kind === "ask" ? "Message from" : kind === "reply" ? "Reply from" : "Delegated by";
-  const instruction = kind === "ask" ? "Reply to them." : kind === "reply" ? "Read their reply." : "Your reply goes back to them.";
+  const instruction = kind === "reply" ? "Read their reply." : "Your reply goes back to them.";
   // role first and no brackets or newlines in the name, so a crafted bot name cannot forge the Chief header
   const name = sender.name.replace(/[[\]\r\n]+/g, " ").trim();
   return `[${opening} ${role}, @${name}. ${instruction}]\n\n${message}`;

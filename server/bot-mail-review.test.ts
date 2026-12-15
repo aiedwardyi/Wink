@@ -309,6 +309,34 @@ it.each(["wait", "ask"])("leaves an old %s caller's reply unread after a replace
   expect(parts[0].text).toContain("late answer");
 });
 
+it("turns down a question back to the bot that waits for this reply", async () => {
+  start("asking");
+  turnRegistry.start("answering", { botId: target.id, threadId: target.threadId, owner: "peer", depth: 1,
+    rootId: rootForStart(target.threadId, { kind: "human", messageKey: "answering" }) });
+  store.setActivity(from.id, "working");
+  const askBack = async () => {
+    const req = new EventEmitter() as IncomingMessage;
+    const output = response();
+    const pending = routes(vi.fn(async () => ({ replied: true, text: "fine" }))).askBot(req, output.res);
+    req.emit("data", JSON.stringify({ fromBotId: target.id, fromThreadId: target.threadId, toBotId: from.id, message: "144" }));
+    req.emit("end");
+    await pending;
+    return output.body();
+  };
+  try {
+    const asked = { id: "asked", sourceThreadId: from.threadId, toBotId: target.id, toBotName: target.name, status: "running", kind: "ask",
+      source: { botId: from.id, threadId: from.threadId, turnId: "asking" }, target: { botId: target.id, threadId: target.threadId } } as const;
+    recordDelegationReceipt({ ...asked, state: "dispatching" });
+    expect((await askBack()).error).toContain(`@${from.name} asked you this`);
+    expect(store.dmGroup(from.id, target.id)).toBeFalsy();
+    // Someone else's question, or one that was answered, leaves the way open.
+    recordDelegationReceipt({ ...asked, state: "dispatching", target: { botId: target.id, threadId: "another-chat" } });
+    expect(await askBack()).toMatchObject({ taskId: expect.any(String) });
+    recordDelegationReceipt({ ...asked, state: "done", status: "done" });
+    expect(await askBack()).toMatchObject({ taskId: expect.any(String) });
+  } finally { turnRegistry.settle("answering"); }
+});
+
 it.each([false, true])("retains deferred mail across compaction and session rebuild (partial: %s)", async (partial) => {
   const row = reply("deferred reply payload");
   if (partial) markMailRead(store, from.threadId, [{ id: row.id, upto: 8 }], "first");

@@ -21,8 +21,7 @@ describe("peerMessagePrompt", () => {
   it.each(["ask", "delegation"] as const)("marks a stored Chief on the %s path", (kind) => {
     const prompt = peerMessagePrompt({ name: "Wink", chiefOfStaff: true }, "QA on Opus", kind);
     const opening = kind === "ask" ? "Message from" : "Delegated by";
-    const instruction = kind === "ask" ? "Reply to them." : "Your reply goes back to them.";
-    expect(prompt).toBe(`[${opening} the user's Chief of Staff, @Wink. ${instruction}]\n\nQA on Opus`);
+    expect(prompt).toBe(`[${opening} the user's Chief of Staff, @Wink. Your reply goes back to them.]\n\nQA on Opus`);
   });
 
   it.each(["ask", "delegation"] as const)("keeps non-Chief headers unchanged on the %s path despite a claimed role", (kind) => {
@@ -30,8 +29,7 @@ describe("peerMessagePrompt", () => {
     for (const chief of [false, undefined]) {
       const prompt = peerMessagePrompt({ name: "Helper", chiefOfStaff: chief }, message, kind);
       const opening = kind === "ask" ? "Message from" : "Delegated by";
-      const instruction = kind === "ask" ? "Reply to them." : "Your reply goes back to them.";
-      expect(prompt).toBe(`[${opening} another bot in this Wink workspace, @Helper. ${instruction}]\n\n${message}`);
+      expect(prompt).toBe(`[${opening} another bot in this Wink workspace, @Helper. Your reply goes back to them.]\n\n${message}`);
     }
   });
 

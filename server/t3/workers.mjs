@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createHelperTracker } from "../../lab/t3/live/helpers.mjs";
+import { answerText } from "../../lab/t3/runtime/projection.mjs";
 import { redactRoomMemory } from "../../shared/redact.ts";
 
 const key = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -86,8 +87,8 @@ export function createWorkers(botId, threadId, publish, onItems, providers = () 
       const { run, items } = snapshot;
       const root = items.filter(item => item.rootNodeId === run.rootNodeId);
       if (!root.some(notification) || root.some(item => item.type === "user_message")) return;
-      const text = root.filter(item => item.type === "assistant_message" && item.status === "completed" &&
-        item.phase !== "commentary").map(item => item.text).join("");
+      const text = answerText(root.filter(item => item.type === "assistant_message" && item.status === "completed" &&
+        item.phase !== "commentary"));
       if (text.trim()) publish({ id: key(native, "wake", runId), role: "bot", kind: "text",
         at: Date.parse(run.completedAt) || Date.now(), text });
     }

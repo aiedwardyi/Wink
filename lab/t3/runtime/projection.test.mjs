@@ -68,6 +68,23 @@ test("the final reply keeps all synchronous answer items from this attempt in or
   ]);
 });
 
+test("answer parts around a tool call stay apart in the saved reply", () => {
+  const state = { threadId: "thread", runId: "reused", messageId: "a", delivery: "started" };
+  const current = snapshot(1, "a", "I'll ask Claude.");
+  const part = { type: "assistant_message", rootNodeId: "node-1" };
+  assert.deepEqual(observe(state, current), [{ type: "delta", text: "I'll ask Claude." }]);
+  // A new part starts empty and then fills in.
+  current.items.push({ ...part, id: "second", text: "", ordinal: 3 });
+  assert.deepEqual(observe(state, current), []);
+  current.items[2] = { ...part, id: "second", text: "14", ordinal: 3 };
+  assert.deepEqual(observe(state, current), [{ type: "delta", text: "\n\n14" }]);
+  current.items[2] = { ...part, id: "second", text: "144", ordinal: 3 };
+  current.attempt.status = current.run.status = "completed";
+  assert.deepEqual(observe(state, current), [
+    { type: "delta", text: "4" }, { type: "done", text: "I'll ask Claude.\n\n144" },
+  ]);
+});
+
 test("only a completed matching steer within the original attempt confirms it once", () => {
   const state = { threadId: "thread", runId: "reused", messageId: "steer", delivery: "steered" };
   const p = threadProjection("thread");

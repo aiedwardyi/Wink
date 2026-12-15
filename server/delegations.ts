@@ -372,6 +372,14 @@ export function acceptPeerTask(from: BotRecord, target: BotRecord, threadId: str
   return id;
 }
 
+/** True while `askerId` holds its own turn open for the answer this chat is writing. A question back would wait for itself. */
+export function owesReply(askerId: string, botId: string, threadId: string): boolean {
+  return receiptSnapshot().some(({ kind, state, source, target }) =>
+    kind === "ask" && (state === "dispatching" || state === "running") &&
+    source?.botId === askerId && turnRegistry.get(source.turnId) !== undefined &&
+    target?.botId === botId && target.threadId === threadId);
+}
+
 function readyItem(item: PendingDelegationItem): void {
   const receipt = findDelegationReceipt(item.id);
   item.seq ??= ++readySeq;

@@ -83,16 +83,16 @@ export function createApp(options, services = { openTools, startHost }) {
   });
   const { write, page: pageWriter, idle, writer, waiting, stop: stopWaiting } = chatWriters(options);
   // A message taken back while it waited for its engine's update never starts, also when its sender missed the answer and asks again.
-  // The sender gets it back like a cancelled one.
+  // The sender gets it back like a cancelled one. A new press of Send on the same words is a new message.
   const takenBack = new Set();
-  async function writeOrReturn(bot, chat, work, sendId, returned) {
-    const key = sendId && JSON.stringify([bot.threadId, sendId]);
-    if (!takenBack.has(key)) {
+  const pressOf = ({ threadId }, { sendId, actedAt, sendSeq }) => JSON.stringify([threadId, sendId, actedAt, sendSeq]);
+  async function writeOrReturn(bot, chat, work, press, returned) {
+    if (!takenBack.has(press)) {
       try {
         return await write(bot, chat, work);
       } catch (error) {
         if (!error?.stopped) throw error;
-        if (key) takenBack.add(key);
+        if (press) takenBack.add(press);
       }
     }
     returned?.("The queued turn was cancelled.");
@@ -203,6 +203,13 @@ export function createApp(options, services = { openTools, startHost }) {
     const { chat, starts, run } = await getChat(bot, source?.userMessage);
     await chat.waitForProject?.();
     if (closing) throw new Refusal(409, "Chat unavailable");
+    const press = pressOf(bot, body);
+    const returned = reason => {
+      resolve?.({ replied: false, text: reason });
+      source?.onDispatchError?.(reason);
+    };
+    // The next message may already hold the line.
+    if (takenBack.has(press)) return writeOrReturn(bot, chat, undefined, press, returned);
     return run(async () => {
       await server();
       await chat.beforeSend?.(source?.userMessage?.id);
@@ -210,11 +217,9 @@ export function createApp(options, services = { openTools, startHost }) {
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
       const { cardId, answered, ...input } = body;
       const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
-      const receipt = await writeOrReturn(bot, chat, () => sending.run({ source, text: input.text },
-        () => starts.send(chat, input, page, source, resolve, call)), input.sendId, reason => {
-        resolve?.({ replied: false, text: reason });
-        source?.onDispatchError?.(reason);
-      });
+      const work = () => sending.run({ source, text: input.text }, () => starts.send(chat, input, page, source, resolve, call));
+      // A repeat of a message the chat already has starts nothing, so it waits for no update.
+      const receipt = await (chat.knows(input.sendId) ? work() : writeOrReturn(bot, chat, work, press, returned));
       if (!receipt.cancelled) finish?.();
       return receipt;
     });
@@ -302,8 +307,8 @@ export function createApp(options, services = { openTools, startHost }) {
       options.sent?.(req, threadId);
       return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
     }
-    // Nor does an answer to the turn that is running.
-    const line = held && ["/respond", "/interrupt"].includes(action) ? job => job() : run;
+    // Nor does an answer to the turn that is running, or taking a queued message back.
+    const line = held && (method === "DELETE" || ["/respond", "/interrupt"].includes(action)) ? job => job() : run;
     const result = await line(async () => {
       if (returned && !chat.snapshot().bots[0].busy) return { stopped: true, returned: [] };
       if (!thread && (method === "PATCH" && body.modelSelection || method === "POST" && action.endsWith("/edit"))) await server();

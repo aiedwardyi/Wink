@@ -632,6 +632,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     send(body: Body, requester?: string, display?: Parameters<typeof dispatch>[3]) {
       return dispatch(body, requester, undefined, display);
     },
+    knows: (sendId: string) => receipts.has(sendId),
     get profile() { return profiles.find(item => item.instanceId === selected.instanceId)!; },
     snapshot(page?: string) {
       const pending = [...queued.values()].filter(item => !item.hidden && (!live?.connection || item.requester === page));

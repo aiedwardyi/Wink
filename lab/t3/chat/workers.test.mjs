@@ -119,11 +119,12 @@ test("an automatic T3 delegation wake contributes its answer once without anothe
   const item = { threadId: "native", runId: "wake", nodeId: "next", status: "completed" };
   event({ ...item, id: "notice", type: "notification", sourceRunId: "run",
     source: { kind: "delegated_task", taskIds: ["task"] }, summary: "Ready" }, "turn-item.updated");
-  event({ ...item, id: "answer", type: "assistant_message", text: "Tests passed." }, "turn-item.updated");
+  event({ ...item, id: "answer", type: "assistant_message", text: "Checking." }, "turn-item.updated");
+  event({ ...item, id: "more", type: "assistant_message", text: "Tests passed." }, "turn-item.updated");
   event({ ...wake, status: "completed" }, "run.updated");
   event({ ...wake, status: "completed" }, "run.updated");
   assert.deepEqual(rows.map(row => row.kind), ["launch", "text"]);
-  assert.equal(rows[1].text, "Tests passed.");
+  assert.equal(rows[1].text, "Checking.\n\nTests passed.");
 });
 
 test("the list retains launches outside the loaded transcript page", () => {

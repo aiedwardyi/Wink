@@ -172,6 +172,63 @@ it("answers Stop at once while a second message waits for the same update, and s
   await app.close();
 });
 
+async function phone(app: ReturnType<typeof setup>["app"]) {
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), "desktop"));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/bots/a";
+  return {
+    async call(method: string, path: string, body: object = {}) {
+      const res = await fetch(base + path, { method, body: JSON.stringify(body) });
+      return { status: res.status, ...await res.json() as object };
+    },
+    async close() { http.close(); await app.close(); },
+  };
+}
+
+it("answers a repeat of a message the chat already has while the picked engine updates", async () => {
+  let updating: Promise<void> | undefined;
+  const { app } = setup({ updating: () => updating });
+  const { call, close } = await phone(app);
+  try {
+    await app.start("a", "running", {});
+    const press = { text: "next", sendId: "next", actedAt: 1, sendSeq: 1 };
+    const queued = await call("POST", "/messages", press);
+    expect(queued).toMatchObject({ queued: true, queueId: "next" });
+    updating = new Promise(() => {});
+    // The phone missed that answer and asks again.
+    expect(await call("POST", "/messages", press)).toEqual(queued);
+    expect(sent).toHaveLength(2);
+  } finally { await close(); }
+});
+
+it("gives a stopped message back while another one waits, and starts it on a new press of Send", async () => {
+  let updated!: () => void;
+  let updating: Promise<void> | undefined = new Promise(resolve => { updated = resolve; });
+  const { app } = setup({ updating: () => updating });
+  const { call, close } = await phone(app);
+  try {
+    const press = { text: "first", sendId: "first", actedAt: 1, sendSeq: 1 };
+    const first = call("POST", "/messages", press);
+    await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
+    const second = app.start("a", "second", {});
+    expect(await app.interrupt("home")).toBe(true);
+    const back = await first;
+    expect(back).toMatchObject({ cancelled: true, unsent: true });
+    // The phone missed that answer. Neither its repeat nor its cancel waits behind the second message.
+    expect(await call("POST", "/messages", press)).toEqual(back);
+    expect(await call("DELETE", "/queue/first")).toMatchObject({ status: 409 });
+    expect(sent).toHaveLength(0);
+    updating = undefined;
+    updated();
+    await second;
+    finish(sent[0]);
+    expect(await call("POST", "/messages", { ...press, actedAt: 2, sendSeq: 3 })).toMatchObject({ message: { text: "first" } });
+    expect(sent.map(input => input.text)).toEqual(["second", "first"]);
+    finish(sent[1]);
+  } finally { await close(); }
+});
+
 it("does not turn a read-only borrowed reader into an ordinary tool user", async () => {
   const { app } = setup();
   await expect(app.start("a", "read", { webReader: true })).rejects.toThrow(/read.only/i);
