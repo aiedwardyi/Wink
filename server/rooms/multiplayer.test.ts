@@ -358,7 +358,6 @@ describe("a teammate's line in a shared bot group", () => {
     expect(chain).toContain("await runGroupMemberTurn");
     const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
-      const answerId = store.messagesFor(threadId).at(-1)?.roomEntryId;
       const works = true;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
@@ -443,7 +442,6 @@ describe("a teammate's line in a shared bot group", () => {
     const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
     const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
-      const answerId = store.messagesFor(threadId).at(-1)?.roomEntryId;
       const works = true;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
@@ -586,14 +584,14 @@ describe("a teammate's request under the host's setting for the bot", () => {
     walk(runner);
     expect(spread).toBe(true);
     const deps = { authority, chainAsk, bot, lane, works, askById, askFromHost, askRiders };
-    const variables = ["riders", "asked", "lead", "guestAsked", "guestReadOnly", "access"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
+    const variables = ["riders", "requestId", "lead", "guestAsked", "guestReadOnly", "access"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
     return new Function(...Object.keys(deps), `${js(variables)}\nreturn access;`)(...Object.values(deps));
   }
 
   /** Whether a room turn may make the bot work: the `works` of index.ts, from the asks it answers. */
   function turnWorks(authority: string | undefined, chainAsk?: string) {
     const deps = { authority, chainAsk, chainAnswer: undefined, askById, askRiders, asksWork, askAnswer, hopWorks };
-    return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst asked = ${runnerConst("asked")};\nconst lead = ${runnerConst("lead")};\nreturn ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
+    return new Function(...Object.keys(deps), `const riders = ${runnerConst("riders")};\nconst requestId = ${runnerConst("requestId")};\nconst lead = ${runnerConst("lead")};\nreturn ${runnerConst("works")};`)(...Object.values(deps)) as boolean;
   }
 
   /** The request.opened fold of index.ts for a request on the room's thread, up to its first break. */
@@ -794,7 +792,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
     const dispatch = runner.getText(index).split("dispatchAdapterTurn(threadId, () => {")[1]!;
     const guard = dispatch.slice(0, dispatch.indexOf("const live ="));
-    const deps = { chainAsk: lead.id, chainAnswer: undefined, works, askById, askAnswer, hopWorks, authority: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, operationCancelled: undefined };
+    const deps = { requestId: lead.id, chainAnswer: undefined, works, askById, askAnswer, hopWorks, authority: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, operationCancelled: undefined };
     const allowed = new Function(...Object.keys(deps), js(`const isCancelled = ${runnerConst("isCancelled")};\n` + guard.replace(/return Promise.reject.*;/, "return false;") + "return true;"));
     expect(allowed(...Object.values(deps))).toBe(true);
     setPersonWorks(group.hosted.roomId, sora.id, false);
@@ -812,9 +810,9 @@ describe("a teammate's request under the host's setting for the bot", () => {
       runClaimedGroupMemberTurn: claimed, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
       continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: { settled: vi.fn() },
     });
-    expect(await run(group.id, group.threadId, wink, 0, new Set(), "Continue the request", undefined, () => false, undefined, undefined, null, undefined, lead.id, lead.id, prior)).toBe(true);
+    expect(await run(group.id, group.threadId, wink, 0, new Set(), "Continue the request", undefined, () => false, undefined, undefined, null, undefined, lead.id, { askId: lead.id, answerId: prior })).toBe(true);
     expect(claimed).toHaveBeenCalledOnce();
-    const [, root, follows] = claimed.mock.calls[0]!.slice(15) as [string, string, string];
+    const [{ answerId: follows }, root] = claimed.mock.calls[0]!.slice(15) as [{ answerId: string }, string];
     expect.soft(root).toBe(lead.entryId);
     expect(follows).toBe(prior);
     const since = store.messagesFor(group.threadId).length;
@@ -861,7 +859,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   it("never hands a teammate's turn the host's 1:1 chat search or topics, even with the switch on", () => {
     const owned = (authority: string | undefined, dm = false, chainAsk?: string) =>
-      new Function("group", "authority", "chainAsk", "ownerChats", "bot", "notOwnerChats", `const asked = ${runnerConst("asked")};\nreturn ${runnerConst("owned")};`)({ dm }, authority, chainAsk, () => ["one-on-one"], {}, () => []);
+      new Function("group", "authority", "chainAsk", "ownerChats", "bot", "notOwnerChats", `const requestId = ${runnerConst("requestId")};\nreturn ${runnerConst("owned")};`)({ dm }, authority, chainAsk, () => ["one-on-one"], {}, () => []);
     expect(owned(undefined)).toEqual(["one-on-one"]);
     expect(owned("ask-1")).toEqual([]);
     expect(owned(undefined, false, "ask-1")).toEqual([]);
@@ -1079,11 +1077,11 @@ describe("the answer", () => {
     });
     // the host's own line already waits for Wink; the chain hop queues on its own
     queueRoomParticipation(wink, group.threadId, { groupId: group.id, hop: 0 });
-    expect(await run(group.id, group.threadId, wink, 1, new Set(), undefined, vi.fn(), () => false, undefined, undefined, null, undefined, undefined, "ask-from-sora", "previous-answer")).toBe(true);
+    expect(await run(group.id, group.threadId, wink, 1, new Set(), undefined, vi.fn(), () => false, undefined, undefined, null, undefined, undefined, { askId: "ask-from-sora", answerId: "previous-answer" })).toBe(true);
     const drained: RoomDrain[] = [];
     for (let i = 0; i < 2; i++) drainSteeredMessages({ bot: (id: string) => store.bot(id), messagesFor: () => [], appendMessage: vi.fn(), patchMessage: vi.fn() } as never, (_bot, _thread, _prompt, _user, _ex, room) => { drained.push(room!); });
-    expect(drained.map((room) => [room.hop, room.chainAsk, room.askId])).toEqual([[0, undefined, undefined], [1, "ask-from-sora", undefined]]);
-    expect(drained[1]?.chainAnswer).toBe("previous-answer");
+    expect(drained.map((room) => [room.hop, room.chainAsk, room.askId])).toEqual([[0, undefined, undefined], [1, { askId: "ask-from-sora", answerId: "previous-answer" }, undefined]]);
+    expect(drained[1]?.chainAsk).toMatchObject({ answerId: "previous-answer" });
   });
 
   function viewer(bots: boolean) {
@@ -1156,7 +1154,7 @@ describe("the answer", () => {
       ts.forEachChild(node, visit);
     };
     visit(run);
-    expect(publish!.arguments.slice(7).map((arg) => arg.getText(index))).toEqual(["chainAnswer ?? (chainAsk ? askAnswer(chainAsk) : turnRootId)", "!works"]);
+    expect(publish!.arguments.slice(7).map((arg) => arg.getText(index))).toEqual(['chainAnswer ?? (typeof chainAsk === "string" ? askAnswer(chainAsk) : turnRootId)', "!works"]);
   });
 
   it("keeps an ask's own end line out of the answer that follows it", async () => {

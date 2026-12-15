@@ -42,6 +42,13 @@ interface SteerItem {
 
 /** A lane's hand-off: needs the bot free, never drains onto a lane. A string is the teammate's settled ask, rechecked as it starts. */
 export type Hands = true | string;
+/** A pending ask alone, or the exact answer a handoff follows. */
+export type ChainAsk = string | { askId?: string; answerId: string };
+
+function sameChain(left?: ChainAsk, right?: ChainAsk) {
+  if (typeof left !== "object" || typeof right !== "object") return left === right;
+  return left.askId === right.askId && left.answerId === right.answerId;
+}
 
 interface RoomItem {
   kind: "room";
@@ -54,8 +61,7 @@ interface RoomItem {
   onDispatchError?: (message: string) => void;
   instructionId?: string;
   askId?: string;
-  chainAsk?: string;
-  chainAnswer?: string;
+  chainAsk?: ChainAsk;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
   hands?: Hands;
@@ -219,8 +225,7 @@ export interface RoomDrain {
   onDispatchError?: (message: string) => void;
   instructionId?: string;
   askId?: string;
-  chainAsk?: string;
-  chainAnswer?: string;
+  chainAsk?: ChainAsk;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
   hands?: Hands;
@@ -305,8 +310,7 @@ export function queueRoomParticipation(
     onDispatchError?: (message: string) => void;
     instructionId?: string;
     askId?: string;
-    chainAsk?: string;
-    chainAnswer?: string;
+    chainAsk?: ChainAsk;
     ready?: () => Promise<boolean>;
     spoken?: Set<string>;
     hands?: Hands | false;
@@ -315,7 +319,7 @@ export function queueRoomParticipation(
   const entry = entryFor(botId, threadId);
   // a chain hop folds only into its own ask's chain: a teammate's limits never ride on another's
   const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId &&
-    item.hands === (options.hands || undefined) && item.chainAsk === options.chainAsk && item.chainAnswer === options.chainAnswer && item.turnRootId === options.turnRootId &&
+    item.hands === (options.hands || undefined) && sameChain(item.chainAsk, options.chainAsk) && item.turnRootId === options.turnRootId &&
     (!options.turnRootId || item.hop === (options.hop ?? 0)));
   if (existing) {
     // the lower hop keeps its root; a tie goes to the newer participation, rootless included
@@ -350,7 +354,6 @@ export function queueRoomParticipation(
     ...(options.askId ? { askId: options.askId } : {}),
     ...(options.hands ? { hands: options.hands } : {}),
     ...(options.chainAsk ? { chainAsk: options.chainAsk } : {}),
-    ...(options.chainAnswer ? { chainAnswer: options.chainAnswer } : {}),
   });
   queues.set(entryKey(botId, threadId), entry);
   return { id };
@@ -466,7 +469,6 @@ export function drainSteeredMessages(
     if (room.instructionId) roomDrain.instructionId = room.instructionId;
     if (room.askId) roomDrain.askId = room.askId;
     if (room.chainAsk) roomDrain.chainAsk = room.chainAsk;
-    if (room.chainAnswer) roomDrain.chainAnswer = room.chainAnswer;
     if (room.ready) roomDrain.ready = room.ready;
     if (room.spoken) roomDrain.spoken = room.spoken;
     if (room.hands) roomDrain.hands = room.hands;
