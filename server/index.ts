@@ -6021,7 +6021,7 @@ async function startRoomLaneTurn(botId: string, text: string, opts: StartTurnOpt
     return started;
   } finally {
     takeStartingHold(laneKey(botId))();
-    const sent = started !== undefined && !started.cancelled;
+    const sent = started !== undefined && !started.cancelled && !started.dispatchFailed;
     roomLanes.release(botId, threadId, sent);
     if (!sent) queueMicrotask(drainQueuedSends);
     // no turn.completed follows a cancelled start, so its room ask settles here
