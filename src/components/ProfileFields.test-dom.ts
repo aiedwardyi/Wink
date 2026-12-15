@@ -5,6 +5,10 @@ import { Window as HappyWindow } from "happy-dom";
 
 const happy = new HappyWindow({ url: "http://localhost/" });
 
+export function setTestViewport(width: number, height: number) {
+  happy.happyDOM.setViewport({ width, height });
+}
+
 function setGlobal(key: string, value: unknown) {
   Object.defineProperty(globalThis, key, {
     configurable: true,

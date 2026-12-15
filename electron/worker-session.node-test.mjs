@@ -486,6 +486,35 @@ for (const [approval_policy, reviewer] of [["never", "auto_review"], ["on-reques
   });
 }
 
+for (const reviewer of ["auto_review", "user"]) {
+  test(`Codex requests reviewed by ${reviewer} reach the chat only when they need the user`, { skip: process.platform !== "win32" }, async t => {
+    const { receiveMailboxPost } = await import("../server/mailbox-delivery.ts");
+    const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+    const { Readable } = await import("node:stream");
+    const rows = [], arrivals = [];
+    const mail = { token: randomUUID(), url: "http://127.0.0.1" };
+    const receipts = createMailboxReceipts(Promise.resolve([]));
+    const deliver = async (_, { headers, body }) => {
+      const req = Object.assign(Readable.from([Buffer.from(body)]), { headers });
+      const result = await receiveMailboxPost(req, { secret: mail.token, receipts, origin: "local", label: async () => null,
+        store: { bots: [{ id: "bot", threadId: "chat" }], appendMessage(_, row) { rows.push(row); return { id: randomUUID() }; } },
+        refresh() {}, notify() {}, attention: async () => {}, arrived: () => arrivals.push(1) });
+      return { status: result.status, ok: result.status === 200 };
+    };
+    const f = await permissionFixture(t, {
+      notePane: (_, scope, text, fetch, identity, permission) => postPaneNote(mail, scope, text, deliver, identity, permission),
+    });
+    fs.writeFileSync(f.ask.transcript_path, JSON.stringify({ type: "turn_context", payload: { turn_id: f.ask.turn, approval_policy: "on-request", approvals_reviewer: reviewer } }) + "\n");
+    for (const command of ["Get-Location", "Get-Date", "Get-Host"]) {
+      await runPermissionHook(f, "Bash", { command });
+      await f.send({ ...f.next, eventId: randomUUID(), started: Date.now() + 1 });
+    }
+    assert.deepEqual({ saved: rows.map(row => row.workerPermission), arrivals: arrivals.length }, reviewer === "auto_review"
+      ? { saved: [], arrivals: 0 }
+      : { saved: ["open", "closed", "open", "closed", "open", "closed"], arrivals: 3 });
+  });
+}
+
 test("permission hook hashes missing names and non-command patch input", { skip: process.platform !== "win32" }, async t => {
   const f = await permissionFixture(t);
   for (const [tool_name, patch] of [[undefined, "private-one"], ["apply_patch", "private-two"], ["apply_patch", "private-three"]]) {

@@ -1,6 +1,6 @@
 import { parseWorkerLaunch, workerProjection, WORKER_STATUS_LIMIT } from "../src/lib/worker-runs.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { messageDatabase, rowToMessage, storedHead, workerReportFilter } from "./message-db.ts";
+import { messageDatabase, rowToMessage, storedHead, threadVersion, workerReportFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. */
@@ -81,9 +81,20 @@ export function supersededReport(threadId: string, leaf: string | null, sessionI
   return false;
 }
 
-/** Outstanding requests and the latest report header per session for a clipped branch. */
-export function workerPermissions(threadId: string, leaf: string | null, settledIds?: Set<string>): Message[] {
-  if (!leaf) return [];
+type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
+
+// The visible page and the status snapshot often read the same branch back to back.
+// Retain just one projection. A changed leaf or a write anywhere on this thread
+// invalidates it, including sync edits to older rows and reads inside a transaction.
+let recent: (PermissionHistory & { threadId: string; leaf: string; version: string }) | undefined;
+
+function permissionHistory(threadId: string, leaf: string | null): PermissionHistory {
+  const settled = new Set<string>();
+  if (!leaf) return { snapshot: [], settled };
+  const version = threadVersion(threadId);
+  if (version && recent?.threadId === threadId && recent.leaf === leaf && recent.version === version) {
+    return recent;
+  }
   const db = messageDatabase();
   const permissions = !!db.prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
   const events: Message[] = [];
@@ -95,14 +106,22 @@ export function workerPermissions(threadId: string, leaf: string | null, settled
       events.push(message);
     }
   }
-  return workerProjection(events.reverse(), undefined, settledIds);
+  const snapshot = workerProjection(events.reverse(), undefined, settled);
+  if (version && !db.isTransaction) recent = { threadId, leaf, version, snapshot, settled };
+  return { snapshot, settled };
+}
+
+/** Outstanding requests and the latest report header per session for a clipped branch. */
+export function workerPermissions(threadId: string, leaf: string | null, settledIds?: Set<string>): Message[] {
+  const { snapshot, settled } = permissionHistory(threadId, leaf);
+  if (settledIds) for (const id of settled) settledIds.add(id);
+  return structuredClone(snapshot);
 }
 
 /** A delayed open can be anywhere in a page after its close fell off the front.
  * Mark only the specific settled rows in the response. Live appends have no marker. */
 export function workerPage(messages: Message[], threadId: string, leaf: string | null): Message[] {
   if (!messages.some(row => row.workerPermission === "open")) return messages;
-  const settled = new Set<string>();
-  workerPermissions(threadId, leaf ?? storedHead(threadId) ?? null, settled);
+  const { settled } = permissionHistory(threadId, leaf ?? storedHead(threadId) ?? null);
   return messages.map(row => settled.has(row.id) ? { ...row, workerPermissionSettled: true } : row);
 }

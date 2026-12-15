@@ -6,7 +6,7 @@ import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
 import {
   Check,
   ChevronDown,
@@ -106,7 +106,7 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -913,7 +913,9 @@ const MessagesList = memo(function MessagesList({
         // a call line that opens a day keeps the divider, now that the card may sit further down
         if (!row && !callHere && !(callId && newDay)) return null;
         const slot = m.role === "bot" && m.kind === "text" && !isVoiceLine(m) ? replySlot(bot.threadId, m, transcript) : null;
-        const fallbackKey = slot ? m.id : m.sendId ?? m.id;
+        const worker = workerAt.get(m.id);
+        // a worker's row moves to its newest note; a new key there would drop the row and build it again
+        const fallbackKey = worker ? `worker:${worker.run.id}` : slot ? m.id : m.sendId ?? m.id;
         const key = (slot && replyKey(slot, slots, m)) || fallbackKey;
         slots.add(key);
         return (
@@ -981,29 +983,6 @@ export function PinnedBanner({
       </div>
     </div>
   );
-}
-
-type ReadingPosition = { anchor: TranscriptAnchor; messageId: string };
-
-class TranscriptSwitch extends Component<{
-  threadId: string;
-  reading: boolean;
-  scroller: RefObject<HTMLDivElement | null>;
-  firstMessageId?: string;
-  positions: Map<string, ReadingPosition>;
-}> {
-  getSnapshotBeforeUpdate(before: Readonly<typeof this.props>): ReadingPosition | null {
-    if (before.threadId === this.props.threadId || !before.reading) return null;
-    const anchor = captureTranscriptAnchor(before.scroller.current);
-    const messageId = anchor?.attribute === "data-mid" ? anchor.id : before.firstMessageId;
-    return anchor && messageId ? { anchor, messageId } : null;
-  }
-
-  componentDidUpdate(before: Readonly<typeof this.props>, _state: unknown, position: ReadingPosition | null) {
-    if (position) before.positions.set(before.threadId, position);
-  }
-
-  render() { return null; }
 }
 
 export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
@@ -1142,10 +1121,12 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const terminal = isTerminalSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
   const showActivities = showToolCalls || isTerminalToolSkin(skin);
-  const renders = useCallback(
-    (index: number) => messageVisible(messages[index], { showToolCalls, showActivities, transcript: messages }),
-    [messages, showToolCalls, showActivities],
-  );
+  const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
+    terminal, workers: runs, renders: (message) => messageVisible(message, { showToolCalls, showActivities, transcript: list }),
+  }), [terminal, showToolCalls, showActivities]);
+  const liveWindow = useMemo(() => createWindow(messages, workers), [createWindow, messages, workers]);
+  const earlier = useMemo(() => shown === messages ? liveWindow : createWindow(shown, rowWorkers), [shown, messages, liveWindow, createWindow, rowWorkers]);
+  const renders = liveWindow.renders;
   // `expanded`: scrollback the reader asked for, held until they follow the bottom again.
   const [transcriptWindow, setTranscriptWindow] = useState<{
     key: string;
@@ -1170,7 +1151,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     setWindowTerminal(terminal);
     setTranscriptWindow({
       key: transcriptKey,
-      start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, (index) => messageVisible(shown[index], { showToolCalls, showActivities, transcript: shown })),
+      start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, earlier.renders),
       end: null,
       size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined,
     });
@@ -1186,9 +1167,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   if (rehydrated) setSeenSnapshot(state.snapshots);
   const head = shown[0]?.id;
   const [windowHead, setWindowHead] = useState(head);
-  const earlier = useMemo(() => createEarlierWindow(shown, {
-    terminal, workers: rowWorkers, renders: (message) => messageVisible(message, { showToolCalls, showActivities, transcript: shown }),
-  }), [shown, terminal, rowWorkers, showToolCalls, showActivities]);
   if (windowHead !== head) {
     setWindowHead(head);
     const prepended = windowHead ? shown.findIndex((message) => message.id === windowHead) : -1;
@@ -1255,7 +1233,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     followRef.current = next;
     setFollow(next);
   }, []);
-  const [readingPositions] = useState(() => new Map<string, ReadingPosition>());
   // older rows mounting above a box mid-scroll would leave it short of view
   const [revealing, setRevealing] = useState(false);
   useEffect(() => onStopFollow(scrollRef.current, () => { setBottomFollow(false); setRevealing(true); }, () => setRevealing(false)), [setBottomFollow]);
@@ -1439,18 +1416,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   }), [wakeRuns, shown]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
-  useEffect(() => {
-    if (hidden || preview) return;
-    const saved = readingPositions.get(bot.threadId);
-    readingPositions.delete(bot.threadId);
-    const focus = state.focusMessage;
-    if (focus?.threadId === bot.threadId && !focus.consumed) return;
-    const wake = wakeTargets[0];
-    if (wake) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: wake.messageId, quiet: true });
-    else if (saved && !wakeRuns.length) {
-      dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: saved.messageId, scrollAnchor: saved.anchor });
-    }
-  }, [bot.threadId, dispatch, hidden, preview, readingPositions]);
 
   // A focus target may sit hundreds of rows before the mounted tail. Fit the
   // window to it first; useFocusMessage scrolls and flashes only once React
@@ -1480,7 +1445,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     }
     appliedFocus.current = focus.nonce;
     if (liveIndex >= 0) closeJump();
-    const listRenders = (index: number) => messageVisible(list[index], { showToolCalls, showActivities, transcript: list });
+    const listRenders = list === messages ? renders : earlier.renders;
     // a jump page fetched for this target has no window yet; a jump closing for a live target leaves the plain tail
     const switching = list !== shown;
     const current = requestedFocus.current === focus.nonce
@@ -1492,7 +1457,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     setBottomFollow(false);
     if (switching || next !== current) setTranscriptWindow({ key: transcriptKey, ...next, expanded: next.end === null });
     setFocusWindowNonce(focus.nonce);
-  }, [bot.threadId, bot.hasMore, closeJump, endIndex, messages, openJump, setBottomFollow, showActivities, showToolCalls, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
+  }, [bot.threadId, bot.hasMore, closeJump, endIndex, messages, openJump, setBottomFollow, renders, earlier, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
   const focusPaging =
     Boolean(bot.hasMore) &&
     state.focusMessage?.threadId === bot.threadId &&
@@ -1502,23 +1467,26 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   useEffect(() => {
     const pane = scrollRef.current;
     if (!pane || !chatOnScreen || !wakeTargets.length) return;
-    const rows = wakeTargets.flatMap(({ runId, messageId }) => {
-      const row = pane.querySelector(`[data-mid="${CSS.escape(messageId)}"]`)?.lastElementChild;
-      return row ? [{ runId, row }] : [];
-    });
-    if (!rows.length) return;
+    const rows = wakeTargets.map(({ runId, messageId }) =>
+      ({ runId, row: pane.querySelector(`[data-mid="${CSS.escape(messageId)}"]`)?.lastElementChild }));
     const settle = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       const viewport = pane.getBoundingClientRect();
       for (const { runId, row } of rows) {
-        const box = row.getBoundingClientRect();
-        if (box.height && box.bottom > viewport.top && box.top < viewport.bottom) {
+        // a chat opens at its newest message, so a reply above that was opened along with it
+        if (followRef.current && viewport.height) {
+          dispatch({ type: "markRoutineRunSeen", runId });
+          continue;
+        }
+        const box = row?.getBoundingClientRect();
+        if (box?.height && box.bottom > viewport.top && box.top < viewport.bottom) {
           dispatch({ type: "markRoutineRunSeen", runId });
         }
       }
     };
     const observer = new IntersectionObserver(settle, { root: pane });
-    for (const { row } of rows) observer.observe(row);
+    if (contentRef.current) observer.observe(contentRef.current);
+    for (const { row } of rows) if (row) observer.observe(row);
     window.addEventListener("focus", settle);
     document.addEventListener("visibilitychange", settle);
     return () => {
@@ -1574,6 +1542,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     if (!content) return;
     const observer = new ResizeObserver(() => {
       pinBottom();
+      // rows settling above the reader move the scroll too; only the reader's own move can reach the end
+      if (scrollRef.current) previousScrollTop.current = scrollRef.current.scrollTop;
       measure();
     });
     observer.observe(content);
@@ -1646,7 +1616,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const advanceLater = useForwardWindow({
     key: transcriptKey, window: transcriptWindow, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop,
     setWindow: setTranscriptWindow, pauseFollow: () => setBottomFollow(false),
-    renders: (rows, index) => messageVisible(rows[index], { showToolCalls, showActivities, transcript: rows }),
+    renders: (rows) => createWindow(rows, rowWorkers).renders,
   });
   const showLater = () => advanceLater(true, true);
 
@@ -1846,13 +1816,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       {arcadeBanner && (
         <PromptBanner key={transcriptKey} transcriptKey={`chat:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />
       )}
-      <TranscriptSwitch
-        threadId={bot.threadId}
-        reading={!follow && !hidden && !preview}
-        scroller={scrollRef}
-        firstMessageId={windowedMessages[0]?.id}
-        positions={readingPositions}
-      />
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
         ref={scrollRef}
