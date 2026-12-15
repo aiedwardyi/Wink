@@ -286,6 +286,7 @@ export interface ModelSelection {
  * provider session. The bot's threadId points at the active one. */
 export interface Task {
   threadId: string;
+  forkedFrom?: { threadId: string; messageId: string; mergedThrough?: string };
   title: string;
   createdAt: number;
   /** what this task has spent, banked once per settled turn */

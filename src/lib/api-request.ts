@@ -1,6 +1,7 @@
 import { ConnectionError } from "./error-text";
 import { t } from "./i18n";
 import { leaveSignedOut, SIGNED_OUT } from "./signed-out";
+import { recordPromptSent } from "./star-prompt";
 
 const CLIENT_KEY = "wink.client";
 const CLIENT_NAME = /^wink\.client:([0-9a-f]{32})$/;
@@ -54,5 +55,7 @@ export async function request(path: string, init?: RequestInit, onResponse?: () 
     error.status = res.status;
     throw error;
   }
+  if (init?.method === "POST" && /^\/api\/t3\/bots\/[^/]+\/messages$/.test(path) &&
+      (body?.queued || body?.message?.role === "user")) recordPromptSent();
   return body;
 }
