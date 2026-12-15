@@ -222,6 +222,30 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
   };
 }
 
+/** A native composing flag can stay true after Hangul commits. */
+export function useComposerIme() {
+  const composing = useRef(false);
+  const endedAt = useRef(0);
+  const hangul = useRef(false);
+  const read = () => ({ composing: composing.current, justEnded: Date.now() - endedAt.current < 50, hangul: hangul.current });
+  const events = {
+    onCompositionStart() {
+      composing.current = true;
+      endedAt.current = 0;
+    },
+    onCompositionEnd(e: React.CompositionEvent<HTMLTextAreaElement>) {
+      composing.current = false;
+      endedAt.current = Date.now();
+      hangul.current = isHangul(e.data);
+    },
+    onBlur() {
+      composing.current = false;
+      endedAt.current = 0;
+    },
+  };
+  return { events, read };
+}
+
 /** Renders the editable message composer and its pending attachments. */
 export function Composer({
   bot,
@@ -230,6 +254,7 @@ export function Composer({
   members,
   onEditLast,
   onSend,
+  needsConnection,
   replyTo,
   onClearReply,
   onConsumeReply,
@@ -250,6 +275,7 @@ export function Composer({
   onEditLast?: () => void;
   /** Fired on the user's own send (or retry): the view re-anchors to latest. */
   onSend?: () => void;
+  needsConnection?: boolean;
   replyTo?: Message | null;
   onClearReply?: () => void;
   onConsumeReply?: () => void;
@@ -561,9 +587,7 @@ export function Composer({
     input.setSelectionRange(input.value.length, input.value.length);
     setCaret(input.value.length);
   }, [draftId]);
-  // IME composition: native isComposing can stay true after Hangul
-  // commits, which used to make Enter insert a newline instead of send.
-  const composingRef = useRef(false);
+  const ime = useComposerIme();
   const botId = bot?.id;
   const taskFolder = bot?.tasks?.find((task) => task.threadId === threadId)?.cwd;
   const folder = taskFolder === undefined ? bot?.cwd ?? bot?.rememberedProjectCwd : taskFolder;
@@ -584,8 +608,6 @@ export function Composer({
     if (document.activeElement === inputRef.current) requestBotPrewarm();
   }, [requestBotPrewarm]);
 
-  const compositionEndedAtRef = useRef(0);
-  const compositionHangulRef = useRef(false);
   // what was typed before the mic went on — partials append after it
   const baseText = useRef("");
 
@@ -926,6 +948,10 @@ export function Composer({
     }
     const t = composeMessage(liveText, attachments);
     if (!t) return;
+    if (needsConnection) {
+      showNotice("This account is unavailable or draining. Sign in again in Settings > Connections");
+      return;
+    }
     if (!fitsOneSend(t)) {
       showNotice(tooLongNotice);
       return;
@@ -1525,19 +1551,10 @@ export function Composer({
           }}
           onKeyUp={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
           onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-          onCompositionStart={() => {
-            composingRef.current = true;
-            compositionEndedAtRef.current = 0;
-          }}
-          onCompositionEnd={(e) => {
-            composingRef.current = false;
-            compositionEndedAtRef.current = Date.now();
-            compositionHangulRef.current = isHangul(e.data);
-          }}
+          {...ime.events}
           onBlur={() => {
             prepared.current = null;
-            composingRef.current = false;
-            compositionEndedAtRef.current = 0;
+            ime.events.onBlur();
           }}
           onFocus={requestBotPrewarm}
           onKeyDown={(e) => {
@@ -1552,8 +1569,7 @@ export function Composer({
                 setHighlight((h) => (h + delta + candidates.length) % candidates.length);
                 return;
               }
-              const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50, hangul: compositionHangulRef.current };
-              if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
+              if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime.read()) !== "none") || e.key === "Tab") {
                 e.preventDefault();
                 pickMention(candidates[highlight]);
                 return;
@@ -1572,9 +1588,7 @@ export function Composer({
             }
             // Shift+Enter inserts a newline; plain Enter sends, except on touch
             const enter = composerEnterIntent(e, {
-              composing: composingRef.current,
-              justEnded: Date.now() - compositionEndedAtRef.current < 50,
-              hangul: compositionHangulRef.current,
+              ...ime.read(),
               touch: window.matchMedia?.("(pointer: coarse)").matches,
             });
             if (enter === "send" || enter === "send-after") {
@@ -1582,7 +1596,7 @@ export function Composer({
               send(enter === "send-after");
             }
             if (e.key === "Escape" && recording) setRecording(false);
-            else if (e.key === "Escape" && replyTo && onClearReply && !composingRef.current && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+            else if (e.key === "Escape" && replyTo && onClearReply && !ime.read().composing && !e.nativeEvent.isComposing && !e.defaultPrevented) {
               // stopPropagation keeps one press from also closing a window or document listener's panel
               e.preventDefault();
               e.stopPropagation();

@@ -82,10 +82,11 @@ describe("team rooms on the phone", () => {
 
   it("keeps the same manual group order for relay callers", async () => {
     const deps = (relay: boolean) => ({
+      t3: undefined,
       relay, store, json, traceOpenBots: () => {}, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
       publicBotRecord: (bot: unknown) => bot, messagePage: () => ({}), publicGroupState: (group: GroupRecord) => group,
       computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
-      createdSections: [],
+      createdSections: [], profileSyncSettings: { deviceId: "pc-host" }, sidebarRanks: { ranks: {} },
     });
     const run = (relay: boolean) => routeBlock('path === "/api/bots"', deps(relay))({ headers: {} }, {}, "/api/bots", "GET", new URL("http://x/api/bots"));
     expect((await run(true)).body.groups.map((g: GroupRecord) => g.id)).toEqual([hosted.id, plain.id]);

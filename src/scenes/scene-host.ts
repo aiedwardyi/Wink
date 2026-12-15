@@ -39,6 +39,10 @@ export type SceneModule = { pauseOnBlur: boolean; create(api: SceneApi): Scene }
 
 export type SceneHost = { emit(event: SceneEvent): void; running(): boolean; stop(): void };
 
+export function sceneColumn(main: Element | null) {
+  return main?.querySelector("[data-orbit-transcript] > div, [data-scene-column]");
+}
+
 /** `look` carries the skin; a theme tile is its own, while rest always follows `root`. */
 export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLElement = document.documentElement, look: HTMLElement = root): SceneHost {
   let on = false;

@@ -1,3 +1,4 @@
+import { isPreview } from "./preview-mode.ts";
 import type { Routine, RoutineManager, RoutineRun } from "./routines.ts";
 
 export const WAKE_MAX_PENDING = 10;
@@ -34,6 +35,8 @@ export function setWake(
   input: { botId: string; threadId: string; at: unknown; note: unknown },
   now = Date.now(),
 ): { ok: true; id: string; at: number; local: string } | { ok: false; error: string } {
+  // Preview never fires a schedule, so a wake set here would never ring.
+  if (isPreview()) return { ok: false, error: "Wakes are off in Wink Preview. Tell the user what to come back to instead." };
   const raw = typeof input.at === "string" ? input.at.trim() : "";
   const at = parseAt(raw);
   if (!Number.isFinite(at)) return { ok: false, error: "at must be an RFC3339 time with an offset, like 2026-11-14T03:45:00+09:00." };

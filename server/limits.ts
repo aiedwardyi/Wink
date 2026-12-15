@@ -123,6 +123,7 @@ export const KEPT_LIMITS: Limits = {
   "shared/redact.ts": { MAX_DEPTH: "Crash: recursion on a nested object; a deeper part is redacted, never sent." },
   "shared/relay-protocol.ts": { MAX_FRAME_BYTES: OUTSIDER },
   "shared/tls-client-hello.ts": { MAX_CLIENT_HELLO_BYTES: OUTSIDER, MAX_RECORD_PAYLOAD: OUTSIDER },
+  "src/components/FileExplorerPane.tsx": { MAX_WIDTH: DISPLAY },
   "src/components/TeamLibraryPanel.tsx": { MAX_TEAM_FILE_BYTES: BODY },
   "src/lib/big-upload.ts": { MAX_FAILURES: "Runaway loop: retrying a chunk that keeps failing." },
   "src/lib/chat-image.ts": { MAX_W: DISPLAY, MAX_H: DISPLAY, MAX_SIZES: STATE },

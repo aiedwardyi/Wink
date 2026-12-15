@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
@@ -13,19 +13,20 @@ import {
   visibleMessages,
   visibleNotificationThread,
   type Bot,
-  type Group,
+  type AppState,
   type TerminalAttention,
 } from "@/state/store";
 import { collapsedUnreadCount, unreadConversationCount } from "@/lib/unread";
 import { anyChatNeedsYou } from "@/lib/open-question";
 import { anyRoutineRinging, routineChatOnScreen } from "@/lib/routine-ring";
 import { useArrivalGlow } from "@/lib/arrival-glow";
-import { listedGroups, preferredStartupSelectionId } from "@/lib/sidebar-order";
+import { listedGroups, preferredStartupSelectionId, sidebarOrderFor } from "@/lib/sidebar-order";
 import { DRAWER_BADGE, DRAWER_BUTTON_LEFT, DRAWER_BUTTON_RIGHT } from "@/lib/drawer-button";
 import { loadSidebarOrder, useSidebarSide } from "@/lib/sidebar-preferences";
 import { Sidebar } from "@/components/Sidebar";
 import { useSidebarRooms } from "@/components/SidebarRooms";
 import { ChatView, warmCallViews } from "@/components/ChatView";
+import { newChat } from "@/lib/chat-mode";
 import { GroupView } from "@/components/GroupView";
 import { BoardView } from "@/components/BoardView";
 import { JoinedRoomView } from "@/components/JoinedRoomView";
@@ -46,7 +47,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -76,6 +77,7 @@ import { useUsageOrderSync } from "@/lib/usage-order";
 import { statsOnUnlessChosen, trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
 
+export const BotChat = newChat ? lazy(() => import("@/components/T3Screen")) : ChatView;
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const SettingsPanel = lazyView(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
 const RoomDetailsPanel = lazyView(() => import("@/components/RoomDetailsPanel").then((m) => ({ default: m.RoomDetailsPanel })));
@@ -107,8 +109,9 @@ function BootFallback({
 
 /** Selecting a bot that no longer exists falls back to the sidebar's own
  * first item, never raw server creation order. */
-function fallbackStartupBot(bots: Bot[], groups: Group[]): Bot | undefined {
-  const id = preferredStartupSelectionId(bots, groups, loadSidebarOrder());
+function fallbackStartupBot(state: AppState): Bot | undefined {
+  const { bots, groups } = state;
+  const id = preferredStartupSelectionId(bots, groups, sidebarOrderFor(state, loadSidebarOrder()));
   return bots.find((b) => b.id === id) ?? bots[0];
 }
 
@@ -209,7 +212,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const group = state.groups.find((g) => g.id === state.selectedId);
   const joinedId = joinedRoomIdOf(state.selectedId);
   const forum = isForumSelection(state.selectedId);
-  const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state.bots, state.groups));
+  const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state));
   useMonoHud(bot, state.instances);
   const terminalThread = useTerminalThread();
   // a desktop terminal is the side pane's Terminal tab; a phone's covers the chat
@@ -348,7 +351,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
+  const noEngines = state.connected && !(newChat && bot) && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
 
   const nativeViewOverlayOpen =
     drawerOpen ||
@@ -365,6 +368,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const mapping = useMapThread();
   const crewThread = useWorkersThread();
   const timelineThread = useTimelineThread();
+  const foldersThread = useFoldersThread();
   const toolsThread = useToolsThread();
   const joinedChat = useMemo(() => joinedId ? { threadId: joinedSelection(joinedId), hasMore: false } : undefined, [joinedId]);
   const watchChat = group ?? bot ?? joinedChat;
@@ -375,7 +379,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     : undefined, watchChat?.threadId);
   const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardIn(chatMessages) : undefined, watchChat?.threadId);
   const withWatch = Boolean(bot || joinedId || group && (isTeamRoom(group) || LIVE_VERIFY_V0));
-  const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread, terminalThread];
+  const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, foldersThread, toolsThread, terminalThread];
   // A chat left on its Terminal tab gets it back, as the docked terminal stayed with its bot; the tab never follows to another chat.
   const terminalBack = Boolean(!phoneMenuVisible && bot && terminalViews[bot.id]);
   const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen && !terminalBack ? hopTab(watchChat.threadId, paneThreads.filter((thread) => thread !== terminalThread), checking, Boolean(bot), canWatch(paneCard)) : undefined;
@@ -386,10 +390,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const mapOn = Boolean(watchChat && mapping === watchChat.threadId) || hop === "map";
   const workersOn = Boolean(watchChat && crewThread === watchChat.threadId) || hop === "workers";
   const timelineOn = Boolean(watchChat && timelineThread === watchChat.threadId) || hop === "timeline";
+  const foldersOn = Boolean(watchChat && foldersThread === watchChat.threadId) || hop === "folders";
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
   const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, card: paneCard, source } : null);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
   const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
@@ -415,7 +420,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     </LazyView>
   );
 
-  // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
+  // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+F Folders · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector("[data-media-viewer]")) return;
@@ -472,7 +477,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
         if (tool) {
           // Only a terminal keeps its Alt keys (xterm types through a textarea); every other box hands them over, as it does Alt+W.
           const inTerminal = e.target instanceof Element && e.target.closest(".xterm");
-          if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || inTerminal) return;
+          if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline" || tool === "folders") && !bot || inTerminal) return;
           e.preventDefault();
           e.stopPropagation();
           trackFeature("pane.key", { kind: tool });
@@ -743,7 +748,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     dispatch({ type: "select", id });
   }, [dispatch]);
   const sidebarChats = useSidebarRooms().state;
-  const swipeOrder = () => swipeChatIds(sidebarChats.bots, sidebarChats.groups, loadSidebarOrder(), swipeChatId);
+  const swipeOrder = () => swipeChatIds(sidebarChats.bots, sidebarChats.groups, sidebarOrderFor(sidebarChats, loadSidebarOrder()), swipeChatId);
   const closeDrawer = () => {
     setDrawerOpen(false);
     menuButtonRef.current?.focus();
@@ -975,14 +980,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
                   {roomId ? <JoinedRoomView key={roomId} roomId={roomId} hidden={nativeViewOverlayOpen} />
                     : pageGroup && isTeamRoom(pageGroup) ? <TeamRoomView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
                     : pageGroup ? <GroupView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
-                    : pageBot && <ChatView
+                    : pageBot && <Suspense fallback={null}><BotChat
                       bot={pageBot}
                       hidden={terminalCovers || nativeViewOverlayOpen}
                       focusComposerBlocked={preview || paletteOpen || terminalOpen}
                       findBlocked={preview || paletteOpen || terminalCovers}
                       onOpenTerminal={openMainTerminal}
                       onOpenTerminalPane={openTerminalPane}
-                    />}
+                    /></Suspense>}
                 </ChatPreviewContext.Provider>
               </div>;
             }}

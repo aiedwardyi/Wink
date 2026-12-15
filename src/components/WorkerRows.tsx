@@ -32,6 +32,7 @@ import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
+  starting: { key: "workers.starting", text: "text-accent", dot: "bg-accent", ink: "" },
   working: { key: "workers.working", text: "text-accent", dot: "bg-accent", ink: "" },
   waiting: { key: "workers.waiting", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   failed: { key: "workers.failed", text: "text-danger", dot: "bg-danger", ink: "" },
@@ -67,7 +68,7 @@ export function WorkerMark({ provider, compact = false, small = false }: { provi
 function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   return (
     <span aria-hidden data-worker-mark className="flex size-3 shrink-0 items-center justify-center">
-      {state === "working" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
+      {state === "working" || state === "starting" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
         : state === "ended" ? <span className="size-2 rounded-full border border-current" />
         : state === "waiting" ? <span className="flex gap-0.5"><span className="h-2.5 w-0.5 bg-current" /><span className="h-2.5 w-0.5 bg-current" /></span>
         : state === "failed" ? <AlertTriangle size={12} />
@@ -87,7 +88,7 @@ function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; 
   );
 }
 
-function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
+export function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
   const { t } = useI18n();
   const effort = run.model && run.effort ? chipEffortLabel(run.effort, t) : "";
   const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";
@@ -140,25 +141,30 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
   const [localOpen, setLocalOpen] = useState(false);
   const open = expanded ?? localOpen;
   const jump = live && run.sessionId && onOpenTerminalPane ? run.sessionId : null;
+  const direct = run.keepInList && jump;
+  // New chat leaves the transcript plain. In the Workers pane the list sets
+  // the border width on the whole row, including any expanded record.
+  const divider = !run.keepInList && "border-b border-hairline/40";
   const finished = state === "done" || state === "failed" || state === "ended";
   const where = finished ? "chat.launchRanIn" : live ? "chat.launchRunningIn" : "chat.launchFolder";
   return (
-    <div data-worker-run={run.id} className="flex w-full flex-col">
+    <div data-worker-run={run.id} className={cn("flex w-full flex-col", run.keepInList && "border-hairline/40")}>
       <button
         type="button"
-        onClick={onToggle ?? (() => setLocalOpen((v) => !v))}
-        aria-expanded={open}
-        className="group flex w-full border-b border-hairline/40 py-0.5 text-left text-[13px]"
+        onClick={direct ? () => onOpenTerminalPane?.(direct) : onToggle ?? (() => setLocalOpen((v) => !v))}
+        aria-expanded={direct ? undefined : open}
+        className={cn("group flex w-full", divider, "py-0.5 text-left text-[13px]")}
       >
         {/* A rounded fill on the button itself would curl the divider at its corners. */}
         <span className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-3 py-1.5 group-hover:bg-raised/50">
           <WorkerLine run={run} state={state} />
-          <ChevronDown size={12} aria-hidden className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180")} />
+          {!direct && <ChevronDown size={12} aria-hidden className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180")} />}
         </span>
       </button>
       <Fold open={open}>
         {/* pane text is untrusted; plain text only, never markdown */}
-        <div data-orbit-worker className="flex flex-col gap-2 border-b border-hairline/40 py-2 pl-11.5 pr-3 text-[12.5px] leading-relaxed text-ink-secondary">
+        <div data-orbit-worker className={cn("flex flex-col gap-2", divider, "py-2 pl-11.5 pr-3 text-[12.5px] leading-relaxed text-ink-secondary",
+          run.keepInList && "max-h-28 overflow-y-auto")}>
           {run.folder && (jump ? (
             <button type="button" onClick={() => onOpenTerminalPane?.(jump)} className="self-start text-left underline-offset-2 hover:text-ink hover:underline">
               {t(where, { folder: run.folder })}
@@ -166,6 +172,9 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
           ) : (
             <div>{t(where, { folder: run.folder })}</div>
           ))}
+          {run.helper && <div className="whitespace-pre-wrap break-words">
+            {[...new Set([run.helper.prompt, run.helper.progress, run.helper.result].filter(text => text && text !== run.nick))].join("\n\n") || run.nick}
+          </div>}
           {run.notes.map(({ id, note }, index) => (
             <div key={id} className="whitespace-pre-wrap break-words">
               <NoteReport note={note} settled={state === "ended" || run.notes.slice(index + 1).some((later) => later.note.status)} />
@@ -196,6 +205,8 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
     >
       {runs.map((shown) => {
         const sessionId = listedSessionId(shown.run, livePanes);
+        if (shown.run.keepInList) return <li key={shown.run.id}><WorkerRow {...shown} live={!!sessionId}
+          onOpenTerminalPane={onOpenTerminalPane && (id => { onOpenTerminalPane(id); onClose(); })} /></li>;
         if (!onOpenTerminalPane || !sessionId) {
           return (
             <li key={shown.run.id}>
@@ -339,7 +350,7 @@ export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<str
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
 export const workerCounts = (listed: readonly ShownRun[]) => ({
-  working: listed.filter((shown) => shown.state === "working").length,
+  working: listed.filter((shown) => shown.state === "working" || shown.state === "starting").length,
   waiting: listed.filter((shown) => shown.state === "waiting").length,
   failed: listed.filter((shown) => shown.state === "failed").length,
   done: listed.filter((shown) => shown.state === "done").length,

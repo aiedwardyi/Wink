@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +58,8 @@ async function start() {
 beforeAll(async () => {
   home = createFixtureHome("orbit-api-access-");
   mkdirSync(join(home, "data"));
+  mkdirSync(join(home, "case"));
+  writeFileSync(join(home, "case", "brief.pdf"), "brief");
   mkdirSync(join(home, "ui/assets"), { recursive: true });
   writeFileSync(join(home, "ui/index.html"), "<h1>Public shell</h1>");
   writeFileSync(join(home, "ui/assets/app.css"), "body { color: black; }");
@@ -67,7 +69,7 @@ beforeAll(async () => {
   writeFileSync(join(home, "data/bots.json"), JSON.stringify([{
     id: "fixture", threadId: "fixture-thread", name: "Fixture", title: "", description: "",
     notifications: false, color: "purple", unread: false,
-    modelSelection: { instanceId: "ghost", model: "ghost" }, resumeCursors: {}, computer: "off",
+    modelSelection: { instanceId: "ghost", model: "ghost" }, resumeCursors: {}, computer: "off", cwd: join(home, "case"),
   }]));
   const listener = createServer();
   await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
@@ -95,6 +97,18 @@ describe("local API access", () => {
     } else {
       expect(await response.text()).not.toContain(token);
     }
+  });
+
+  it("keeps the Folders tab behind the app token", async () => {
+    const list = `${base}/api/bots/fixture/folders/list?path=`;
+    expect((await fetch(list)).status).toBe(401);
+    expect((await fetch(list, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    const rename = { method: "POST", body: JSON.stringify({ path: "brief.pdf", name: "renamed.pdf" }) };
+    expect((await fetch(`${base}/api/bots/fixture/folders/rename`, rename)).status).toBe(401);
+    expect(existsSync(join(home, "case", "brief.pdf"))).toBe(true);
+    const response = await fetch(list, { headers: { authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ entries: [{ name: "brief.pdf", dir: false }], pin: null, bin: 0 });
   });
 
   it.each(["/api/health", "/", "/assets/app.css"])("keeps %s public without exposing the token", async (path) => {

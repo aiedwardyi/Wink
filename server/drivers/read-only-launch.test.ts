@@ -1,7 +1,7 @@
 // Every engine's read-only turn, launched for real against its fake CLI on its most permissive
 // instance (full auto / bypass): the restriction must show in the launch itself, not just a flag.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -475,7 +475,7 @@ describe("Codex web_read reader turn, which mounts no Wink agents", () => {
 
 describe("read-only launch contract", () => {
   it("runs with a throwaway HOME", () => {
-    expect(testHome().startsWith(tmpdir())).toBe(true);
+    expect(testHome().startsWith(realpathSync.native(tmpdir()))).toBe(true);
   });
 
   it("covers every registered engine", () => {

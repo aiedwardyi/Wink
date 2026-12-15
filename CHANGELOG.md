@@ -2,6 +2,21 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.336] - 2026-12-15
+
+### Added
+- Bot chats run on a new chat engine. Saved messages, model changes, queued messages and helpers carry over, and a chat recovers after a restart.
+- Fork a conversation from any message.
+- A Folders tab in the side pane: browse a bot's project folder, drop files in to copy them, and move, rename, delete or restore files.
+
+### Changed
+- Every bot set to Auto works without stopping for approvals, and so do its helpers. Bots set to Ask still ask.
+- Your bot list keeps the same order on every device.
+
+### Fixed
+- Pictures in a chat open on your other PCs too.
+- An open group chat shows new replies right away, even while bots are working or the PC is busy.
+
 ## [1.0.335] - 2026-12-15
 
 ### Changed

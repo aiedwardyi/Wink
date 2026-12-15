@@ -68,6 +68,7 @@ let working: string | null = null;
 let timeline: string | null = null;
 let tools: string | null = null;
 let terminal: string | null = null;
+let folders: string | null = null;
 /** The thread whose People covers its pane tab; a tab opening there or a chat switch lifts it. */
 let people: string | null = null;
 const last = new Map<string, ShowItem>();
@@ -80,11 +81,11 @@ const fileTab = z.object({ threadId: z.string(), path: z.string(), kind: z.enum(
 const paneTab = z.union([z.enum(["media", "map", "workers", "timeline"]), fileTab]);
 type PaneTab = z.infer<typeof paneTab>;
 const openedTab = z.union([z.enum(["workers", "media", "check", "map", "timeline"]), fileTab]);
-export type PaneEntry = z.infer<typeof openedTab> | "terminal";
+export type PaneEntry = z.infer<typeof openedTab> | "terminal" | "folders";
 export type PaneTool = Exclude<PaneEntry, ShowItem>;
-export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "timeline", "terminal"];
+export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "folders", "timeline", "terminal"];
 // Alt plus the letter opens or shuts the tool. Alt+M, R, T, I and U are taken app-wide and V by Muse's voice input; Terminal keeps Ctrl+`.
-export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: SHORTCUTS.workers[1], media: SHORTCUTS.media[1], check: SHORTCUTS.check[1], map: SHORTCUTS.map[1], timeline: SHORTCUTS.timeline[1] };
+export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: SHORTCUTS.workers[1], media: SHORTCUTS.media[1], check: SHORTCUTS.check[1], map: SHORTCUTS.map[1], folders: SHORTCUTS.folders[1], timeline: SHORTCUTS.timeline[1] };
 export const PANE_TABS_KEY = "omb-pane-tabs";
 export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:${tab.src ?? tab.path}`;
 const opened = new Map<string, PaneEntry[]>();
@@ -114,8 +115,8 @@ function seedTabs(threadId: string): PaneEntry[] {
 function keepTabs(threadId: string, tabs: PaneEntry[]) {
   opened.set(threadId, tabs);
   try {
-    // Terminal is never saved: an older build drops every chat's saved tabs on a name it does not know.
-    globalThis.localStorage?.setItem(PANE_TABS_KEY, JSON.stringify({ ...storedTabs(), [threadId]: tabs.filter((tab) => tab !== "terminal") }));
+    // Terminal and Folders are never saved: an older build drops every chat's saved tabs on a name it does not know.
+    globalThis.localStorage?.setItem(PANE_TABS_KEY, JSON.stringify({ ...storedTabs(), [threadId]: tabs.filter((tab) => tab !== "terminal" && tab !== "folders") }));
   } catch {
     // Storage blocked: the tabs last until the app closes.
   }
@@ -145,7 +146,7 @@ export function moveTab(threadId: string, key: string, before: string | null) {
 
 /** The key of the tab this chat's pane is on; null on the tool list or with no pane. */
 export const onTab = (threadId: string): string | null =>
-  terminal === threadId ? "terminal" : working === threadId ? "workers" : mapping === threadId ? "map" : timeline === threadId ? "timeline" : media === threadId ? "media" : checking === threadId ? "check" : tools === threadId ? null : showing?.threadId === threadId ? tabKey(showing) : null;
+  terminal === threadId ? "terminal" : working === threadId ? "workers" : mapping === threadId ? "map" : folders === threadId ? "folders" : timeline === threadId ? "timeline" : media === threadId ? "media" : checking === threadId ? "check" : tools === threadId ? null : showing?.threadId === threadId ? tabKey(showing) : null;
 
 /** Closes one tab; the open one hands over to `next`, else to the tool list, in one update so the pane never shuts between them. */
 export function closeTab(threadId: string, key: string, next: PaneEntry | null) {
@@ -161,7 +162,7 @@ export function closeTab(threadId: string, key: string, next: PaneEntry | null) 
   } else if (was === key) openEntry(threadId, "tools");
   emit();
 }
-const picked = new Map<string, PaneTab>();
+const picked = new Map<string, PaneTab | "folders">();
 
 function picks(): Record<string, PaneTab> {
   try {
@@ -171,8 +172,10 @@ function picks(): Record<string, PaneTab> {
   }
 }
 
-function pick(threadId: string, tab: PaneTab) {
+function pick(threadId: string, tab: PaneTab | "folders") {
   picked.set(threadId, tab);
+  // Like its tab, a Folders pick is never saved.
+  if (tab === "folders") return;
   try {
     globalThis.localStorage?.setItem(PANE_TAB_KEY, JSON.stringify({ ...picks(), [threadId]: tab }));
   } catch {
@@ -218,7 +221,7 @@ function openItem(next: ShowItem): boolean {
   last.set(next.threadId, next);
   const added = addTab(next.threadId, next);
   const lifted = clearPeople(next.threadId);
-  if (!media && !checking && !mapping && !working && !timeline && !tools && !terminal && showing?.threadId === next.threadId && showing.path === next.path && showing.src === next.src) {
+  if (!media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && showing?.threadId === next.threadId && showing.path === next.path && showing.src === next.src) {
     if (added || lifted) emit();
     return false;
   }
@@ -230,6 +233,7 @@ function openItem(next: ShowItem): boolean {
   timeline = null;
   tools = null;
   terminal = null;
+  folders = null;
   fronted("file");
   emit();
   return true;
@@ -273,6 +277,7 @@ function openMedia(threadId: string) {
   timeline = null;
   tools = null;
   terminal = null;
+  folders = null;
   emit();
 }
 
@@ -295,17 +300,18 @@ export function showCheck(threadId: string) {
   timeline = null;
   tools = null;
   terminal = null;
+  folders = null;
   emit();
 }
 
 export const checkThread = () => checking;
 
-type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null };
+type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null; folders: string | null };
 let parked: PaneAt | null = null;
 
 /** Shuts the pane but keeps the tab it was on, for unparkShow. */
 export function parkShow() {
-  const was = { showing, media, checking, mapping, working, timeline, tools, terminal };
+  const was = { showing, media, checking, mapping, working, timeline, tools, terminal, folders };
   closeShow();
   parked = was;
 }
@@ -314,8 +320,8 @@ export function parkShow() {
 export function unparkShow(threadId?: string): boolean {
   const was = parked;
   parked = null;
-  if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools, was.terminal].includes(threadId)) return false;
-  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = was);
+  if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools, was.terminal, was.folders].includes(threadId)) return false;
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal, folders } = was);
   emit();
   return true;
 }
@@ -325,26 +331,26 @@ export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean };
 /** Where this chat's pane stood before the terminal took it, for endPaneHop; null while it was shut. */
 export function paneHop(threadId: string): PaneHop | null {
   if (!paneOpen(threadId) && checking !== threadId) return null;
-  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal }, terminalTab: paneTabs(threadId).includes("terminal") };
+  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders }, terminalTab: paneTabs(threadId).includes("terminal") };
 }
 
 /** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
 export function endPaneHop(hop: PaneHop) {
   if (!hop.terminalTab) keepTabs(hop.threadId, paneTabs(hop.threadId).filter((tab) => tab !== "terminal"));
   const { at, threadId } = hop;
-  const was = at.showing?.threadId === threadId ? tabKey(at.showing) : at.media === threadId ? "media" : at.checking === threadId ? "check" : at.mapping === threadId ? "map" : at.working === threadId ? "workers" : at.timeline === threadId ? "timeline" : null;
+  const was = at.showing?.threadId === threadId ? tabKey(at.showing) : at.media === threadId ? "media" : at.checking === threadId ? "check" : at.mapping === threadId ? "map" : at.working === threadId ? "workers" : at.timeline === threadId ? "timeline" : at.folders === threadId ? "folders" : null;
   const tabs = paneTabs(threadId);
   if (was && !tabs.some((tab) => tabKey(tab) === was)) {
     openEntry(threadId, tabs.find((tab) => tab !== "terminal") ?? "tools");
     return;
   }
-  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = at);
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal, folders } = at);
   emit();
 }
 
 export function closeShow() {
   parked = null;
-  if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal && !people) return;
+  if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && !people) return;
   showing = null;
   media = null;
   checking = null;
@@ -353,13 +359,14 @@ export function closeShow() {
   timeline = null;
   tools = null;
   terminal = null;
+  folders = null;
   people = null;
   emit();
 }
 
 export const lastShown = (threadId: string) => last.get(threadId);
 
-const paneOpen = (threadId: string) => showing?.threadId === threadId || media === threadId || mapping === threadId || working === threadId || timeline === threadId || tools === threadId || terminal === threadId;
+const paneOpen = (threadId: string) => showing?.threadId === threadId || media === threadId || mapping === threadId || working === threadId || timeline === threadId || tools === threadId || terminal === threadId || folders === threadId;
 
 /** Whether this chat's pane is open on any tab, by the same check togglePane uses. */
 export function usePaneOpen(threadId: string): boolean {
@@ -396,6 +403,7 @@ function openEntry(threadId: string, tab: PaneEntry | "tools") {
   else if (tab === "workers") openWorkers(threadId);
   else if (tab === "map") openMap(threadId);
   else if (tab === "timeline") openTimeline(threadId);
+  else if (tab === "folders") openFolders(threadId);
   else if (tab === "media") openMedia(threadId);
   else if (tab === "check") showCheck(threadId);
   else if (tab === "terminal") showTerminal(threadId);
@@ -413,7 +421,7 @@ function nextTab(threadId: string, map?: "idle" | "live", workers?: "listed" | "
   // Terminal opens only when asked: a pane coming back on it would start a shell and take the cursor.
   const usable = (entry: PaneEntry) => typeof entry !== "string" || entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   const tabs = paneTabs(threadId);
-  const tab: PaneTab | undefined = picked.get(threadId) ?? picks()[threadId];
+  const tab = picked.get(threadId) ?? picks()[threadId];
   return (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable) ?? "tools";
 }
 
@@ -428,6 +436,7 @@ function openTools(threadId: string) {
   working = null;
   timeline = null;
   terminal = null;
+  folders = null;
   emit();
 }
 
@@ -463,6 +472,7 @@ function openMap(threadId: string) {
   timeline = null;
   tools = null;
   terminal = null;
+  folders = null;
   emit();
 }
 
@@ -487,6 +497,7 @@ function openWorkers(threadId: string) {
   timeline = null;
   tools = null;
   terminal = null;
+  folders = null;
   emit();
 }
 
@@ -513,6 +524,7 @@ function openTimeline(threadId: string) {
   working = null;
   tools = null;
   terminal = null;
+  folders = null;
   emit();
 }
 
@@ -524,6 +536,32 @@ export function showTimeline(threadId: string) {
 /** The thread whose pane is on the Timeline tab. */
 export function useTimelineThread(): string | null {
   return useSyncExternalStore(subscribe, () => timeline, () => null);
+}
+
+function openFolders(threadId: string) {
+  addTab(threadId, "folders");
+  const lifted = clearPeople(threadId);
+  if (folders === threadId) { if (lifted) emit(); return; }
+  folders = threadId;
+  leaveFile(threadId);
+  checking = null;
+  media = null;
+  mapping = null;
+  working = null;
+  timeline = null;
+  tools = null;
+  terminal = null;
+  emit();
+}
+
+export function showFolders(threadId: string) {
+  pick(threadId, "folders");
+  openFolders(threadId);
+}
+
+/** The thread whose pane is on the Folders tab. */
+export function useFoldersThread(): string | null {
+  return useSyncExternalStore(subscribe, () => folders, () => null);
 }
 
 /** Fronts the Terminal tab; the shell itself lives in App, so it runs on with the tab closed. */
@@ -539,6 +577,7 @@ export function showTerminal(threadId: string) {
   working = null;
   timeline = null;
   tools = null;
+  folders = null;
   emit();
 }
 
@@ -609,11 +648,12 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
   const onWorkers = useWorkersThread() !== null;
   const onTimeline = useTimelineThread() !== null;
   const onTerminal = useTerminalThread() !== null;
+  const onFolders = useFoldersThread() !== null;
   const state = useRef<AutoShow>({ seen: null });
   const was = useRef(shown);
   const probe = useRef<AbortController>(undefined);
   // A probe still out when the user picks another tab or file, or a newer file arrives, is stale.
-  useEffect(() => () => probe.current?.abort(), [threadId, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal]);
+  useEffect(() => () => probe.current?.abort(), [threadId, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal, onFolders]);
   useEffect(() => {
     const closed = Boolean(was.current && !shown && was.current.threadId === threadId);
     was.current = shown;
@@ -622,11 +662,11 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
     state.current = step.state;
     const item = step.item;
     // A file this PC can't serve would open a dead pane; its link still opens it in the browser.
-    if (item && free && !onMedia && !onMap && !onWorkers && !onTimeline && !onTerminal) {
+    if (item && free && !onMedia && !onMap && !onWorkers && !onTimeline && !onTerminal && !onFolders) {
       probe.current?.abort();
       const { signal } = probe.current = new AbortController();
       fetch(linkedFileSrc(item.threadId, item.path), { headers: { Range: "bytes=0-0" }, signal })
         .then((res) => { if (!signal.aborted && (res.ok || res.status === 416)) openItem(item); }, () => {});
     }
-  }, [threadId, messages, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal]);
+  }, [threadId, messages, shown, free, onMedia, onMap, onWorkers, onTimeline, onTerminal, onFolders]);
 }

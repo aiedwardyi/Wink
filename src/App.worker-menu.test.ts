@@ -209,7 +209,7 @@ describe("phone Back with the workers list", () => {
     expect(menu()?.querySelector("[data-worker-terminal]")).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>("[data-side-panel] [data-pane-add]")!.click());
     const items = [...document.querySelectorAll("[data-pane-tools-menu] [data-pane-tool]")].map((item) => item.getAttribute("data-pane-tool"));
-    expect(items).toEqual(["workers", "media", "check", "map", "timeline", "terminal"]);
+    expect(items).toEqual(["workers", "media", "check", "map", "folders", "timeline", "terminal"]);
     const row = document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]')!;
     expect(row.querySelector(".lucide-square-terminal, .lucide-terminal-square")).not.toBeNull();
     expect(row.textContent).toContain("Terminal");

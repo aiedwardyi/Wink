@@ -47,3 +47,17 @@ export interface MapRepo {
   paths: string[];
   partial?: boolean;
 }
+
+export interface ProjectFile {
+  name: string;
+  contents: string;
+  binary: boolean;
+  capped: boolean;
+}
+
+export interface ProjectDiff {
+  git: boolean;
+  patch: string;
+  added: ProjectFile[];
+  capped: boolean;
+}

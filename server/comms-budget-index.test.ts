@@ -27,8 +27,29 @@ function spentRoot(left: number) {
   return rootId;
 }
 
+it("commits a reservation immediately after the chat accepts a start and releases it on refusal", async () => {
+  const start = new Function("t3", "commit", "release", `${js(fn("startTurn").getText(source))}\nreturn startTurn;`);
+  let accept!: () => void;
+  const accepted = new Promise<void>(resolve => { accept = resolve; });
+  const committed = vi.fn();
+  const released = vi.fn();
+  const run = start({ owns: () => true, start: vi.fn().mockReturnValueOnce(accepted)
+    .mockRejectedValueOnce(new Error("busy")) }, committed, released);
+  const reservation = {};
+  const result = run("bot", "wake", { reservation });
+  expect(committed).not.toHaveBeenCalled();
+  accept();
+  await result;
+  expect(committed).toHaveBeenCalledExactlyOnceWith(reservation);
+  expect(released).not.toHaveBeenCalled();
+  const other = {};
+  await expect(run("bot", "wake", { reservation: other })).rejects.toThrow("busy");
+  expect(released).toHaveBeenCalledExactlyOnceWith(other);
+  expect(committed).toHaveBeenCalledTimes(1);
+});
+
 it("commits a reservation right on the accepted dispatch result, with no await between", () => {
-  const commits = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "commit");
+  const commits = nodes(ts.isCallExpression, fn("startClaimedTurn")).filter((node) => node.expression.getText(source) === "commit");
   expect(commits).toHaveLength(1);
   const statement = commits[0].parent.parent as ts.Statement;
   expect(compact(statement.getText(source))).toBe("if (reservation) commit(reservation);");
@@ -50,7 +71,7 @@ it("settles the dispatch's reservation once the dispatch ends, committed or not"
 
 it("releases a start's credit on a busy rejection and a failure before dispatch, but leaves a dispatching one alone", async () => {
   const rootId = spentRoot(2);
-  const startTurn = new Function("deps", `const { tryClaimTurnStart, busyRejection, startClaimedTurn, traceClaimedTurn, release, dispatchingReservations, takeStartingHold, turnStartClaims, store, continueQueuedDrainIfIdle, botHasActiveTurn, drainQueuedSends, paneWake } = deps;\n${js(fn("startTurn").getText(source))}\nreturn startTurn;`);
+  const startTurn = new Function("deps", `const { t3, tryClaimTurnStart, busyRejection, startClaimedTurn, traceClaimedTurn, release, dispatchingReservations, takeStartingHold, turnStartClaims, store, continueQueuedDrainIfIdle, botHasActiveTurn, drainQueuedSends, paneWake } = deps;\n${js(fn("startTurn").getText(source))}\nreturn startTurn;`);
   const dispatchingReservations = new Set<Reservation>();
   let claim = false;
   let claimed: (reservation?: Reservation) => Promise<unknown> = async () => undefined;

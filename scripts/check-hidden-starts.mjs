@@ -17,6 +17,8 @@ const allowlist = [
   { file: "server/remote-computer.test.ts", starts: 1, reason: "/bin/bash syntax check; only runs off Windows." },
   { file: "scripts/linux-after-install.test.mjs", starts: 1, reason: "Linux package hook runs only on Linux." },
   { file: "scripts/model-watch.node-test.mjs", starts: 1, reason: "The process tree fixture skips Windows." },
+  { file: "lab/t3/runtime/isolation.test.mjs", starts: 1, reason: "Asserts that the guard blocks the start." },
+  { file: "lab/t3/runtime/live-host.test.mjs", starts: 8, reason: "Asserts that the guard blocks these starts or hides them itself." },
 ];
 
 const isRequire = (node) => node && ts.isCallExpression(node) && node.expression.getText() === "require" &&

@@ -4,12 +4,13 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { pdfjsData } from "./scripts/pdfjs-data.mjs";
+import { chatHtml } from "./server/t3/platform.ts";
 
 // Direct Vitest runs bypass the package scripts but still fork a worker per file.
 if (process.platform === "win32" && process.env.VITEST) createRequire(import.meta.url)("./scripts/node-test-windows.cjs");
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsData()],
+  plugins: [react(), tailwindcss(), pdfjsData(), { name: "wink-chat", transformIndexHtml: (html) => chatHtml(html) }],
   build: {
     // Electron 43 ships Chromium 140; skip legacy transforms and the
     // modulepreload polyfill the packaged window does not need.
@@ -24,6 +25,7 @@ export default defineConfig({
       "server/**/*.test.ts",
       "shared/**/*.test.ts",
       "electron/**/*.test.mjs",
+      "lab/t3/chat/*.test.tsx",
       "src/**/*.test.ts",
       "companion/**/*.test.ts",
       "scripts/**/*.test.mjs",

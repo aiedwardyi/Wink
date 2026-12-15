@@ -285,10 +285,12 @@ describe("terminal resume route", () => {
   it("wires the module after the same API gate as terminal send", () => {
     // No route seam, so source order proves resume inherits the send gate.
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const gate = source.indexOf("!apiRequestAuthorized(credentials.bearerOk");
+    const signedIn = source.indexOf("const signedIn = credentials.phoneSession || apiRequestAuthorized(credentials.bearerOk");
+    const gate = source.indexOf('if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !signedIn');
     const send = source.indexOf("const sent = await terminalSendResponse(");
     const resume = source.indexOf("const resumed = await terminalResumeResponse(");
-    expect(gate).toBeGreaterThan(0);
+    expect(signedIn).toBeGreaterThan(0);
+    expect(gate).toBeGreaterThan(signedIn);
     expect(send).toBeGreaterThan(gate);
     expect(resume).toBeGreaterThan(send);
     expect(source.slice(resume, resume + 240)).toContain("credentials, cookie: req.headers.cookie");

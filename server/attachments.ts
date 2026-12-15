@@ -86,10 +86,7 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
         if (name === undefined) {
           resolve(saveImage(bytes, mime));
         } else {
-          ensureAttachmentsDir();
-          const path = join(ATTACHMENTS_DIR, `${randomUUID()}${ext}`);
-          writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
-          resolve({ path, name, mime: "application/octet-stream", bytes: received });
+          resolve(saveDocument(bytes, name));
         }
       } catch (error) {
         reject(error);
@@ -100,6 +97,15 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
       if (!req.readableEnded) fail(400, "upload aborted");
     });
   });
+}
+
+/** The stored name is ours; the sender's name is display metadata and gives only the extension. */
+export function saveDocument(bytes: Buffer, name: string): SavedAttachment & { name: string } {
+  ensureAttachmentsDir();
+  const ext = /^\.[a-z0-9]{1,12}$/i.exec(extname(name))?.[0] ?? "";
+  const path = join(ATTACHMENTS_DIR, `${randomUUID()}${ext}`);
+  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+  return { path, name, mime: "application/octet-stream", bytes: bytes.byteLength };
 }
 
 /** Persist one image and return its path. The UUID filename means the name

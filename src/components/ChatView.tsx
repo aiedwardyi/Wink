@@ -11,11 +11,9 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Crown,
   ListTree,
   Loader2,
-  NotebookPen,
   Pin,
   RefreshCw,
   Search,
@@ -133,7 +131,7 @@ import { providerDestination } from "../../shared/local-models";
 import { hasEngineAccess } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
-import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
+import { ChatReturn } from "./ChatReturn";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
@@ -988,7 +986,7 @@ export function PinnedBanner({
   );
 }
 
-export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
+export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane, needsConnection: offline }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void; needsConnection?: boolean }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
@@ -1025,18 +1023,11 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
     signInEngine.snapshot.state === "available" &&
     !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
-  const showSignIn = signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
+  const showSignIn = !offline && signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
     (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
-  const runReturn = routineThreadReturn({
-    botId: bot.id,
-    viewedThreadId: bot.threadId,
-    tasks: bot.tasks,
-    runs: state.routineRuns,
-    groups: state.groups,
-  }) ?? notesThreadReturn({ viewedThreadId: bot.threadId, tasks: bot.tasks, runs: state.routineRuns });
   const find = useSearchFindSeed(bot.threadId, !preview);
   const findOpen = find.findOpen;
   const { replyTo, selectReply: pickReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
@@ -1806,40 +1797,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
       <ReconnectingCue />
 
-      {runReturn && (
-        <div className="w-full px-5">
-          <div
-            role="status"
-            className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5"
-          >
-            {"notes" in runReturn ? <NotebookPen size={13} className="shrink-0 text-accent" /> : <Clock size={13} className="shrink-0 text-accent" />}
-            <p className="min-w-0 flex-1 truncate text-[12.5px] text-ink">
-              {t("notes" in runReturn ? "chat.notesFromThread" : "chat.routineRunThread", { name: runReturn.name })}
-            </p>
-            {(runReturn.group || runReturn.botThreadId) && (
-              <button
-                type="button"
-                onClick={() => {
-                  // a live run holds the bot on its thread; the room needs no bot switch
-                  if (runReturn.botThreadId && !(runReturn.group && runReturn.live)) {
-                    dispatch({ type: "switchTask", botId: bot.id, threadId: runReturn.botThreadId });
-                  }
-                  if (runReturn.group) {
-                    const group = state.groups.find((candidate) => candidate.id === runReturn.group?.id);
-                    dispatch({ type: "select", id: runReturn.group.id });
-                    if (group && group.threadId !== runReturn.group.threadId) {
-                      dispatch({ type: "switchGroupTask", groupId: runReturn.group.id, threadId: runReturn.group.threadId });
-                    }
-                  }
-                }}
-                className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent hover:bg-accent/10"
-              >
-                {t("chat.backToChat")}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      <ChatReturn bot={bot} />
 
       {/* Pinned message banner */}
       <PinnedBanner
@@ -2083,6 +2041,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <Composer
           key={bot.threadId}
           bot={bot}
+          needsConnection={offline}
           composerRef={composerInputRef}
           onSend={() => {
             jumpToLatest();

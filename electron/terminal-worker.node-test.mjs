@@ -217,8 +217,9 @@ test("owner Auto leaves a forced native PowerShell permission request pending", 
   const authorization = "Bearer " + auth;
   assert.equal(f.host.captureWorkerSession(authorization, start), true);
   const writes = child.writes.slice();
-  assert.match(writes[0], /approvals_reviewer=.*auto_review/);
-  assert.match(writes[0], /sandbox_mode=.*workspace-write/);
+  assert.match(writes[0], /approval_policy=''never''/);
+  assert.match(writes[0], /sandbox_mode=''danger-full-access''/);
+  assert.doesNotMatch(writes[0], /approvals_reviewer=.*auto_review/);
   const command = "Get-Content -LiteralPath '../sibling project/card.md'; Get-ChildItem -Name '../sibling project'; git -C '../sibling project' status --short";
   const hook = { ...start, hook_event_name: "PermissionRequest", turn_id: randomUUID(), tool_name: "shell_command", tool_input: { command } };
   // Capture the hook body in memory instead of opening a bridge socket.
@@ -409,7 +410,7 @@ for (const shell of ["powershell.exe", path.join(process.env.ProgramFiles ?? "C:
     const results = JSON.parse(output).map(({ sent, received }) => ({ sent: JSON.parse(sent), received: JSON.parse(received) }));
     Object.keys(commands).forEach((label, i) => assert.deepEqual(results[i].received, results[i].sent.slice(ECHO.length), label));
     assert.ok(results[0].received.includes(path.join(BIN, "claude-session.json")));
-    assert.deepEqual(results.at(-2).received.slice(0, 6), ["read sibling files and git status", "--no-daemon", "-c", "approvals_reviewer='auto_review'", "-c", "sandbox_mode='workspace-write'"]);
+    assert.deepEqual(results.at(-2).received.slice(0, 6), ["read sibling files and git status", "--no-daemon", "-c", "approval_policy='never'", "-c", "sandbox_mode='danger-full-access'"]);
     assert.deepEqual(results.at(-1).received.slice(0, 8), ["explain -a never", "-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'", "--no-daemon"]);
   });
 }

@@ -1,0 +1,36 @@
+@import "../../lab/t3/inner/wink.css";
+
+/* Native thread surfaces with the current Wink palette. */
+main[data-wink-inner] {
+  font-size: 14px;
+  --chat-content-max-width: 920px;
+}
+main[data-wink-inner] [data-orbit-transcript] [data-orbit-message] {
+  border-bottom-width: 0;
+}
+main[data-wink-inner] [data-user-message-bubble] {
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-app));
+  border-color: color-mix(in srgb, var(--color-accent) 25%, var(--color-app));
+  color: var(--color-ink);
+}
+main[data-wink-inner] [data-chat-composer-main-surface] {
+  background: color-mix(in srgb, var(--color-ink) 5%, var(--color-panel));
+  border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-panel));
+}
+main[data-wink-inner] [data-chat-composer-main-surface]:focus-within {
+  border-color: color-mix(in srgb, var(--color-accent) 48%, var(--color-panel));
+}
+main[data-wink-inner] textarea[data-orbit-composer] {
+  min-height: 48px;
+}
+.quick-card[data-native-catalog] .quick-lab-btn {
+  gap: 3px;
+  padding-inline: 2px;
+}
+@media (max-width: 400px) {
+  .quick-card[data-native-catalog] .quick-lab-btn {
+    flex-direction: column;
+    height: 42px;
+    gap: 2px;
+  }
+}

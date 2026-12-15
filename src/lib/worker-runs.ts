@@ -9,10 +9,12 @@ type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "fro
 type Submission = { submittedAt: number; afterMessageId?: string };
 
 export type WorkerState = "working" | "waiting" | "failed" | "done";
-/** `ended` only comes from client pane liveness, never from the transcript. */
-export type WorkerShownState = WorkerState | "ended";
+export type WorkerShownState = WorkerState | "starting" | "ended";
 
 export type WorkerRun = {
+  helper?: import("./helper-record.ts").HelperRecord;
+  /** New chat launches stay in transcript order, including closed terminals. */
+  keepInList?: boolean;
   id: string;
   nick: string;
   /** The MODEL part of a `NICK | MODEL | EFFORT` label. */
@@ -21,7 +23,7 @@ export type WorkerRun = {
   effort: string | null;
   /** A ProviderMark driver kind, "script", or null when the model names no known provider. */
   provider: string | null;
-  state: WorkerState;
+  state: WorkerShownState;
   permission?: boolean;
   ambiguous?: boolean;
   at: number;
@@ -67,7 +69,7 @@ export function parseWorkerLabel(label: string | null | undefined) {
   return { nick: nick || null, model: model || null, effort: normalizeEffort(effort, workerProvider(model || null)) };
 }
 
-const URGENCY = { waiting: 0, failed: 1, working: 2, done: 3, ended: 4 } satisfies Record<WorkerShownState, number>;
+const URGENCY = { waiting: 0, failed: 1, starting: 2, working: 2, done: 3, ended: 4 } satisfies Record<WorkerShownState, number>;
 
 export function byUrgency<T extends { run: WorkerRun; state: WorkerShownState }>(a: T, b: T): number {
   return URGENCY[a.state] - URGENCY[b.state] || Number(a.run.provider === "script") - Number(b.run.provider === "script") || a.run.at - b.run.at;
@@ -123,6 +125,7 @@ function paneRuns<T extends ShownLike>(runs: readonly T[], livePanes: ReadonlySe
 
 /** Live panes in any state; one with no transcript run gets a working placeholder. Unknown liveness keeps today's working and waiting runs. Panes in `ended` list as ended. */
 export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, string>, ended?: ReadonlySet<string>): ShownLike[] {
+  if (runs.length && runs.every(({ run }) => run.keepInList)) return runs.slice();
   if (!livePanes) return runs.filter((shown) => shown.state === "working" || shown.state === "waiting").sort(byUrgency);
   const listed: ShownLike[] = [];
   const panes = paneRuns(runs, livePanes, listed);
@@ -165,8 +168,12 @@ export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPan
   };
 }
 
+export function latestPaneRuns(runs: readonly WorkerRun[], sessions: ReadonlySet<string>) {
+  return paneRuns(runs.map((run) => ({ run, state: run.state })), sessions);
+}
+
 export function latestPaneRun(runs: readonly WorkerRun[], sessionId: string): WorkerRun | undefined {
-  return paneRuns(runs.map((run) => ({ run, state: run.state })), new Set([sessionId])).get(sessionId)?.run;
+  return latestPaneRuns(runs, new Set([sessionId])).get(sessionId)?.run;
 }
 
 /** The mark a pane's worker row shows: its transcript run's provider, else the label's model. */

@@ -1,7 +1,7 @@
 // Neon Grid: a striped sunset over a perspective grid, one shader pass; the JS
 // only sets uniforms. The floor rolls toward the viewer while Wink works and
 // glides to a still on reply; the sun and the sky never move.
-import type { SceneApi, SceneModule } from "./scene-host";
+import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 const CELL = 0.37;
@@ -133,7 +133,7 @@ function create(api: SceneApi) {
     gl.uniform2f(U.uBuf, canvas.width, canvas.height);
     gl.uniform1f(U.uOff, off);
     // The floor dims under the transcript so timestamps and actions stay readable over it.
-    const col = main?.querySelector("[data-orbit-transcript] > div");
+    const col = sceneColumn(main);
     const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
     gl.uniform1f(U.uLaneX, lane.cx);
     gl.uniform1f(U.uLaneW, lane.w / 2 + 40);

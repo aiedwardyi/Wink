@@ -5,6 +5,7 @@ import type { InstanceInfo } from "@/state/store";
 import { STATIC_CLAUDE_MODELS } from "../../server/drivers/claude.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
 import { STATIC_GROK_MODELS } from "../../server/drivers/acp/grok.ts";
+import { STATIC_MUSE_MODELS } from "../../server/drivers/acp/muse.ts";
 import { STATIC_CODEX_MODELS } from "../../server/drivers/codex-catalog.ts";
 import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 import { catalogModelLabel } from "./model-chip";
@@ -12,6 +13,35 @@ import { catalogModelLabel } from "./model-chip";
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 
 describe("picker catalogs", () => {
+  it("shows the regular engine order, model order and labels for a full native catalog", () => {
+    const catalogs: [string, InstanceInfo["models"]][] = [
+      ["claudeAgent", STATIC_CLAUDE_MODELS], ["codex", STATIC_CODEX_MODELS], ["grokAgent", STATIC_GROK_MODELS],
+      ["antigravityAgent", STATIC_ANTIGRAVITY_MODELS], ["museAgent", STATIC_MUSE_MODELS],
+    ];
+    const regular: InstanceInfo[] = catalogs.map(([kind, models]) => ({ instanceId: kind, driverKind: kind, displayName: kind,
+      snapshot: { state: "available" }, models }));
+    const native = regular.toReversed().map(instance => ({ ...instance, models: { ...instance.models, nativeCatalog: true,
+      options: [...instance.models.options, { id: "gemini-pro-orchestrator-high", label: "Orchestrator" },
+        { id: "gemini-4-argon-high", label: "Argon" }, { id: "gpt-5.5", label: "GPT-5.5" }].reverse() } }));
+    const visible = (instances: InstanceInfo[]) => pickerRows(instances, { instanceId: "codex", model: "gpt-6.3-astra" })
+      .map(row => [row.label, row.cells.map(cell => cell.label)]);
+    expect(visible(native)).toEqual(visible(regular));
+    const gemini = pickerRows(native, { instanceId: "", model: "" })[3]!;
+    expect(pickerEfforts(gemini, gemini.cells[1]!).map(level => level.label)).toEqual(["low", "medium", "high", "xhigh"]);
+  });
+
+  it("keeps hidden native models current with just their supported efforts", () => {
+    const saved = { instanceId: "codex", model: "gpt-5.5", effort: "medium" as const };
+    const instance: InstanceInfo = { instanceId: "codex", driverKind: "codex", displayName: "Codex", snapshot: { state: "available" },
+      models: { ...STATIC_CODEX_MODELS, nativeCatalog: true, options: [...STATIC_CODEX_MODELS.options,
+        { id: saved.model, label: "GPT-5.5", effortLevels: ["medium"] }] } };
+    const row = pickerRows([instance], saved)[0]!;
+    const cell = row.cells.at(-1)!;
+    expect(cell).toMatchObject({ label: "GPT-5.5", offList: true });
+    expect(pickerEfforts(row, cell).map(level => level.label)).toEqual(["medium"]);
+    expect(selectPickerModel(instance, saved.model, saved)).toBe(saved);
+  });
+
   it("offers exactly five effort levels for GPT-6.3 Astra", () => {
     const instance: InstanceInfo = {
       instanceId: "codex", driverKind: "codex", displayName: "Codex",

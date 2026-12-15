@@ -33,17 +33,20 @@ const NONE: JoinedView[] = [];
 let rooms: JoinedView[] = NONE;
 const watchers = new Set<() => void>();
 let loads = 0;
+let shown = 0;
 
 function publish(next: JoinedView[]) {
   rooms = next;
   for (const watcher of [...watchers]) watcher();
 }
 
+// An older answer still shows when it beats the newer read. Dropping it left a busy room on its old rows.
 async function loadRooms() {
   const load = ++loads;
   try {
     const { status, body } = await read("/api/joined/rooms");
-    if (load === loads && status === 200 && Array.isArray(body?.rooms)) {
+    if (load > shown && status === 200 && Array.isArray(body?.rooms)) {
+      shown = load;
       if (lastDetail && !body.rooms.some((room: JoinedView) => room.roomId === lastDetail!.roomId)) lastDetail = undefined;
       publish(body.rooms);
     }
@@ -59,7 +62,7 @@ export function noteJoinedRoom(room: JoinedView) {
 }
 
 export function forgetJoinedRoom(roomId: string) {
-  ++loads;
+  shown = ++loads;
   if (lastDetail?.roomId === roomId) lastDetail = undefined;
   publish(rooms.filter((each) => each.roomId !== roomId));
 }
@@ -94,11 +97,13 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
     if (preview) return;
     let alive = true;
     let loadsHere = 0;
+    let shownHere = 0;
     const load = async () => {
       const load = ++loadsHere;
       try {
         const { status, body } = await read(`/api/joined/rooms/${roomId}${limit === 200 ? "" : `?limit=${limit}`}`);
-        if (!alive || load !== loadsHere) return;
+        if (!alive || load <= shownHere) return;
+        shownHere = load;
         if (status === 200 && body?.room) {
           const entries: JoinedEntry[] = Array.isArray(body.room.entries) ? body.room.entries : [];
           const seq = entries[0]?.seq;

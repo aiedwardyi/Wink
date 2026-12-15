@@ -44,10 +44,13 @@ Lint `back`: a button with a left chevron or arrow (icon or ‹ text) that is no
 |---|---|---|
 | `MENU_CLASS`, `menuKeyDown`, `holdToOpen` | src/components/MessageMenu.tsx | Every popup, dropdown and right-click menu: one menu look and keyboard (#1451). |
 | `MENU_ITEM_HOVER` | src/lib/menu-style.ts | Each row in a menu. |
+| `<AccountPicker field>` | src/components/UsageAccounts.tsx | A single-choice field with a checked menu, optional icons and keyboard navigation. |
 | `MediaMenu`, `FileMenu` | src/components/MediaMenu.tsx | The menu on a file or picture. |
 | `useListMenuDismiss` | src/lib/use-hold-menu.ts | Closing a list's menu on scroll or an outside tap. |
 
 Lint `menu`: `role="menu"`, a positioned `role="listbox"` or the menu look (`bg-card rounded-xl shadow-2xl shadow-black/60`) without `MENU_CLASS`; a `menuitem` without `MENU_ITEM_HOVER`.
+
+Lint `select` rejects native `<select>` elements. Use `<AccountPicker field>` for dropdowns.
 
 ## Buttons
 
