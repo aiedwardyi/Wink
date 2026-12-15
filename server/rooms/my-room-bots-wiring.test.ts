@@ -39,21 +39,28 @@ it("gives a joined room's read-only asks the host's room lane", () => {
   expect(source).toContain("if (screenPollers.has(bot.id) && !onRoomLane(bot.id, event.threadId)) {");
 });
 
-it.each([true, false])("retains only dispatched room lanes (dispatchFailed=%s)", async (dispatchFailed) => {
+it.each([
+  { dispatchFailed: true, settled: false, free: true },
+  { dispatchFailed: false, settled: false, free: false },
+  { dispatchFailed: false, settled: true, free: true },
+])("wakes queued sends when a lane frees (dispatchFailed=$dispatchFailed, settled=$settled)", async ({ dispatchFailed, settled, free }) => {
   const roomLanes = createRoomLanes();
   expect(roomLanes.claim("bot", "room")).toBe(true);
   const drainQueuedSends = vi.fn();
   const deps = {
     roomLanes, laneKey, drainQueuedSends, takeStartingHold: () => vi.fn(),
     traceClaimedTurn: (_meta: unknown, run: () => unknown) => run(),
-    startClaimedTurn: async () => ({ dispatchFailed }),
+    startClaimedTurn: async () => {
+      if (settled) roomLanes.settle("room");
+      return { dispatchFailed };
+    },
   };
   const code = between("async function startRoomLaneTurn(", "\n}\n") + "\n}";
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   const start = new Function(...Object.keys(deps), js + "\nreturn startRoomLaneTurn;")(...Object.values(deps));
   await start("bot", "hello", {}, "room");
-  expect(roomLanes.free("bot")).toBe(dispatchFailed);
-  expect(drainQueuedSends).toHaveBeenCalledTimes(dispatchFailed ? 1 : 0);
+  expect(roomLanes.free("bot")).toBe(free);
+  expect(drainQueuedSends).toHaveBeenCalledTimes(free ? 1 : 0);
 });
 
 it("asks one helper whether a turn is the bot's room lane turn", () => {

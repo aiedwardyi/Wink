@@ -6023,7 +6023,8 @@ async function startRoomLaneTurn(botId: string, text: string, opts: StartTurnOpt
     takeStartingHold(laneKey(botId))();
     const sent = started !== undefined && !started.cancelled && !started.dispatchFailed;
     roomLanes.release(botId, threadId, sent);
-    if (!sent) queueMicrotask(drainQueuedSends);
+    // A synchronous setup error can settle the lane before this release.
+    if (roomLanes.free(botId)) queueMicrotask(drainQueuedSends);
     // no turn.completed follows a cancelled start, so its room ask settles here
     if (started?.cancelled) opts.onDispatchError?.("cancelled");
   }
