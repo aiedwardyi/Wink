@@ -9511,8 +9511,9 @@ if (t3) store.onChange(change => {
     const { withBotId, withName, withColor } = change.message.comm;
     t3.reply(change.threadId, change.message.id, { botId: withBotId, name: withName, color: withColor }, change.message.text);
   }
-  if (change.type === "message" && change.message.kind === "launch" && !change.imported) {
-    t3.launch(change.threadId, change.message);
+  if (change.type === "message" && !change.imported && (change.message.kind === "launch" ||
+      (change.message.kind === "note" && change.message.workerSessionId))) {
+    t3.launch(change.threadId, clientMessage(change.message));
   }
 });
 const botChatRoutes = createBotChatRoutes({

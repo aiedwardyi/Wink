@@ -8,6 +8,8 @@ export function threadProjection(threadId) {
   const nodes = new Map();
   const turns = new Map();
   const items = new Map();
+  const subagents = new Map();
+  let workers;
   let cursor = -1;
   const barriers = new Set();
   async function through(sequence) {
@@ -29,19 +31,23 @@ export function threadProjection(threadId) {
     "run.created": runs, "run.updated": runs,
     "run-attempt.created": attempts, "run-attempt.updated": attempts,
     "node.updated": nodes, "provider-turn.updated": turns, "turn-item.updated": items,
+    "subagent.updated": subagents,
   };
 
   function update(frames) {
+    const changed = [];
     for (const frame of frames) {
       if (frame.kind === "snapshot" && frame.snapshotSequence > cursor) {
         const projection = frame.projection;
         if (projection.thread.id !== threadId) throw new Error("Unexpected T3 thread snapshot");
         cursor = frame.snapshotSequence;
         for (const [table, entries] of [[runs, projection.runs], [attempts, projection.attempts],
-          [nodes, projection.nodes], [turns, projection.providerTurns], [items, projection.turnItems]]) {
+          [nodes, projection.nodes], [turns, projection.providerTurns], [items, projection.turnItems],
+          [subagents, projection.subagents ?? []]]) {
           table.clear();
           for (const entry of entries) table.set(entry.id, entry);
         }
+        if (workers) changed.push(frame);
       }
       if (frame.kind !== "event" || frame.sequence <= cursor || frame.event.threadId !== threadId) continue;
       cursor = frame.sequence;
@@ -49,6 +55,9 @@ export function threadProjection(threadId) {
       if (!Object.hasOwn(tables, type)) continue;
       const table = tables[type];
       if (table === runs && frame.event.nodeId && frame.event.nodeId !== payload.rootNodeId) continue;
+      if (table === subagents && ((frame.event.nodeId && frame.event.nodeId !== payload.id) ||
+          (frame.event.runId && frame.event.runId !== payload.runId))) continue;
+      if (workers && (table === subagents || table === runs || table === items)) changed.push(frame);
       // T3 initially records the user's steer as completed, before the adapter processes it.
       // Keep the subsequent pending-to-completed transition even if both arrive in one batch.
       if (table === items && payload.type === "user_message" && payload.inputIntent === "steer") {
@@ -62,7 +71,16 @@ export function threadProjection(threadId) {
         table.set(payload.id, payload);
       }
     }
+    if (changed.length) workers(changed);
     for (const check of barriers) check();
+  }
+
+  // Unlike a send, the thread subscription outlives the parent's final answer.
+  function watchWorkers(listener) {
+    workers = listener;
+    listener([{ kind: "snapshot", snapshotSequence: cursor, projection: {
+      thread: { id: threadId }, subagents: [...subagents.values()], turnItems: [...items.values()],
+    } }]);
   }
 
   function read(runId) {
@@ -81,7 +99,7 @@ export function threadProjection(threadId) {
       ? turn.turnTokenUsage : undefined;
     return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal), ...(usage && { usage }) };
   }
-  return { update, read, through };
+  return { update, read, through, watchWorkers, run: id => runs.get(id) };
 }
 
 export function observe(state, { run, attempt, items, usage }) {

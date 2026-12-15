@@ -41,7 +41,16 @@ export function createPager() {
     if (query && (query.size !== 1 || !query.has("messages"))) throw new Refusal(400, "Expected a message count");
     const count = Math.min(pageNumber(query?.get("messages"), maxPage), maxPage);
     indexRows(bot.messages);
-    return { ...bot, ...slice(bot.messages, bot.messages.length, count) };
+    const page = slice(bot.messages, bot.messages.length, count);
+    if (!page.hasMore) return { ...bot, ...page };
+    let leaf = bot.activeLeafId;
+    const workerHistory = bot.messages.toReversed().filter(row => {
+      if (row.id !== leaf) return false;
+      leaf = row.parentId;
+      return (row.kind === "launch" || (row.kind === "note" && row.workerSessionId)) &&
+        offsets.get(row.id)! < bot.messages.length - count;
+    }).reverse();
+    return { ...bot, ...page, workerHistory };
   }
 
   function messages(rows: Message[], query: URLSearchParams) {
