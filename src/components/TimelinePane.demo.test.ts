@@ -116,6 +116,26 @@ describe("TimelinePane demo", () => {
     expect(sheet().style.willChange).toBe("");
   });
 
+  it("drags and pinches without adding or removing a node, which would restyle the whole side pane", () => {
+    const changes: MutationRecord[] = [];
+    const watch = new MutationObserver((records) => changes.push(...records));
+    watch.observe(canvas(), { childList: true, subtree: true });
+    const zoom = canvas().querySelector(".timeline-hint b")!;
+    const label = zoom.textContent;
+    const second = { pointerType: "touch", pointerId: 2 };
+    pointer("pointerdown", 100, 100);
+    pointer("pointermove", 100, 160);
+    pointer("pointermove", 120, 200);
+    pointer("pointerdown", 200, 200, second);
+    pointer("pointermove", 260, 200, second);
+    pointer("pointerup", 260, 200, second);
+    pointer("pointerup", 120, 200);
+    changes.push(...watch.takeRecords());
+    watch.disconnect();
+    expect(zoom.textContent).not.toBe(label);
+    expect(changes.filter((change) => change.type === "childList")).toEqual([]);
+  });
+
   it("ends a mouse drag whose mouse-up never arrived like one that did", () => {
     vi.stubGlobal("devicePixelRatio", 2);
     const mouse = { pointerType: "mouse", buttons: 1 };

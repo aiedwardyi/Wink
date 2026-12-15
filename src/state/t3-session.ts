@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { pickerBrands } from "@/lib/helper-record";
 import { clientId, request } from "@/lib/api-request";
 import { openLiveEvents } from "@/lib/live-events";
 import { restoreReplyDraft, useReplyDraft } from "@/lib/drafts";
@@ -12,10 +13,6 @@ type Frame = { kind: string; bot?: Bot; threadId?: string; message?: Message;
   event?: RuntimeEvent; sends?: Queue; seq?: number };
 type Draft = { id?: string; sendId: string; text: string; replyToId?: string };
 const empty: Message[] = [];
-
-// ACP is a shared transport. Give the picker its provider mark without
-// changing the instanceId or model slug sent back to the runtime.
-const pickerBrands = new Map([["gemini", "antigravityAgent"], ["grokAgent", "grokAgent"], ["muse", "museAgent"]]);
 
 function call(path: string, data?: object, method = data ? "POST" : "GET", target?: string, signal?: AbortSignal) {
   const page = clientId();

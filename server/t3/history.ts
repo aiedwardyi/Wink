@@ -94,6 +94,10 @@ function createHistory(root: string, destination?: Destination) {
       const saved: Row = kind === "message.deleted"
         ? { id: frame.message.id, at: frame.message.at, parentId: frame.message.parentId, role: "bot", kind: "text", summarized: true }
         : redactBotAuthored(previous ? { ...previous, ...frame.message } : frame.message);
+      if (kind === "message" && saved.role === "bot" && saved.kind === "text" && !saved.pictures && destination?.pictures) {
+        const pictures = destination.pictures(destination.threadId, saved);
+        if (pictures) saved.pictures = pictures;
+      }
       frame.message = saved;
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -167,18 +171,40 @@ function createHistory(root: string, destination?: Destination) {
   function earlier(messages: Row[]) {
     if (!db.prepare("SELECT 1 FROM messages LIMIT 1").get()) return messages;
     db.exec("BEGIN");
-    try { return messages.filter(row => !local(row)); }
+    // A new folder starts a new engine thread, which knows none of the rows saved before it.
+    const { before = 0 } = read("binding") ?? {};
+    const old = db.prepare("SELECT 1 FROM messages WHERE id = ? AND rowid <= ?");
+    try { return messages.filter(row => !local(row) || old.get(row.id, before)); }
     finally { db.exec("COMMIT"); }
   }
+  const keep = (id: string, tag = "") => { put.run("file:" + id, JSON.stringify(tag)); };
+  const known = (id: string) => read("file:" + id) !== null;
   return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local, earlier,
     message, react, selection: () => read("selection"),
-    binding: () => read("binding"), bind: (value: { name?: string; cwd: string }) => put.run("binding", JSON.stringify(value)),
+    binding: () => read("binding"),
+    bind(value: { name?: string; cwd: string }) {
+      const saved = read("binding");
+      const before = saved && saved.name !== value.name
+        ? db.prepare("SELECT max(rowid) AS last FROM messages").get()?.last ?? undefined : saved?.before;
+      put.run("binding", JSON.stringify({ ...value, before }));
+    },
     meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),
-    trackNative(id: string, attached = "") {
-      // An edited or retried send has no uploads of its own. Keep the ones already recorded.
-      if (attached || !read("native:" + id)) put.run("native:" + id, JSON.stringify(attached || true));
+    trackNative(id: string, files?: { id: string }[]) {
+      if (!files && read("native:" + id)) return;
+      put.run("native:" + id, JSON.stringify(files?.map(file => read("file:" + file.id) ?? "") ?? true));
     },
     isNative: (id: string) => Boolean(read("native:" + id)),
-    attached: (id: string) => { const saved = read("native:" + id); return typeof saved === "string" ? saved : ""; },
+    attached(id: string) {
+      const saved = read("native:" + id);
+      return Array.isArray(saved) ? saved.filter(Boolean).join("\n") : typeof saved === "string" ? saved : "";
+    },
+    uploads: { keep, known,
+      /** The engine gives each file of an accepted message a new id and keeps their order. */
+      sent(messageId: string, files: { id: string }[]) {
+        const tags = read("native:" + messageId);
+        if (!Array.isArray(tags) || tags.length !== files.length) return;
+        for (const [at, file] of files.entries()) if (!known(file.id)) keep(file.id, tags[at]);
+      },
+    },
     select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
 }

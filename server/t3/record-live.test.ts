@@ -1,10 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeMessageDb } from "../message-db.ts";
+import { closeMessageDb, scanThreadRows, searchMessages } from "../message-db.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { Store } from "../store.ts";
+import { asksNudge } from "../task-asks.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import type { createApp as productionApp } from "./app.mjs";
+import { chatLifecycle } from "./lifecycle.ts";
+import { mergeHistory } from "./record.ts";
 
 type NativeSend = { threadId: string; messageId: string; text: string };
 type NativeEvent = NativeSend & { type: string; runId: string };
@@ -56,22 +59,42 @@ afterEach(async () => {
   frames.length = 0;
 });
 
-function fixture(folder = () => DATA_DIR) {
+function fixture(folder = () => DATA_DIR, recall?: string) {
   const store = new Store(() => ({ instanceId: "codex", model: "test" }));
   const bot = store.createBot({ name: "Example" }, { seedMessages: false });
   const pull = vi.fn(async () => {});
   const settle = vi.fn(async () => {});
+  const notes = recall ? chatLifecycle({
+    store, keepGoing: { rules: () => "" }, notes: {
+      owner: () => "Owner", sync: () => [], window: () => 128_000,
+      memoryLookup: { ready() {}, take: () => [recall] },
+      accountNotices: { forTurn: () => ({ text: "", commit() {} }) },
+    },
+  } as unknown as Parameters<typeof chatLifecycle>[0]).tasks.notes : undefined;
   const app = application = createApp({
     root: DATA_DIR, record: { store, pull, settle },
     restoreAccounts: async () => {}, context: () => "", pin() {}, lookup: () => ({ ...bot, cwd: folder() }),
-    started() {}, settled() {}, request() {}, prepare() { return undefined; },
+    started() {}, settled() {}, tool() {}, request() {}, prepare() { return undefined; },
+    tasks: { notes, input: () => asksNudge([{ id: "A1", ask: "Private marigold", status: "building", at: 1, changedAt: 1 }], 2, "hello", [], true), landed() {} },
     claudeAccounts: vi.fn(), codexAccounts: vi.fn(), pick: vi.fn(),
     answerCard: vi.fn(), respondCard: vi.fn(),
-    integrations: vi.fn(), sent() {}, hosted: () => false, clientMessage: m => m,
+    integrations: vi.fn(), sent() {}, screenSent() {}, screenJoined() {}, hosted: () => false, clientMessage: m => m,
     publish: frame => frames.push(structuredClone(frame)),
   }, services);
   return { store, bot, app, pull, settle };
 }
+
+it("keeps the sprint and recalled facts in the provider input and out of search, the page and sync", async () => {
+  const { app, bot } = fixture(undefined, "Recalled persimmon");
+  await app.start(bot.id, "hello");
+  expect(prompts[0]).toContain("Private marigold");
+  expect(prompts[0]).toContain("Recalled persimmon");
+  expect(searchMessages("hello", 2, bot.threadId)).toHaveLength(1);
+  expect(searchMessages("marigold", 2, bot.threadId)).toEqual([]);
+  expect(searchMessages("persimmon", 2, bot.threadId)).toEqual([]);
+  expect(JSON.stringify(scanThreadRows(bot.threadId).messages)).not.toMatch(/marigold|persimmon/);
+  expect(JSON.stringify([frames, await app.page(bot.threadId)])).not.toMatch(/marigold|persimmon/);
+});
 
 it("1 reuses a prewritten user row and sends once when its send id differs from its stable id", async () => {
   const { app, store, bot } = fixture();
@@ -99,6 +122,20 @@ it("hands a peer message to a changed project exactly once", async () => {
   expect(prompts[2]).not.toContain("bring the apricot notes");
 });
 
+it("an open chat can react to a synced reply before another send", async () => {
+  const { app, store, bot } = fixture();
+  const { threadId } = bot;
+  await app.start(bot.id, "first");
+  const peer = { role: "bot", kind: "text", id: "peer", text: "another PC", parentId: store.activeLeaf(threadId), at: Date.now() };
+  store.applySyncChanges(bot.id, threadId, [
+    { kind: "row", value: peer, rowId: peer.id, cursor: 1, conflict: false },
+    { kind: "head", value: peer.id, rowId: "", cursor: 2, conflict: false },
+  ]);
+  expect(await app.react(threadId, peer.id, "👍", "owner")).toMatchObject(peer);
+  expect((await app.page(threadId))!.messages.filter(m => m.id === peer.id)).toHaveLength(1);
+  expect(prompts).toHaveLength(1);
+});
+
 it("4 pulls and waits for conflicting peer heads before dispatch to an already open chat", async () => {
   const { app, store, bot, pull, settle } = fixture();
   await app.start(bot.id, "first");
@@ -121,6 +158,79 @@ it("4 pulls and waits for conflicting peer heads before dispatch to an already o
   expect(messages.filter(m => m.id === peer.id)).toHaveLength(1);
   expect(messages.find(m => m.text === "which fruit?")?.parentId).toBe("remote");
   expect(store.activePath(threadId).map(m => m.id)).toEqual(messages.map(m => m.id));
+});
+
+it("keeps a live answer appended during a large history merge", async () => {
+  let messages = Array.from({ length: 130 }, (_, i) => ({
+    id: String(i), at: i, role: "bot" as const, kind: "text" as const, text: "saved",
+  }));
+  const reply = { ...messages[0], id: "new", text: "Just arrived" };
+  const merging = mergeHistory({
+    snapshot: () => ({ bots: [{ messages }] }),
+    replaceHistory: rows => { messages = rows as typeof messages; },
+  }, messages.slice(), "thread", vi.fn());
+  messages.push(reply);
+  await merging;
+  expect(messages.at(-1)).toEqual(reply);
+});
+
+it("keeps a page connected while its native reply is running", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { threadProjection } = await vi.importActual<any>("../../lab/t3/runtime/projection.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  const projection = threadProjection("native");
+  const scope = { threadId, t3ThreadId: "native" };
+  const host = { ...await services.startHost(), openT3: async ({ live }: any) => ({
+    resume() { live.onThread(scope, projection); return scope; }, close() {},
+  }) };
+  const chat = await createChat({ root: DATA_DIR, bot, host, record: { store },
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const screen = await chat.screen();
+    const refresh = vi.fn();
+    screen.channels = new Map([["page", { refresh }]]);
+    await screen.prepare({ type: "message.dispatch", messageId: "typed", text: "question" });
+    const run = { id: "r", userMessageId: "typed", threadId: "native", rootNodeId: "n", modelSelection: bot.modelSelection, status: "running" };
+    projection.update([{ kind: "snapshot", snapshotSequence: 1, projection: { thread: { id: "native" }, runs: [run],
+      attempts: [], providerTurns: [], nodes: [], turnItems: [{ type: "user_message", nodeId: "n", threadId: "native",
+        runId: "r", messageId: "typed", id: "u", text: "question" }] } }]);
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: "remote" });
+    await chat.refreshHistory();
+    expect(refresh).not.toHaveBeenCalled();
+    projection.update([{ kind: "event", sequence: 2, event: { threadId: "native", type: "run.updated", payload: { ...run, status: "completed" } } }]);
+    await chat.refreshHistory();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(chat.snapshot().bots[0].messages.at(-1).text).toBe("remote");
+  } finally { await chat.close(); }
+});
+
+it("4 a message typed in the page first gets what another PC added", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { store, bot, pull, settle } = fixture();
+  const { threadId } = bot;
+  const first = store.appendMessage(threadId, { role: "user", kind: "text", text: "first" });
+  const host = { ...await services.startHost(), openT3: async (options: Parameters<typeof openT3>[0]) =>
+    ({ ...await openT3(options), resume: async () => ({ t3ThreadId: "native", threadId }) }) };
+  const chat = await createChat({ root: DATA_DIR, bot, host, record: { store, pull, settle },
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const screen = await chat.screen();
+    const refresh = vi.fn();
+    screen.channels = new Map([["page", { refresh }]]);
+    const peer = { role: "user", kind: "text", id: "remote", text: "choose apricot", parentId: first.id, at: Date.now() };
+    settle.mockImplementationOnce(async () => {
+      expect(prompts).toHaveLength(0);
+      store.applySyncChanges(bot.id, threadId, [
+        { kind: "row", value: peer, rowId: peer.id, cursor: 1, conflict: false },
+        { kind: "head", value: peer.id, rowId: "", cursor: 2, conflict: false },
+      ]);
+    });
+    await screen.prepare({ type: "message.dispatch", messageId: "typed", text: "which fruit?" });
+    expect(pull).toHaveBeenLastCalledWith(threadId);
+    expect(prompts.at(-1)).toContain("choose apricot");
+    expect(refresh).toHaveBeenCalledOnce();
+  } finally { await chat.close(); }
 });
 
 it("4 brings a peer edit of a known id into the next turn without duplicating it", async () => {

@@ -204,13 +204,24 @@ export function trackStream(open: boolean): void {
   streamDown = 0;
 }
 
-function trackError(site: "rendererError" | "rendererRejection", error: unknown): void {
+function trackError(site: "rendererError" | "rendererRejection", error: unknown, source: Window & { Error?: ErrorConstructor }): void {
   if (on === false) return;
-  const trace = error instanceof Error ? error.stack : undefined;
+  const trace = error instanceof (source.Error ?? Error) ? error.stack : undefined;
   // The schema module is loaded on the first error, never at startup.
   void import("../../shared/usage-stats")
     .then(({ stackHash }) => track({ e: "error", site, code: "UNKNOWN_ERROR", stack: trace ? stackHash(trace)?.stack : undefined }))
     .catch(() => {});
+}
+
+export function installUsageErrorStats(target: Window) {
+  const error = (event: ErrorEvent) => { if (event.error) trackError("rendererError", event.error, target); };
+  const rejected = (event: PromiseRejectionEvent) => trackError("rendererRejection", event.reason, target);
+  target.addEventListener("error", error);
+  target.addEventListener("unhandledrejection", rejected);
+  return () => {
+    target.removeEventListener("error", error);
+    target.removeEventListener("unhandledrejection", rejected);
+  };
 }
 
 // The period this screen last heard On, null once it heard Off. Never stored is 0: the PC's period before it saved one.
@@ -337,8 +348,7 @@ export function startUsageStats(ui: () => Row, phone: () => boolean, target: Win
         flush(true);
       } else if (on !== true) void learn();
     });
-    target.addEventListener("error", (event) => { if (event.error) trackError("rendererError", event.error); });
-    target.addEventListener("unhandledrejection", (event) => trackError("rendererRejection", event.reason));
+    installUsageErrorStats(target);
     try {
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) if (entry.duration >= 1000) track({ e: "stall", where: "ui", ms: Math.round(entry.duration) });

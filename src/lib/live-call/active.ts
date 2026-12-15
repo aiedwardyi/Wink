@@ -4,6 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { Bot } from "@/state/store-types";
 import type { CallAnswer, CallRoom } from "../../../shared/live-call";
 import type { CallAudio } from "./audio";
+import type { CallState } from "./controller";
 import { holdReloadOpen } from "../reload-hold";
 import { trackScreen } from "../usage-stats";
 import { callAudio, type CallSound } from "./warm-audio";
@@ -13,7 +14,8 @@ export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound
 
 let calls = 0;
 let call: ActiveCall | null = null;
-let note: { botId: string; text: string } | null = null;
+export type CallNote = Pick<CallState, "error" | "notice"> & { botId: string; inChat: boolean };
+let note: CallNote | null = null;
 let inView = 0;
 let releaseReload: (() => void) | null = null;
 const watchers = new Set<() => void>();
@@ -88,15 +90,20 @@ export function useEndCallUnlessAllowed(voiceCalls: boolean) {
 }
 
 /** Only drops this call: a late teardown of an old one never hangs up a newer one. */
-export function dropCall(ended: ActiveCall, text?: string) {
+export function dropCall(ended: ActiveCall, failure?: CallState) {
   if (call !== ended) return;
   call = null;
   releaseReload?.();
   releaseReload = null;
-  if (text) note = { botId: ended.botId, text };
+  if (failure) note = { botId: ended.botId, inChat: inView > 0, error: failure.error, notice: failure.notice };
   notify();
 }
 
+export function dismissCallNote() {
+  if (!note) return;
+  note = null;
+  notify();
+}
 
 /** Queued sends the server cancelled before they ran: only the call that sent one can end its wait. */
 export function queueCancelled(sendIds: string[]) {
@@ -122,7 +129,7 @@ export function useActiveCall(): ActiveCall | null {
   return useSyncExternalStore(watch, () => call, () => null);
 }
 
-export function useCallNote(): { botId: string; text: string } | null {
+export function useCallNote(): CallNote | null {
   return useSyncExternalStore(watch, () => note, () => null);
 }
 

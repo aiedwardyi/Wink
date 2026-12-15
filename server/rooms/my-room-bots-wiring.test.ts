@@ -19,9 +19,8 @@ it("never follows a joined room's task as the user chat", () => {
 });
 
 it("lets the memory pass save from a joined room's task like any other task", () => {
-  expect(source).toContain(`memorySleep.onSettled(bot.id);
-          memoryPass.onSettled(bot.id, event.threadId, flushNotes);
-          if (!store.groupByThread(event.threadId)) {`);
+    expect(source).toMatch(/replySettled\(\{ \.\.\.completion, notesFor: bot\.id, flushNotes \}\);\s*if \(!store\.groupByThread\(event\.threadId\)\)/);
+    expect(source).toContain("memoryPass.onSettled(notesFor, turn.threadId, flushNotes)");
   expect(source).not.toMatch(/memoryPass[^\n]*myRoomBot/);
 });
 

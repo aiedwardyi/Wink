@@ -4,7 +4,7 @@ import { memo, useEffect, useRef, type RefObject } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useSkin } from "@/lib/skins";
 import { catchUpTurns, loadTurns } from "@/lib/turn-index";
-import { createTurnRail, type TurnRail as Rail } from "@/lib/turn-rail-view";
+import { createTurnRail, type TurnRail as Rail, type TurnRailHooks } from "@/lib/turn-rail-view";
 import type { Message } from "@/state/store";
 
 const timeFormats = new Map<string, Intl.DateTimeFormat>();
@@ -20,6 +20,7 @@ export const TurnRail = memo(function TurnRail({
   threadId,
   messages,
   scrollRef,
+  page,
   following,
   enabled,
   latestShown,
@@ -31,6 +32,7 @@ export const TurnRail = memo(function TurnRail({
   /** The chat's live list, for turns sent after the index loaded. */
   messages: readonly Message[];
   scrollRef: RefObject<HTMLDivElement | null>;
+  page?: TurnRailHooks["page"];
   following: boolean;
   enabled: boolean;
   /** The Jump to latest pill is up; the card keeps clear of it. */
@@ -59,6 +61,7 @@ export const TurnRail = memo(function TurnRail({
       ).format(ms);
     };
     const created = createTurnRail(host, scroller, {
+      page,
       turns: () => {
         const id = latest.current.threadId;
         return loadTurns(id).then(
@@ -88,7 +91,7 @@ export const TurnRail = memo(function TurnRail({
       created.destroy();
       rail.current = null;
     };
-  }, [scrollRef]);
+  }, [scrollRef, page]);
 
   useEffect(() => rail.current?.setThread(threadId), [threadId]);
   useEffect(() => rail.current?.setFollowing(following), [following]);

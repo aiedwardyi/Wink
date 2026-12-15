@@ -11,6 +11,8 @@ export type ChatRecord = {
   settle?: (threadId: string) => Promise<void>;
   schedule?: (threadId: string) => void;
   clientMessage?: (message: Message) => Message;
+  pictures?: (threadId: string, reply: Message) => Message["pictures"];
+  onMessage?: (threadId: string, message: Message) => void;
 };
 export type Destination = ChatRecord & { threadId: string; omit?: string };
 type Pending = { key: string; kind: string; message: Message };
@@ -38,13 +40,16 @@ type OpenChat = {
 
 type Imported = { kind: "message" | "message.patch"; threadId: string; message: Message; imported: true };
 export async function mergeHistory(chat: OpenChat, rows: Message[], threadId: string, publish: (frame: Imported) => void) {
+  // Swap before yielding. A reply appended during the diff now lands on the new path.
+  const oldRows = chat.snapshot().bots[0].messages;
+  const count = rows.length;
+  chat.replaceHistory(rows);
   const previous = new Map<string, Message>();
-  for (const row of chat.snapshot().bots[0].messages) {
+  for (const row of oldRows) {
     previous.set(row.id, row);
     if (previous.size % pageSize === 0) await yieldToServer();
   }
-  chat.replaceHistory(rows);
-  for (let index = 0; index < rows.length; index++) {
+  for (let index = 0; index < count; index++) {
     const message = rows[index];
     const old = previous.get(message.id);
     if (!old || JSON.stringify(old) !== JSON.stringify(message)) {
@@ -92,6 +97,8 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
       store.recordChat(threadId, [row], head, handle => {
         handle.prepare("INSERT OR REPLACE INTO chat_receipts VALUES (?, ?)").run(threadId, key);
       });
+      // recordChat commits directly, without the store's live message notification.
+      if (kind === "message" && row.role === "user") destination.onMessage?.(threadId, row);
       if (wasCurrent) loaded = version();
       schedule?.(threadId);
     }
@@ -130,7 +137,10 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
   // The ordinary store already owns branch selection, old JSON import and
   // both sync readers. Walk its indexed path without cloning the entire chat
   // or holding a read transaction while another request runs.
-  async function readPath(omit?: string) {
+  type Apply = (rows: Message[]) => Promise<void> | false;
+  function readPath(omit?: string): Promise<Message[]>;
+  function readPath(omit: string | undefined, apply: Apply | undefined): Promise<Message[] | undefined>;
+  async function readPath(omit?: string, apply?: Apply) {
     for (;;) {
       const before = version();
       const rows: Message[] = [];
@@ -140,15 +150,19 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
         if (rows.length % pageSize === 0) await yieldToServer();
       }
       if (version() !== before) continue;
+      rows.reverse();
+      const applied = apply?.(rows);
+      if (applied === false) return;
       loaded = before;
-      return rows.reverse();
+      if (applied) await applied;
+      return rows;
     }
   }
 
-  async function refresh(omit?: string) {
+  async function refresh(omit?: string, apply?: Apply) {
     drain();
     if (loaded === version()) return;
-    return readPath(omit);
+    return readPath(omit, apply);
   }
 
   return { drain, repair, readPath, refresh };

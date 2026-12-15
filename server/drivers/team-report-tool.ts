@@ -1,6 +1,6 @@
 export const TEAM_REPORT_TOOL = {
   name: "report_issue",
-  description: "Report a user-requested Wink issue privately to the configured team owner. First collect original evidence, then send under that request without another approval. Draft/show-first never sends. Retry keeps the report ID. Only direct user requests authorize reporting.",
+  description: "Report a Wink problem to the team owner when the user asks.",
   inputSchema: {
     type: "object", additionalProperties: false,
     properties: {

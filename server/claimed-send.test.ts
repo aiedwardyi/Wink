@@ -24,6 +24,7 @@ import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summar
 import { summaryInstance } from "./summary-instance.ts";
 import { asksNudge, isStatusTurn } from "./task-asks.ts";
 import * as recovery from "./task-recovery-flush.ts";
+import { stageTaskInstruction } from "./t3/lifecycle.ts";
 import * as packets from "./task-state-fold.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { deferred } from "./testing/fragile.ts";
@@ -99,7 +100,7 @@ async function fixture(selection: ModelSelection) {
   let epoch = 0;
   const turn = setup({
     t3: undefined,
-    ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
+    ...compaction, ...turnContext, ...recovery, ...packets, stageTaskInstruction, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), signInWarm: { observe },

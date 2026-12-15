@@ -484,7 +484,7 @@ export class PhoneAccess {
     const path = new URL(req.url ?? "/", "https://relay.invalid").pathname;
     if (linkedFileGrant(req.method, path, (holder) => this.phones.paired(holder))) return { handled: false, phone: null };
     if (path.startsWith("/api/")) {
-      send(res, 401, { error: "unauthorized", code: "SIGNED_OUT" });
+      send(res, path.startsWith("/api/t3/") ? 403 : 401, { error: "unauthorized", code: "SIGNED_OUT" });
       return HANDLED;
     }
     if (shellNavigation(req.method ?? "GET", path)) {

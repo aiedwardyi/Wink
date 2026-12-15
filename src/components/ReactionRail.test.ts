@@ -59,7 +59,9 @@ describe("reaction rail", () => {
       expect(sources[file]).toContain("bottom-0");
     }
     const chatRows = sources["ChatBubble.tsx"].split("data-message-hover-actions").slice(1);
-    expect(chatRows.length).toBeGreaterThanOrEqual(2);
+    expect(chatRows).toHaveLength(1);
+    expect(sources["ChatBubble.tsx"].match(/<MessageActions /g)).toHaveLength(2);
+    expect(sources["ChatBubble.tsx"]).toContain('user ? "right-0" : "left-0');
     expect(chatRows.every((row) => row.includes("items-center"))).toBe(true);
   });
 
@@ -70,12 +72,13 @@ describe("reaction rail", () => {
       for (let i = src.indexOf("data-message-hover-actions"); i !== -1; i = src.indexOf("data-message-hover-actions", i + 1)) {
         idxs.push(i);
       }
-      expect(idxs.length).toBeGreaterThanOrEqual(2);
+      if (file === "ChatBubble.tsx") expect(idxs).toHaveLength(1);
+      else expect(idxs.length).toBeGreaterThanOrEqual(2);
       for (const idx of idxs) {
         const slice = src.slice(idx, idx + 500);
         expect(slice).toContain("group-hover:opacity-100");
         expect(slice).toContain("group-focus-within:opacity-100");
-        if (slice.includes("ReactionBar")) {
+        if (file === "ChatBubble.tsx" || slice.includes("ReactionBar")) {
           // the picker is portalled away, so the open trigger is what holds the row
           expect(slice).toContain("has-[[aria-expanded=true]]:pointer-events-auto");
           expect(slice).toContain("has-[[aria-expanded=true]]:opacity-100");
@@ -110,7 +113,8 @@ describe("reaction rail", () => {
     const bar = reactionBarSource();
     expect(bar).toContain("useLayoutEffect");
     // measured off the anchor, so a resize cannot compound the offset
-    expect(bar).toContain("anchorRef.current?.getBoundingClientRect()");
+    expect(bar).toContain("actionBounds(anchorRef.current)");
+    expect(sources["Reactions.tsx"]).toContain("element.getBoundingClientRect()");
     expect(bar).not.toContain("pickerRef.current?.getBoundingClientRect()");
     expect(bar).toContain('window.addEventListener("resize", clamp)');
     expect(bar).toContain('window.removeEventListener("resize", clamp)');

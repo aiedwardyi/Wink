@@ -23,6 +23,7 @@ import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 import {
   api,
   useStore,
+  useStoreDispatch,
   formatTime,
   openNotificationTarget,
   shownModelSelection,
@@ -590,6 +591,113 @@ export function stampedReplyComm(message: Message): Message["comm"] {
     : undefined;
 }
 
+export function ChatStart({ bot, transcript, emptyIntroRef }: { bot: Bot; transcript: Message[]; emptyIntroRef?: Ref<HTMLDivElement> }) {
+  const { t } = useI18n();
+  const dispatch = useStoreDispatch();
+  const idleAfterOnboarding = useMemo(() => transcriptIdleAfterOnboarding(transcript), [transcript]);
+  // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
+  const empty = useMemo(() => transcript.every(shouldHideOnboardingCard), [transcript]);
+  const importRow = useImportOffer(bot.id, empty);
+  return (
+    <>
+      {importRow.offer && (
+        <div data-import-row className="contents">
+          <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />
+          <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
+        </div>
+      )}
+      {idleAfterOnboarding && !bot.busy && importRow.offer === false && (
+        <div ref={emptyIntroRef} className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
+          <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
+          <RenameTitle singleClick
+            value={bot.name}
+            onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
+            className="text-[17px] font-semibold text-ink"
+            inputClassName="rounded bg-inset px-1.5 py-0.5 text-center text-[17px] font-semibold"
+          />
+          <div className="max-w-[360px] text-[14px] text-ink-secondary">
+            {bot.description || t("chat.startConversation")}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The plan windows of the account that answers, on top of the message box. */
+export function ChatUsage({ bot, hidden }: { bot: Bot; hidden?: boolean }) {
+  const { state, dispatch } = useStore();
+  const engine = usageAccount(state.instances, shownModelSelection(bot).instanceId);
+  return <ChatPlanMeters
+    identity={`${bot.id}:${bot.threadId}:${engine?.accountOf ?? engine?.instanceId}`}
+    hidden={hidden}
+    instanceId={engine?.instanceId}
+    windows={engine?.rateLimits?.windows}
+    driverKind={engine?.driverKind}
+    observedAt={engine?.rateLimits?.observedAt}
+    onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
+  />;
+}
+
+export function ChatAgenticMode({ bot }: { bot: Bot }) {
+  const { t } = useI18n();
+  const dispatch = useStoreDispatch();
+  const keepGoing = keepGoingMarkState(bot);
+  const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
+  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
+  const keepGoingAccent = useBotModel(bot)?.accent;
+  return keepGoing ? (
+  <button
+    type="button"
+    data-chat-keep-going={keepGoing}
+    onClick={() => dispatch({ type: "toggleSettings", open: true, keepGoing: true })}
+    aria-label={keepGoingLabel}
+    title={keepGoingLabel}
+    className="shrink-0 rounded-md p-2 hover:bg-control"
+  >
+    <KeepGoingMark
+      state={keepGoing}
+      size={14}
+      accent={keepGoingAccent}
+      surface="header"
+      burstKey={keepGoingIgnite.burstKey}
+      onBurstDone={keepGoingIgnite.clearBurst}
+    />
+  </button>
+  ) : null;
+}
+
+export function ChatSignIn({ bot, offline, retry }: { bot: Bot; offline?: boolean; retry?: () => void }) {
+  const { t } = useI18n();
+  const { state, refreshInstances } = useStore();
+  // Turns run on the routed Main account, so the base row's sign-in says nothing about this bot.
+  // An automatic bot created before any subscription is ready has no route yet.
+  // Offer a login without assigning that engine or bypassing dispatch verification.
+  const needsConnection = bot.modelSelection.mode === "automatic" && !bot.modelSelection.instanceId &&
+    !defaultModelSelection(state.instances);
+  const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
+    (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
+  const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
+  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
+    signInEngine.snapshot.state === "available" &&
+    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
+  const showSignIn = !offline && signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
+    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
+  const canonicalMessages = visibleMessages(bot);
+  const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
+  const lastMessage = canonicalMessages.at(-1);
+  // the refused line is saved with the chat, so the key form still docks on it after a restart
+  const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
+  useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
+  return (
+    <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
+      {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
+        ? <GeminiKeyCard onSaved={keyRefusedRow ? retry : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+    </DockCard>
+  );
+}
+
 const MessagesList = memo(function MessagesList({
   bot,
   messages,
@@ -700,7 +808,6 @@ const MessagesList = memo(function MessagesList({
   }, [transcript]);
   const streamedPeerReply = streamingMessage?.text?.trim() ? pendingPeerReply : undefined;
   const { pictured, tailPictures } = useMemo(() => picturedReplies(transcript), [transcript]);
-  const idleAfterOnboarding = useMemo(() => transcriptIdleAfterOnboarding(transcript), [transcript]);
   // the first user text after each bot reply, for its option chips
   const laterAnswers = useMemo(() => {
     const answers = new Map<string, string>();
@@ -714,9 +821,6 @@ const MessagesList = memo(function MessagesList({
     return answers;
   }, [transcript]);
   const importOffer = useMemo(() => importOfferId(transcript), [transcript]);
-  // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
-  const empty = useMemo(() => transcript.every(shouldHideOnboardingCard), [transcript]);
-  const importRow = useImportOffer(bot.id, empty);
   const bubble = bubbleBot(bot);
   const calls = useMemo(() => callRows(transcript, onCall), [transcript, onCall]);
   // A live call holds its first row; an ended one moves to its last spoken line, after what was sent during it.
@@ -739,26 +843,7 @@ const MessagesList = memo(function MessagesList({
   const slots = new Set<string>();
   return (
     <>
-      {importRow.offer && (
-        <div data-import-row className="contents">
-          <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />
-          <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
-        </div>
-      )}
-      {idleAfterOnboarding && !bot.busy && importRow.offer === false && (
-        <div ref={emptyIntroRef} className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
-          <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
-          <RenameTitle
-            value={bot.name}
-            onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
-            className="text-[17px] font-semibold text-ink"
-            inputClassName="rounded bg-inset px-1.5 py-0.5 text-center text-[17px] font-semibold"
-          />
-          <div className="max-w-[360px] text-[14px] text-ink-secondary">
-            {bot.description || t("chat.startConversation")}
-          </div>
-        </div>
-      )}
+      <ChatStart bot={bot} transcript={transcript} emptyIntroRef={emptyIntroRef} />
       {items.map((item, i) => {
         const { visible, newDay } = rows[i];
         const found = item.kind === "message"
@@ -992,7 +1077,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const phone = useIsPhone();
   const compactWindow = preview || phone;
   const { t } = useI18n();
-  const { state, dispatch, turnOrigin, refreshInstances } = useStore();
+  const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1011,20 +1096,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
-  const shownEngine = usageAccount(state.instances, shownModelSelection(bot).instanceId);
-  // Turns run on the routed Main account, so the base row's sign-in says nothing about this bot.
-  // An automatic bot created before any subscription is ready has no route yet.
-  // Offer a login without assigning that engine or bypassing dispatch verification.
-  const needsConnection = bot.modelSelection.mode === "automatic" && !bot.modelSelection.instanceId &&
-    !defaultModelSelection(state.instances);
-  const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
-    (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
-  const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
-  const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
-    signInEngine.snapshot.state === "available" &&
-    !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
-  const showSignIn = !offline && signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
-    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
@@ -1070,8 +1141,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
-  const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
-  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
@@ -1326,9 +1395,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
-  // the refused line is saved with the chat, so the key form still docks on it after a restart
-  const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
-  useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
   const whatsNewAnchor = useWhatsNewAnchor();
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
@@ -1668,10 +1734,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const latestShown = Boolean(jump.messages || laterCount > 0 || (!follow && newestBelow));
   // Long enough to need the timeline: three screens, or rows outside the mounted window.
   const railShown = tall || hiddenCount > 0 || Boolean(bot.hasMore) || Boolean(jump.messages);
-  const keepGoing = keepGoingMarkState(bot);
-  const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
-  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
-  const keepGoingAccent = useBotModel(bot)?.accent;
   const arcadeBanner = !preview && isArcadeSkin(skin);
   const arcadeBackdrop = arcadeBanner && (Boolean(bot.hasMore || streamingMessage) || !shown.every(shouldHideOnboardingCard));
 
@@ -1742,25 +1804,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         </div>
         <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 max-md:min-w-0 max-md:shrink max-md:flex-nowrap">
           <ChatPeekPart part="controls">
-          {keepGoing && (
-            <button
-              type="button"
-              data-chat-keep-going={keepGoing}
-              onClick={() => dispatch({ type: "toggleSettings", open: true, keepGoing: true })}
-              aria-label={keepGoingLabel}
-              title={keepGoingLabel}
-              className="shrink-0 rounded-md p-2 hover:bg-control"
-            >
-              <KeepGoingMark
-                state={keepGoing}
-                size={14}
-                accent={keepGoingAccent}
-                surface="header"
-                burstKey={keepGoingIgnite.burstKey}
-                onBurstDone={keepGoingIgnite.clearBurst}
-              />
-            </button>
-          )}
+            <ChatAgenticMode bot={bot} />
           <VerifyWatchIcon messages={messages} threadId={bot.threadId} />
           {showChatHeaderFind() && (
           <button
@@ -2016,10 +2060,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
-          {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
-        </DockCard>
+        <ChatSignIn bot={bot} offline={offline} retry={lastUserMessage ? retryLast : undefined} />
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}
           bot={bot}
@@ -2027,17 +2068,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
           busy={modelSwitch.active || bot.busy}
           turns={activeTask?.usage?.turns ?? 0}
         />
-        {!terminal && (
-          <ChatPlanMeters
-            identity={`${bot.id}:${bot.threadId}:${shownEngine?.accountOf ?? shownEngine?.instanceId}`}
-            hidden={hidden || preview}
-            instanceId={shownEngine?.instanceId}
-            windows={shownEngine?.rateLimits?.windows}
-            driverKind={shownEngine?.driverKind}
-            observedAt={shownEngine?.rateLimits?.observedAt}
-            onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
-          />
-        )}
+        {!terminal && <ChatUsage bot={bot} hidden={hidden || preview} />}
         <Composer
           key={bot.threadId}
           bot={bot}

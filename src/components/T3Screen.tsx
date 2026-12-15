@@ -1,107 +1,133 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
+import { syncChatLanguage } from "@/lib/chat-language";
+import { useChatResult } from "@/lib/chat-result";
+import { useI18n } from "@/lib/i18n";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { useChatPages } from "@/lib/chat-pages";
+import { shareChatStream } from "@/lib/chat-stream";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
-import { isArcadeSkin, useSkin } from "@/lib/skins";
-import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
+import { showToolCallsEnabled } from "@/lib/feature-flags";
+import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { helperLinks } from "@/lib/helper-links";
+import { chatScreen, mountScreen, screenReactions, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
+import { useDevicePixelRatio } from "@/lib/use-device-pixel-ratio";
 import { useIsPhone } from "@/lib/use-phone-swipe";
-import { useStore, useStoreDispatch, visibleMessages } from "@/state/store";
-import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
+import { useStore, visibleMessages } from "@/state/store";
 import { ChatCards } from "./ChatCards";
+import { ChatFrameMenu, ChatFramePin } from "./ChatFrameMenu";
+import { ChatFrameRing } from "./ChatFrameRing";
 import { ChatScene, sceneOf } from "./ChatScene";
-import { ChatView } from "./ChatView";
-import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
-import { ModelPicker, ModelPickerControl } from "./ModelPicker";
+import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
+import { ChatUnavailable } from "./HelperChat";
+import { T3StartScreen } from "./T3StartScreen";
+import { ScreenComposer } from "./ScreenComposer";
+import { ModelPicker } from "./ModelPicker";
 import { PromptBanner } from "./PromptBanner";
+import { ProviderBrandMark } from "./ProviderIcons";
+import { ScreenTurnRail } from "./ScreenTurnRail";
+import { ScreenUsage } from "./ScreenUsage";
 import { T3ChatHeader, useChatWorkers } from "./T3ChatHeader";
+import { T3Call } from "./T3Call";
+import { TermStatusLine } from "./TermStatusLine";
 
 type Props = ComponentProps<typeof ChatView>;
 
 export default function T3Screen(props: Props) {
   const { bot } = props;
+  const { locale } = useI18n();
+  useLayoutEffect(() => syncChatLanguage(locale), [locale]);
   const { state } = useStore();
   const skin = useSkin();
   const scene = sceneOf(skin);
-  const sceneSend = useRef<(() => void) | null>(null);
+  const sceneSend = useRef<((at?: Element) => void) | null>(null);
   const arcade = isArcadeSkin(skin);
+  const silk = skin === "astra" || skin === "astra-dark";
   const phone = useIsPhone();
-  const [recent, setRecent] = useState([bot.threadId]);
-  if (recent[0] !== bot.threadId) setRecent([bot.threadId, recent[0]]);
+  const { pages, loaded } = useChatPages(bot, state.bots, phone, !!props.hidden);
 
-  // Moving an iframe in the DOM reloads it. Keep the last two in stable order at full size.
-  return <main data-scene={scene} className="relative isolate grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)] bg-app text-ink">
+  return <main data-scene={scene} className="relative isolate grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)_auto] bg-app text-ink">
+    {/* The theme's still is ready before the page has a timeline or the scene has a canvas. */}
+    {(silk || scene === "glass-waves" || scene === "night-rain") &&
+      <div aria-hidden data-skin={skin} className={`pointer-events-none absolute inset-0 -z-10 ${silk ? "col-start-1 row-start-3" : ""}`}>
+        <div data-mini-thread="" className={`relative isolate h-full ${skin === "astra-dark" ? "bg-app before:opacity-[.68]" : ""}`} />
+      </div>}
     {scene && <ChatScene scene={scene} skin={skin} working={!!bot.busy} threadId={bot.threadId} hidden={!!props.hidden} sendRef={sceneSend} />}
     {/* Scenes measure this area to dim the art behind messages. The rows themselves live inside the frame. */}
     {scene && <div aria-hidden data-scene-column className={`pointer-events-none absolute inset-0 ${CHAT_COLUMN_CLASS}`} />}
     {arcade && <div data-arcade-backdrop className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
       <PromptBanner key={bot.threadId} transcriptKey={`chat:${bot.threadId}`} cell={phone ? 12 : 14} backdrop intro={null} />
     </div>}
-    {recent.toSorted().map(threadId => {
+    {pages.map(threadId => {
       const active = threadId === bot.threadId;
       const current = active ? bot : state.bots.find(item => item.threadId === threadId);
-      return current && <Thread key={threadId} {...props} bot={current} active={active} backdrop={!!scene || arcade} />;
+      return current && <Thread key={threadId} {...props} bot={current} active={active} backdrop={!!scene || arcade || silk} loaded={loaded} sceneSend={sceneSend} />;
     })}
   </main>;
 }
 
-function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; backdrop: boolean }) {
-  const dispatch = useStoreDispatch();
-  const [confirmAuto, setConfirmAuto] = useState(false);
-  const setAuto = useEffectEvent((auto: boolean) => {
-    if (!active || auto === Boolean(bot.autoApprove)) return;
-    if (auto && bot.computer === "local") setConfirmAuto(true);
-    else dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: auto } });
-  });
+function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & {
+  active: boolean; backdrop: boolean; loaded: (id: string) => void; sceneSend: ComponentProps<typeof ChatScene>["sendRef"];
+}) {
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
   const [doc, setDoc] = useState<Document>();
   const [ready, setReady] = useState(false);
-  const [picker, setPicker] = useState<ThreadPicker>();
-  const [error, setError] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const skin = useSkin();
   const { state } = useStore();
-  const connected = state.instances.some(instance =>
-    (instance.instanceId === bot.modelSelection.instanceId || instance.accountOf === bot.modelSelection.instanceId) &&
-    instance.snapshot.authenticated === true);
+  const steps = showToolCallsEnabled(state.config) || isTerminalToolSkin(skin);
+  useLayoutEffect(() => {
+    if (doc) return setWorkSteps(doc, steps);
+  }, [doc, steps]);
+
+  const accounts = state.instances.filter(instance =>
+    instance.instanceId === bot.modelSelection.instanceId || instance.accountOf === bot.modelSelection.instanceId);
+  const connected = accounts.some(instance => instance.snapshot.authenticated === true);
+  // A busy bot can refuse the first request even after the window has heard that work ended.
+  const wasBusy = useRef(bot.busy);
+  const refused = useRef(false);
+  useEffect(() => {
+    if (wasBusy.current && !bot.busy && (!screen || failed || refused.current)) setRetry(n => n + 1);
+    wasBusy.current = bot.busy;
+  }, [bot.busy, failed, screen]);
+
+  const showPage = useEffectEvent((value: typeof screen) => {
+    // A refresh can fail while the current page is still usable.
+    refused.current = value === undefined;
+    if (refused.current && screen) return;
+    setFailed(value === undefined);
+    if (!failed && value && value.url === screen?.url) return;
+    setDoc(undefined);
+    setReady(false);
+    setScreen(value);
+  });
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    chatScreen(bot.id, signal).then(value => {
-      if (signal.aborted) return;
-      setError("");
-      setScreen(previous => previous?.url === value?.url && previous !== undefined ? previous : value);
-      if (!value) {
-        setDoc(undefined);
-        setReady(false);
-        setPicker(undefined);
-      }
-    }).catch(error => {
-      if (!signal.aborted) setError(error.message);
-    });
+    chatScreen(bot.id, signal).then(
+      value => { if (!signal.aborted) showPage(value); },
+      () => { if (!signal.aborted) showPage(undefined); },
+    );
     return () => controller.abort();
-  }, [bot.id, bot.modelSelection.instanceId, bot.modelSelection.model, connected]);
+  }, [bot.id, bot.cwd, bot.modelSelection.instanceId, bot.modelSelection.model, connected, retry]);
 
   useLayoutEffect(() => {
-    if (!doc || !screen) return;
-    let closed = false;
-    let off: (() => void) | undefined;
-    async function connect(document: Document, threadId: string) {
-      try {
-        const disconnect = await mountScreen(document, bot.threadId, threadId, value => {
-          if (!closed) setPicker(value);
-        }, auto => { if (!closed) setAuto(auto); });
-        if (closed) disconnect();
-        else off = disconnect;
-      } catch {
-        if (!closed) setError("Chat unavailable");
-      }
-    }
-    void connect(doc, screen.threadId);
-    return () => { closed = true; off?.(); };
-  }, [doc, screen, bot.threadId]);
+    if (doc && active) return helperLinks(doc, bot.threadId, bot.messages, bot.workerHistory);
+  }, [doc, active, bot.threadId, bot.messages, bot.workerHistory]);
+
+  useLayoutEffect(() => {
+    if (doc?.defaultView) return stayInThread(doc, bot.threadId, bot.name);
+  }, [doc, bot.threadId, bot.name]);
 
   useLayoutEffect(() => {
     if (doc) themeScreen(doc, backdrop);
   }, [doc, skin, backdrop]);
+
+  const messages = visibleMessages(bot);
+  useLayoutEffect(() => {
+    if (doc && screen) return screenReactions(doc, screen.threadId, messages);
+  }, [doc, screen, messages]);
 
   useLayoutEffect(() => {
     if (!doc) return;
@@ -117,60 +143,94 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
     return () => observer.disconnect();
   }, [doc]);
 
-  // Both pages stay loaded, and a loading or hidden one takes the keyboard from the chat on screen unless it is inert.
+  useEffect(() => {
+    if (ready || failed || screen === null) loaded(bot.threadId);
+  }, [bot.threadId, failed, loaded, ready, screen]);
+
   const shown = active && ready;
   useLayoutEffect(() => {
     if (doc) doc.documentElement.inert = !shown;
   }, [doc, shown]);
 
+  useChatResult(shown ? doc : undefined, bot.threadId);
   const placeCursor = useEffectEvent(() => {
     if (active && !props.focusComposerBlocked) focusComposerOnActivation();
   });
   useEffect(() => {
-    if (ready) placeCursor();
-  }, [ready]);
+    if (shown) placeCursor();
+  }, [shown]);
 
   // The saved chat still sends through the same engine, so a page that cannot open never leaves an empty chat.
-  if (screen === null || error) return active && <div className="col-start-1 row-span-3 flex min-h-0 min-w-0">
-    <ChatView {...props} bot={bot} needsConnection={!error} />
+  if (screen === null || failed) return active && <div className="col-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
+    {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
+    <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!failed} /></div>
   </div>;
   return <>
-    {active && <Header {...props} bot={bot} picker={picker} />}
-    {active && <ChatCards key={bot.threadId} bot={bot} />}
-    {active && <LocalComputerAutoWarning open={confirmAuto} onCancel={() => setConfirmAuto(false)} onConfirm={() => {
-      dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, acknowledgeLocalAuto: true } });
-      setConfirmAuto(false);
-    }} />}
+    {active && <div className="col-start-1 row-start-1 min-w-0">
+      <Header {...props} bot={bot} />
+      <ChatFramePin bot={bot} doc={ready ? doc : undefined} screenThreadId={screen?.threadId} />
+    </div>}
+    {active && <ChatCards key={bot.threadId} bot={bot} chatDocument={ready ? doc : undefined} />}
+    {doc && <T3StartScreen doc={doc} bot={bot} shown={shown && !props.hidden} />}
+    {doc && <ChatFrameRing doc={doc} shown={shown && !props.hidden} sendRef={sceneSend}
+      sent={messages.findLast(message => message.role === "user" && message.kind === "text")?.id} />}
+    {shown && doc && state.config?.features?.voiceCalls && <T3Call bot={bot} doc={doc} hidden={!!props.hidden} blocked={props.focusComposerBlocked} />}
+    {/* Pages kept behind this one hold their line, so switching back moves nothing. */}
+    {doc && !isTerminalSkin(skin) && <ScreenUsage doc={doc}><ChatUsage bot={bot} hidden={!shown || props.hidden} /></ScreenUsage>}
+    {active && isTerminalSkin(skin) && <div className="col-start-1 row-start-4 min-w-0">
+      <TermStatusLine bot={bot} engine={accounts[0]} hidden={props.hidden} cwd={bot.tasks?.find(task => task.threadId === bot.threadId)?.cwd} />
+    </div>}
+    {doc && screen && shown && <ScreenComposer doc={doc} bot={bot} url={screen.url} />}
+    {doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
+    {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
+    {shown && doc && screen && !props.hidden && <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} />}
     {active && !ready && <div role="status" className="col-start-1 row-start-3 grid place-items-center text-ink-secondary">
       <Loader2 size={20} className="animate-spin" />
     </div>}
-    {screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
-      sandbox="allow-scripts allow-same-origin allow-forms"
+    {/* A page keeps its own frame from leaving it, so another page needs a new frame. */}
+    {screen && <iframe key={screen.url} ref={shareChatStream} aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
+      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
       inert={!active} aria-hidden={!active}
       className={`col-start-1 row-start-3 h-full w-full border-0 ${shown ? "" : "invisible"}`}
       onLoad={event => {
-        const document = event.currentTarget.contentDocument;
-        if (document) setDoc(document);
-        else setError("Chat unavailable");
+        const page = mountScreen(event.currentTarget, screen.url, screen.threadId);
+        setReady(false);
+        setDoc(page ?? undefined);
+        setFailed(page === null);
       }} />}
   </>;
 }
 
-function Header({ bot, hidden, picker, onOpenTerminalPane, onOpenTerminal }: Props & { picker?: ThreadPicker }) {
-  const dispatch = useStoreDispatch();
-  const { workers, panes } = useChatWorkers(bot.id, visibleMessages(bot), bot.workerHistory, !!onOpenTerminalPane && !hidden);
+// Claude's bot spills out of a box under 17 px, and an image cannot.
+const logoSizes = { claudeAgent: 18, grokAgent: 14, antigravityAgent: 14 };
+
+/** T3Screen.css puts these in place of the page's own engine logos, drawn for this theme and display. */
+function EngineLogos({ doc, engine }: { doc: Document; engine?: string }) {
+  const logos = useRef<HTMLDivElement>(null);
+  const skin = useSkin();
+  const ratio = useDevicePixelRatio();
   useLayoutEffect(() => {
-    if (picker) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection: picker.selection, instance: picker.instance });
-  }, [bot.threadId, picker, dispatch]);
+    const { style } = doc.documentElement;
+    for (const logo of logos.current!.querySelectorAll<HTMLElement>("[data-engine]")) {
+      const svg = logo.querySelector("svg");
+      if (!svg) continue;
+      const image = svg.cloneNode(true) as SVGSVGElement;
+      image.style.fill = getComputedStyle(svg).fill;
+      style.setProperty("--logo-" + logo.dataset.engine, `url("data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(image))}")`);
+    }
+    style.setProperty("--engine-logo", `var(--logo-${engine})`);
+  }, [doc, engine, skin, ratio]);
+  return <div ref={logos} hidden>
+    {engine && !(engine in logoSizes) && <span data-engine={engine}><ProviderBrandMark driverKind={engine} size={16} /></span>}
+    {Object.entries(logoSizes).map(([kind, size]) => <span key={kind} data-engine={kind}><ProviderBrandMark driverKind={kind} size={size} /></span>)}
+  </div>;
+}
+
+function Header({ bot, hidden, onOpenTerminalPane, onOpenTerminal }: Props) {
+  const { workers, panes } = useChatWorkers(bot.id, visibleMessages(bot), bot.workerHistory, !!onOpenTerminalPane && !hidden);
 
   return <T3ChatHeader bot={bot} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }}>
-      {!picker ? <ModelPicker bot={bot} className="max-md:min-w-0" /> : <ModelPickerControl bot={{ ...bot, modelSelection: picker.selection, pendingModelSelection: undefined }}
-      dial className="max-md:min-w-0" store={{
-      state: { instances: [picker.instance], selectedId: bot.id },
-      refreshInstances: picker.refresh,
-      dispatch(action) {
-        if (action.type === "setModel" && action.botId === bot.id) picker.choose(action.selection);
-      },
-    }} />}
+    <ChatAgenticMode bot={bot} />
+    <ModelPicker bot={bot} className="max-md:min-w-0" />
   </T3ChatHeader>;
 }

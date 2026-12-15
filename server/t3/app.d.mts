@@ -26,7 +26,9 @@ export function createApp(options: {
   pick: (id: string, selection: ModelSelection) => void;
   copiedHistory?: (threadId: string) => Message[];
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;
+  mentions?: (bot: ChatBot, text: string) => string;
   context: (bot: ChatBot) => string;
+  skills?: (text: string) => string;
   pin: (bot: ChatBot) => void;
   integrations: (botId: string, threadId: string, depth: number) => { agents: object; terminal: object | null };
   sent: (req: IncomingMessage, threadId: string) => void;

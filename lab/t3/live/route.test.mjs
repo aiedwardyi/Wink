@@ -396,6 +396,7 @@ test("native and chat launches, effort changes and provider switches all use the
   const { open, inputs, switched, state } = harness(t);
   const runtime = await open(true);
   assert.equal(runtime.inner.threadId, "native-1");
+  assert.equal(runtime.closed, false);
   await runtime.send(request);
   const route = runtime.scope(request.threadId);
   assert.deepEqual(route, { threadId: "wink", projectId: "project", t3ThreadId: "native-2" });
@@ -414,6 +415,7 @@ test("native and chat launches, effort changes and provider switches all use the
   assert.equal(inputs("t3_thread_send").length, 1);
   await Promise.all([runtime.close(), runtime.close()]);
   assert.equal(state.closed, 1);
+  assert.equal(runtime.closed, true);
 });
 
 test("context changes only the wire text, concurrent and reopened replays return one receipt", async t => {
@@ -557,6 +559,31 @@ test("bind once and resume a projection without creating a run or changing the n
   await assert.rejects(reopened.resume("alias"), /owner/);
 });
 
+for (const options of [
+  [{ id: "reasoningEffort", value: "low" }, { id: "style", value: "short" }],
+  { reasoningEffort: "low", style: "short" },
+]) test("resume leaves multiple saved options unknown until the next selection (" +
+  (Array.isArray(options) ? "list" : "map") + ")", async t => {
+  const { live, open, state, switched, inputs } = harness(t);
+  live.resume = resumeWith(new Map());
+  const first = await open();
+  await first.send(request);
+  const saved = first.scope("wink");
+  await first.close();
+  state.selection = { ...state.selection, options };
+  const strict = await open();
+  await assert.rejects(strict.resume("wink"), /selection|options/);
+  await strict.close();
+  live.resume.canSelect = () => true;
+  const reopened = await open();
+  assert.deepEqual(await reopened.resume("wink"), saved);
+  assert.equal(switched().length, 0);
+  await reopened.send({ ...request, messageId: "next" });
+  assert.deepEqual(switched().map(row => row.modelSelection),
+    [select({ instanceId: request.engine, model: request.model, effort: request.effort })]);
+  assert.equal(inputs("t3_thread_launch").length, 1);
+});
+
 test("a removed account can be read but requires a validated replacement before the next send", async t => {
   const { live, open, inputs, switched } = harness(t);
   live.resume = resumeWith(new Map());
@@ -632,4 +659,48 @@ test("an acceptance write failure leaves the run stoppable and prevents redelive
   assert.equal(inputs("t3_thread_send").length, 1);
   await runtime.stop({ threadId: "wink", runId: "run-1" });
   assert.equal(inputs("t3_thread_interrupt").length, 1);
+});
+
+test("a failed rights update leaves the running reply, Stop, reopen and next send intact", async t => {
+  const { live, open, state, inputs } = durable(t, request.engine);
+  let mode = "approval-required";
+  live.rights = () => ({ runtimeMode: mode });
+  const runtime = await open();
+  const first = await runtime.send(request);
+  live.rights = () => { throw new Error("Chat changed"); };
+  await assert.rejects(runtime.refreshRights("wink", "local"), /Chat changed/);
+  mode = "full-access";
+  live.rights = () => ({ runtimeMode: mode });
+  state.answer = () => { throw new Error("Lost response"); };
+  await assert.rejects(runtime.refreshRights("wink", "local"), /approval unavailable/);
+  assert.equal(state.closed, 0);
+  assert.equal(state.events.some(e => e.connectionLost), false);
+  await runtime.stop({ threadId: "wink", runId: first.runId });
+  assert.equal((await runtime.resume("wink")).t3ThreadId, "native-1");
+  state.answer = ({ runtimeMode }) => {
+    assert.equal(runtimeMode, mode);
+    return state.emit(["thread.runtime-mode-updated", { id: "native-1", projectId: "project",
+      createdAt: state.createdAt, archivedAt: null, deletedAt: null, runtimeMode }]);
+  };
+  await runtime.refreshRights("wink", "local");
+  assert.equal(state.commands.at(-1).payload.runtimeMode, "full-access");
+  mode = "approval-required";
+  await runtime.send({ ...request, messageId: "second" });
+  assert.equal(state.commands.at(-1).payload.runtimeMode, mode);
+  assert.equal(inputs("t3_thread_launch").length, 1);
+  assert.equal(inputs("t3_thread_send").length, 2);
+});
+
+test("a late mode event does not drop the feed and the next send reapplies the current choice", async t => {
+  const { live, open, state, inputs } = durable(t, request.engine);
+  live.rights = () => ({ runtimeMode: "approval-required" });
+  const runtime = await open();
+  await runtime.send(request);
+  const change = runtimeMode => state.emit(["thread.runtime-mode-updated", { id: "native-1",
+    projectId: "project", createdAt: state.createdAt, archivedAt: null, deletedAt: null, runtimeMode }]);
+  change("full-access");
+  state.answer = ({ runtimeMode }) => change(runtimeMode);
+  await runtime.send({ ...request, messageId: "next" });
+  assert.equal(inputs("t3_project_list").length, 1);
+  assert.equal(state.commands.at(-1)?.payload.runtimeMode, "approval-required");
 });

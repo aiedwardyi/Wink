@@ -666,7 +666,7 @@ const TOOLS = [
   {
     name: "set_keep_going",
     description:
-      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. Turning on requires a user-typed turn; off works in any turn. start_after delays an already-on switch in any turn.",
+      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. If the user turned it off or asked to stop, only a turn they typed turns it back on. start_after delays an already-on switch in any turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

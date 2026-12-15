@@ -32,7 +32,7 @@ async function clients(t, app) {
     if (isRelayRequest(req)) {
       const gate = await access.gate(req, res);
       if (gate.handled) return;
-      if (gate.phone && access.owner(gate.phone.id)) owner = gate.phone.id;
+      owner = gate.phone?.id;
     } else if (req.headers.authorization === local) owner = "desktop";
     await app.handle(req, res, new URL(req.url, "http://localhost"), owner);
   }
@@ -49,8 +49,11 @@ async function clients(t, app) {
   await statuses.until(s => s.state === "connected");
   function client(device, via = "google") {
     const remote = device !== "desktop";
-    const cookie = remote && PHONE_COOKIE + "=" + access.phones.admit(device, via, "owner").token;
-    return async (path, data, stream) => {
+    const session = remote && via !== "none" && (via === "google"
+      ? access.phones.admit(device, via, "owner")
+      : access.phones.redeem(access.phones.openPairing()[via], device));
+    const cookie = session ? PHONE_COOKIE + "=" + session.token : "";
+    const call = async (path, data, stream) => {
       const socket = remote && r.relay.phone(r.host);
       const headers = remote ? { host: r.host, cookie, origin: "https://" + r.host } : { authorization: local };
       const target = remote ? { host: r.host, createConnection: () => socket } : { host: "127.0.0.1", port: server.address().port };
@@ -64,6 +67,8 @@ async function clients(t, app) {
       if (socket) socket.destroy();
       return { status: res.statusCode, text: Buffer.concat(chunks).toString() };
     };
+    call.revoke = () => access.phones.revoke(session.phone.id);
+    return call;
   }
   return client;
 }
@@ -83,6 +88,7 @@ async function connect(call, { url, threadId }) {
   const lines = createInterface({ input: stream })[Symbol.asyncIterator]();
   assert.equal((await lines.next()).value, ":open");
   const answers = [];
+  const updates = [];
   async function receive(match) {
     for (;;) {
       const { value, done } = await lines.next();
@@ -93,6 +99,7 @@ async function connect(call, { url, threadId }) {
         const ack = { _tag: "Ack", requestId: result.requestId };
         await call(url + "send", { id, data: [JSON.stringify(ack)] });
         for (const update of result.values) {
+          if (update.event) updates.push(update.event);
           const row = update.event?.payload;
           if (row?.type === "assistant_message" && row.status === "completed") answers.push(row.text);
         }
@@ -110,6 +117,10 @@ async function connect(call, { url, threadId }) {
   const snapshot = await rpc("orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
   assert.equal(snapshot.values[0].projection.thread.id, threadId);
   return { rpc, thread: snapshot.values[0].projection.thread, receive,
+    async event(match) {
+      if (!updates.some(match)) await receive(() => updates.some(match));
+      return updates.find(match);
+    },
     close: () => stream.destroy(), answer: text => answers.includes(text) || receive(() => answers.includes(text)) };
 }
 
@@ -135,8 +146,9 @@ test("an empty chat opens with Auto and follows a change to Ask without sending"
 test("one owner thread on desktop, phone and a second PC survives sleep and engine exit", { timeout: 120000 }, async t => {
   const client = await openFixture(t, { context: () => "\nProject note. Memory note." });
   const device = await clients(t, client.app);
+  client.bots[0].modelSelection.model = "gpt-5.5";
   const path = "/api/t3/screen?botId=one";
-  assert.equal((await device("guest", "code")(path)).status, 403);
+  assert.equal((await device("unpaired", "none")(path)).status, 403);
   assert.equal(client.engines.length, 0);
   const local = device("desktop");
   const contract = JSON.parse((await local(path)).text);
@@ -153,7 +165,7 @@ test("one owner thread on desktop, phone and a second PC survives sleep and engi
   await client.follow("one");
   const messages = () => savedPage(join(client.root, "data"), "thread-one")?.messages ?? [];
   for (const name of ["desktop", "phone", "second-pc"]) {
-    const call = device(name);
+    const call = device(name, name === "phone" ? "code" : "google");
     assert.deepEqual(JSON.parse((await call(path)).text), contract);
     const channel = await connect(call, contract);
     try {
@@ -181,11 +193,13 @@ test("one owner thread on desktop, phone and a second PC survives sleep and engi
       assert.equal(result.exit._tag, "Success", JSON.stringify(result));
       await channel.answer("reply " + name);
       await client.until(() => messages().at(-1)?.text === "reply " + name, "native reply in history");
-      const started = (await client.trace()).filter(row => row.method === "turn/start").at(-1);
+      const rows = await client.trace();
+      const started = rows.filter(row => row.method === "turn/start").at(-1);
       assert.equal(started.cwd, cwd);
       assert.equal(started.model, "gpt-5.5");
-      assert.match(started.raw, /You are Atlas.*\nProject note\. Memory note\./);
-      assert.equal(started.text, name);
+      const opened = rows.filter(row => /^thread\/(start|resume)$/.test(row.method)).at(-1);
+      assert.match(opened.instructions, /You are Atlas.*\nProject note\. Memory note\./);
+      assert.equal(started.raw, name);
       t.diagnostic(name + " opened the pinned client, read a project file and sent a native turn");
     } finally {
       channel.close();
@@ -272,6 +286,32 @@ const typed = (channel, threadId, text, extra = {}) => channel.rpc("orchestratio
   commandId: randomUUID(), type: "message.dispatch", messageId: randomUUID(), threadId, text, attachments: [],
   modelSelection: { instanceId: "codex", model: "gpt-5.4" },
   dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web", ...extra,
+});
+
+test("a QR-paired phone can answer and stop until removed", async t => {
+  const client = await openFixture(t);
+  const phone = (await clients(t, client.app))("phone", "token");
+  const path = "/api/t3/screen?botId=one";
+  const opened = await phone(path);
+  assert.equal(opened.status, 200);
+  const contract = JSON.parse(opened.text);
+  const { threadId } = contract;
+  const channel = await connect(phone, contract);
+  const command = payload => channel.rpc("orchestration.dispatchCommand", { commandId: randomUUID(), threadId, ...payload });
+  try {
+    assert.equal((await typed(channel, threadId, "question")).exit._tag, "Success");
+    const question = event => event.payload?.type === "user_input_request";
+    const { requestId } = (await channel.event(question)).payload;
+    assert.equal((await command({ type: "runtime-request.respond", requestId, answers: { choice: "Yes" } })).exit._tag, "Success");
+    await channel.answer("Answered Yes.");
+    assert.equal((await typed(channel, threadId, "question")).exit._tag, "Success");
+    await channel.event(event => question(event) && event.payload.requestId !== requestId);
+    assert.equal((await command({ type: "thread.stop" })).exit._tag, "Success");
+    await channel.event(event => event.type === "run.updated" && ["interrupted", "cancelled"].includes(event.payload.status));
+  } finally { channel.close(); }
+  phone.revoke();
+  assert.equal((await phone(path)).status, 403);
+  assert.equal((await phone(contract.url + "send", {})).status, 403);
 });
 
 test("a bot can start helpers while it answers a message typed in the chat", { timeout: 90000 }, async t => {

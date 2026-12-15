@@ -23,6 +23,7 @@ import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
 import { formatCollapsedUnreadBadge, unreadReplyCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
+import { listedHelpers } from "@/lib/helper-record";
 import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { turnElsewhere } from "@/lib/turn-stage";
 import { terminalAttentionCopy } from "@/lib/notify";
@@ -319,13 +320,16 @@ function BotListItem({
   // the visible branch, so a version switch changes the row with the chat
   const visible = previewMessages(bot);
   const last = visible.filter(isShownMessage).at(-1);
-  const model = useBotModel(bot, bot.threadId);
+  const model = useBotModel(bot);
   const modelLabel = model?.label ?? null;
   const expandedModelLabel = model?.text ?? null;
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
   const paneLabels = state.terminalPanes[bot.id];
-  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
+  const helpers = useMemo(() => listedHelpers(visible, bot.workerHistory).size, [visible, bot.workerHistory]);
+  const paneStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
+  const workerCount = helpers + (paneStatus ? paneLabels?.length ?? 0 : 0);
+  const workerStatus = helpers ? t(workerCount === 1 ? "workers.countOne" : "workers.countMany", { count: workerCount }) : paneStatus;
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(
     () => turnElsewhere(bot, state.groups, state.routineRuns, joinedRooms),
@@ -387,6 +391,13 @@ function BotListItem({
             )}
           >
             <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} accent={model?.accent} surface="sidebar" />
+          </span>
+        )}
+        {workerCount > 0 && (
+          <span data-sidebar-worker-count={workerCount} role="img" aria-label={workerStatus}
+            className={cn(COUNT_BADGE, "bg-accent text-accent-ink", selected ? "ring-raised" : "ring-panel",
+              (unreadCount || terminalAttention) && "right-auto -left-1")}>
+            {workerCount}
           </span>
         )}
         {terminalAttention && terminalCopy ? (
@@ -474,7 +485,7 @@ function BotListItem({
                 {expandedModelLabel && <span data-sidebar-model-label className="min-w-0 flex-1 truncate">{expandedModelLabel}</span>}
                 {bot.busy && (elsewhere
                   ? <span data-sidebar-working-where className={cn("min-w-0 truncate", expandedModelLabel && "max-w-[70%]")}>{t(elsewhere.kind === "routine" ? "chrome.workingOn" : "chrome.workingIn", { name: elsewhere.name })}</span>
-                  : <span className="shrink-0 truncate">{t("chrome.working")}</span>)}
+                  : <span className="shrink-0 truncate">{t(bot.activity === "waiting-on-you" ? "chrome.waitingForYou" : "chrome.working")}</span>)}
               </div>
             )}
           </div>

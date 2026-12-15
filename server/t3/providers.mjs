@@ -1,7 +1,13 @@
 import { hostCatalog } from "../../lab/t3/live/host-catalog.mjs";
+import { reason } from "./reason.mjs";
 import { catalog } from "../../lab/t3/live/models.mjs";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { exhaustedWindow } from "../drivers/rate-limits.ts";
+import { NATIVE_PROMPT_BUDGET_CAP } from "../turn-context.ts";
+
+// Claude compacts 33k tokens before this window ends. Its own 1M window lets a chat grow to 967k,
+// and asks a question before resuming a big one, which stops a turn nobody is there to answer.
+const claudeLimits = { autoCompactWindow: String(NATIVE_PROMPT_BUDGET_CAP + 33_000), idleCompaction: "off" };
 
 export const providerId = row => row.id === "claude" ? "claudeAgent" : row.id;
 
@@ -21,6 +27,30 @@ function signedOut(instanceId) {
     snapshot: { state: "unavailable", authenticated: false }, capabilities: {}, models: { default: "", options: [] } };
 }
 
+// Share one demand-driven recovery after a failed or empty startup check.
+const recovering = new WeakMap();
+export async function ensureCatalog(host) {
+  if (!host) throw new Refusal(503, "Chat engine unavailable");
+  if (host.instances?.length || !host.refresh) return;
+  if (recovering.has(host)) return recovering.get(host);
+  const check = (async () => {
+    if (host.checking) {
+      try { await host.checking; }
+      catch (error) { console.warn("Initial engine list unavailable", reason(error)); }
+      if (host.instances.length) return;
+    }
+    try { await host.refresh(); }
+    catch (error) {
+      console.warn("Engine list refresh failed", reason(error));
+      throw new Refusal(503, /timed out/i.test(error.message)
+        ? "Loading chat engines timed out. Try again." : "Could not load chat engines. Try again.");
+    }
+    if (!host.instances.length) throw new Refusal(503, "No chat engines are available right now. Check Settings > Connections.");
+  })().finally(() => recovering.delete(host));
+  recovering.set(host, check);
+  return check;
+}
+
 export function providerSettings(base, save, claude, codex) {
   const using = new Map();
   let settings, snapshot, pending;
@@ -34,7 +64,7 @@ export function providerSettings(base, save, claude, codex) {
         const id = providerId(account);
         if (!account.ready || (id !== driver && !account.home)) continue;
         next[id] = { driver, enabled: true, config: {
-          ...(driver === "codex" && { setupMode: "existing" }),
+          ...(driver === "codex" ? { setupMode: "existing" } : claudeLimits),
           ...(account.home && { homePath: account.home }),
         } };
       }
@@ -71,7 +101,11 @@ export function providerSettings(base, save, claude, codex) {
     if (!Object.hasOwn(accounts, engine)) return engine;
     const available = candidates(accounts[engine], engine, model, effort);
     const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
-    if (!account) throw new Refusal(409, "This account is unavailable or draining. Sign in again in Settings > Connections");
+    if (!account) {
+      const ready = ordered(accounts[engine]).some(row => engine !== "codex" || row.id === accounts[engine].main);
+      throw new Refusal(409, ready ? "This account or model is unavailable right now. Try again."
+        : "Sign in again in Settings > Connections");
+    }
     return providerId(account);
   }
 

@@ -470,8 +470,11 @@ export function createUsageStats(options: UsageStatsOptions) {
       launch();
     },
     /** A chat POST: which screen sent the turn that follows. */
-    sent(key: string | undefined, agent: string | undefined, local: boolean) {
-      if (on !== false && key) senders.set(key, { agent: agent ?? "", local });
+    sent(key: string | undefined, agent: string | undefined, local: boolean, source?: "screen") {
+      if (on === false || !key) return;
+      const sender = { agent: agent ?? "", local };
+      senders.set(key, sender);
+      if (source === "screen") capture({ e: "send", c: clientOf(sender), input: "typed" });
     },
     /** A worker pane opened: the engine comes from the program name, the model from its own flag. */
     workerStarted(pane: unknown, launch: unknown) {

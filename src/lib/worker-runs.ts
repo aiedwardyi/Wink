@@ -125,7 +125,7 @@ function paneRuns<T extends ShownLike>(runs: readonly T[], livePanes: ReadonlySe
 
 /** Live panes in any state; one with no transcript run gets a working placeholder. Unknown liveness keeps today's working and waiting runs. Panes in `ended` list as ended. */
 export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, string>, ended?: ReadonlySet<string>): ShownLike[] {
-  if (runs.length && runs.every(({ run }) => run.keepInList)) return runs.slice();
+  if (runs.length && runs.every(({ run }) => run.keepInList || run.helper)) return runs.filter(({ run }) => run.keepInList);
   if (!livePanes) return runs.filter((shown) => shown.state === "working" || shown.state === "waiting").sort(byUrgency);
   const listed: ShownLike[] = [];
   const panes = paneRuns(runs, livePanes, listed);

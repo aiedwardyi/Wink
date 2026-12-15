@@ -224,19 +224,20 @@ describe("Wink Preview chat", () => {
     const helpers = (["starting", "waiting", "done"] as const).map<Message>((state, i) => ({
       id: "worker" + i, parentId: i ? "worker" + (i - 1) : "m2", role: "bot", kind: "launch", at: 3 + i,
       helper: { title: ["Designer", "Tester", "Reviewer"][i], driver: "codex", state, model: null,
-        prompt: null, progress: null, result: i === 2 ? "Reviewed." : null },
+        prompt: i === 1 ? "Try the form." : null, progress: null, result: i === 2 ? "Reviewed." : null },
     }));
     rows.push(...helpers);
     bot.activeLeafId = "worker2";
     try {
       await act(async () => root.render([createElement(T3Chat, { key: "chat", bot }), createElement(Workers, { key: "list" })]));
       expect(host.querySelectorAll("[data-orbit-transcript] [data-worker-run]")).toHaveLength(3);
-      expect(host.querySelectorAll("[data-worker-list] li")).toHaveLength(3);
-      for (const surface of ["[data-orbit-transcript]", "[data-worker-list]"]) {
-        const button = [...host.querySelectorAll<HTMLButtonElement>(surface + " button")].find(el => el.textContent?.includes("Reviewer"));
+      // A finished helper stays in the chat and leaves the list with its reply.
+      expect(host.querySelectorAll("[data-worker-list] li")).toHaveLength(2);
+      for (const [surface, title, text] of [["[data-orbit-transcript]", "Reviewer", "Reviewed."], ["[data-worker-list]", "Tester", "Try the form."]]) {
+        const button = [...host.querySelectorAll<HTMLButtonElement>(surface + " button")].find(el => el.textContent?.includes(title));
         expect(button).toBeDefined();
         await act(async () => button!.click());
-        expect(host.querySelector(surface)?.textContent).toContain("Reviewed.");
+        expect(host.querySelector(surface)?.textContent).toContain(text);
       }
       return host.innerHTML;
     } finally {

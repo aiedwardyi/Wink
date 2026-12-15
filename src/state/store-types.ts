@@ -573,8 +573,6 @@ export type AppSettingsSection =
   | "sync";
 
 export interface AppState {
-  /** Live chat selections are separate from the models used in groups. */
-  t3SidebarModels?: Record<string, { selection: ModelSelection; instance: InstanceInfo }>;
   bots: Bot[];
   groups: Group[];
   instances: InstanceInfo[];
@@ -746,6 +744,7 @@ export type Action =
       type: "send";
       botId: string;
       text: string;
+      callId?: string;
       sendId?: string;
       replyToId?: string;
       threadId?: string;
@@ -823,7 +822,6 @@ export type Action =
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
-  | { type: "t3SidebarModel"; threadId: string; selection: ModelSelection; instance: InstanceInfo }
   | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; onApplied?: (bot: Bot) => void; onFailure?: () => void }
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }

@@ -646,7 +646,7 @@ describe("Team rooms for the host", () => {
     expect($('[data-team-room="host"]')).not.toBeNull();
     const main = $('[data-team-room="host"]')!;
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
-    expect(main.querySelector("[data-room-transcript]")).toBeNull();
+    expect(main.querySelector("[data-team-room-transcript]")).not.toBeNull();
     const labels = [...main.querySelectorAll("button")].map((each) => each.getAttribute("aria-label") ?? each.textContent);
     expect(labels).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Find in conversation|approve|hold|level/i);
@@ -742,7 +742,7 @@ describe("Team rooms for the host", () => {
     await vi.waitFor(() => expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(1));
     expect($('[data-room-details] [role="alert"]')).toBeNull();
     await click(await found(() => button("Invite")));
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Teammates reach this group through this PC's Phone Access. This turns it on and makes the invite code."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Teammates join this group through this PC. This turns it on and makes the invite code."));
     expect($('[data-room-details] [role="alert"]')).toBeNull();
     expect($("[data-team-room-code]")).toBeNull();
   });

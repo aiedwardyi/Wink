@@ -14,6 +14,8 @@ export interface ChiefTeamMember {
 // how much room an imported persona gets to talk to the Chief with system
 // authority. agents-proxy applies the same discipline (120-char list_bots
 // descriptions); these are the roster's own limits.
+export const ANSWERING_BOT = "This turn answers another bot's request, so you can't message bots from it. Your reply goes back as the answer.";
+
 const ROSTER_MAX_BOTS = 40;
 const ROSTER_NAME_MAX = 80;
 const ROSTER_ROLE_MAX = 120;
@@ -100,7 +102,7 @@ export function chiefOfStaffSystemPrompt(
 
   const delegation = !canDelegate
     ? turnLimit === "ask"
-      ? "This turn answers another bot's request, so you can't message bots from it. Your reply goes back as the answer."
+      ? ANSWERING_BOT
       : turnLimit === "delegation"
         ? "This turn is a delegated task, so you can't message bots from it. Your reply goes back to the sender."
         : turnLimit === "room"

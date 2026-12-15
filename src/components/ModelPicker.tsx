@@ -692,7 +692,6 @@ export function ModelPickerControl({
             {stripShown && (
               <div
                 className="picker-style-host"
-                data-native-catalog={active?.models.nativeCatalog || undefined}
                 data-look={look} data-skin={pickerLookSkin(skin, look)}
                 data-light={light || undefined}
                 style={stripHostStyle}

@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronRight, GitMerge, GitPullRequest, PanelRight } from "lucide-react";
 import type { MapDiff, MapDiffLine, MapFile } from "../../shared/map-pane";
 import { mapFlowStages, type MapFlow } from "../../shared/map-flow";
@@ -76,8 +76,24 @@ const CodeRow = memo(function CodeRow({ line, source }: { line: MapDiffLine; sou
   return <div className="map-code-row" data-kind={line.kind}><u>{line.line}</u><b>{line.kind === "add" ? "+" : line.kind === "remove" ? "-" : ""}</b><code>{tokens?.length ? tokens.map((token, i) => token.color ? <span key={i} style={{ color: token.color }}>{token.content}</span> : token.content) : line.text || " "}</code></div>;
 });
 
-function Diff({ file, url: first, cacheKey: firstKey, active }: { file: MapFile; url: string; cacheKey: string; active: boolean }) {
+function useNear(ref: RefObject<HTMLElement | null>, root: RefObject<HTMLElement | null>): boolean {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    if (typeof IntersectionObserver === "undefined") return setNear(true);
+    const observer = new IntersectionObserver(entries => setNear(entries[entries.length - 1]!.isIntersecting), { root: root.current, rootMargin: "0px 0px 100% 0px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref, root]);
+  return near;
+}
+
+function Diff({ file, url: first, cacheKey: firstKey, active, root }: { file: MapFile; url: string; cacheKey: string; active: boolean; root: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  // Every changed file read at once fills the phone's few sockets and lays out thousands of rows, so a diff reads only on screen or a screen below.
+  const near = useNear(box, root);
   const [more, setMore] = useState(0);
   const url = more ? `${first}&lines=${more}` : first;
   const cacheKey = more ? `${firstKey}\0${more}` : firstKey;
@@ -86,7 +102,7 @@ function Diff({ file, url: first, cacheKey: firstKey, active }: { file: MapFile;
   const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey) ?? got.diff };
   const source = useMapTokens(file.path, now.diff);
   useEffect(() => {
-    if (!active || file.binary || diffs.has(cacheKey)) return;
+    if (!active || !near || file.binary || diffs.has(cacheKey)) return;
     const controller = new AbortController();
     readDiff(url, controller.signal).then(diff => {
       if (controller.signal.aborted) return;
@@ -95,10 +111,10 @@ function Diff({ file, url: first, cacheKey: firstKey, active }: { file: MapFile;
       setGot({ key: cacheKey, diff });
     }, () => { if (!controller.signal.aborted) setGot({ key: cacheKey, failed: true }); });
     return () => controller.abort();
-  }, [url, cacheKey, file.binary, active, tries]);
+  }, [url, cacheKey, file.binary, active, near, tries]);
   const diff = now.diff;
   return (
-    <div className="map-code code-diff">
+    <div ref={box} className="map-code code-diff">
       {file.binary || diff?.binary ? <p className="code-empty">{t("code.binary")}</p>
         : now.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={() => setTries(tries + 1)}>{t("code.retry")}</button></p>
           : !diff ? <p className="code-empty">{t("code.loading")}</p>
@@ -115,7 +131,7 @@ function Diff({ file, url: first, cacheKey: firstKey, active }: { file: MapFile;
 
 export interface StreamFile { file: MapFile; url: string; cacheKey: string; also?: string }
 
-export function Stream({ files, active, onOpen }: { files: readonly StreamFile[]; active: boolean; onOpen: (path: string) => void }) {
+export function Stream({ files, active, root, onOpen }: { files: readonly StreamFile[]; active: boolean; root: RefObject<HTMLElement | null>; onOpen: (path: string) => void }) {
   const { t } = useI18n();
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const fold = (path: string) => setShut(current => {
@@ -145,7 +161,7 @@ export function Stream({ files, active, onOpen }: { files: readonly StreamFile[]
                 </button>
               )}
             </header>
-            {open && <Diff file={file} url={url} cacheKey={cacheKey} active={active} />}
+            {open && <Diff file={file} url={url} cacheKey={cacheKey} active={active} root={root} />}
           </section>
         );
       })}

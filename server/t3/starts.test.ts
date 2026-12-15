@@ -210,6 +210,54 @@ it("accepts a phone POST without generated ids and ignores attempts to set inter
   }
 });
 
+it("keeps both sides of a voice exchange once while a job is running", async () => {
+  let notify!: (change: object) => void;
+  const { app } = setup({ record: { store: { onChange(fn: typeof notify) { notify = fn; return () => {}; } } } });
+  try {
+    await app.start("a", "job");
+    for (const role of ["user", "bot"]) {
+      const message = { id: role, role, text: "spoken " + role, kind: "text", call: { id: "c-0123456789ab" } };
+      notify({ type: "message", threadId: "home", message });
+      notify({ type: "message", threadId: "home", message });
+    }
+    await Promise.resolve();
+    finish(sent[0]);
+    expect(rows().map(row => row.text)).toEqual(["job", "spoken user", "spoken bot", "visible answer"]);
+    expect(sent).toHaveLength(1);
+  } finally { await app.close(); }
+});
+
+it("keeps a spoken job on the ordinary bot turn with its call tag and one answer", async () => {
+  const { app, started } = setup();
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), "desktop"));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  try {
+    const url = "http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/bots/a/messages";
+    const call = { id: "c-0123456789ab", order: true };
+    const res = await fetch(url, { method: "POST", body: JSON.stringify({
+      text: "check the menu", call: { ...call, voice: true }, autoApprove: true, commsDepth: 3,
+    }) });
+    expect(res.ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ engine: "codex", model: "gpt-5.5", text: "check the menu" });
+    expect(sent[0]).not.toHaveProperty("internal");
+    expect(started.mock.calls[0][2]?.commsDepth).toBeFalsy();
+    finish(sent[0]);
+    expect(rows().map(row => row.text)).toEqual(["check the menu", "visible answer"]);
+    expect(rows()[0]).toMatchObject({ role: "user", call });
+    expect(rows()[0]).not.toHaveProperty("call.voice");
+    const sameBot = { id: "c-0123456789ab", sameBot: true };
+    const again = await fetch(url, { method: "POST", body: JSON.stringify({ text: "read it", call: sameBot }) });
+    expect(again.ok).toBe(true);
+    finish(sent[1]);
+    expect(rows().slice(2)).toMatchObject([{ role: "user", call: sameBot }, { role: "bot", call: sameBot }]);
+  } finally {
+    http.close();
+    await app.close();
+  }
+});
+
 it("rejects guest decisions before looking up native or service requests", async () => {
   const respondCard = vi.fn();
   const { app } = setup({ respondCard });

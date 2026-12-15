@@ -174,3 +174,16 @@ test("reads the pinned host's scripted Codex models and native effort", async t 
     assert.throws(() => select({ instanceId, model, effort: "high" }), /Unsupported/);
   }
 });
+
+test("the ready status inherits the first snapshot's model option profiles", async () => {
+  const { result, ready, chunk } = trial();
+  const id = ready();
+  const initial = snapshot(provider({ installed: false, status: "warning", auth: { status: "unknown" }, models: [] }));
+  const profiles = { p: [{ type: "select", id: "effort", options: [{ id: "low" }] }] };
+  initial.config.modelCapabilityProfiles = profiles;
+  chunk(id, initial);
+  const models = [{ slug: "small", name: "Small", isCustom: false, capabilities: { optionProfileId: "p" } }];
+  const providers = [provider({ models })];
+  chunk(id, { version: 1, type: "providerStatuses", payload: { providers } });
+  assert.deepEqual(await result, catalog({ providers, modelCapabilityProfiles: profiles }));
+});

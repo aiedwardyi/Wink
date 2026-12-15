@@ -128,6 +128,10 @@ const { normalizeUnreadCount, parseWindowState, resolveWindowState } = require("
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const verifyProbe = process.env.OMB_VERIFY_PROBE_ROOT ? (await import("./verify-probe-bootstrap.mjs")).prepareVerifyProbe({ app, dialog }) : null;
+if (verifyProbe) {
+  app.setPath("downloads", path.join(verifyProbe.paths.home, "Downloads"));
+  process.env.ORBIT_REMOTE_AUTO = "0";
+}
 const verifyProbePort = verifyProbe ? await verifyProbe.allocatePort() : null;
 // release.yml bakes google-client.json into the package; self-built copies have none.
 const GOOGLE_CLIENT = googleClient(process.env, () => verifyProbe ? null : JSON.parse(fs.readFileSync(path.join(__dirname, "google-client.json"), "utf8")));
@@ -1654,6 +1658,7 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       preload: path.join(__dirname, "preload.cjs"),
+      ...(verifyProbe && { backgroundThrottling: false }),
     },
     ...verifyProbe?.windowOptions(),
   });

@@ -1,7 +1,15 @@
 // Runs before the unmodified web bundle, inside the chat document only.
 export function connectScreen(route) {
   const base = location.pathname.slice(0, -1);
+  // The router needs the thread path, but a request for it serves the outer app.
+  const screen = location.pathname;
+  document.documentElement.dataset.winkScreen = screen;
   history.replaceState(null, "", route);
+  window.navigation?.addEventListener("navigate", event => {
+    if (event.navigationType !== "reload" || !event.cancelable) return;
+    event.preventDefault();
+    location.replace(screen);
+  });
   const request = window.fetch.bind(window);
   const path = input => {
     const url = new URL(input, location.href);
@@ -20,8 +28,9 @@ export function connectScreen(route) {
   };
   function asset(value) {
     if (!String(value).includes("/api/assets/")) return value;
-    const target = path(value);
-    return target.startsWith("/api/assets/") ? base + target : value;
+    const url = URL.parse(value, location.href);
+    return url?.origin === location.origin && url.pathname.startsWith("/api/assets/")
+      ? base + url.pathname + url.search + url.hash : value;
   }
   const attribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (key, value) {

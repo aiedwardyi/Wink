@@ -24,7 +24,7 @@ type Deps = {
   audio: CallAudioPort;
   post: (path: string, body: object) => Promise<Posted>;
   /** The same send a typed message takes; unsent runs once when the bot never gets it, stopped when Stop took it back. */
-  send: (text: string, sendId: string, unsent: (stopped?: boolean) => void) => void;
+  send: (text: string, sendId: string, unsent: (stopped?: boolean) => void, callId?: string) => void;
   prefs?: CallPrefs;
   now?: () => number;
 };
@@ -320,7 +320,7 @@ export class SameBotCall {
     this.waiting.add(sendId);
     this.spokeAt = this.loudAt;
     if (this.snapshot.notice) this.set({ notice: undefined });
-    this.deps.send(text, sendId, (stopped) => this.unsent(sendId, text, stopped));
+    this.deps.send(text, sendId, (stopped) => this.unsent(sendId, text, stopped), this.callId);
   }
 
   /** A send the bot never got: the call stops working on it and, unless Stop took it back, says so, as a Gemini call does. Its row may already have settled it. */

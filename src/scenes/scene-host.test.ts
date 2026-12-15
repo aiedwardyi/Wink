@@ -52,6 +52,25 @@ afterEach(() => {
 });
 
 describe("chat scene host", () => {
+  it("locates a send inside the page relative to the scene", () => {
+    const layer = document.createElement("div");
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const box = frame.contentDocument!.body;
+      Object.defineProperty(frame.contentWindow!, "frameElement", { value: frame });
+      layer.getBoundingClientRect = () => new DOMRect(200, 10, 900, 700);
+      frame.getBoundingClientRect = () => new DOMRect(200, 60, 900, 650);
+      box.getBoundingClientRect = () => new DOMRect(50, 500, 800, 100);
+      host = startScene(layer, {
+        pauseOnBlur: true,
+        create(api) {
+          expect(api.rectIn(box)).toMatchObject({ x: 50, y: 550, cx: 450, cy: 600 });
+          return { frame: () => false, event() {}, dispose() {} };
+        },
+      });
+    } finally { frame.remove(); }
+  });
+
   it("runs no frames until an event asks, and stops when the scene is done", () => {
     const { drawn } = scene(false, 3);
     flush(3);

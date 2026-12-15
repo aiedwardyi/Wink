@@ -92,6 +92,8 @@ describe("open ask_user question", () => {
     expect(chatNeedsYou({ messages: [ask("q1")] })).toBe(true);
     expect(chatNeedsYou({ messages: [ask("q1"), typed("u1")] })).toBe(false);
     expect(chatNeedsYou({ messages: [] })).toBe(false);
+    expect(chatNeedsYou({ messages: [], activity: "waiting-on-you" })).toBe(true);
+    expect(chatNeedsYou({ messages: [], activity: "working" })).toBe(false);
   });
 
   it("pins the open question unless an open approval on the shown branch holds the composer", () => {

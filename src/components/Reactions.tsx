@@ -11,6 +11,18 @@ import { cn } from "@/lib/cn";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { usePresence } from "@/lib/use-presence";
 import { ReactionIcon } from "./ReactionIcon";
+import { toHostPoint } from "./select-handles";
+
+export function actionBounds(element?: Element | null) {
+  if (!element) return;
+  const rect = element.getBoundingClientRect();
+  const frame = element.ownerDocument.defaultView?.frameElement;
+  if (!frame) return rect;
+  const start = toHostPoint(frame, rect.left, rect.top);
+  const end = toHostPoint(frame, rect.right, rect.bottom);
+  return new DOMRect(start.x, start.y, end.x - start.x, end.y - start.y);
+}
+
 
 /** The standoff between the bar and the picker. */
 const PICKER_GAP = 6;
@@ -51,9 +63,11 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
     // buttons are no longer inside the anchor, and a document-wide selector
     // would answer for every other rail on screen too - pressing another
     // message's trigger has to close this one.
+    const page = anchorRef.current?.ownerDocument.defaultView;
+    const frame = page?.frameElement;
     const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (anchorRef.current?.contains(target) || pickerRef.current?.contains(target)) return;
+      const path = e.composedPath();
+      if (frame === e.target || path.some(node => node === anchorRef.current || node === pickerRef.current)) return;
       setPickerOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeAndRefocus();
@@ -62,10 +76,12 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
     // .focus() on an inactive window is a no-op, so this lands on return
     // rather than stealing activation.
     const onBlur = () => closeAndRefocus();
+    if (frame) page?.addEventListener("mousedown", onDown);
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onBlur);
     return () => {
+      if (frame) page?.removeEventListener("mousedown", onDown);
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", onBlur);
@@ -104,14 +120,17 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
       if (!picker.mounted) setBox(null);
       return;
     }
-    const transcript = anchorRef.current?.closest("[data-orbit-transcript]");
+    const transcript = anchorRef.current?.closest("[data-orbit-transcript], .messages-timeline-scroll");
     const clamp = () => {
-      const anchor = anchorRef.current?.getBoundingClientRect();
+      const anchor = actionBounds(anchorRef.current);
       const width = pickerRef.current?.offsetWidth;
       const height = pickerRef.current?.offsetHeight;
       if (!anchor || !width || !height) return;
 
-      const clip = transcript?.getBoundingClientRect();
+      const clip = actionBounds(transcript);
+      const composer = transcript?.ownerDocument !== document &&
+        transcript?.ownerDocument.querySelector("[data-chat-composer-main-surface]");
+      const bottom = composer ? actionBounds(composer)?.top : undefined;
       // Scrolled past the edge entirely: the smile entry it hangs off is gone,
       // so no placement can save it. Same exit as an outside click.
       if (clip && (anchor.top >= clip.bottom || anchor.bottom <= clip.top)) {
@@ -123,7 +142,7 @@ export function ReactionBar({ threadId, message, onPick }: { threadId: string; m
       const side = (below: number, above: number) =>
         below >= needed ? "below" : above >= needed ? "above" : null;
       const placement =
-        (clip && side(clip.bottom - anchor.bottom, anchor.top - clip.top)) ??
+        (clip && side(Math.min(clip.bottom, bottom ?? clip.bottom) - anchor.bottom, anchor.top - clip.top)) ??
         side(window.innerHeight - anchor.bottom, anchor.top) ??
         // Neither the pane nor the window fits it: show the most of it we can.
         (window.innerHeight - anchor.bottom >= anchor.top ? "below" : "above");

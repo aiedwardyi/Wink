@@ -3,6 +3,7 @@
   "entry": [
     "src/main.tsx",
     "server/t3/provider.cjs",
+    "server/testing/window-engine.mjs",
     "lab/t3/chat/{activity,app-smoke,shell-models,shell.vitest,verify,view-verify}.ts",
     "lab/t3/chat/{shell-native,shell-state}.tsx",
     "lab/t3/compare/{drive,try}.ts",

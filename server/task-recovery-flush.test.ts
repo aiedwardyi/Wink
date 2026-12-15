@@ -388,7 +388,7 @@ describe("turn completion disposition after stop", () => {
 
   it("stages the send's record before dispatch and settles it when the dispatch ends", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
-    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true });", claimed);
+    const staged = indexSource.indexOf("const stagedPacket = stageTaskInstruction(", claimed);
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
     const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId, stagedPacket);");
     expect(staged).toBeGreaterThan(claimed);
@@ -396,11 +396,13 @@ describe("turn completion disposition after stop", () => {
     const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
     expect(send).toBeGreaterThan(dispatch);
     expect(settle).toBeGreaterThan(send);
-    expect(indexSource.split("{ staged: true }")).toHaveLength(2);
+    const lifecycle = readFileSync(new URL("./t3/lifecycle.ts", import.meta.url), "utf8");
+    expect(indexSource.slice(staged, dispatch)).toContain("opts, persistTaskPacket);");
+    expect(lifecycle.match(/return persist\(.*\{ staged: true \}\);/g)).toHaveLength(1);
   });
 
   it("settles the staged record on every early return before the dispatch", () => {
-    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true });");
+    const staged = indexSource.indexOf("const stagedPacket = stageTaskInstruction(");
     const early = indexSource.slice(staged, indexSource.indexOf("const releaseStarting = takeStartingHold(turnKey);", staged));
     const exits = early.split("logSummaryWait();").slice(1);
     expect(exits).toHaveLength(6);
@@ -412,9 +414,14 @@ describe("turn completion disposition after stop", () => {
     expect(indexSource).toContain("const recovering = !routineTurn && isRecoveringPacket(priorTaskPacket);");
     expect(indexSource).toMatch(/if \(routineTurn\) routineTurnThreads\.add\(threadId\);\s+else routineTurnThreads\.delete\(threadId\);/);
     const completions = [...indexSource.matchAll(/persistTaskPacket\(recordTaskCompletion\(packet/g)];
-    expect(completions).toHaveLength(3);
+    expect(completions).toHaveLength(4);
     for (const completion of completions) {
-      expect(indexSource.slice(completion.index - 300, completion.index)).toContain("routineTurnThreads.has(");
+      const before = indexSource.slice(completion.index - 300, completion.index);
+      if (before.includes("onTaskResumed(answer)")) {
+        expect(before).toContain("packet.updatedAt !== interrupted?.updatedAt || packet.flushReason !== interrupted.flushReason");
+      } else {
+        expect(before).toContain("routineTurnThreads.has(");
+      }
     }
   });
 

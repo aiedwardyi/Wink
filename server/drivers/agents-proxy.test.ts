@@ -472,10 +472,10 @@ describe("agents-proxy MCP surface", () => {
     expect(on.result.isError).toBe(false);
     expect(on.result.content[0].text).toContain("Agentic Mode is on");
     expect(lastKeepGoingBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", on: true });
-    keepGoingResponse = { status: 403, body: { error: "only a turn the user started can turn keep going on" } };
+    keepGoingResponse = { status: 403, body: { error: "Agentic Mode stays off (the user turned it off) until a turn the user typed turns it on" } };
     const refused = await callTool("set_keep_going", { on: true });
     expect(refused.result.isError).toBe(true);
-    expect(refused.result.content[0].text).toContain("user started");
+    expect(refused.result.content[0].text).toContain("the user typed");
     const bad = await callTool("set_keep_going", { on: "yes" });
     expect(bad.result.isError).toBe(true);
   });

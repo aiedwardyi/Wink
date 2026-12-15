@@ -55,7 +55,7 @@ function playOwed(host: SceneHost, scene: SceneId, layer: HTMLElement, turn: { w
   if (host.running()) scenePlayed(scene);
 }
 
-type Props = { scene: SceneId; skin: SkinId; working: boolean; threadId: string; hidden: boolean; sendRef: RefObject<(() => void) | null> };
+type Props = { scene: SceneId; skin: SkinId; working: boolean; threadId: string; hidden: boolean; sendRef: RefObject<((at?: Element) => void) | null> };
 
 /** sendRef is filled with this chat's send trigger; the only one besides the turn ending. */
 export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: Props) {
@@ -82,8 +82,8 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
   useEffect(() => host.current?.emit({ name: "skin" }), [skin]);
 
   useEffect(() => {
-    sendRef.current = () => {
-      const frame = layer.current?.parentElement?.querySelector("[data-orbit-composer-frame]");
+    sendRef.current = at => {
+      const frame = at ?? layer.current?.parentElement?.querySelector("[data-orbit-composer-frame]");
       if (frame) host.current?.emit({ name: "send", at: frame });
     };
     return () => {

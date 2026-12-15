@@ -11,7 +11,7 @@ const child = { id: "child", threadId: "native", runId: "run", parentNodeId: "ro
   startedAt: null, status: "pending", result: null };
 const delegated = { ...child, id: "task", title: "Tester", origin: "app_owned", childThreadId: "delegated" };
 
-async function setup(history = [], tasks = [child]) {
+async function setup(history = [], tasks = [child], parent = root) {
   const frames = [];
   const chat = await openChat(async () => ({ close() {} }), "", frame => frames.push(structuredClone(frame)), {
     identity: { threadId: "chat", botId: "bot" },
@@ -20,14 +20,14 @@ async function setup(history = [], tasks = [child]) {
   const projection = threadProjection("native");
   let sequence = 1;
   projection.update([{ kind: "snapshot", snapshotSequence: sequence, projection: {
-    thread: { id: "native" }, runs: [root], subagents: tasks, attempts: [], providerTurns: [], nodes: [], turnItems: [],
+    thread: { id: "native" }, runs: [parent], subagents: tasks, attempts: [], providerTurns: [], nodes: [], turnItems: [],
   } }]);
   const { createWorkers } = await import("../../../server/t3/workers.mjs");
   const workers = createWorkers("bot", "chat", chat.worker);
   workers.attach(projection, scope);
   const event = (payload, type = "subagent.updated") => projection.update([{ kind: "event", sequence: ++sequence,
     event: { threadId: "native", type, payload } }]);
-  return { chat, frames, event, rows: chat.snapshot().bots[0].messages };
+  return { chat, workers, frames, event, rows: chat.snapshot().bots[0].messages };
 }
 
 test("a native helper keeps one row from pending through a late result and restart", async () => {
@@ -43,7 +43,26 @@ test("a native helper keeps one row from pending through a late result and resta
   assert.equal(rows[0].helper.result, "Ready.");
   const restored = await setup(rows, [done]);
   assert.deepEqual(restored.rows, rows);
+  assert.equal(restored.rows[0].helper.childThreadId, child.childThreadId);
+  assert.deepEqual([...restored.workers.children], [child.childThreadId]);
   assert.equal(restored.frames.length, 0);
+});
+
+test("a helper finishing before its parent leaves the list when that reply ends", async () => {
+  const { rows, event } = await setup([], [delegated], { ...root, status: "running" });
+  event({ ...delegated, status: "completed", result: "Ready" });
+  assert.equal(rows[0].helper.replyActive, true);
+  event(root, "run.updated");
+  assert.equal(rows[0].helper.replyActive, false);
+  assert.equal(rows[0].helper.childThreadId, "delegated");
+});
+
+test("only the current parent projection grants access to a helper page", async () => {
+  const { workers, event } = await setup([], [delegated, { ...child, parentNodeId: "other" }]);
+  assert.deepEqual([...workers.children], [delegated.childThreadId]);
+  workers.attach(threadProjection("native"), scope);
+  event({ ...child, status: "running" });
+  assert.deepEqual([...workers.children], []);
 });
 
 test("T3 task and turn item share a row, with no cross-thread or cross-root updates", async () => {

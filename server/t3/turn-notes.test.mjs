@@ -1,0 +1,375 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { catalog } from "../../lab/t3/live/models.mjs";
+import { threadProjection } from "../../lab/t3/runtime/projection.mjs";
+import { KeepGoing, KEEP_GOING_INTERVAL_MS, KEEP_GOING_RULES, keepGoingPrompt } from "../keep-going.ts";
+import { RECALL_HEADER } from "../memory-lookup.ts";
+import { chatMentions } from "../../shared/chat-mentions.ts";
+import { TeamReports } from "../team-reports.ts";
+import { TEAM_REPORT_RULE } from "../team-report-intent.ts";
+import { seedTaskResumePacket } from "../task-state-fold.ts";
+import { createApp } from "./app.mjs";
+import { createChat } from "./chat.mjs";
+import { chatLifecycle } from "./lifecycle.ts";
+import { createPickup } from "./pickup.mjs";
+import { nativeMessageId } from "./screen-turns.mjs";
+
+function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "turn-notes-"));
+  const id = "bot", threadId = "thread";
+  const bot = { id, threadId, activeThreadId: threadId, name: "Bot", cwd: root, modelSelection: { instanceId: "codex", model: "one" } };
+  const task = { mailUnread: rows.filter(row => row.comm?.mailKey).map(row => row.id) };
+  const store = {
+    bot: key => key === id ? bot : undefined, botByThread: () => bot, taskByThread: () => task, groupByThread() {},
+    activePath: () => rows, messagesFor: () => rows, row: (_, key) => rows.find(row => row.id === key),
+    patchRow: (_, key, patch) => Object.assign(store.row(threadId, key), patch),
+    markPaneNotesDelivered(_id, _thread, key) { task.paneNotesDeliveredId = key; },
+    setActivity(_, state) { bot.busy = state !== "idle"; },
+    otherChatAsks: () => [], settleTaskPacket() {}, patchBot() {}, addTaskUsage() {},
+  };
+  const turns = [], recall = [], sent = [], published = [];
+  let packet = seedTaskResumePacket({ botId: id, threadId, messageId: "goal", text: "Build", now: 1, turnsAtWrite: 0 });
+  packet.plan.push({ step: "Test the export", status: "pending" });
+  let now = Date.now(), app, finish;
+  const wake = Promise.withResolvers();
+  const keepGoing = new KeepGoing({
+    file: join(root, "switch.json"), now: () => now, deviceId: () => "local", botThreadId: () => threadId,
+    busy: () => !!bot.busy || !!app.writer(id), queuedSends: () => false, wakesPaused: () => false, packet: () => packet,
+    usage: async () => ({ observedAt: new Date(now).toISOString(), windows: [{ usedPercent: 10 }] }),
+    livePanes: async () => 0, changed() {}, paused() {},
+    dispatch: async (who, prompt, source) => {
+      await app.start(who, prompt, source);
+      wake.resolve();
+    },
+  });
+  const notes = {
+    report, owner: () => "Owner", sync: () => notes.syncLines?.() ?? [], window: () => 128_000,
+    accountNotices: { forTurn: () => ({ text: "", commit() {} }) },
+    memoryLookup: { ready() {}, take(...args) { recall.push(args); return ["Remember cobalt"]; },
+      accepted() { recall.push("accepted"); }, release() { recall.push("released"); }, async settled() {} },
+  };
+  const hooks = chatLifecycle({
+    store, keepGoing, notes: withNotes ? notes : undefined, taskPacketForWrite: () => packet, persistTaskPacket: next => packet = next,
+    notOwnerChats: () => new Set(), closeMergedAsks: () => ({ ids: [], shown: p => p, notes: () => [] }),
+    closing() {}, stampShownAsks() {}, saveLandedCloses() {}, replyStarted() {}, replySettled() {}, tool() {},
+    workerTurns: { capture() {}, settled() {} }, routines: { handleRuntimeEvent() {} },
+    limitWaits: { held: () => false, track() {}, bind() {}, cancel() {}, settled() {} },
+    usageStats: { capturing: () => false, runtime() {}, sent() {} }, usageBoard: { turnStarted() {}, turnSettled() {} },
+    accountGeneration() {}, clearUnattended() {}, markUnattended() {}, resumePaneWakes() {}, drain() {}, notify() {},
+  });
+  const options = { ...hooks, root, lookup: () => bot, context: () => keepGoing.rules(id, threadId), pin() {}, restoreAccounts() {},
+    publish(frame) {
+      published.push(frame);
+      if (frame.kind === "message") rows.push(frame.message);
+    } };
+  const pickup = createPickup(root, options);
+  const instances = catalog([{ instanceId: "codex", driver: "codex", enabled: true, installed: true, status: "ready",
+    auth: { status: "authenticated" }, models: ["one", "two"].map(slug => ({ slug, name: slug, isCustom: false, capabilities: null })) }]);
+  app = createApp(options, {
+    openTools: () => ({ bind() {}, close() {} }),
+    startHost: () => ({ instances, providers: instances, prepareTurn: pickup.prepareTurn, ended: pickup.ended, close() {},
+      openT3: async ({ live, onEvent }) => {
+        let scope;
+        return { resume: () => scope, scope: () => scope, close() {},
+          async send(request) {
+            const { messageId, engine } = request;
+            const { text } = await live.prepare(request);
+            sent.push(text);
+            turns.push(pickup.resolve(text.slice(6, 42), conversation));
+            scope = { threadId, messageId, t3MessageId: messageId, t3ThreadId: "native", projectId: "project",
+              runId: "run-" + messageId, attemptId: "attempt-" + messageId, attemptOrdinal: 1 };
+            finish = (ok = true) => {
+              if (!ok) return onEvent({ threadId, messageId, runId: scope.runId, type: "interrupted" });
+              const data = { rootNodeId: "root", providerInstanceId: engine, status: "running" };
+              live.onProjection({ run: { ...data, threadId: scope.t3ThreadId, id: scope.runId, activeAttemptId: scope.attemptId, userMessageId: messageId },
+                attempt: { ...data, id: scope.attemptId, runId: scope.runId, attemptOrdinal: 1 }, items: [] }, scope);
+              onEvent({ ...scope, type: "done", text: "Finished." });
+            };
+            return { runId: scope.runId, delivery: "started" };
+          },
+        };
+      } }),
+  });
+  t.after(async () => { await app.close(); pickup.close(); rmSync(root, { recursive: true, force: true }); });
+  return { app, bot, rows, notes, turns, sent, published, recall, keepGoing, wake, options, pickup, instances, packet: () => packet,
+    send: async (text = "Go", source) => { await app.start(id, text, source); return turns.at(-1); },
+    reply: ok => finish(ok), tick() { now += KEEP_GOING_INTERVAL_MS; keepGoing.tick(); } };
+}
+
+test("service turns commit the brief on success and collect notes even with an empty task block", async t => {
+  const f = fixture(t, [], true, { conversation: "session" });
+  f.options.tasks.input = () => "";
+  const initial = await f.send();
+  assert.match(initial, /Remember cobalt/);
+  assert.match(initial, /You are Bot/);
+  f.reply(false);
+  assert.match(await f.send(), /You are Bot/);
+  f.reply();
+  assert.doesNotMatch(await f.send(), /You are Bot/);
+  f.reply();
+  f.options.tasks.input = () => undefined;
+  assert.doesNotMatch(await f.send(), /Remember cobalt/);
+  f.reply();
+});
+
+function reporting(t) {
+  const f = fixture(t, [], true, { report: text => reports.turnNote(text) });
+  const reports = new TeamReports({ dir: f.bot.cwd, owner: "a".repeat(64), enrolled: () => true,
+    status: () => ({ state: "connected", reportOwner: "a".repeat(64) }) });
+  return f;
+}
+
+test("only a person's report request or retry carries the note into private provider input", async t => {
+  const f = reporting(t);
+  const standing = f.options.context(f.bot);
+  for (const text of ["에디에게 보내", "에디 에게 보네줘"]) {
+    const turn = await f.send(text);
+    assert.equal(turn.split(TEAM_REPORT_RULE).length, 2);
+    assert.equal(f.rows.at(-1).text, text);
+    assert.equal(f.options.context(f.bot), standing);
+    f.reply(false);
+  }
+  for (const [text, source] of [["Write a document"], ['"에디에게 보내"'], ["에디에게 보내", { automationSource: "schedule" }]]) {
+    assert.ok(!(await f.send(text, source)).includes(TEAM_REPORT_RULE));
+    f.reply();
+  }
+  assert.ok(!JSON.stringify([f.sent, f.published, f.rows]).includes(TEAM_REPORT_RULE));
+});
+
+test("the page keeps a report note private even when steering a reply", async t => {
+  const f = reporting(t);
+  const host = { instances: f.instances, providers: f.instances, prepareTurn: f.pickup.prepareTurn,
+    openT3: async ({ live }) => ({ resume() {
+      const scope = { threadId: "thread", t3ThreadId: "native" };
+      live.onThread(scope, projection);
+      return scope;
+    }, close() {} }) };
+  const projection = threadProjection("native");
+  const chat = await createChat({ ...f.options, bot: f.bot, host, bind() {}, emit() {} });
+  try {
+    const page = await chat.screen();
+    const run = { id: "run", userMessageId: "first", threadId: "native", modelSelection: f.bot.modelSelection, status: "running" };
+    projection.update([{ kind: "snapshot", snapshotSequence: 1, projection: {
+      thread: { id: "native" }, runs: [run], attempts: [], nodes: [], providerTurns: [], turnItems: [],
+    } }]);
+    for (const mode of ["queue", "steer"]) {
+      const payload = { type: "message.dispatch", messageId: mode, text: "에디에게 보내",
+        ...(mode === "steer" && { dispatchMode: { type: "steer_active", targetRunId: run.id } }) };
+      await page.prepare(payload);
+      assert.equal(payload.text.slice(44), "에디에게 보내");
+      assert.ok(f.pickup.resolve(payload.text.slice(6, 42)).includes(TEAM_REPORT_RULE), mode);
+    }
+  } finally { await chat.close(); }
+});
+
+test("a skill follows only its triggering message into private provider input", async t => {
+  const f = fixture(t);
+  f.options.skills = text => text.includes("map") ? "private atlas instructions" : "";
+  assert.match(await f.send("Draw a map"), /private atlas instructions/);
+  f.reply();
+  assert.doesNotMatch(await f.send("Thanks"), /private atlas instructions/);
+  f.reply();
+  assert.doesNotMatch(JSON.stringify([f.sent, f.published, f.rows]), /private atlas instructions/);
+});
+
+test("typed questions recall memory, release on failed delivery and accept on a reply", async t => {
+  const f = fixture(t);
+  let checks = 0;
+  f.notes.memoryLookup.ready = () => { checks++; };
+  assert.match(await f.send("What color?"), /Remember cobalt/);
+  f.reply(false);
+  assert.equal(f.recall.at(-1), "released");
+  assert.match(await f.send("What color?"), /Remember cobalt/);
+  f.reply();
+  assert.equal(f.recall.at(-1), "accepted");
+  assert.equal(f.recall[0][3], "What color?");
+  for (const source of [{ cardContinuation: true, keepGoingWake: true }, { cardContinuation: true, paneNoteWake: true },
+    { automationSource: "schedule" }, { commsDepth: 1 }]) {
+    assert.doesNotMatch(await f.send("What color?", source), /Remember cobalt/);
+    f.reply();
+  }
+  assert.equal(f.recall.filter(Array.isArray).length, 2);
+  assert.equal(checks, 2);
+});
+
+test("the page sends only tagged text even when its user row is saved before pickup", async t => {
+  const f = fixture(t);
+  const host = { instances: f.instances, providers: f.instances, prepareTurn: f.pickup.prepareTurn,
+    openT3: async () => ({ resume: () => ({ threadId: "thread", t3ThreadId: "native" }), close() {} }) };
+  const chat = await createChat({ ...f.options, bot: f.bot, host, bind() {}, emit() {} });
+  try {
+    const page = await chat.screen();
+    const payload = { type: "message.dispatch", messageId: "input", text: "What color?" };
+    await page.prepare(payload);
+    assert.match(payload.text, /^\[wink:[a-f0-9-]{36}\]\nWhat color\?$/);
+    assert.equal(f.recall.length, 0);
+    f.rows.push({ id: "report", role: "bot", kind: "note", at: 1, text: "Late report" },
+      { id: nativeMessageId({ threadId: "native", messageId: "input" }), role: "user", kind: "text", at: 2, text: "What color?" });
+    const prompt = f.pickup.resolve(payload.text.slice(6, 42));
+    assert.match(prompt, /Remember cobalt/);
+    assert.match(prompt, /Late report/);
+    assert.equal(f.recall[0][3], "What color?");
+  } finally { await chat.close(); }
+});
+
+for (const [messageId, text] of [["picked", "[\u2063@봄 날](./%E2%81%A3@%EB%B4%84%20%EB%82%A0)"], ["typed", "@봄 날"]]) {
+test(messageId + " bot names save plain text and give the provider a hint", async t => {
+  const f = fixture(t);
+  const host = { instances: f.instances, providers: f.instances, prepareTurn: f.pickup.prepareTurn,
+    openT3: async () => ({ resume: () => ({ threadId: "thread", t3ThreadId: "native" }), close() {} }) };
+  const mentions = chatMentions(() => [f.bot, { id: "rain", name: "봄 날" }, { id: "other", name: "Other", section: "Elsewhere" },
+    { id: "hidden", name: "Hidden", hidden: true }]);
+  const chat = await createChat({ ...f.options, bot: f.bot, host, mentions, bind() {}, emit() {} });
+  try {
+    const page = await chat.screen();
+    const payload = { type: "message.dispatch", messageId, text: text + " check [a.txt](a.txt) @Other @Hidden" };
+    await page.prepare(payload);
+    assert.equal(payload.text.slice(44), "@봄 날 check [a.txt](a.txt) @Other @Hidden");
+    const prompt = f.pickup.resolve(payload.text.slice(6, 42));
+    assert.ok(prompt.includes(" The user tagged @봄 날 (ask_bot bot_id rain) in their message — bring them in with ask_bot and fold their reply into your answer."));
+    assert.match(prompt, /Remember cobalt/);
+  } finally { await chat.close(); }
+});
+}
+
+test("group echoes survive an unstarted reply and are taken exactly once", async t => {
+  const echo = { id: "echo", role: "bot", kind: "note", at: 1, quiet: true, roomEcho: { groupId: "room" },
+    text: "In Planning, Kim said: When?\nYou answered: Friday" };
+  const f = fixture(t, [echo]);
+  assert.match(await f.send(), /You answered: Friday/);
+  f.reply(false);
+  assert.ok(!echo.roomEcho.noted);
+  assert.equal((await f.send()).split("You answered: Friday").length, 2);
+  f.reply();
+  assert.equal(echo.roomEcho.noted, true);
+  assert.doesNotMatch(await f.send(), /Friday/);
+  f.reply();
+});
+
+test("a confirmed routine and a result arriving after the last message are heard once", async t => {
+  const f = fixture(t, [
+    { id: "card", at: 1, kind: "options", role: "bot", card: { title: "Create Morning walk?", answered: "allow",
+      routineRequest: { operation: { action: "create" }, appliedAt: 4, resultId: "walk" } } },
+    { id: "queued", at: 2, kind: "routine.run", role: "bot",
+      routineRun: { routineName: "Daily", status: "completed", runOn: "cloud", summary: "Seventeen orders", finishedAt: 5 } },
+    { id: "last", at: 3, kind: "text", role: "user", text: "Last message" },
+  ]);
+  const input = await f.send();
+  assert.match(input, /Morning walk/);
+  assert.match(input, /Seventeen orders/);
+  f.reply();
+  assert.doesNotMatch(await f.send(), /Morning walk|Seventeen orders/);
+  f.reply();
+});
+
+test("an outstanding routine at the tip can finish between two hidden wakes", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const routineRun = { routineName: "Report", status: "queued", runOn: "cloud" };
+  const f = fixture(t, [{ id: "result", at: 1, kind: "routine.run", role: "bot", routineRun }]);
+  const wake = { cardContinuation: true };
+  assert.doesNotMatch(await f.send("check", wake), /Report fired/);
+  f.reply();
+  Object.assign(routineRun, { status: "completed", summary: "Six votes", finishedAt: ++now });
+  now++;
+  assert.match(await f.send("check", wake), /Six votes/);
+  f.reply();
+  assert.doesNotMatch(await f.send(), /Six votes/);
+  f.reply();
+});
+
+test("Agentic Mode sends the next approved step after a reply and stops when switched off", async t => {
+  const f = fixture(t);
+  f.keepGoing.enable("bot", "thread", f.packet());
+  assert.equal((await f.send()).split(KEEP_GOING_RULES).length, 2);
+  assert.equal(f.bot.busy, true);
+  assert.deepEqual(f.keepGoing.fromTool("bot", "thread", true, f.packet()), { ok: true });
+  f.reply();
+  assert.equal(f.bot.busy, false);
+  f.tick();
+  await f.wake.promise;
+  assert.equal(f.turns.length, 2);
+  assert.ok(f.turns[1].includes(keepGoingPrompt("Test the export")));
+  assert.equal(f.turns[1].split(KEEP_GOING_RULES).length, 2);
+  assert.deepEqual(f.keepGoing.fromTool("bot", "thread", true, f.packet()), { ok: true });
+  f.keepGoing.disable("bot", true);
+  assert.ok(f.keepGoing.fromTool("bot", "thread", true, f.packet()).error);
+  f.reply();
+  f.tick();
+  assert.equal(f.turns.length, 2);
+  assert.ok(!(await f.send()).includes(KEEP_GOING_RULES));
+  f.reply();
+});
+
+test("ordinary turns collect worker reports, peer replies, quick answers, calls, stops, questions, account and sync notes", async t => {
+  const f = fixture(t, [
+    { id: "q", role: "user", kind: "text", at: 1, text: "Which?", quick: { state: "asked" } },
+    { id: "a", role: "bot", kind: "text", at: 2, text: "The north one", quick: { state: "answer", askId: "q" } },
+    { id: "voice", role: "bot", kind: "text", at: 3, text: "Voice line", call: { id: "voice" } },
+    { id: "stop", role: "bot", kind: "text", at: 4, text: "Partial response", stopped: true },
+    { id: "worker", role: "bot", kind: "note", at: 5, text: "Worker finished" },
+    { id: "mail", role: "bot", kind: "activity", at: 6, text: "Delivery complete",
+      comm: { withBotId: "other", withName: "Sam", mailKey: "key", peer: "reply" } },
+    { id: "ask", role: "bot", kind: "options", at: 7, card: { askUser: true, subtitle: "Which color?", options: ["Red"] } },
+  ]);
+  let pending = true;
+  f.notes.accountNotices.forTurn = () => ({ text: pending ? "Account changed" : "", commit() { pending = false; } });
+  f.notes.syncLines = () => pending ? ["Other PC caught up"] : [];
+  const facts = ["Worker finished", "Delivery complete", "The north one", "Voice line", "Partial response", "Which color?", "Account changed", "Other PC caught up"];
+  const first = await f.send();
+  for (const fact of facts) assert.equal(first.split(fact).length, 2, fact);
+  f.reply();
+  assert.equal(f.rows.find(row => row.id === "a").quick.noted, true);
+  assert.equal(f.rows.find(row => row.id === "mail").comm.read.state, "read");
+  const next = await f.send();
+  for (const fact of facts) assert.ok(!next.includes(fact), fact);
+  f.reply();
+});
+
+test("fresh model and folder sessions restore private context without adding it to a message", async t => {
+  const f = fixture(t);
+  for (const change of [() => {}, () => { f.bot.modelSelection = { instanceId: "codex", model: "two" }; }, () => { f.bot.cwd = join(f.bot.cwd, "next"); }]) {
+    change();
+    const prompt = await f.send("What color?");
+    assert.match(prompt, /Remember cobalt/);
+    assert.match(prompt, /Wink task record/);
+    assert.equal(f.recall.at(-1)[2], undefined);
+    f.reply();
+  }
+  f.notes.memoryLookup.take = (...args) => { f.recall.push(args); return []; };
+  const next = await f.send("Thanks");
+  assert.ok(f.recall.at(-1)[2]);
+  assert.doesNotMatch(next, /Remember cobalt|Wink task record/);
+  f.reply();
+  const page = await f.app.page("thread");
+  assert.equal(page.messages.filter(row => row.text === "What color?").length, 3);
+  assert.doesNotMatch(JSON.stringify([page, f.sent, f.published, f.rows]), /Remember cobalt/);
+});
+
+test("a normal message with no new facts adds zero bytes to the existing private input", async (t) => {
+  const control = fixture(t, [], false);
+  await control.send();
+  control.reply();
+  const baseline = Buffer.byteLength(await control.send());
+  control.reply();
+
+  const f = fixture(t);
+  const hit = RECALL_HEADER + "\n- MEMORY.md, 2026-12-15: The team uses cobalt for charts.";
+  let hits = [];
+  f.notes.memoryLookup.take = () => hits;
+  await f.send();
+  f.reply();
+  let extra = 0;
+  for (let i = 0; i < 10; i++) {
+    hits = i === 9 ? [hit] : [];
+    const added = Buffer.byteLength(await f.send()) - baseline;
+    if (!hits.length) assert.equal(added, 0);
+    else assert.equal(added, Buffer.byteLength("\n\n" + hit));
+    extra += added;
+    f.reply();
+  }
+  t.diagnostic("Average added bytes over ten ordinary sends with one memory hit = " + extra / 10);
+});

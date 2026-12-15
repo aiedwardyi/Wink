@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { tagHint } from "../shared/chat-mentions.ts";
 import { closedAskNotes } from "./ask-user.ts";
 import { DATA_DIR } from "./config.ts";
 import * as context from "./context-compaction.ts";
@@ -118,7 +119,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       commsDepth: 0, MAX_COMMS_DEPTH: 1,
       taskStatePrompt: "", reactPrompt: "", showImagePrompt: "", detailedRepliesEnabled: () => false,
       ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", accessRules: () => "", keepGoing: { rules: () => "" },
-      skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", tagged: [],
+      skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", tagged: [], tagHint,
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
       pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),

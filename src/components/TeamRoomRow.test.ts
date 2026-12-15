@@ -171,6 +171,8 @@ it("names a bot line with the bot's face, on the left", async () => {
   const label = host.querySelector<HTMLElement>("[data-team-room-bot]")!;
   expect(label.textContent).toBe("Wink");
   expect(label.querySelector("svg, img")).not.toBeNull();
+  expect.soft(label.querySelector("[data-room-speaker].orbit-message-speaker")?.textContent).toBe("Wink");
+  expect(row.querySelector("[data-orbit-message-body]")?.classList.contains("max-sm:max-w-full!")).toBe(true);
 });
 
 it("renders a bot line's markdown and makes web links clickable on every line", async () => {

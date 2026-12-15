@@ -58,6 +58,23 @@ jobs:
       - run: pnpm check:ui-kit
       - run: pnpm check:dead-code
       - run: pnpm build
+      - name: Check packaged chat when the window, chat or release changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$PR_BASE_SHA...HEAD" -- electron/ server/t3/ lab/t3/ \
+              src/components/T3Screen.tsx src/lib/focus-composer.ts server/testing/window-engine.* \
+              scripts/smoke-packaged-window.mjs scripts/{bundle-server,after-pack,prepare-chat}.mjs \
+              electron-builder.yml .github/workflows/{release,package-win,ci}.yml; then
+            exit 0
+          fi
+          node scripts/bundle-server.mjs
+          pnpm build:updater
+          pnpm build:cloudflared
+          pnpm exec electron-builder --win --dir --publish never
+          node scripts/smoke-packaged-window.mjs
       - run: pnpm check:electron
       - run: node scripts/check-skin-contrast.mjs
       - run: pnpm broker:test

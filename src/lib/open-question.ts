@@ -23,6 +23,7 @@ export interface OpenedChat {
   messages: readonly Message[];
   pageHead?: string;
   hasMore?: boolean;
+  activity?: string;
 }
 
 const NONE: NeedsYou = { question: null, questions: [], request: false };
@@ -84,7 +85,8 @@ export function questionJumpId(messages: readonly Message[], question: Message, 
 /** True when a sidebar row for this chat should glow. */
 export function chatNeedsYou(chat: OpenedChat): boolean {
   const state = needsYou(chat);
-  return Boolean(state.question) || state.request;
+  // A request in the chat page has no card of its own here.
+  return Boolean(state.question) || state.request || chat.activity === "waiting-on-you";
 }
 
 export type AskUserStatus = Exclude<AskState, { state: "answered" }> | { state: "answered"; reply: string };

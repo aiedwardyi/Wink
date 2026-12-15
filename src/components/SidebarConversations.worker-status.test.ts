@@ -38,6 +38,34 @@ it.each(["en", "ko"] as const)("counts two working and one waiting, then restore
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
+it.each(["icons", "comfortable"] as const)("counts only active helpers on the %s avatar, including paged launches", async density => {
+  const row = (id: string, state: NonNullable<Message["helper"]>["state"]): Message => ({
+    id, at: 1, role: "bot", kind: "launch", helper: { state, title: "Review", driver: "codex", model: null, prompt: null, result: null, progress: null },
+  });
+  const bot = { id: "ada", name: "Ada", threadId: "thread", messages: [row("h", "working"), row("x", "done")],
+    workerHistory: [row("h", "starting"), row("y", "waiting")], modelSelection: { instanceId: "codex", model: "test" } } as Bot;
+  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalPanes: { ada: ["Build"] }, routineRuns: [] };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const render = async () => {
+    await act(async () => root.render(createElement(BotListItem, { bot, density, onMenu: () => {} })));
+    return host.querySelector("[data-sidebar-worker-count]")?.textContent;
+  };
+  try {
+    expect(await render()).toBe("3");
+    const done = row("h", "done");
+    done.helper!.replyActive = true;
+    bot.messages = [done, row("y", "failed")];
+    expect(await render()).toBe("3");
+    bot.messages = [row("h", "done"), row("y", "failed")];
+    expect(await render()).toBe("2");
+    bot.messages = [...bot.messages, { id: "next", at: 2, role: "user", kind: "text", text: "Next" }];
+    expect(await render()).toBe("1");
+    store.state.terminalPanes = {};
+    expect(await render()).toBeUndefined();
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
 it("says 7 workers with seven panes open", async () => {
   const nicks = Array.from({ length: 7 }, (_, i) => `W${i}`);
   const launches: Message[] = nicks.map((nick, index) => ({ id: `launch-${nick}`, at: index + 1, role: "bot", kind: "launch", text: `Launched ${nick} | Muse 1.3 | high\nSession: ${index}0000000-1` }));

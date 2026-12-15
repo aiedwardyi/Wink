@@ -1892,3 +1892,124 @@ describe("sign-out review threads", () => {
     expect(f.controller.busy).toBe(false);
   });
 });
+
+describe("a press waits for Wink's own short job", () => {
+  type GlanceHooks = { glance?(id: string): Promise<void> | undefined; panesBusy?(id: string, activeOnly?: boolean): Promise<boolean> };
+  const hooksOf = (controller: object) => (controller as unknown as { hooks?: GlanceHooks }).hooks!;
+
+  async function flushed() {
+    for (let step = 0; step < 8; step += 1) await Promise.resolve();
+  }
+
+  function gate() {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    return { pending, release: () => release() };
+  }
+
+  it("reports a failed Main sign-out after checking the displayed login", async () => {
+    const f = await fixture(vi.fn());
+    const destination = await f.add("codex");
+    const job = gate();
+    hooksOf(f.controller).glance = () => job.pending;
+    vi.spyOn(f.registry, "checkedLogin").mockResolvedValue("shown");
+    const logout = vi.spyOn(f.registry, "signOut").mockResolvedValue(false);
+    const press = f.controller.remove("codex", destination.id, undefined, "shown");
+    await vi.waitFor(() => expect(f.registry.accountBlocked("codex")).toBe(true));
+    expect(logout).not.toHaveBeenCalled();
+    job.release();
+    await expect(press).rejects.toMatchObject({ code: "sign-out-failed" });
+    expect(f.accounts.drains.codex.phase).toBe("failed");
+  });
+
+  it.each(["only", "added", "main"] as const)("signs out a %s account after the short job, on the same press", async (way) => {
+    const f = await fixture(way === "main" ? vi.fn() : undefined);
+    const job = gate();
+    let glances = 0;
+    let sawGlance!: () => void;
+    const glanced = new Promise<void>((resolve) => { sawGlance = resolve; });
+    const logout = vi.spyOn(f.registry, "signOut");
+    const added = way === "only" ? undefined : await f.add("codex");
+    const destination = way === "main" ? await f.add("codex") : undefined;
+    if (way === "main") await f.controller.useForBots(added!.id);
+    logout.mockClear();
+    hooksOf(f.controller).glance = () => { glances += 1; sawGlance(); return job.pending; };
+    const id = way === "only" ? "codex" : added!.id;
+    const press = way === "main" ? f.controller.remove(id, destination!.id) : f.controller.remove(id);
+    await glanced;
+    expect(logout, "still waiting for the short job").not.toHaveBeenCalled();
+    expect(f.registry.accountBlocked(id)).toBe(true);
+    expect(glances).toBe(1);
+    job.release();
+    await expect(press).resolves.toEqual(way === "main" ? { state: "removed", destinationId: destination!.id } : {});
+    expect(logout).toHaveBeenCalled();
+    expect(glances).toBe(1);
+  });
+
+  it("blocks settings while sign-out waits for a short check", async () => {
+    const f = await fixture();
+    const job = gate();
+    hooksOf(f.controller).glance = () => job.pending;
+    const press = f.controller.remove("codex");
+    await vi.waitFor(() => expect(f.registry.accountBlocked("codex")).toBe(true));
+    const busy = f.controller.busy;
+    job.release();
+    await press;
+    expect(busy).toBe(true);
+    expect(f.controller.busy).toBe(false);
+  });
+
+  it("keeps settings blocked until both waits on one account finish", async () => {
+    const f = await fixture();
+    await f.add("codex");
+    const first = gate(), second = gate();
+    const glance = vi.fn().mockReturnValueOnce(first.pending).mockReturnValueOnce(second.pending);
+    hooksOf(f.controller).glance = glance;
+    hooksOf(f.controller).panesBusy = async () => true;
+    const one = f.controller.signIn("codex", false, "pc:");
+    const two = f.controller.signIn("codex", false, "pc:");
+    await vi.waitFor(() => expect(glance).toHaveBeenCalledTimes(2));
+    first.release();
+    await expect(one).rejects.toMatchObject({ code: "account-busy" });
+    const busy = f.controller.busy;
+    second.release();
+    await expect(two).rejects.toMatchObject({ code: "account-busy" });
+    expect(busy).toBe(true);
+    expect(f.controller.busy).toBe(false);
+  });
+
+  it("signs in a guarded base and an added account after the short job, and still refuses a live pane", async () => {
+    const f = await fixture();
+    const added = await f.add("codex");
+    const job = gate();
+    let glances = 0;
+    const hooks = hooksOf(f.controller);
+    hooks.glance = () => { glances += 1; return job.pending; };
+    f.start.mockClear();
+    const base = f.controller.signIn("codex", false, "pc:");
+    await flushed();
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.registry.accountBlocked("codex")).toBe(true);
+    job.release();
+    await base;
+    expect(f.start).toHaveBeenCalled();
+    expect(glances).toBe(1);
+
+    const again = gate();
+    hooks.glance = () => { glances += 1; return again.pending; };
+    f.start.mockClear();
+    const next = f.controller.signIn(added.id, false, "pc:");
+    await flushed();
+    expect(f.start).not.toHaveBeenCalled();
+    again.release();
+    await next;
+    expect(f.start).toHaveBeenCalled();
+
+    hooks.glance = () => Promise.resolve();
+    hooks.panesBusy = async () => true;
+    f.start.mockClear();
+    await expect(f.controller.signIn(added.id, false, "pc:")).rejects.toMatchObject({ code: "account-busy" });
+    await expect(f.controller.signIn("codex", false, "pc:")).rejects.toMatchObject({ code: "account-busy" });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+});

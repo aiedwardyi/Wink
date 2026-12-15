@@ -1,5 +1,6 @@
 // Character motion: the few playful one-offs that keep their own timing instead of
 // the tokens in motion.ts. Transform and opacity only, off under reduced motion.
+export const RESULT_HIGHLIGHT_MS = 1800;
 export const SWING_MS = 480;
 export const SWING_EASE = "cubic-bezier(0.25, 0.1, 0.25, 1)";
 export const MIST_MS = 700;

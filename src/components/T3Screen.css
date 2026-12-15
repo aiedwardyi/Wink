@@ -1,4 +1,9 @@
-@import "../../lab/t3/inner/wink.css";
+@import "../../lab/t3/inner/wink.css" layer(wink);
+@import "./T3Screen.look.css";
+@import "./RainbowRing.css";
+@import "./ChatFrame.css";
+@import "./ScreenComposer.css";
+@import "./UsageDesk.css";
 
 html, html body, html.dark body {
   background: var(--background);
@@ -18,12 +23,113 @@ html, html body, html.dark body {
   font-family: var(--font-sans);
 }
 
+/* Keep the page controls callable without exposing a second action row. */
+[data-message-role] > div > div.tabular-nums,
+[data-user-message-bubble] > div.tabular-nums,
+[data-timeline-row-kind="assistant-meta"] div.tabular-nums {
+  display: none !important;
+}
+
+/* Wink supplies the start screen as soon as this timeline confirms it is empty. */
+[data-workspace-area="conversation"] [data-slot="empty"]:has([data-slot="empty-title"]),
 [data-chat-provider-model-picker],
 [data-chat-provider-unavailable]:not(:disabled),
 [data-testid="timeline-minimap"],
+[data-resting-block="mode"],
+[data-resting-controls-overflow],
+button:has(> .lucide-git-fork),
+button:has(> .lucide-mic),
 a[href^="/settings"],
 [data-slot="toast-portal"] .dropdown-glass:not([data-type]):has(button + [data-slot="toast-action"]) {
   display: none !important;
+}
+
+/* The page draws its own Claude logo and has none for the engines Wink adds, which it knows by the color Wink sends. */
+svg:has(> path[d^="m50.228 170.321"]) { --engine-logo: var(--logo-claudeAgent); }
+[data-provider-accent-color="#8b929c"] { --engine-logo: var(--logo-grokAgent); }
+[data-provider-accent-color="#aa7bfa"] { --engine-logo: var(--logo-antigravityAgent); }
+
+svg:has(> path[d^="m50.228 170.321"]),
+span:has(> [data-slot="acp-icon-fallback"]) {
+  box-sizing: content-box;
+  margin: -2px;
+  padding: 2px;
+  opacity: 1;
+  background: var(--engine-logo) center no-repeat;
+
+  > * {
+    visibility: hidden;
+  }
+}
+
+[data-provider-accent-color] > :not(:first-child) {
+  display: none;
+}
+
+/* The virtual list ignores zero-sized measurements. Leave the smallest layout
+   unit so it can replace its estimate, without painting a gap or a divider. */
+html[data-hide-work-steps] :is(
+  [data-timeline-row-kind|="work"], [data-timeline-row-kind="thinking"],
+  [data-timeline-row-kind="turn-fold"], [data-timeline-row-kind="attempt-fold"]
+):not(:has(
+  [data-v2-item-type="error"], [data-v2-item-type="approval_request"],
+  [data-v2-item-type="user_input_request"], [data-v2-item-type="notification"],
+  [data-v2-item-type="system_notice"], [data-v2-item-type="subagent"], [data-image-gallery]
+)) {
+  height: .015625px;
+  padding: 0;
+  border: 0;
+  visibility: hidden;
+
+  > * {
+    display: none;
+  }
+}
+
+html[data-hide-work-steps] [data-timeline-row-kind="working"] > div > div::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  align-self: center;
+  background: var(--engine-logo) center / contain no-repeat;
+}
+
+/* The letter mark stays out of the chat. A row that still says something keeps a plain icon. */
+svg[viewBox^="15.5309 37 94."] {
+  background: center / 45% 45% no-repeat
+    radial-gradient(circle, var(--muted-foreground, CanvasText) 70%, transparent 72%);
+}
+
+svg[viewBox^="15.5309 37 94."] > path {
+  visibility: hidden;
+}
+
+/* A wake has no words from the person. Its row keeps its small gap, because the list ignores rows without a height. */
+[data-message-role="user"] > div:has(> [data-user-message-bubble] > div:not(.absolute) > :only-child > div:empty) {
+  display: none;
+}
+
+/* The usage line brings its styles along, but not the app's color names. */
+[data-wink-usage] {
+  > div { padding: 0 0 4px; }
+  .text-accent { color: var(--primary); }
+  .text-ink-secondary { color: var(--muted-foreground); }
+  .text-danger { color: var(--error); }
+  .text-warning { color: var(--warning); }
+  .bg-warning { background: var(--warning); }
+
+  @media (width < 40rem) {
+    margin-inline: 8px;
+  }
+}
+
+/* The page's own fade, cut where the usage line starts. The last layer keeps the scrollbar whole. */
+.messages-timeline-scroll.topbar-scroll-fade {
+  mask-position: top, 0 var(--workspace-titlebar-scroll-fade-height), right;
+  mask-size:
+    100% calc(var(--workspace-titlebar-scroll-fade-height) + 1px),
+    100% calc(100% - var(--workspace-titlebar-scroll-fade-height) - var(--usage-line-top, 0px)),
+    var(--app-scrollbar-width) 100%;
 }
 
 .messages-timeline-scroll :is(hr, .border-b, .border-t) {
@@ -34,54 +140,26 @@ a[href^="/settings"],
   visibility: hidden;
 }
 
-[data-wink-inner] [data-user-message-bubble] {
-  color: var(--foreground);
-  background: color-mix(in srgb, var(--primary) 10%, var(--background));
-  border-color: color-mix(in srgb, var(--primary) 25%, var(--background));
+/* The reaction hangs on the bubble's lower edge. Themes draw on the bubble itself, so it belongs to the wrapper. */
+[data-wink-inner] [data-message-role="user"] > div:first-of-type::after {
+  position: absolute;
+  right: 8px;
+  bottom: calc(2rem - 14px);
+  z-index: 1;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+  border-radius: 999px;
+  background: var(--muted);
+  padding: 4px 8px;
+  font: 17px/1 "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
 }
 
-[data-wink-inner] [data-message-role="assistant"] [data-assistant-citation-source] {
-  background: var(--card);
-}
-
-[data-wink-inner] [data-chat-composer-main-surface] {
-  background: color-mix(in srgb, var(--foreground) 5%, var(--muted));
-  border-color: color-mix(in srgb, var(--primary) 32%, var(--muted));
-}
-
-[data-wink-inner] [data-chat-composer-main-surface]:focus-within {
-  border-color: color-mix(in srgb, var(--primary) 48%, var(--muted));
-}
-
-/* Scenes and prompt art live behind the frame. Only clear the surfaces between them and the messages. */
+/* The same backdrop sits behind the empty chat, the timeline and the composer. */
 html[data-chat-backdrop],
 html[data-chat-backdrop] :is(
   body, [data-slot="sidebar-inset"], [data-slot="sidebar-inset"] > .bg-background, [data-chat-canvas] > [data-workspace-area]
 ) {
   background: transparent !important;
-}
-
-/* The viewport stays put while the timeline inside it scrolls. */
-:is([data-skin="astra"], [data-skin="astra-dark"]) [data-assistant-citation-viewport] {
-  isolation: isolate;
-  background-color: var(--background);
-}
-
-:is([data-skin="astra"], [data-skin="astra-dark"]) [data-assistant-citation-viewport]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  transform: translateZ(0);
-  background: url("../assets/dial-silk.jpg") center / 100% 100% no-repeat;
-}
-
-[data-skin="astra-dark"] [data-assistant-citation-viewport]::before {
-  filter: invert(1) hue-rotate(180deg) brightness(1.5);
-  mix-blend-mode: screen;
-  mask-image: linear-gradient(transparent, #000 28%, #000 63%, transparent 92%);
-  opacity: .68;
 }
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) .messages-timeline-scroll :is(

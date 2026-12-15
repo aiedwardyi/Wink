@@ -3,11 +3,17 @@ import { checkSession, threadUrl } from "../../lab/t3/inner/mount.ts";
 import { historyScope } from "../../lab/t3/compare/native-history.ts";
 import { json, readBody } from "../http-helpers.ts";
 import { connectScreen } from "./screen-client.mjs";
+import { offered } from "./screen-commands.mjs";
 import { screenSocket } from "./screen-socket.mjs";
+import { mentionFiles } from "./screen-composer.mjs";
+import { closeChannel, openStream, streamChannel } from "./screen-stream.mjs";
 import { displayText } from "./screen-turns.mjs";
+import { engineAsk, fillTalk, presentHistory, talkHoles } from "./screen-talk.mjs";
 import { z } from "zod";
 
 const screens = new WeakMap();
+// Pictures added to a message that still waits come inside the command itself.
+const limits = { "/ws": 1e4, "/send": 1e8 };
 const connect = z.object({ id: z.string().uuid(), data: z.string().max(4096) });
 const send = connect.extend({ data: z.array(z.string()).min(1).max(512) });
 
@@ -22,7 +28,7 @@ async function environment(host) {
   if (environments.has(host)) return environments.get(host);
   const descriptor = await (await get(host, "/.well-known/t3/environment")).json();
   if (descriptor.serverVersion !== "0.1.16" || !descriptor.environmentId) throw new Error("Unexpected chat client");
-  environments.set(host, descriptor);
+  environments.set(host, offered(descriptor));
   return descriptor;
 }
 
@@ -44,7 +50,7 @@ async function serve(screen, req, res, path, url, owner) {
     return screen.files.serve(req, res, path);
   }
   if (req.method === "POST" && (path === "/ws" || path === "/send")) {
-    const input = (path === "/ws" ? connect : send).safeParse(await readBody(req, 2000000));
+    const input = (path === "/ws" ? connect : send).safeParse(await readBody(req, limits[path]));
     if (!input.success) throw missing;
     const { id, data } = input.data;
     const key = owner + ":" + id;
@@ -53,19 +59,35 @@ async function serve(screen, req, res, path, url, owner) {
       await screen.reconnect();
       checkSession(await sessionFor(screen.host));
       if (channels.has(key)) throw missing;
-      if (!res.destroyed) channels.set(key, screenSocket(screen, res, data, () => channels.delete(key)));
+      if (res.destroyed || res.writableEnded) return;
+      const stream = owner === "desktop" && req.headers["x-chat-stream"];
+      const output = stream ? streamChannel(stream, id) : res;
+      try {
+        channels.set(key, screenSocket(screen, output, data, () => channels.delete(key)));
+      } catch (error) {
+        if (stream) output.end();
+        throw error;
+      }
+      if (stream) return json(res, 200, {});
       return;
     }
     if (!channels.has(key)) throw missing;
-    await channels.get(key).receive(data);
+    await channels.get(key).receive(screen.saved?.requests(data) ?? data);
     return json(res, 200, {});
   }
   if (req.method !== "GET") throw missing;
+  if (path === "/mention-files") {
+    const { cwd } = screen.current();
+    const query = url.searchParams.get("query") ?? "";
+    const files = cwd === screen.cwd && query.length <= 256 ? await mentionFiles(cwd, query) : [];
+    return json(res, 200, screen.current().cwd === cwd ? files : []);
+  }
   if (path === "/") {
     const { environmentId } = await environment(host);
     const route = new URL(threadUrl(host.origin, environmentId, threadId)).pathname;
     const html = await (await get(host, route)).text();
-    const script = "<script>(" + connectScreen.toString() + ")(" + JSON.stringify(route) + ")</script>";
+    const share = owner === "desktop" ? "if(frameElement?.chatFetch)window.fetch=frameElement.chatFetch(window.fetch.bind(window));" : "";
+    const script = "<script>" + share + "(" + connectScreen.toString() + ")(" + JSON.stringify(route) + ")</script>";
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer",
       "content-security-policy": "default-src 'self'; frame-ancestors 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; form-action 'none'" });
     return res.end(html.replaceAll(/(src|href)="\//g, (match, key, index) =>
@@ -77,12 +99,21 @@ async function serve(screen, req, res, path, url, owner) {
     const session = await sessionFor(host);
     checkSession(session);
     const { authenticated, auth, permissions, sessionMethod, sessionId, expiresAt } = session;
-    return json(res, 200, { authenticated, auth, permissions, sessionMethod, sessionId, expiresAt });
+    // The page asks for a picture only when this answer names file read. The engine session
+    // stays the two permissions checkSession just accepted.
+    const pagePermissions = Array.isArray(permissions) ? [...permissions] : permissions;
+    if (Array.isArray(pagePermissions) && !pagePermissions.includes("filesystem:read")) pagePermissions.push("filesystem:read");
+    return json(res, 200, { authenticated, auth, permissions: pagePermissions, sessionMethod, sessionId, expiresAt });
   }
   if (path === "/api/orchestration/threads/" + encodeURIComponent(threadId) + "/history") {
     const page = screen.saved?.page(url.searchParams) ??
       await history.page(new URL(path + url.search, host.origin)).then(data =>
         url.searchParams.has("view") ? data : screen.saved?.extend(data) ?? data).catch(() => { throw missing; });
+    if (talkHoles(page).length) {
+      const reader = engineAsk(screen);
+      try { await fillTalk(page, reader); } finally { reader?.close(); }
+    }
+    presentHistory(page, screen);
     screen.files?.remember(page.items);
     for (const row of [...page.items.map(entry => entry.item), ...page.messages ?? []]) {
       if (row.text) row.text = displayText(row.text);
@@ -102,8 +133,36 @@ async function serveAsset(host, res, path) {
   return res.end(type.startsWith("text/css") ? bytes.toString().replaceAll("/assets/", "/api/t3/screen/assets/") : bytes);
 }
 
-export async function screenRoute(req, res, url, owner, lookup, getChat, currentHost, signedOut) {
+function helperScreen(parent, segment) {
+  // Delegated thread IDs can themselves contain percent escapes.
+  const id = [...parent.children ?? []].find(child => encodeURIComponent(child) === segment);
+  if (!id || id === "." || id === "..") throw new Refusal(403, "Chat access denied");
+  const screens = parent.helperScreens ??= new Map();
+  if (!screens.has(id)) {
+    const history = historyScope(id, (thread, params) => parent.host.access.history(thread, params));
+    screens.set(id, {
+      t3ThreadId: id, readOnly: true, projectId: parent.projectId, history, channels: new Map(),
+      get host() { return parent.host; },
+      get roster() { return parent.roster; },
+      reconnect: parent.reconnect,
+      current() {
+        if (!parent.children.has(id)) throw new Refusal(403, "Chat access denied");
+        return parent.current();
+      },
+    });
+  }
+  return screens.get(id);
+}
+
+export async function screenRoute(req, res, url, owner, lookup, getChat, currentHost, signedOut, bots) {
   if (!owner) throw new Refusal(403, "Chat access denied");
+  if (owner === "desktop" && url.pathname === "/api/t3/screen/stream") {
+    if (req.method === "GET") return openStream(res);
+    if (req.method === "DELETE") {
+      closeChannel(req.headers["x-chat-stream"], url.searchParams.get("id"));
+      return json(res, 200, {});
+    }
+  }
   // Only the native bundle has shared URLs. Attachments and project files
   // always pass through the thread's own scope below.
   const bundle = /^\/api\/t3\/screen(\/assets\/[\w.-]+\.[\w]+)$/.exec(url.pathname);
@@ -123,13 +182,19 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
   const screen = await run(async () => {
     // Account discovery can finish while the saved history is being imported.
     if (!resource && signedOut?.(bot)) return { unavailable: true };
-    if (!screens.has(chat)) {
+    const open = screens.get(chat);
+    // A new folder starts a new engine thread, and a page stays on the one it opened with.
+    if (!open || !resource && open.cwd !== bot.cwd) {
       const scope = await chat.screen();
       if (scope.unavailable) return scope;
+      for (const channel of open?.channels.values() ?? []) channel.close();
+      for (const helper of open?.helperScreens?.values() ?? []) {
+        for (const channel of helper.channels.values()) channel.close();
+      }
       const history = historyScope(scope.t3ThreadId, (id, params) => scope.host.access.history(id, params));
       screens.set(chat, Object.assign(scope, { history, channels: new Map() }));
-    } else if (!resource || !screens.get(chat).host) {
-      await screens.get(chat).reconnect?.();
+    } else if (!resource || !open.host) {
+      await open.reconnect?.();
     }
     return screens.get(chat);
   });
@@ -138,12 +203,13 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
     res.setHeader("cache-control", "no-store");
     return json(res, 200, { unavailable: true });
   }
+  if (typeof bots === "function") screen.roster = bots;
   const { t3ThreadId: threadId } = screen;
   if (lookup(id)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
   res.setHeader("cache-control", "no-store");
   if (resource) {
-    if (resource[2] !== encodeURIComponent(threadId)) throw new Refusal(403, "Chat access denied");
-    return serve(screen, req, res, resource[3], url, owner);
+    const page = resource[2] === encodeURIComponent(threadId) ? screen : helperScreen(screen, resource[2]);
+    return serve(page, req, res, resource[3], url, owner);
   }
   return json(res, 200, { url: "/api/t3/screen/" + encodeURIComponent(id) + "/" + encodeURIComponent(threadId) + "/", threadId });
 }

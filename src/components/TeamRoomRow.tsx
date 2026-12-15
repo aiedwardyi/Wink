@@ -12,6 +12,7 @@ import { useI18n } from "@/lib/i18n";
 import { openFile, tapOpen, type FileTap } from "@/lib/open-file";
 import { useRoomFilesState } from "@/lib/room-files-state";
 import { isArcadeSkin, useSkin } from "@/lib/skins";
+import { logLine } from "@/lib/terminal-skin";
 import { useBubbleSwipe } from "@/lib/use-bubble-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
@@ -22,12 +23,12 @@ import type { Message } from "@/state/store-types";
 
 import { AttachedImageGallery } from "./AttachmentPreview";
 import { RoomBotAvatar } from "./Avatar";
-import { CopyButton, TimestampLabel } from "./ChatBubble";
+import { bubbleBodyClass, bubbleContentClass, CopyButton, TimestampLabel } from "./ChatBubble";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { DaySeparator } from "./DaySeparator";
 import { FileAttachmentRow } from "./FileAttachmentRow";
-import { PersonLabel } from "./GroupPeople";
+import { PersonLabel, RoomSpeaker } from "./GroupPeople";
 import { JumpToLatest } from "./JumpToLatest";
 import { MediaViewerProvider, useMediaViewer } from "./MediaViewerProvider";
 import { MediaViewer } from "./MediaViewer";
@@ -131,8 +132,8 @@ export interface RoomNoticeControl {
   set?: (entryId: string | null) => void;
 }
 
-export function TeamRoomRow({ line, mine, named, newDay = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
-  line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
+export function TeamRoomRow({ line, mine, named, newDay = false, logfile = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
+  line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; logfile?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
   onJump: (id: string) => void; onMenu: (request: MessageMenuRequest) => void; onReply: (message: Message) => void;
   notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
 }) {
@@ -148,6 +149,8 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
   const entryId = line.entryId ?? line.id;
   const pinned = notice?.entryId === entryId;
   const message = roomMessage(line);
+  const side = mine ? "user" : line.author.kind === "bot" ? "bot" : "peer";
+  const log = logLine(logfile, line.at, [{ kind: "text", role: side === "bot" ? "bot" : "user" }]);
   const target = { threadId: base, message, copyText: line.text, user: mine, pinned, canPin: Boolean(notice?.set) && (!pinned || notice!.canUnpin), notice: true };
   // The row's file list is rebuilt every render; keying on it would re-register in a loop.
   const pictureKey = JSON.stringify(pictures);
@@ -157,19 +160,19 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
     return () => off.forEach((stop) => stop());
   }, [viewer, pictureKey, line.id]);
   return (
-    <div className="contents">
+    <div className="contents" data-team-room-row {...log}>
       {newDay && <DaySeparator at={line.at} />}
       {named && line.author.kind === "bot" ? (
         <div className="mt-1 flex items-center gap-1.5 pl-0.5" data-team-room-bot>
           <RoomBotAvatar bot={{ name: line.author.name, color: line.color, mascotStyle: line.mascotStyle, portrait: line.portrait }} state="happy" size={16} motion="none" motionKey={0} animated={false} />
-          <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{authorName ?? line.author.name}</span>
+          <RoomSpeaker name={authorName ?? line.author.name} />
         </div>
       ) : named && <PersonLabel name={authorName ?? line.author.name} />}
       <div
         ref={rowRef}
         data-mid={line.id}
         data-team-room-line={mine ? "mine" : "theirs"}
-        data-orbit-message={mine ? "user" : line.author.kind === "bot" ? "bot" : "peer"}
+        data-orbit-message={side}
         className={cn("group relative flex w-full flex-col outline-none", mine ? "animate-msg-in items-end" : "items-start")}
         tabIndex={-1}
         {...holdToOpen((x, y, opener) => onMenu({ kind: "message", x, y, opener, target }))}
@@ -192,7 +195,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
       >
         {swiping && <MessageSquareReply aria-hidden size={18} className="pointer-events-none absolute top-1/2 left-1 -translate-y-1/2 text-ink-secondary opacity-0 transition-transform group-data-[swipe=right]:opacity-[var(--bubble-swipe)] group-data-[armed=right]:scale-125 group-data-[armed=right]:text-accent" />}
         {swiping && !mine && <Languages aria-hidden size={18} className="pointer-events-none absolute top-1/2 right-1 -translate-y-1/2 text-ink-secondary opacity-0 transition-transform group-data-[swipe=left]:opacity-[var(--bubble-swipe)] group-data-[armed=left]:scale-125 group-data-[armed=left]:text-accent" />}
-        <div ref={bubbleRef} data-orbit-message-body data-strip={line.reactions?.length ? "" : undefined} className="relative w-fit max-w-[min(42rem,78%)] pb-8">
+        <div ref={bubbleRef} data-orbit-message-body data-strip={line.reactions?.length ? "" : undefined} className={bubbleBodyClass(side !== "bot")}>
           <div
             data-message-hover-actions
             className={cn("pointer-events-none absolute bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100", mine ? "right-0" : "left-0")}
@@ -212,11 +215,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
           </div>
           <div
             data-orbit-message-content
-            className={cn(
-              "w-fit max-w-full rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed break-words",
-              line.author.kind !== "bot" && "whitespace-pre-wrap",
-              mine ? "bg-bubble-user text-ink" : "bg-card text-ink",
-            )}
+            className={bubbleContentClass(side)}
           >
             {quote && <div className="mb-2"><ReplyQuote compact message={roomMessage(quote)} fallbackName={quote.author.name} onJump={() => onJump(quote.id)} /></div>}
             <div data-team-room-content>
@@ -393,9 +392,10 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
       <div
         ref={scrollRef}
         data-team-room-transcript
+        data-room-transcript
         data-orbit-transcript
         data-compact-transcript={compactWindow && atEnd.current || undefined}
-        className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", arcadeBanner && "isolate")}
+        className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         onWheel={(event) => { reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight; }}
         onTouchStart={(event) => { touchY.current = event.touches[0]?.clientY ?? 0; reaching.current = false; }}
         onTouchMove={(event) => {
@@ -443,7 +443,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
             const visible = { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            return <TeamRoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            return <TeamRoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} logfile={skin === "logfile"} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
           })}
           {presence}
         </div>

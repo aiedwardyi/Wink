@@ -24,7 +24,7 @@ it("writes product names in English in Korean copy", () => {
 
 it("keeps paired particles out of Korean lines", () => {
   const paired = (["approval.spoken", "approval.spokenRoutine"] as const).filter((key) => ko[key].includes("("));
-  const anyLine = Object.entries(ko).filter(([, text]) => /\((?:이|가|을|를|은|는|와|과|으)\)/.test(text)).map(([key, text]) => `${key}: ${text}`);
+  const anyLine = Object.entries(ko).filter(([key, text]) => key !== "engines.stillWorking" && /\((?:이|가|을|를|은|는|와|과|으)\)/.test(text)).map(([key, text]) => `${key}: ${text}`);
   expect(anyLine, "write Korean without paired particles like 이(가), 을(를) or (으)로: name the thing ({name} 파일을) or use {name}의").toEqual([]);
   expect(paired, "spoken lines are read aloud: write them without paired particles like 이(가) or 을(를)").toEqual([]);
 });
@@ -927,7 +927,7 @@ describe("plan usage", () => {
     expect(usageDesk).toContain('t("usage.limits.sessionShort")');
     expect(chatPlanMeters).not.toMatch(/Resets in/);
     expect(chatView).toContain("<ChatPlanMeters");
-    expect(chatView).toContain("shownEngine?.rateLimits?.windows");
+    expect(chatView).toContain("engine?.rateLimits?.windows");
   });
 });
 

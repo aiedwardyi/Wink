@@ -31,6 +31,12 @@ export function createAccountRuntime(deps: {
     number: deps.number,
     configBusy: deps.configBusy,
     panesBusy: (id, activeOnly) => accountPanesBusy(deps.terminal(), id, activeOnly),
+    glance: (id) => {
+      const probe = deps.registry.glance(id);
+      const usage = deps.usage.pending(id);
+      const pending = [probe, usage].filter((job): job is Promise<void> => Boolean(job));
+      return pending.length ? Promise.all(pending).then(() => {}) : undefined;
+    },
     referenced: async (id, activeOnly) => {
       if (!activeOnly && deps.accounts.defaultFor(deps.accounts.get(id)?.of ?? id) === id) return "Main";
       if ([...starting].some((hold) => hold.id === id && hold.generation === (deps.accounts.get(id)?.generation ?? 0))) return "starting turn";

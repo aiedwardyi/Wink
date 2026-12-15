@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { createPortal } from "react-dom";
 import { AlertTriangle, Bot, Check, ChevronDown, ScrollText, TerminalSquare, Users, X } from "lucide-react";
 
+import { HelperChat } from "./HelperChat";
+import { showWorkers, useWorkerChild } from "@/lib/show-pane";
 import { cn } from "@/lib/cn";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { chipEffortLabel, chipEffortShortLabel, modelChipText, modelFamilyAccent } from "@/lib/model-chip";
@@ -95,7 +97,7 @@ export function WorkerLine({ run, state, nickFirst = false, pane = false }: Show
   return (
     <>
       <WorkerMark provider={run.provider} small={pane} />
-      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+      <span className={cn("flex min-w-0 flex-1 items-baseline gap-2", pane && run.helper && "max-md:grid max-md:grid-cols-1 max-md:gap-0")}>
         <span className={cn("truncate font-medium text-ink", pane && "min-w-6 grow")}>{run.nick}</span>
         {run.model && (nickFirst ? (
           // Reserve three characters in the pane so a long name cannot hide a short model.
@@ -191,7 +193,7 @@ const FOCUSABLE =
 
 const ENTRY_CLASS = "flex w-full items-center gap-2.5 border-b border-hairline/40 py-2.5 text-left text-[13px] last:border-b-0";
 
-function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, pane = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; pane?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
+function WorkerEntries({ runs, threadId, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, pane = false, hotkeyOf }: { runs: ShownRun[]; threadId?: string; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; pane?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
   const entry = cn(ENTRY_CLASS, inset && "px-3", pane && "py-2 max-md:py-[9px]");
   return (
     // The sheet's list spans its padding, so a phone's overlay scrollbar paints there instead of over the status.
@@ -205,6 +207,12 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
     >
       {runs.map((shown) => {
         const sessionId = listedSessionId(shown.run, livePanes);
+        const child = shown.run.helper?.childThreadId;
+        if (child && threadId) return <li key={shown.run.id}>
+          <button type="button" className={cn(entry, "hover:bg-raised/50")} onClick={() => showWorkers(threadId, child)}>
+            <WorkerLine {...shown} nickFirst pane />
+          </button>
+        </li>;
         if (shown.run.keepInList) return <li key={shown.run.id}><WorkerRow {...shown} live={!!sessionId}
           onOpenTerminalPane={onOpenTerminalPane && (id => { onOpenTerminalPane(id); onClose(); })} /></li>;
         if (!onOpenTerminalPane || !sessionId) {
@@ -403,7 +411,7 @@ const WorkerCrest = memo(function WorkerCrest({ face, size }: { face?: WorkerFac
 });
 
 /** The side pane's Workers tab: the chat's one worker list. */
-export function WorkerPage({ source, maximized, kept, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; onClose: () => void }) {
+export function WorkerPage({ source, threadId, botId, maximized, kept, onClose }: { threadId?: string; botId?: string; source: WorkerSource | undefined; maximized: boolean; kept?: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   useEffect(() => { trackScreen("workers"); }, []);
@@ -417,6 +425,15 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   const count = openWorkerCount(listed, source?.livePanes);
   const read = source?.jobs?.read;
   const jobs = useMemo(() => read ? workerJobs(read()) : [], [read]);
+  const child = useWorkerChild(threadId);
+  const helper = child && source?.runs.find(item => item.run.helper?.childThreadId === child);
+  if (helper && child && threadId && botId) return (
+    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
+      <HelperChat key={child} botId={botId} threadId={threadId} child={child} title={helper.run.nick}>
+        <WorkerLine {...helper} nickFirst pane />
+      </HelperChat>
+    </div>
+  );
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
@@ -429,7 +446,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
       </div>
       {jobs.length > 0 && source?.jobs && <GroupJobEntries jobs={jobs} onJump={source.jobs.onJump} onClose={onClose} />}
       {listed.length > 0
-        ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
+        ? <WorkerEntries threadId={botId ? threadId : undefined} inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
         : source && !jobs.length && (
           <div className="show-workers-empty">
             <p><span aria-hidden><Bot size={14} /></span>{t(empty, { name: source.name })}</p>

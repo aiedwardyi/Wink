@@ -13,6 +13,7 @@ export function RenameTitle({
   editing: controlledEditing,
   onEditingChange,
   onActivate,
+  singleClick,
   className,
   inputClassName,
 }: {
@@ -23,6 +24,7 @@ export function RenameTitle({
   onEditingChange?: (editing: boolean) => void;
   /** Optional single-click action for locations where the title opens a profile. */
   onActivate?: () => void;
+  singleClick?: boolean;
   className?: string;
   inputClassName?: string;
 }) {
@@ -101,11 +103,12 @@ export function RenameTitle({
   return (
     <span
       className={cn("cursor-text", className)}
-      data-tooltip={t("rename.doubleClick")}
+      data-tooltip={singleClick ? undefined : t("rename.doubleClick")}
       tabIndex={0}
       role="button"
       aria-label={t("rename.named", { name: value })}
-      onDoubleClick={startRename}
+      onClick={singleClick ? startRename : undefined}
+      onDoubleClick={singleClick ? undefined : startRename}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           startRename(event);

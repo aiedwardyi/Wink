@@ -1,0 +1,109 @@
+@media (pointer: coarse) {
+  [data-message-role]:not([data-select-mode]) {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  [data-message-role] :is(a[href], img, [data-file-link]) {
+    -webkit-touch-callout: default;
+  }
+  [data-select-mode] :is([data-user-message-body], [data-assistant-citation-source]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
+div[data-wink-reactions] {
+  position: relative;
+  z-index: 1;
+  margin: -8px 8px 2px;
+}
+
+[data-wink-reactions] [data-message-reactions] {
+  position: static;
+  display: flex;
+  translate: none;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+[data-wink-reactions] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+  background: var(--muted);
+  color: var(--foreground);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+[data-wink-reactions] button[class*="border-accent"] {
+  border-color: color-mix(in srgb, var(--primary) 50%, transparent);
+  background: color-mix(in srgb, var(--primary) 15%, var(--card));
+}
+
+/* The frame has its own utility sheet. Use the same dimensions and palette as the chat. */
+[data-message-hover-actions] {
+  position: absolute;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+[data-message-role="assistant"] [data-message-hover-actions] { left: 0; }
+[data-message-role="user"] [data-message-hover-actions] { right: 0; }
+
+[data-message-hover-actions] button {
+  display: block;
+  border-radius: 6px;
+  padding: 6px;
+  color: var(--color-ink-secondary);
+  cursor: pointer;
+}
+
+[data-message-hover-actions] button:hover {
+  background: var(--color-raised);
+  color: var(--color-ink);
+}
+
+[data-message-hover-actions] svg { width: 14px; height: 14px; }
+[data-message-hover-actions] .lucide-check { color: var(--success); }
+
+[data-message-role] > div > :is(button.tabular-nums, [data-message-clock]) {
+  position: absolute;
+  top: 100%;
+  bottom: auto;
+  margin-top: 2px;
+  border-radius: 4px;
+  color: color-mix(in srgb, var(--color-ink-secondary) 70%, transparent);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: default;
+}
+[data-message-role="assistant"] > div > :is(button.tabular-nums, [data-message-clock]) { left: 0; }
+[data-message-role="user"] > div > :is(button.tabular-nums, [data-message-clock]) { right: 0; }
+
+[data-message-role] > div > :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-moderate) var(--ease-standard);
+}
+
+[data-message-role]:is(:hover, :focus-within, :has([data-reaction-bar] [aria-expanded="true"])) > div >
+:is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
+  opacity: 1;
+  pointer-events: auto;
+  @starting-style { opacity: 0; }
+}
+
+@media (pointer: coarse) {
+  [data-message-hover-actions] { display: none; }
+}

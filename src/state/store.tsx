@@ -752,12 +752,6 @@ export function reducer(state: AppState, action: Action): AppState {
         ...(action.on ? withMascotMotion(state, action.botId, "launch") : state),
         provisioning: { ...state.provisioning, [action.botId]: action.on },
       };
-    case "t3SidebarModel": {
-      const { threadId, selection, instance } = action;
-      const cached = state.t3SidebarModels?.[threadId];
-      if (cached?.instance === instance && sameModelSelection(cached.selection, selection)) return state;
-      return { ...state, t3SidebarModels: { ...state.t3SidebarModels, [threadId]: { selection, instance } } };
-    }
     case "setModel":
       return updateBot(state, action.botId, (b) =>
         b.busy
@@ -1715,6 +1709,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               method: "POST",
               body: JSON.stringify({
                 text: action.text,
+                call: newChat && action.callId ? { id: action.callId, sameBot: true } : undefined,
                 replyToId: action.replyToId,
                 threadId,
                 sendId,

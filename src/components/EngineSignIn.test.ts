@@ -523,7 +523,7 @@ describe("engine sign-in row", () => {
     await render(createElement(EngineRowView, { instance: row }));
     await click("Sign Out");
     expect([...host.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Sign Out"]);
-    expect(host.textContent).toContain("Didn't finish");
+    expect(host.textContent).toContain("Couldn't sign out");
     const calls = fetchMock.mock.calls.length;
     await act(async () => vi.advanceTimersByTimeAsync(6000));
     expect(fetchMock).toHaveBeenCalledTimes(calls);

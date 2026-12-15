@@ -79,6 +79,8 @@ function rig(target: "bot" | "group") {
     pushMessage: (message: Omit<Message, "id" | "at">) => messages.push({ id: `message-${messages.length}`, at: 1, ...message }),
   };
   if (tracker) deps.unreadTurns = compile(`${tracker.getText(parsed)}\nreturn unreadTurns;`, deps);
+  const start = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "replyStarted")!;
+  deps.replyStarted = compile(`${start.getText(parsed)}\nreturn replyStarted;`, deps);
   let turn = 0;
   return {
     state,

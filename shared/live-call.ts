@@ -47,7 +47,7 @@ export const CALL_ANSWERS = ["gemini", "bot"] as const;
 export type CallAnswer = (typeof CALL_ANSWERS)[number];
 
 /** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
-export type CallTag = { id: string; voice?: true; notice?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string };
+export type CallTag = { id: string; voice?: true; notice?: true; unheard?: true; order?: true; ask?: true; sameBot?: true; messageId?: string; ms?: number; summary?: string };
 export type CallRoom = { id: string; kind: "host" | "joined" };
 /** `unheard`: a voice line the phone would not sound. */
 export type CallLine = { who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true };
@@ -102,7 +102,7 @@ export const LIVE_TOOLS = [
 
 /** Said on the call: never a turn's input, reply or unread. Orders and asks are real sends. */
 export function isVoiceLine(row: { call?: CallTag }): boolean {
-  return Boolean(row.call && !row.call.order && !row.call.ask);
+  return Boolean(row.call && !row.call.order && !row.call.ask && !row.call.sameBot);
 }
 
 /** Leads a voice line wherever it is replayed to a model: the voice checked nothing. */

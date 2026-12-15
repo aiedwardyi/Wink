@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
+import { ArrowUp, Mic, Paperclip, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
 import {
@@ -32,7 +32,8 @@ import {
 } from "@/lib/drafts";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
 import { BotModelLine } from "./BotModelLine";
-import { CallGear } from "./CallSettings";
+import { CallStart } from "./CallControls";
+import { DismissButton } from "./DismissButton";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import {
   appendPastedText,
@@ -97,7 +98,7 @@ import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeop
 import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
-import { warmCallAudio } from "@/lib/live-call/warm-audio";
+import { dismissCallNote } from "@/lib/live-call/active";
 import { useRainbowBox } from "@/lib/rainbow-box";
 import { RainbowRing } from "./RainbowRing";
 import { useI18n } from "@/lib/i18n";
@@ -361,6 +362,8 @@ export function Composer({
     : group
     ? `group:${group.id}:${group.threadId}`
     : botDraftId(bot?.id ?? "", bot?.threadId ?? "");
+  // Only leaving the current chat clears its notice. A swipe preview can come and go beside it.
+  useEffect(() => preview ? undefined : dismissCallNote, [draftId, preview]);
   const peopleRoom = Boolean(room);
   const roomSending = useRoomSending(peopleRoom ? draftId : "");
   const [text, setText, attachments, setAttachments] = useComposerDraft(
@@ -856,6 +859,10 @@ export function Composer({
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
     : preparing > 0 || attachments.some((attachment) => attachment.kind === "upload");
+  const messageSent = () => {
+    dismissCallNote();
+    onSend?.();
+  };
   // The text leaves the box at send like a bot chat; file chips stay as the upload's sign until the room accepts it.
   const sendRoom = async (target: ComposerRoom) => {
     const liveText = composerSendSourceText(inputRef.current?.value, text).trim();
@@ -870,7 +877,7 @@ export function Composer({
     setMentionPicks(draftId, undefined);
     if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
     hapticTick();
-    onSend?.();
+    messageSent();
     onConsumeReply?.();
     restoreComposerDraft(draftId, { text: "", attachments: held });
     const failed = await request;
@@ -920,7 +927,7 @@ export function Composer({
     } else if (bot) {
       dispatch({ type: "send", botId: bot.id, ...retry });
     }
-    onSend?.();
+    messageSent();
   };
   const send = (requestedAfter = false) => {
     // a turn waiting on an approval takes the line after it, not mid-decision
@@ -989,7 +996,7 @@ export function Composer({
       for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
       setAttachments([]);
       onConsumeReply?.();
-      onSend?.();
+      messageSent();
       return;
     }
     if (group) {
@@ -1022,7 +1029,7 @@ export function Composer({
     for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
     setAttachments([]);
     onConsumeReply?.();
-    onSend?.();
+    messageSent();
   };
   const previewTerminalSend = async () => {
     if (locked || !bot || group || !canSendToTerminal || !terminalBridge?.readBot) return;
@@ -1212,29 +1219,13 @@ export function Composer({
       {shownImageNotice && (
         <div role="alert" className="pointer-events-auto mb-2 flex w-full items-start gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[13px] text-danger">
           <span className="min-w-0 flex-1">{shownImageNotice}</span>
-          <button
-            type="button"
-            onClick={() => setImageNotice(null)}
-            aria-label={t("chat.dismiss")}
-            title={t("chat.dismiss")}
-            className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
-          >
-            <X size={13} strokeWidth={2.5} />
-          </button>
+          <DismissButton onClick={() => setImageNotice(null)} />
         </div>
       )}
       {terminalSendError && (
         <div className="pointer-events-auto mb-2 flex w-full items-start gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[13px] text-danger">
           <span className="min-w-0 flex-1">{terminalSendError}</span>
-          <button
-            type="button"
-            onClick={() => setTerminalSendError(null)}
-            aria-label={t("chat.dismiss")}
-            title={t("chat.dismiss")}
-            className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
-          >
-            <X size={13} strokeWidth={2.5} />
-          </button>
+          <DismissButton onClick={() => setTerminalSendError(null)} />
         </div>
       )}
       {/* a tall question lifts the cap to most of what the keyboard leaves */}
@@ -1659,22 +1650,7 @@ export function Composer({
           </button>
           </>
           )}
-          {(callButton || onCall) && caller && !hasContent && !locked && !callSlot.mounted && (callButton ?? (
-            <>
-              <CallGear bot={caller} className="max-md:-my-1" />
-              <button
-                type="button"
-                onClick={onCall}
-                onPointerEnter={(event) => { if (event.pointerType === "mouse") warmCallAudio(); }}
-                onFocus={warmCallAudio}
-                aria-label={t("composer.call", { name: caller.name })}
-                title={t("composer.call", { name: caller.name })}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink hover:brightness-110"
-              >
-                <Phone size={16} />
-              </button>
-            </>
-          ))}
+          {caller && !hasContent && !locked && !callSlot.mounted && (callButton ?? (onCall && <CallStart bot={caller} onCall={onCall} />))}
           </div>
         </div>
         </div>

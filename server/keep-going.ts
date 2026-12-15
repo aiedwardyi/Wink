@@ -58,6 +58,7 @@ const entrySchema = z.object({
   approvedAt: z.number(),
   startAfter: startAfterSchema.optional(),
   paused: z.enum(["no-progress", "bot-paused", "usage-unknown", "usage-stale"]).optional(),
+  offByUser: z.literal(true).optional(),
   receipts: z.array(receiptSchema),
 });
 const fileSchema = z.object({ v: z.literal(1), bots: z.record(z.string(), entrySchema) });
@@ -68,6 +69,15 @@ type Receipt = z.infer<typeof receiptSchema>;
 function usagePause(reason: Entry["paused"]): boolean {
   return reason === "usage-unknown" || reason === "usage-stale";
 }
+
+/** Why only the user's own message may turn the switch back on. */
+function heldForUser(entry: Entry): string | undefined {
+  if (entry.offByUser) return "off (the user turned it off)";
+  if (entry.paused === "no-progress") return "paused (two tries made no progress)";
+  if (entry.paused === "bot-paused") return "paused (the user asked to stop)";
+}
+
+const staysHeld = (held: string) => `Agentic Mode stays ${held} until a turn the user typed turns it on`;
 
 export interface KeepGoingTurnOptions {
   threadId: string;
@@ -183,9 +193,10 @@ export class KeepGoing {
   }
 
   /** Stops future dispatch only; running work and panes are left alone. */
-  disable(botId: string): void {
+  disable(botId: string, byUser = false): void {
     const entry = this.bots[botId];
     if (!entry) return;
+    if (byUser) entry.offByUser = true;
     entry.on = false;
     entry.revision++;
     delete entry.paused;
@@ -208,28 +219,25 @@ export class KeepGoing {
     else this.userTurns.delete(botId);
   }
 
-  /** Only a user-typed turn may approve; any turn may delay or turn off. */
+  /** Any turn in the bot's own chat may approve, delay or turn off, except to undo the user's own stop. */
   fromTool(botId: string, threadId: string, on: boolean, packet: TaskResumePacket | null, startAfter?: unknown): { ok: true } | { error: string } {
+    const entry = this.bots[botId];
+    const held = entry && this.userTurns.get(botId) !== threadId && heldForUser(entry);
     if (!on) this.disable(botId);
     else if (this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode runs only in this bot's own chat, not in a group or another task. Tell the user to turn it on there." };
     else if (startAfter !== undefined) {
       const parsed = startAfterSchema.safeParse(startAfter);
       if (!parsed.success) return { error: "start_after must be RFC3339 with an offset" };
-      const entry = this.bots[botId];
       if (!entry?.on) return { error: "start_after requires Agentic Mode to be on" };
       if (entry.ownerDeviceId !== this.deps.deviceId()) return { error: "Agentic Mode belongs to another PC" };
       if (entry.threadId !== threadId || this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode task changed" };
-      if (entry.paused === "no-progress" || entry.paused === "bot-paused") {
-        if (this.userTurns.get(botId) !== threadId) {
-          return { error: `Agentic Mode stays paused (${entry.paused === "no-progress" ? "two tries made no progress" : "the user asked to stop"}) until a turn the user typed turns it on` };
-        }
-        this.enable(botId, threadId, packet);
-      }
+      if (held) return { error: staysHeld(held) };
+      if (heldForUser(entry)) this.enable(botId, threadId, packet);
       const current = this.bots[botId]!;
       current.startAfter = parsed.data;
       current.revision++;
       this.save();
-    } else if (this.userTurns.get(botId) !== threadId) return { error: "only a turn the user started with their own message can turn Agentic Mode on" };
+    } else if (held) return { error: staysHeld(held) };
     else this.enable(botId, threadId, packet);
     return { ok: true };
   }

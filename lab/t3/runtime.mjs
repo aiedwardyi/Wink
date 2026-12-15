@@ -295,7 +295,9 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     await openThread(thread, modelSelection, rights);
     live?.beforeSend?.();
     attempt.sending = true;
-    const matching = sameSelection(thread.selection, modelSelection);
+    // A message typed in the engine's own page can have moved the thread to another model.
+    const now = thread.projection.model?.();
+    const matching = sameSelection(thread.selection, modelSelection) && (!now || sameSelection(now, modelSelection));
     // Until the engine confirms a switch, its model is unknown and the next message has to name its own.
     if (!matching) thread.selection = undefined;
     const sent = runtimeMode !== "approval-required"
@@ -321,21 +323,18 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   }
 
   async function setMode(thread, runtimeMode) {
-    if (thread.runtimeMode === runtimeMode) return;
+    const change = thread.modeChange;
+    if (thread.runtimeMode === runtimeMode && (!change.current || change.current === runtimeMode)) return;
     thread.runtimeMode = undefined;
-    thread.modeChange.expected = runtimeMode;
-    try {
-      const sequence = await server.control(socket => dispatchCommand(socket, {
-        type: "thread.runtime-mode.set", commandId: randomUUID(), threadId: thread.id, runtimeMode,
-      }, () => !closing && !exited));
-      await thread.projection.through(sequence);
-      if (thread.modeChange.expected) throw new Error("Unexpected T3 mode");
-      thread.runtimeMode = runtimeMode;
-      for (const state of thread.runs.values()) {
-        if (state.delivery === "queued" && !state.attemptId) state.runtimeMode = runtimeMode;
-      }
-    } finally {
-      delete thread.modeChange.expected;
+    change.current = undefined;
+    const sequence = await server.control(socket => dispatchCommand(socket, {
+      type: "thread.runtime-mode.set", commandId: randomUUID(), threadId: thread.id, runtimeMode,
+    }, () => !closing && !exited));
+    await thread.projection.through(sequence);
+    if (thread.modeChange !== change || change.current !== runtimeMode) throw new Error("Unexpected T3 mode");
+    thread.runtimeMode = runtimeMode;
+    for (const state of thread.runs.values()) {
+      if (state.delivery === "queued" && !state.attemptId) state.runtimeMode = runtimeMode;
     }
   }
 
@@ -344,11 +343,30 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const thread = threads.get(threadId);
     if (!thread || !live?.rights) return;
     const result = thread.pending.then(async () => {
+      ready();
+      if (!thread.id) return;
+      await link?.ready();
       const next = [...thread.runs.values()].find(state => state.delivery === "queued" && !state.attemptId);
       if (next) await setMode(thread, live.rights(next.winkId, next.instanceId).runtimeMode);
       else if (screenEngine && thread.id) await setMode(thread, live.rights(undefined, screenEngine).runtimeMode);
     });
-    thread.pending = result.catch(failed);
+    thread.pending = result.catch(error => console.warn("Chat mode update failed", error.name));
+    return result;
+  }
+
+  // An idle chat follows the bot's model, so its page shows what the next message runs on.
+  function setModel(threadId, modelSelection) {
+    const thread = threads.get(threadId);
+    const result = thread?.pending.then(async () => {
+      const { id, projection } = thread;
+      if (!id || !projection.idle() || sameSelection(projection.model(), modelSelection)) return;
+      const sequence = await server.control(socket => dispatchCommand(socket, {
+        type: "thread.model-selection.set", commandId: randomUUID(), threadId: id, modelSelection,
+      }, () => !closing && !exited));
+      await projection.through(sequence);
+      thread.selection = modelSelection;
+    });
+    if (result) thread.pending = result.catch(() => {});
     return result;
   }
 
@@ -463,7 +481,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     // With a link, the socket closing already reports an exited engine.
     if (!link) server.closed.then(() => failed(new Error("T3 server exited")));
     await (link ? link.ready() : connect());
-    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.rights && { refreshRights }), ...(live?.resume && { resume, branch }),
+    const runtime = { get closed() { return exited || !!closing; }, send, stop, close, ...(live && { scope }), ...(live?.rights && { refreshRights }), ...(live?.resume && { resume, branch, setModel }),
       ...(directConsent && { respond }), ...(chatConsent && { approve }) };
     if (!server.access) return runtime;
     if (browser !== true) throw new Error("Unexpected T3 browser access");
@@ -478,7 +496,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       if (id !== threadId || owners.get(id) !== server.access) throw new Error("Unassigned history");
       return server.access.history(id, query);
     };
-    return { ...runtime, inner: { ...server.access, history, threadId } };
+    return Object.assign(runtime, { inner: { ...server.access, history, threadId } });
   } catch (error) {
     await close();
     throw error;

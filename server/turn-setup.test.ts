@@ -31,13 +31,14 @@ describe("turn setup", () => {
     }).outputText;
     const agentsIntegration = new Function("process", "agentsProxyPath", "AGENTS_NODE_FLAG", "PORT", "commsCallers", "teamReports", `${script}; return agentsIntegration;`)(
       process, "/agents-proxy.ts", { ELECTRON_RUN_AS_NODE: "1" }, 8799,
-      { token: () => "fixture-token" }, { prompt: () => "" },
+      { token: () => "fixture-token" }, { member: () => true },
     );
     const integrations: Record<string, { env: Record<string, string> }> = {};
     const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", mounts[index]!.getText(source));
     run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 1, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set());
     if (capable) expect(integrations.agents?.env).toMatchObject({
       OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth),
+      OMB_TEAM_REPORTS: "1",
     });
     else expect(integrations.agents).toBeUndefined();
   });
@@ -116,7 +117,8 @@ describe("turn setup", () => {
       review: { description: "Review an existing project", enabled: true },
     }));
     writeFileSync(join(workspace, "skills", "review", "SKILL.md"), "Review the project carefully.");
-    const calls = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "renderSkillInstructions");
+    const calls = nodes(ts.isCallExpression).filter((node) =>
+      node.expression.getText(source) === "renderSkillInstructions" && node.arguments[0]?.getText(source) === "selectedSkills");
     expect(calls).toHaveLength(2);
     const render = new Function("renderSkillInstructions", "selectedSkills", "worksInWorkspace", "opts", "privateWorkspace", "workspace", `return ${calls[index]!.getText(source)};`);
     const prompt = render(renderSkillInstructions, [], true, undefined, workspace, workspace);

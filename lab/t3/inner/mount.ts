@@ -11,7 +11,9 @@ const guards = new WeakMap<BrowserContext, Guarded>();
 export function threadUrl(origin: string, environmentId: string, threadId: string) {
   const url = new URL(origin);
   if (url.origin !== origin || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port
-    || ![environmentId, threadId].every((part) => typeof part === "string" && /^[a-zA-Z0-9_:-]+$/.test(part))) {
+    || typeof environmentId !== "string" || !/^[a-zA-Z0-9_:-]+$/.test(environmentId)
+    // A delegated task embeds the command ID with its colons already escaped.
+    || typeof threadId !== "string" || !/^(?:[a-zA-Z0-9_:-]|%3A)+$/.test(threadId)) {
     throw new Error("Expected an isolated loopback thread");
   }
   return origin + "/" + encodeURIComponent(environmentId) + "/" + encodeURIComponent(threadId);

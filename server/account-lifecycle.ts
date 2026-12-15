@@ -15,6 +15,8 @@ type Hooks = {
   changed?(usageId?: string): void;
   configBusy?(): boolean;
   panesBusy?(id: string, activeOnly?: boolean): Promise<boolean>;
+  /** The sign-in check, model-list refresh or usage read already running, if any. */
+  glance?(id: string): Promise<void> | undefined;
   onMainChanged?(change: MainChange): void;
   /** The account's number in Usage and Connections (Claude 2), when it has one. */
   number?(id: string): number | undefined;
@@ -27,10 +29,18 @@ export type MainChange = { base: string; engine: "claude" | "codex" | "grok"; fr
 
 let mainSeq = 0;
 
+/** Wink's own short look. A press waits for the one already running, then goes on. */
+const shortJob = (held: string | boolean) => held === "sign-in check" || held === "model refresh" || held === "usage read";
+function holdCode(held: string | true): "helper-open" | "still-working" | undefined {
+  if (held === "Main") return undefined;
+  if (held !== true && (held === "live panes" || / live panes?$/.test(held))) return "helper-open";
+  return "still-working";
+}
 function signOutRefused(id: string, held: string | true, message: string) {
   console.warn(`accounts: sign-out of ${id} refused, held by ${held === true ? "unknown" : held}`);
-  return new AccountError(message);
+  return new AccountError(message, 409, holdCode(held));
 }
+const signOutFailed = (message: string) => new AccountError(message, 502, "sign-out-failed");
 const loginChanged = () => new AccountError("This account's sign-in changed since it was shown", 409, "login-changed");
 /** A press answered when its sign-out ends, outside the account queue. */
 class Answer { readonly later: Promise<unknown>; constructor(later: Promise<unknown>) { this.later = later; } }
@@ -49,6 +59,10 @@ export class AccountLifecycle {
   private drainLogins = new Map<string, string | null>();
   // Sign-outs waiting on the login's check, for presses that join them.
   private endings = new Map<string, Promise<unknown>>();
+  // Presses waiting on a short job already running. A second press joins the first.
+  private glanced = new Map<string, Promise<unknown>>();
+  // Set while that wait holds the block, so a finishing check cannot lift it.
+  private settling = new Map<string, number>();
   private results = new Map<string, { state: "failed" | "cancelled"; error?: LoginCapture["error"] } | { state: "duplicate"; existingId: string }>();
   readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
@@ -72,7 +86,7 @@ export class AccountLifecycle {
     for (const id of Object.keys(accounts.drains)) registry.blockAccount(id, true);
   }
 
-  get busy() { return this.mutations > 0 || this.jobs.size > 0 || this.accounts.signingOut.size > 0 || Object.values(this.accounts.drains).some((row) => row.phase !== "failed"); }
+  get busy() { return this.mutations > 0 || this.settling.size > 0 || this.jobs.size > 0 || this.accounts.signingOut.size > 0 || Object.values(this.accounts.drains).some((row) => row.phase !== "failed"); }
   settled(id: string) { return this.pending.get(id) ?? Promise.resolve(); }
   signInResult(id: string, owner: string) {
     return this.results.get(id) ?? (this.pending.has(id) ? { ...this.registry.signInCapture(id, owner), state: "pending" as const }
@@ -131,12 +145,13 @@ export class AccountLifecycle {
   }
 
   resumeDrains() {
-    return this.exclusive(async () => {
+    const waits = Object.keys(this.accounts.drains).map((id) => this.hooks.glance?.(id) ?? Promise.resolve());
+    return Promise.all(waits).then(() => {}, () => {}).then(() => this.exclusive(async () => {
       for (const [id, drain] of Object.entries(this.accounts.drains)) {
         if (drain.phase !== "failed") await this.advanceDrain(id);
       }
       this.scheduleDrains();
-    }, false);
+    }, false));
   }
 
   useForBots(id: string) {
@@ -163,63 +178,77 @@ export class AccountLifecycle {
   }
 
   signIn(id: string, device: boolean, owner: string) {
-    return this.exclusive(async () => {
-      const destinations = Object.values(this.accounts.drains).filter((row) => row.destinationId === id);
-      if (destinations.some((row) => row.phase !== "signed-out") || (destinations.length > 0 && this.registry.accountAvailable(id))) throw new AccountError("This account is the destination of a pending removal");
-      const drain = this.accounts.drains[id];
-      if (drain?.phase === "failed") await this.accounts.clearDrain(id);
-      else if (drain) throw new AccountError("This account is draining");
-      const logins = this.registry.logins;
-      if (logins.joins(id, owner, this.registry.signInMode(id, device))) return this.registry.signInCapture(id, owner);
-      // Any other start replaces the waiting sign-in, so its pending job must not read as this account's active work.
-      if (logins.state(id) === "pending" && !this.registry.signingOutNow(id)) await this.registry.cancelSignIn(id);
-      const account = this.accounts.get(id);
-      if (!account) {
-        if (!this.accounts.isBase(id)) throw new AccountError("Unknown account", 404);
-        // A replaced sign-in first puts back the block it found.
-        await this.pending.get(id);
-        const blocked = this.registry.accountBlocked(id);
-        const home = this.promoHome(id);
-        const guarded = blocked || (home && codexPromoBlocked(home)) || this.accounts.snapshot.length > 0 || destinations.length > 0;
-        if (guarded) {
-          this.registry.blockAccount(id, true);
-          try {
-            if (await this.hooks.referenced(id, true) || await this.hooks.panesBusy?.(id, blocked && destinations.length === 0)) throw new AccountError("Finish this account's active work before signing in", 409, "account-busy");
-          } catch (error) {
-            this.registry.blockAccount(id, blocked);
-            throw error;
-          }
-        }
-        let capture;
-        try {
-          capture = await this.registry.startSignIn(id, device, owner, true);
-          if (!capture) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
-        } catch (error) { if (guarded) this.registry.blockAccount(id, blocked); throw error; }
-        const generation = logins.generation(id);
-        // Every device hears the end from here: reads never check a waiting sign-in.
-        const finished = logins.wait(id).then(async () => {
-          if (logins.generation(id) !== generation) return;
-          const state = logins.state(id);
-          const snapshot = state === "cancelled" ? undefined : await this.registry.settleSignIn(id, generation);
-          if (snapshot?.authenticated === true && home && logins.state(id) === "complete") clearCodexPromo(home);
-          if (guarded) this.registry.blockAccount(id, snapshot?.authenticated === true ? false : blocked);
-          if (snapshot?.authenticated === true) await this.accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
-          // Not awaited: this sign-in's end is awaited inside the queue.
-          if (snapshot?.authenticated === true) void this.foldBase(id, snapshot).catch(() => { console.error("Main could not move to the account holding its login"); });
-        }).catch(() => {
-          if (guarded) this.registry.blockAccount(id, blocked);
-          console.error("Account sign-in snapshot could not be refreshed");
-        }).finally(() => {
-          if (this.pending.get(id) === finished) this.pending.delete(id);
-          this.hooks.changed?.(id);
-        });
-        this.pending.set(id, finished);
-        return capture;
-      }
+    return this.unwrap(this.exclusive(() => this.signInNow(id, device, owner)));
+  }
+
+  private unwrap<T>(pending: Promise<T | Answer>): Promise<T> {
+    return pending.then((out) => out instanceof Answer ? out.later as Promise<T> : out);
+  }
+
+  /** A short job is not a hold: the press already waited for the one that was running. */
+  private async activeHold(id: string, activeOnly: boolean): Promise<string | boolean> {
+    const held = await this.hooks.referenced(id, activeOnly);
+    return shortJob(held) ? false : held;
+  }
+
+  /** The account is already blocked. Wait outside the queue for its short job, then run `run` there.
+   * `join` lets the next press of this account share that wait. A sign-out that answers later (Claude's check)
+   * is unwrapped after this queue turn ends, so the check can finish. */
+  private handoff<T>(id: string, run: () => Promise<T>, join = false): Promise<T> | Answer {
+    const glance = this.hooks.glance?.(id);
+    if (!glance) return run();
+    this.settling.set(id, (this.settling.get(id) ?? 0) + 1);
+    const later = glance.then(() => {}, () => {}).then(() => this.exclusive(() => run(), false)).then((out) => (
+      out instanceof Answer ? out.later : out
+    )).finally(() => {
+      const left = this.settling.get(id)! - 1;
+      if (left) this.settling.set(id, left);
+      else this.settling.delete(id);
+    });
+    if (join) {
+      this.glanced.set(id, later);
+      void later.then(() => {}, () => {}).finally(() => { if (this.glanced.get(id) === later) this.glanced.delete(id); });
+    }
+    return new Answer(later);
+  }
+
+  private async signInNow(id: string, device: boolean, owner: string) {
+    const destinations = Object.values(this.accounts.drains).filter((row) => row.destinationId === id);
+    if (destinations.some((row) => row.phase !== "signed-out") || (destinations.length > 0 && this.registry.accountAvailable(id))) throw new AccountError("This account is the destination of a pending removal");
+    const drain = this.accounts.drains[id];
+    if (drain?.phase === "failed") await this.accounts.clearDrain(id);
+    else if (drain) throw new AccountError("This account is draining");
+    const logins = this.registry.logins;
+    if (logins.joins(id, owner, this.registry.signInMode(id, device))) return this.registry.signInCapture(id, owner);
+    // Any other start replaces the waiting sign-in, so its pending job must not read as this account's active work.
+    if (logins.state(id) === "pending" && !this.registry.signingOutNow(id)) await this.registry.cancelSignIn(id);
+    const account = this.accounts.get(id);
+    const busy = new AccountError("Finish this account's active work before signing in", 409, "account-busy");
+    if (!account) {
+      if (!this.accounts.isBase(id)) throw new AccountError("Unknown account", 404);
+      // A replaced sign-in first puts back the block it found.
+      await this.pending.get(id);
       const blocked = this.registry.accountBlocked(id);
+      const home = this.promoHome(id);
+      const guarded = blocked || (home && codexPromoBlocked(home)) || this.accounts.snapshot.length > 0 || destinations.length > 0;
+      const start = () => this.startBaseSignIn(id, device, owner, blocked, home, guarded);
+      if (!guarded) return start();
       this.registry.blockAccount(id, true);
+      return this.handoff(id, async () => {
+        try {
+          if (await this.activeHold(id, true) || await this.hooks.panesBusy?.(id, blocked && destinations.length === 0)) throw busy;
+        } catch (error) {
+          this.registry.blockAccount(id, blocked);
+          throw error;
+        }
+        return start();
+      });
+    }
+    const blocked = this.registry.accountBlocked(id);
+    this.registry.blockAccount(id, true);
+    return this.handoff(id, async () => {
       try {
-        if (await this.hooks.referenced(id, true) || await this.hooks.panesBusy?.(id, account.state === "stopped" && destinations.length === 0)) throw new AccountError("Finish this account's active work before signing in", 409, "account-busy");
+        if (await this.activeHold(id, true) || await this.hooks.panesBusy?.(id, account.state === "stopped" && destinations.length === 0)) throw busy;
         this.accounts.openHome(id);
         return await this.begin(account, device, owner);
       } catch (error) {
@@ -228,6 +257,35 @@ export class AccountLifecycle {
         throw error;
       }
     });
+  }
+
+  private async startBaseSignIn(id: string, device: boolean, owner: string, blocked: boolean, home: string | undefined, guarded: boolean | string | undefined) {
+    const logins = this.registry.logins;
+    let capture;
+    try {
+      capture = await this.registry.startSignIn(id, device, owner, true);
+      if (!capture) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
+    } catch (error) { if (guarded) this.registry.blockAccount(id, blocked); throw error; }
+    const generation = logins.generation(id);
+    // Every device hears the end from here: reads never check a waiting sign-in.
+    const finished = logins.wait(id).then(async () => {
+      if (logins.generation(id) !== generation) return;
+      const state = logins.state(id);
+      const snapshot = state === "cancelled" ? undefined : await this.registry.settleSignIn(id, generation);
+      if (snapshot?.authenticated === true && home && logins.state(id) === "complete") clearCodexPromo(home);
+      if (guarded) this.registry.blockAccount(id, snapshot?.authenticated === true ? false : blocked);
+      if (snapshot?.authenticated === true) await this.accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
+      // Not awaited: this sign-in's end is awaited inside the queue.
+      if (snapshot?.authenticated === true) void this.foldBase(id, snapshot).catch(() => { console.error("Main could not move to the account holding its login"); });
+    }).catch(() => {
+      if (guarded) this.registry.blockAccount(id, blocked);
+      console.error("Account sign-in snapshot could not be refreshed");
+    }).finally(() => {
+      if (this.pending.get(id) === finished) this.pending.delete(id);
+      this.hooks.changed?.(id);
+    });
+    this.pending.set(id, finished);
+    return capture;
   }
 
   // Clears only through a successful sign-in; sessions, generation and Main stay.
@@ -260,11 +318,11 @@ export class AccountLifecycle {
   remove(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
     // A Main row's confirmation saves a removal that a restart finishes without the press: the login it showed is checked first.
     if (destinationId && login !== undefined) return this.registry.checkedLogin(id).then((now) => {
-      if (now === login) return this.removeNow(id, destinationId, from, login);
+      if (now === login) return this.unwrap(this.removeNow(id, destinationId, from, login));
       void this.registry.retryAccount(id).catch(() => { console.error("Account check could not be refreshed"); });
       throw loginChanged();
     });
-    return this.removeNow(id, destinationId, from, login).then((out) => out instanceof Answer ? out.later : out);
+    return this.unwrap(this.removeNow(id, destinationId, from, login));
   }
 
   private removeNow(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
@@ -273,6 +331,8 @@ export class AccountLifecycle {
     // A press while this engine's sign-out runs joins it and gets its answer.
     if (!destinationId && !this.accounts.get(id) && this.registry.signingOutNow(id)) return this.registry.signOut(id).then((success) => this.signedOutBase(success));
     return this.exclusive(async () => {
+      const joined = this.glanced.get(id);
+      if (joined) return new Answer(joined);
       this.mayEndSignIn(id, from);
       if (Object.values(this.accounts.drains).some((row) => row.destinationId === id)) throw new AccountError("This account is the destination of a pending removal");
       if (!destinationId && this.accounts.drains[id]) throw new AccountError("Use the recorded removal destination to retry explicitly");
@@ -289,7 +349,9 @@ export class AccountLifecycle {
         try { await this.accounts.drain(id, destinationId); }
         catch (error) { this.registry.blockAccount(id, blocked); throw error; }
         if (login !== undefined) this.drainLogins.set(id, login);
-        try { return await this.advanceDrain(id); } finally { this.scheduleDrains(); }
+        return this.handoff(id, async () => {
+          try { return await this.advanceDrain(id); } finally { this.scheduleDrains(); }
+        }, true);
       }
       const account = this.accounts.get(id);
       const lastExisting = !account && this.accounts.isBase(id) && !this.accounts.snapshot.some((row) => row.of === id);
@@ -308,14 +370,15 @@ export class AccountLifecycle {
         const guarded = this.accounts.snapshot.length > 0;
         const blocked = this.registry.accountBlocked(id);
         this.registry.blockAccount(id, true);
-        try {
-          const held = await this.hooks.referenced(id, true) || (await this.hooks.panesBusy?.(id) && "live panes");
-          if (held) throw signOutRefused(id, held, "This account is still used by a turn, helper or pane");
-        } catch (error) {
-          this.registry.blockAccount(id, blocked);
-          throw error;
-        }
-        return this.signOutThen(id, login, async (success) => {
+        return this.handoff(id, async () => {
+          try {
+            const held = await this.activeHold(id, true) || (await this.hooks.panesBusy?.(id) && "live panes");
+            if (held) throw signOutRefused(id, held === true ? true : held, "This account is still used by a turn, helper or pane");
+          } catch (error) {
+            this.registry.blockAccount(id, blocked);
+            throw error;
+          }
+          return this.signOutThen(id, login, async (success) => {
           // With no added accounts a signed-out base stays unblocked, as before.
           if (!guarded || success === "changed") this.registry.blockAccount(id, blocked);
           // Refused: a signed-out base that holds a login now is unblocked by reading it again. A line's check waits outside the account queue.
@@ -333,19 +396,21 @@ export class AccountLifecycle {
           }
           return {};
         });
+        }, true);
       }
       const blocked = this.registry.accountBlocked(id);
       this.registry.blockAccount(id, true);
-      try {
-        const held = await this.hooks.referenced(id, false);
-        if (held) throw signOutRefused(id, held, "This account is still used by a bot, pending choice, turn or pane");
-      } catch (error) {
-        this.registry.blockAccount(id, blocked);
-        throw error;
-      }
-      this.jobs.delete(id);
-      await this.registry.cancelSignIn(id);
-      return this.signOutThen(id, login, async (success) => {
+      return this.handoff(id, async () => {
+        try {
+          const held = await this.activeHold(id, false);
+          if (held) throw signOutRefused(id, held === true ? true : held, "This account is still used by a bot, pending choice, turn or pane");
+        } catch (error) {
+          this.registry.blockAccount(id, blocked);
+          throw error;
+        }
+        this.jobs.delete(id);
+        await this.registry.cancelSignIn(id);
+        return this.signOutThen(id, login, async (success) => {
         if (success === "changed") {
           this.registry.blockAccount(id, blocked);
           // Its own check redraws the row and verifies the login there now.
@@ -354,13 +419,14 @@ export class AccountLifecycle {
         }
         if (success !== true) {
           await this.accounts.stop(id);
-          throw new AccountError("Sign-out did not finish; the account is stopped", 502);
+          throw signOutFailed("Sign-out did not finish; the account is stopped");
         }
         // Where the press is answered with the outcome, the account stops only once the check found the login the row showed.
         if (!this.registry.queuesSignOut(id)) await this.accounts.stop(id);
         await this.discard(id);
         return {};
       });
+      }, true);
     });
   }
 
@@ -384,13 +450,13 @@ export class AccountLifecycle {
   private signedOutBase(success: boolean | "changed" | null) {
     if (success === "changed") throw loginChanged();
     if (success === null) throw new AccountError("Unknown engine sign-out", 404);
-    if (!success) throw new AccountError("Sign-out failed", 502);
+    if (!success) throw signOutFailed("Sign-out failed");
     return {};
   }
 
   observe(id: string, snapshot: ProviderSnapshot, generation?: number): Promise<void> {
     const account = this.accounts.get(id);
-    if (!account || this.accounts.signingOut.has(id) || this.accounts.drains[id] || (generation !== undefined && generation !== account.generation) || account.state !== "ready" || this.jobs.has(id)) return Promise.resolve();
+    if (!account || this.accounts.signingOut.has(id) || this.settling.has(id) || this.accounts.drains[id] || (generation !== undefined && generation !== account.generation) || account.state !== "ready" || this.jobs.has(id)) return Promise.resolve();
     if (snapshot.authenticated !== false && !(snapshot.authenticated === true && snapshot.accountIdentity)) {
       this.registry.holdUnverifiedAccount(id, snapshot);
       this.retry(account);
@@ -432,7 +498,8 @@ export class AccountLifecycle {
       throw error;
     }
     if (drain.phase === "draining") {
-      if (await this.hooks.referenced(id, true) || this.jobs.has(id) || await this.hooks.panesBusy?.(id)) return { state: "draining", destinationId: drain.destinationId };
+      const held = await this.hooks.referenced(id, true);
+      if ((held && !shortJob(held)) || this.jobs.has(id) || await this.hooks.panesBusy?.(id)) return { state: "draining", destinationId: drain.destinationId };
       await this.registry.cancelSignIn(id);
       await this.accounts.drain(id, drain.destinationId, "logout");
       const login = this.drainLogins.get(id);
@@ -449,7 +516,7 @@ export class AccountLifecycle {
         }
         if (success !== true) {
           await this.accounts.drain(id, drain.destinationId, "failed");
-          throw new AccountError("Sign-out did not finish; the account is stopped", 502);
+          throw signOutFailed("Sign-out did not finish; the account is stopped");
         }
         await this.accounts.drain(id, drain.destinationId, "signed-out");
         return this.finishDrain(id, drain.destinationId, destination);
@@ -457,7 +524,7 @@ export class AccountLifecycle {
         // A logout that rejects (another sign-in of this engine still running) fails the removal, as before.
         if (this.accounts.drains[id]?.phase !== "logout") throw error;
         await this.accounts.drain(id, drain.destinationId, "failed");
-        throw new AccountError("Sign-out did not finish; the account is stopped", 502);
+        throw signOutFailed("Sign-out did not finish; the account is stopped");
       });
     }
     return this.finishDrain(id, drain.destinationId, destination);

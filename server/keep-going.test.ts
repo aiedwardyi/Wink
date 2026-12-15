@@ -418,18 +418,46 @@ describe("KeepGoing rules block", () => {
 });
 
 describe("KeepGoing set_keep_going", () => {
-  it("refuses on from a turn the user did not start", () => {
+  it("refuses on from another thread", () => {
     const h = harness();
-    h.keepGoing.turnStarted("b1", "t1", false);
-    expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet)).toEqual({ error: expect.stringContaining("user") });
     h.keepGoing.turnStarted("b1", "t1", true);
     expect(h.keepGoing.fromTool("b1", "t2", true, h.state.packet)).toHaveProperty("error");
     expect(h.keepGoing.view("b1")).toBeNull();
   });
 
-  it("approves the task from a turn the user started", async () => {
+  it.each(["no-progress", "bot-paused", "off"] as const)("leaves the user's own message to turn it back on after %s", async (held) => {
     const h = harness();
-    h.keepGoing.turnStarted("b1", "t1", true);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    if (held === "no-progress") {
+      await h.keepGoing.check("b1");
+      await h.keepGoing.check("b1");
+      h.state.now++;
+      await h.keepGoing.check("b1");
+    } else if (held === "off") h.keepGoing.disable("b1", true);
+    else h.keepGoing.pause("b1", held);
+    const before = h.keepGoing.view("b1");
+    expect(before).toEqual(held === "off" ? null : { paused: held });
+    const reloaded = new KeepGoing(h.deps);
+    reloaded.turnStarted("b1", "t1", false);
+    expect(reloaded.fromTool("b1", "t1", true, h.state.packet)).toEqual({ error: expect.stringContaining("the user typed") });
+    expect(reloaded.view("b1")).toEqual(before);
+    reloaded.turnStarted("b1", "t1", true);
+    expect(reloaded.fromTool("b1", "t1", true, h.state.packet)).toEqual({ ok: true });
+    expect(reloaded.view("b1")).toEqual({ paused: null });
+  });
+
+  it("turns back on from any turn after the bot switched it off", () => {
+    const h = harness();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.keepGoing.turnStarted("b1", "t1", false);
+    expect(h.keepGoing.fromTool("b1", "t1", false, null)).toEqual({ ok: true });
+    expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet)).toEqual({ ok: true });
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+  });
+
+  it.each([false, true])("approves the task from any turn in the bot's own chat (user turn %s)", async (byUser) => {
+    const h = harness();
+    h.keepGoing.turnStarted("b1", "t1", byUser);
     expect(h.keepGoing.fromTool("b1", "t1", true, h.state.packet)).toEqual({ ok: true });
     expect(h.keepGoing.view("b1")).toEqual({ paused: null });
     setPlan(h, [{ step: "Write tests", status: "done" }, { step: "Build UI", status: "pending" }, { step: "Re-walk demo", status: "pending" }]);

@@ -8,28 +8,43 @@ const notification = item => item.type === "notification" && item.status === "co
   (["delegated_task", "subagent"].includes(item.source?.kind) ||
    (item.source?.kind === "background_task" && item.source.work === "subagent"));
 
-export function createWorkers(botId, threadId, publish, onItems) {
+export function createWorkers(botId, threadId, publish, onItems, providers = () => []) {
   let attached;
+  const children = new Set();
   function attach(projection, scope) {
     if (attached === projection || scope.threadId !== threadId) return;
     attached = projection;
+    children.clear();
     const native = scope.t3ThreadId;
     const tasks = new Map();
     const items = new Map();
     const wakes = new Set();
+    const finishing = new Map();
+    const replyActive = id => !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(projection.run(id)?.status);
     const tracker = createHelperTracker({
       publish(row) {
         const task = tasks.get(row.taskId);
+        if (row.childThreadId) children.add(row.childThreadId);
         const prompt = clean(task.prompt);
+        const provider = providers().find(p => p.instanceId === row.providerInstanceId);
+        const model = clean(task.executedModel ?? task.model);
+        const option = provider?.models.options.find(o => o.id === model);
         const title = clean(row.title) || prompt?.split("\n", 1)[0] || "Helper";
-        publish({
+        const finished = row.state === "done" || row.state === "ended";
+        const message = {
           id: key(native, row.runId, row.taskId), role: "bot", kind: "launch", at: row.startedAt ?? Date.now(),
           helper: {
-            title: title.slice(0, 120), driver: row.driver, model: clean(task.executedModel ?? task.model),
+            ...(finished && { replyActive: replyActive(row.runId) }),
+            ...(row.state === "failed" && { failedAt: Date.parse(task.completedAt ?? task.updatedAt) || row.startedAt }),
+            childThreadId: row.childThreadId, title: title.slice(0, 120), providerInstanceId: row.providerInstanceId,
+            driver: provider?.driverKind ?? row.driver, model, modelLabel: clean(option?.label),
             state: row.status === "pending" ? "starting" : row.state,
             prompt, progress: clean(row.progress), result: clean(row.result ?? row.error),
           },
-        });
+        };
+        if (message.helper.replyActive) finishing.set(message.id, { runId: row.runId, message });
+        else finishing.delete(message.id);
+        publish(message);
       },
       // T3 owns completion delivery. Sending a second prompt here would duplicate the wake.
       onResult() {},
@@ -78,6 +93,7 @@ export function createWorkers(botId, threadId, publish, onItems) {
     }
 
     projection.watchWorkers(frames => {
+      if (attached !== projection) return;
       onItems?.(frames, projection);
       const changed = new Set();
       for (const frame of frames) {
@@ -95,8 +111,13 @@ export function createWorkers(botId, threadId, publish, onItems) {
         const runId = type === "run.updated" ? payload.id : payload.runId;
         if (wakes.has(runId)) changed.add(runId);
       }
+      for (const [id, { runId, message }] of finishing) {
+        if (replyActive(runId)) continue;
+        finishing.delete(id);
+        publish({ ...message, helper: { ...message.helper, replyActive: false } });
+      }
       for (const runId of changed) answer(runId);
     });
   }
-  return { attach };
+  return { attach, children };
 }

@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 
-import { useActiveCall } from "@/lib/live-call/active";
+import { useActiveCall, useCallNote } from "@/lib/live-call/active";
 import { lazyView } from "@/lib/stale-build";
 
 const LiveCallHost = lazyView(() => import("./LiveCallBar").then((m) => ({ default: m.LiveCallHost })));
@@ -13,5 +13,7 @@ export function CallHostSlot() {
 }
 
 export function CallWidgetSlot(props: { narrow?: boolean; className?: string }) {
-  return useActiveCall() ? <Suspense fallback={null}><CallWidget {...props} /></Suspense> : null;
+  const note = useCallNote();
+  const failure = note && !note.inChat ? note : undefined;
+  return useActiveCall() || failure ? <Suspense fallback={null}><CallWidget {...props} failure={failure} /></Suspense> : null;
 }

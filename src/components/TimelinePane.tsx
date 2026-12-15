@@ -463,7 +463,9 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept }: { days: {
     view.current = kept;
     pinned.current = kept.y <= box.clientHeight - height + 1;
     sheet.current!.style.transform = `translate(${kept.x}px, ${kept.y}px) scale(${kept.scale})`;
-    zoom.current!.textContent = `${Math.round(kept.scale * 100)}%`;
+    // the text changes in place, since a new text node makes the side pane's :has() rule restyle every pick on each move
+    const label = zoom.current!.firstChild ?? zoom.current!.appendChild(document.createTextNode(""));
+    label.nodeValue = `${Math.round(kept.scale * 100)}%`;
   }, []);
 
   // will-change pins the sheet's bitmap at the scale it first painted, so it is set only while a drag or glide moves it.

@@ -14,7 +14,7 @@ import type { WorkerSource } from "./WorkerRows";
 
 export function useChatWorkers(id: string, rows: Message[], history: Message[] | undefined, enabled: boolean) {
   const { state, dispatch } = useStore();
-  const runs = useMemo(() => chatWorkers(rows, history), [rows, history]);
+  const runs = useMemo(() => chatWorkers(rows, history, state.instances), [rows, history, state.instances]);
   const live = useLivePanes(id, enabled && runs.some(run => run.sessionId),
     state.terminalPanes[id]?.join("\n") ?? "", runs.map(row => row.sessionId).join("\n"), dispatch, runs);
   const panes = runs.length ? live : null;

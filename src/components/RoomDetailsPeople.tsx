@@ -70,7 +70,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
     return { code: result.code, short: result.short };
   };
 
-  // Phone Access off asks only after a tap on Invite, never on open.
+  // Connect from my devices off asks only after a tap on Invite, never on open.
   const invite = async (tapped: boolean, turnedOn = false) => {
     setBusy(true);
     setProblem(null);

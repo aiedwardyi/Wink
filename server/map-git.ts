@@ -240,10 +240,13 @@ export async function mapRepoFiles(cwd: string, workingTree = false): Promise<st
 
 interface MapLatest { path?: string; at: number }
 
-export async function latestMapFile(cwd: string, files: readonly MapFile[]): Promise<MapLatest> {
+// Stamps each file with its own edit time too, so a reader re-reads only the diffs that changed.
+// A write the watcher heard counts from when it was heard: a tool can put the old mtime back, and some file systems keep it to 1 or 2 s.
+export async function latestMapFile(cwd: string, files: readonly MapFile[], heard?: ReadonlyMap<string, number>): Promise<MapLatest> {
   let latest: MapLatest = { at: 0 };
   for (const file of files) {
     const at = await stat(resolve(cwd, file.path)).then(value => value.mtimeMs, () => 0);
+    file.editedAt = Math.max(at, heard?.get(file.path) ?? 0);
     if (!latest.path || at > latest.at) latest = { path: file.path, at };
   }
   return latest;

@@ -392,6 +392,15 @@ export class ProviderRegistry {
   }
   /** Its sign-out waits in the login's line of checks, which may take as long as a check does. */
   queuesSignOut(id: string) { return Boolean(this.get(id)?.afterSignInCheck); }
+  /** The sign-in check or model-list refresh already running. A press waits for this one, then goes on. */
+  glance(id: string): Promise<void> | undefined {
+    const pending: Promise<unknown>[] = [];
+    const probe = this.queuesSignOut(id) ? undefined : this.probing.get(id);
+    if (probe) pending.push(probe);
+    const models = this.modelRefreshInFlight.get(id);
+    if (models) pending.push(models);
+    return pending.length ? Promise.all(pending).then(() => {}) : undefined;
+  }
   invalidateAccount(id: string) { this.holdIdentity(id, "account"); this.get(id)?.invalidateAccount?.(); this.forget(id); }
 
   /** Warm helpers for this instance stay unadoptable until a later probe settles who is signed in. */

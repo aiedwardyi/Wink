@@ -1,0 +1,22 @@
+[data-wink-inner] [data-chat-composer-main-surface] {
+  position: relative;
+  --color-accent: var(--primary);
+  --color-edge: var(--border);
+}
+
+/* Menus can be mounted outside the chat root. */
+html[data-orbit-idle] body *,
+html[data-orbit-idle] body *::before,
+html[data-orbit-idle] body *::after {
+  animation-play-state: paused !important;
+}
+
+/* Boxy takes precedence over the theme's own bubble corners. */
+html[data-shape="boxy"] body :is(
+  [class*="rounded"], button, input, textarea, select, [role="button"], [role="menu"], [role="menuitem"],
+  [role="dialog"], [role="listbox"], [role="option"], [role="tooltip"], [data-user-message-bubble],
+  [data-assistant-citation-source], [data-chat-composer-main-surface], [data-chat-composer-surface],
+  pre, code, blockquote, img, picture, video, [data-orbit-rainbow]
+) {
+  border-radius: 0 !important;
+}

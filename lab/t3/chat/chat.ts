@@ -8,6 +8,7 @@ import { redactSecrets, redactSecretsInText, StreamSecretMasker } from "../../..
 import type { Bot, InstanceInfo, Message, ModelSelection } from "../../../src/state/store-types.ts";
 
 export type Send = {
+  spoken?: boolean;
   internal?: boolean;
   threadId: string;
   messageId: string;
@@ -18,8 +19,9 @@ export type Send = {
   effort?: ModelSelection["effort"];
   mode: "queue" | "steer";
 };
-export type Receipt = { runId: string; delivery: "started" | "queued" | "steered" | "restarted"; providerInstanceId?: string };
+export type Receipt = { runId: string; delivery: "started" | "queued" | "steered" | "restarted"; providerInstanceId?: string; userMessageId?: string };
 export type RunEvent = {
+  answerMessageId?: string;
   usage?: { input: number; output: number; cachedInput?: number };
   threadId: string;
   messageId: string;
@@ -370,7 +372,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     endOutput(turn);
     if (output && event.text) event = { ...event, text: redactSecretsInText(event.text) };
     if (event.type === "done" && typeof event.text === "string") {
-      append({ id: randomUUID(), role: "bot", kind: "text", text: event.text, at: Date.now() });
+      const call = turn.row.call;
+      append({ id: randomUUID(), role: "bot", kind: "text", text: event.text, at: Date.now(),
+        ...(call?.sameBot && { call: { ...call, messageId: event.answerMessageId } }) });
     } else if (event.type === "error" || event.type === "done") {
       if (event.type === "error" && event.connectionLost) keepPartial(turn);
       append({ id: randomUUID(), role: "bot", kind: "activity", at: Date.now(),
@@ -433,7 +437,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     unacknowledged.set(sendId, { signature, events: early });
     const startedAt = Date.now();
     const receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
-      ...(display && { internal: true }),
+      // A spoken message has a call tag but is still a visible user send.
+      ...(display && (display.call && display.text === undefined && !display.hidden ? { spoken: true } : { internal: true })),
       ...(replyToId && { replyToId }),
       engine: target.instanceId, model: target.model,
       ...(target.effort !== undefined && { effort: target.effort }) }, requester).catch(error => {
@@ -448,7 +453,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       trialSelection: target,
       id: sendId, sendId, text: display?.hidden ? "" : display?.text ?? text, role: "user", kind: "text", at: Date.now(),
       ...(display?.from && { from: display.from }), ...(display?.comm && { comm: display.comm }),
-      ...(display?.call && { call: display.call }),
+      ...(display?.call && { call: { ...display.call, messageId: receipt.userMessageId } }),
       ...(replyToId && { replyToId }),
       parentId: fork?.parentId, waited: deliver === "after" || undefined,
     };

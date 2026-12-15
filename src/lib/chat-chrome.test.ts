@@ -57,7 +57,9 @@ function classTokens(markup: string): Set<string> {
 
 describe("assistant message action bar", () => {
   const bubbleFn = chatBubble.slice(chatBubble.indexOf("const Bubble = memo("));
-  const botRow = classTokens(bubbleFn.split("data-message-hover-actions").at(-1) ?? "");
+  const bar = chatBubble.slice(chatBubble.indexOf("data-message-hover-actions"))
+    .match(/className=\{cn\(\s*"([^"]+)",\s*user \? "[^"]+" : "([^"]+)"/);
+  const botRow = new Set(`${bar?.[1]} ${bar?.[2]}`.split(/\s+/));
 
   it("docks under the message instead of floating mid-scroll", () => {
     expect(botRow.has("absolute")).toBe(true);
@@ -73,7 +75,8 @@ describe("assistant message action bar", () => {
   });
 
   it("reserves its band so it cannot cover the timestamp or the reaction chips", () => {
-    expect(bubbleFn).toContain('className={cn("relative w-fit max-w-[min(42rem,78%)] pb-8", !user && "max-sm:max-w-full!")}');
+    expect(bubbleFn).toContain("className={bubbleBodyClass(user)}");
+    expect(chatBubble).toContain('cn("relative w-fit max-w-[min(42rem,78%)]", actions && "pb-8", !user && "max-sm:max-w-full!")');
     expect(bubbleFn).not.toContain("top-full");
   });
 });

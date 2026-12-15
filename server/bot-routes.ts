@@ -243,7 +243,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (body.on) {
         resumePaneWakes(bot.id);
         keepGoing.enable(bot.id, bot.threadId, taskPacketForWrite(bot.threadId));
-      } else keepGoing.disable(bot.id);
+      } else keepGoing.disable(bot.id, true);
       const visible = wireBot(bot);
       broadcast({ kind: "bot", bot: visible });
       return json(res, 200, { bot: visible });

@@ -58,6 +58,14 @@ async function show(messages: Message[], onMessageMenu: (menu: MessageMenuReques
 const contextMenu = (el: Element) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
 
 describe("a host room line reads like a 1:1 line", () => {
+  it("reserves the outgoing bubble for me and uses the chat's bot label and phone width", async () => {
+    const from = { botId: "b1", name: "Helper", color: "blue" } as const;
+    const host = await show([mine, theirs, { id: "answer", role: "bot", kind: "text", at: day + 70_000, text: "Ready", from }]);
+    expect.soft([...host.querySelectorAll("[data-orbit-message]")].map(row => row.getAttribute("data-orbit-message"))).toEqual(["user", "peer", "bot"]);
+    expect.soft(host.querySelector('[data-mid="answer"] [data-room-speaker].orbit-message-speaker')?.textContent).toBe(from.name);
+    expect(host.querySelector('[data-orbit-message="bot"] [data-orbit-message-body]')?.classList.contains("max-sm:max-w-full!")).toBe(true);
+  });
+
   it("folds a long own message behind Show full message", async () => {
     const host = await show([{ ...mine, text: "word ".repeat(200) }]);
     const row = host.querySelector('[data-mid="u1"]')!;

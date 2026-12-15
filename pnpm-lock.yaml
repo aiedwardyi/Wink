@@ -13,6 +13,9 @@ importers:
 
   .:
     dependencies:
+      '@noble/hashes':
+        specifier: 2.3.0
+        version: 2.3.0
       '@peculiar/x509':
         specifier: 1.14.3
         version: 1.14.3

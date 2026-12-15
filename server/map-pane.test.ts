@@ -342,7 +342,7 @@ it("does no work before opening, refreshes from real edit events, and stops on c
   const againAbort = new AbortController();
   const again = await fetch(`${url}/live`, { signal: againAbort.signal });
   const first = new TextDecoder().decode((await again.body!.getReader().read()).value);
-  expect(JSON.parse(first.split("\n\n")[0].slice(6)).workers[0].files).toEqual([{ path: "file.ts", added: 1, removed: 1, ranges: [[1, 1]] }]);
+  expect(JSON.parse(first.split("\n\n")[0].slice(6)).workers[0].files).toEqual([{ path: "file.ts", added: 1, removed: 1, ranges: [[1, 1]], editedAt: expect.any(Number) }]);
   againAbort.abort();
 });
 
@@ -473,6 +473,58 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   expect((await fetch(`${url}/file?worker=pane-a&path=file.ts`)).status).toBe(200);
   expect(paths(await again.next())).toEqual(["file.ts", "added.ts"]);
   await vi.waitFor(async () => expect(await listed()).toMatchObject({ paths: ["added.ts", "file.ts"] }));
+  again.close();
+});
+
+it("stamps a rewrite that keeps a file's line counts and its mtime anew, and keeps that stamp after other edits and a reopen", async () => {
+  const { root, base } = repo();
+  writeFileSync(join(root, "other.ts"), "const other = 1;\n");
+  // A tool that restores the mtime, or a file system with 2 s mtimes: both writes carry one mtime.
+  const tick = new Date(Math.floor(Date.now() / 2000) * 2000 - 10_000);
+  const write = (text: string) => { writeFileSync(join(root, "file.ts"), text); utimesSync(join(root, "file.ts"), tick, tick); };
+  write("const v1 = 1;\n");
+  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }], subscribe: () => () => {} });
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    if (url.pathname === "/live") streams.push(res);
+    void feature.handle(req, res, "bot", url.pathname.slice(1), url);
+  });
+  servers.push(server);
+  const url = `http://127.0.0.1:${await listenLocal(server)}`;
+  const live = async () => {
+    const abort = new AbortController();
+    const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
+    let buffered = "";
+    const next = async (): Promise<MapSnapshot> => {
+      while (!buffered.includes("\n\n")) buffered += new TextDecoder().decode((await reader.read()).value);
+      const end = buffered.indexOf("\n\n");
+      const data = JSON.parse(buffered.slice(6, end));
+      buffered = buffered.slice(end + 2);
+      return data;
+    };
+    return { next, close: () => abort.abort() };
+  };
+  const stamp = (data: MapSnapshot) => data.workers[0]?.files.find(file => file.path === "file.ts")?.editedAt;
+  const first = await live();
+  let last = await first.next();
+  const edit = async (change: () => void) => {
+    const before = last.workers[0].editedAt;
+    change();
+    do last = await first.next(); while (last.workers[0].editedAt <= before);
+    return stamp(last);
+  };
+  const v1 = stamp(last);
+  expect(v1).toBeTypeOf("number");
+  // The compared commit goes with the stamps: a diff changes when it moves even if the file does not.
+  expect(last.workers[0].fork).toBe(base);
+  const v2 = await edit(() => write("const v2 = 1;\n"));
+  expect(v2).not.toBe(v1);
+  expect(await edit(() => writeFileSync(join(root, "other.ts"), "const other = 2;\n"))).toBe(v2);
+  first.close();
+  await vi.waitFor(async () => expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404));
+  const again = await live();
+  expect(stamp(await again.next())).toBe(v2);
+  expect(stamp(await again.next())).toBe(v2);
   again.close();
 });
 

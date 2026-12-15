@@ -5,13 +5,6 @@ import { Refusal } from "../../lab/t3/chat/chat.ts";
 export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
   const preparing = new Map();
   const native = new Set();
-  // A run typed in the chat screen holds the bot until it ends, like one sent through write().
-  function hold({ id, threadId }, running) {
-    if (running) {
-      native.add(threadId);
-      if (!writers.has(id)) writers.set(id, threadId);
-    } else native.delete(threadId);
-  }
   function idle({ id, threadId }) {
     if (!native.has(threadId) && !preparing.has(id) && writers.get(id) === threadId) writers.delete(id);
   }
@@ -32,5 +25,67 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
       if (!chat.snapshot().bots[0].busy) idle(bot);
     }
   }
-  return { write, hold, idle, writer: id => writers.get(id) };
+  function page(bot, chat, host, run, prepare) {
+    const { id, threadId } = bot;
+    const held = new Map();
+    const refresh = new Set();
+    function claim(messageId, engine, confirmed = true) {
+      const owner = host();
+      const prior = held.get(messageId);
+      if (prior && prior.owner === owner && prior.engine === engine) {
+        prior.confirmed ||= confirmed;
+        return;
+      }
+      const release = owner.retain?.(engine);
+      prior?.release?.();
+      held.set(messageId, { owner, engine, release, confirmed });
+      native.add(threadId);
+      if (!writers.has(id)) writers.set(id, threadId);
+    }
+    function release(messageId) {
+      held.get(messageId)?.release?.();
+      if (!held.delete(messageId) || held.size) return;
+      native.delete(threadId);
+      if (!chat().snapshot().bots[0].busy) idle(bot);
+      for (const callback of refresh) callback();
+      refresh.clear();
+    }
+    return {
+      claim, release, run,
+      afterReply(callback) {
+        if (held.size) refresh.add(callback);
+        else callback();
+        return () => refresh.delete(callback);
+      },
+      close() { for (const key of held.keys()) release(key); },
+      resume(work, through) {
+        return run(() => write(bot, chat(), async () => {
+          const selection = chat().snapshot().bots[0].modelSelection;
+          prepare?.(bot, {}, selection);
+          await work();
+          // A command receipt can arrive before the projection claims the actual message.
+          const key = Symbol();
+          claim(key, selection.instanceId);
+          const cancel = () => release(key);
+          cancel.accepted = sequence => {
+            if (Number.isInteger(sequence)) void through(sequence).then(cancel, cancel);
+            else cancel();
+          };
+          return cancel;
+        }));
+      },
+      dispatch(payload, work) {
+        return run(() => write(bot, chat(), async () => {
+          prepare?.(bot, {}, chat().snapshot().bots[0].modelSelection, payload.text);
+          const prepared = await work();
+          const key = payload.messageId;
+          if (!key || prepared?.replay || held.has(key)) return;
+          claim(key, payload.modelSelection.instanceId, false);
+          const pending = held.get(key);
+          return () => { if (!pending.confirmed && held.get(key) === pending) release(key); };
+        }));
+      },
+    };
+  }
+  return { write, page, idle, writer: id => writers.get(id) };
 }

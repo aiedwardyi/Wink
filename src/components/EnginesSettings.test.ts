@@ -578,12 +578,45 @@ it.each(["en", "ko"] as const)("shows a failed sign-out and allows retry in %s",
   try {
     await act(async () => root.render(createElement(EngineRow, { instance: grok, onUpdated })));
     await act(async () => host.querySelector("button")!.click());
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe(locale === "en" ? "Didn't finish. Try again." : "완료되지 않았어요. 다시 시도하세요.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(locale === "en" ? "Couldn't sign out. Try again." : "로그아웃하지 못했어요. 다시 시도해 주세요.");
     expect(host.querySelector("button")!.disabled).toBe(false);
     // The row is refreshed after the failure too, with no extra tap.
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(String(fetch.mock.calls[1][0])).toContain("/api/instances?refresh=1");
     expect(onUpdated).toHaveBeenCalledExactlyOnceWith(grok);
+    await act(async () => host.querySelector("button")!.click());
+    const posts = fetch.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts.every((call) => String(call[0]).includes("/sign-out"))).toBe(true);
+    expect(host.querySelector("button")!.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    fetch.mockRestore();
+    applyLocale("en");
+  }
+});
+
+it.each([
+  ["en", "helper-open", "A Gemini helper is still open. Close it in Workers first."],
+  ["ko", "helper-open", "Gemini 작업자가 아직 열려 있어요. 작업자에서 먼저 닫아 주세요."],
+  ["en", "still-working", "Gemini is still working. Try again when it's done."],
+  ["ko", "still-working", "Gemini이(가) 아직 작업 중이에요. 끝나면 다시 시도해 주세요."],
+  ["en", "sign-out-failed", "Couldn't sign out. Try again."],
+  ["ko", "sign-out-failed", "로그아웃하지 못했어요. 다시 시도해 주세요."],
+] as const)("shows a %s sign-out refusal for %s", async (locale, code, text) => {
+  applyLocale(locale);
+  const gemini = instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", install: { logout: ["logout"] } });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => init?.method === "POST"
+    ? new Response(JSON.stringify({ error: "held", code }), { status: code === "sign-out-failed" ? 502 : 409 })
+    : new Response(JSON.stringify({ instances: [gemini] })));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(EngineRow, { instance: gemini })));
+    await act(async () => host.querySelector("button")!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(text);
+    expect(host.querySelector('[role="alert"]')?.textContent).not.toContain("Antigravity");
+    expect(String(fetch.mock.calls[1][0])).toContain("/api/instances?refresh=1");
   } finally {
     await act(async () => root.unmount());
     fetch.mockRestore();

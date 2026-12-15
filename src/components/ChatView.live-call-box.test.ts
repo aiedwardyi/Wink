@@ -1,17 +1,21 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { StoreProvider, type Bot } from "@/state/store";
 import { applyLocale } from "@/lib/i18n";
+import { currentCall } from "@/lib/call";
+import { reloadHeld } from "@/lib/reload-hold";
 import { LiveCall } from "@/lib/live-call/controller";
 import { initialDesktopCapabilities } from "@/lib/desktop";
 import type { LiveEvents } from "@/lib/live-call/engine";
 
 import { LONG_PRESS_MS } from "@/lib/use-touch-drag";
-import { CallHostSlot } from "./CallSlots";
-import { ChatView } from "./ChatView";
+import { CallHostSlot, warmCallSlots } from "./CallSlots";
+import { ChatView, warmCallViews } from "./ChatView";
+import T3Screen from "./T3Screen";
+import { WORDS } from "./LiveCallBar";
 import * as desktop from "./DesktopCapabilities";
 
 const fakes = vi.hoisted(() => ({ engines: [] as Array<{ events: LiveEvents; texts: string[] }>, level: 0, micError: "", capture: vi.fn(), frame: undefined as ((pcm: ArrayBuffer) => void) | undefined, config: undefined as (() => Promise<Response>) | undefined, token: undefined as (() => Response | Promise<Response>) | undefined, messages: undefined as (() => Response) | undefined, key: false, played: undefined as boolean | undefined, sse: undefined as { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined }));
@@ -60,6 +64,10 @@ const posts: string[] = [];
 const fetchImpl = async (input: RequestInfo | URL) => {
   const path = String(input);
   posts.push(path);
+  if (path.startsWith("/api/t3/screen?")) {
+    const id = new URL(path, location.href).searchParams.get("botId");
+    return Response.json({ url: `/api/t3/screen/${id}/native/`, threadId: "native" });
+  }
   if (path === "/api/config") return fakes.config ? fakes.config() : Response.json({ gemini: { configured: false }, features: { voiceCalls: true } });
   if (path.endsWith("/call/token") && fakes.token) return fakes.token();
   if (path.endsWith("/call/token")) return Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" });
@@ -68,14 +76,14 @@ const fetchImpl = async (input: RequestInfo | URL) => {
   return new Response("{}", { status: 404 });
 };
 
-async function saveKey(configured = true) {
+async function saveKey(configured = true, answer = "gemini") {
   fakes.key = true;
   await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "qa:1" }), lastEventId: "qa:1" }));
-  await vi.waitFor(() => expect(posts.some((path) => path.startsWith("/api/bots?"))).toBe(true));
-  await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", gemini: { configured }, features: { voiceCalls: true } }), lastEventId: "qa:2" }));
+  expect(posts.some((path) => path.startsWith("/api/bots?"))).toBe(true);
+  await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", gemini: { configured }, features: { voiceCalls: true }, liveCall: { answer } }), lastEventId: "qa:2" }));
 }
 
-async function mount(key = false, mic = true) {
+async function mount(key = false, mic = true, answer = "gemini", View: React.ComponentType<{ bot: Bot }> = ChatView) {
   vi.stubGlobal("EventSource", class { onmessage = null; constructor() { fakes.sse = this; } close() {} });
   vi.stubGlobal("fetch", vi.fn(fetchImpl));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -83,11 +91,12 @@ async function mount(key = false, mic = true) {
   if (mic) Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({}) } });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const host = document.createElement("div");
-  document.body.append(host);
+  if (View !== T3Screen) document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot: atlas }), createElement(CallHostSlot))));
-  if (!fakes.config) await saveKey(key);
-  return { host, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
+  const render = (bot: Bot) => act(async () => root.render(createElement(StoreProvider, null, createElement(View, { bot }), createElement(CallHostSlot))));
+  await render(atlas);
+  if (!fakes.config) await saveKey(key, answer);
+  return { host, render, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
 
 const frame = (host: HTMLElement) => host.querySelector<HTMLElement>("[data-orbit-composer-frame]")!;
@@ -137,7 +146,93 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "mediaDevices");
 });
 
+const markup = '<div id="root"><div data-chat-composer-main-surface><textarea data-testid="composer-editor"></textarea><div data-chat-composer-actions="right"><button type="submit"></button></div></div></div>';
+
+async function loadCallPage(host: HTMLElement, id = atlas.id) {
+  const iframe = host.querySelector<HTMLIFrameElement>(`iframe[data-t3-screen="${id}"]`)!;
+  const page = document.body.appendChild(document.createElement("iframe"));
+  onTestFinished(() => page.remove());
+  const doc = page.contentDocument!;
+  Object.defineProperty(iframe, "contentDocument", { value: doc });
+  Object.defineProperty(doc.defaultView!, "frameElement", { value: page });
+  if (!document.fonts) {
+    Object.defineProperty(document, "fonts", { configurable: true, value: new Set() });
+    onTestFinished(() => { Reflect.deleteProperty(document, "fonts"); });
+  }
+  Object.defineProperty(doc, "location", { value: new URL("/lab/native", location.href) });
+  doc.documentElement.dataset.winkScreen = iframe.getAttribute("src")!;
+  doc.body.innerHTML = markup;
+  await act(async () => { iframe.dispatchEvent(new Event("load")); });
+  return doc;
+}
+
 describe("call button in the message box", () => {
+  it("keeps one live call across composer replacements and returns focus to the editor on End", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      expect(button(host, "Call Atlas")?.title).toBe("Call Atlas");
+      await act(async () => button(host, "Call Atlas")!.click());
+      await vi.waitFor(() => expect(fakes.engines).toHaveLength(1));
+      await act(async () => fakes.engines[0].events.ready());
+      await act(async () => { doc.body.innerHTML = markup; });
+      expect(host.querySelectorAll("[data-call-end]")).toHaveLength(1);
+      expect(doc.querySelectorAll("[data-wink-call-slot]")).toHaveLength(1);
+      const key = (type: string) => doc.querySelector("textarea")!.dispatchEvent(new KeyboardEvent(type, {
+        code: "AltLeft", key: "Alt", bubbles: true, cancelable: true, ctrlKey: true, altKey: type === "keydown",
+      }));
+      const paused = vi.spyOn(fakes.engines[0] as typeof fakes.engines[number] & { audioPaused(): void }, "audioPaused");
+      await act(async () => { key("keydown"); key("keyup"); });
+      expect(paused).toHaveBeenCalledOnce();
+      const gear = host.querySelector<HTMLButtonElement>("[data-call-tap] button")!;
+      expect(gear.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+      await act(async () => gear.click());
+      expect(document.querySelector("[data-call-settings-menu]")).not.toBeNull();
+      await act(async () => button(host, "End")!.click());
+      expect(document.querySelector("[data-call-settings-menu]")).toBeNull();
+      expect(doc.activeElement).toBe(doc.querySelector("textarea"));
+      await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:3", features: { voiceCalls: false } }), lastEventId: "qa:3" }));
+      expect(button(host, "Call Atlas")).toBeNull();
+      expect(doc.querySelector("[data-wink-call-slot]")).toBeNull();
+    } finally { await unmount(); }
+  });
+
+  it("keeps the call on its own bot while the next page loads and asks before switching", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, render, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const first = await loadCallPage(host);
+      await act(async () => button(host, "Call Atlas")!.click());
+      await act(async () => fakes.engines[0].events.ready());
+      await render({ ...atlas, id: "two", threadId: "second", name: "Sunny" });
+      expect(currentCall()).toBe(atlas.id);
+      expect(first.querySelector("[data-wink-call-slot]")).toBeNull();
+      await loadCallPage(host, "two");
+      expect(button(host, "End")).toBeNull();
+      await act(async () => button(host, "Call Sunny")!.click());
+      expect(document.body.textContent + host.textContent).toContain("Switch call");
+      expect(currentCall()).toBe(atlas.id);
+      await render(atlas);
+      await act(async () => button(host, "End")!.click());
+      expect(currentCall()).toBeNull();
+    } finally { await unmount(); }
+  });
+
+  it("dismisses a missing microphone note above the new composer", async () => {
+    fakes.micError = "NotFoundError";
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      await loadCallPage(host);
+      await act(async () => button(host, "Call Atlas")!.click());
+      expect(host.textContent).toContain("No microphone found");
+      await act(async () => button(host, "Dismiss")!.click());
+      expect(host.textContent).not.toContain("No microphone found");
+      expect(button(host, "Call Atlas")).not.toBeNull();
+    } finally { await unmount(); }
+  });
+
   it("is Call while the box is empty and Send while typing, with none in the header", async () => {
     const { host, unmount } = await mount();
     try {
@@ -587,7 +682,7 @@ describe("live call in the message box", () => {
     const { host, unmount } = await mount();
     try {
       await act(async () => button(host, "Call Atlas")!.click());
-      const alert = await vi.waitFor(() => host.querySelector<HTMLElement>("[data-live-call] [role=alert]")!);
+      const alert = host.querySelector<HTMLElement>("[role=alert]")!;
       expect(alert.textContent).toBe("Microphone is off for Wink.Open settings");
       await act(async () => [...alert.querySelectorAll("button")].find((b) => b.textContent === "Open settings")!.click());
       expect(permOpenSettings).toHaveBeenCalledWith("mic");
@@ -846,24 +941,78 @@ describe("live call in the message box", () => {
     }
   });
 
-  for (const [name, fail] of [
-    ["the mic is blocked", () => { fakes.micError = "NotAllowedError"; }],
-    ["the network drops", () => { fakes.token = () => { throw new TypeError("Failed to fetch"); }; }],
-    ["the key is missing", () => { fakes.token = () => Response.json({ error: "Add a Gemini key to call." }, { status: 409 }); }],
+  it("ends the call from the box when the key is missing, then calls again", async () => {
+    reducedMotion(false);
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    fakes.token = () => Response.json({ error: "Add a Gemini key to call." }, { status: 409 });
+    const { host, unmount } = await mount();
+    try {
+      await act(async () => button(host, "Call Atlas")!.click());
+      expect(host.querySelector("[data-live-call]")?.getAttribute("data-live-call")).toBe("needsKey");
+      await act(async () => button(frame(host), "End")!.click());
+      fakes.token = undefined;
+      await connect(host);
+    } finally {
+      await unmount();
+    }
+  });
+});
+
+function reducedMotion(phone: boolean) {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media, matches: media.includes("reduced-motion") || (phone && /coarse|max-width/.test(media)),
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+  }));
+}
+
+describe.each(["en", "ko"] as const)("failed calls in %s", (locale) => {
+  const phone = locale === "ko";
+  const callLabel = phone ? "Atlas에게 전화" : "Call Atlas";
+  const other = { ...atlas, id: "other", threadId: "other-thread", name: "Other" };
+  for (const [kind, fail] of [
+    ["micMissing", () => { fakes.micError = "NotFoundError"; }],
+    ["micBusy", () => { fakes.micError = "NotReadableError"; }],
+    ["micBlocked", () => { fakes.micError = "NotAllowedError"; }],
+    ["voiceOut", () => { fakes.token = () => Response.json({}, { status: 429 }); }],
+    ["failed", () => { fakes.token = () => { throw new TypeError("Failed to fetch"); }; }],
   ] as const) {
-    it(`ends the call from the box when ${name}, then calls again`, async () => {
-      fail();
-      const { host, unmount } = await mount();
+    it.each(["dismiss", "send", "switch", "retry"])(`${kind} clears on %s`, async (action) => {
+      applyLocale(locale);
+      reducedMotion(phone);
+      await Promise.all([warmCallSlots(), warmCallViews(), import("./SameBotSession")]);
+      const { host, render, unmount } = await mount(false, true, phone ? "bot" : "gemini");
       try {
-        await act(async () => button(host, "Call Atlas")!.click());
-        await vi.waitFor(() => expect(host.querySelector("[data-live-call]")?.getAttribute("data-live-call")).toMatch(/failed|needsKey/));
-        await act(async () => button(frame(host), "End")!.click());
-        await vi.waitFor(() => expect(button(host, "Call Atlas")).not.toBeNull());
-        await vi.waitFor(() => expect(frame(host).querySelector("[data-call-box]")).toBeNull());
-        fakes.micError = "";
-        fakes.token = undefined;
-        await connect(host);
+        fail();
+        const call = () => act(async () => button(host, callLabel)!.click());
+        await call();
+        const alert = host.querySelector<HTMLElement>("[role=alert]")!;
+        expect(alert?.textContent).toContain(WORDS[locale][kind]);
+        expect(currentCall()).toBeNull();
+        expect(reloadHeld()).toBe(false);
+        expect(host.querySelector("[data-live-call], [data-call-box]")).toBeNull();
+        if (action === "dismiss") {
+          const close = button(alert, phone ? "닫기" : "Dismiss");
+          expect(close).not.toBeNull();
+          await act(async () => close!.click());
+        } else if (action === "send") {
+          await type(host, "hello");
+          expect(alert.isConnected).toBe(true);
+          await act(async () => button(host, phone ? "메시지 보내기" : "Send message")!.click());
+        } else if (action === "retry") {
+          expect(button(alert, phone ? "닫기" : "Dismiss")).not.toBeNull();
+          fakes.micError = "";
+          fakes.token = undefined;
+          await call();
+          await act(async () => fakes.engines.at(-1)!.events.ready());
+          expect(host.querySelector("[data-call-box]")).not.toBeNull();
+        }
+        if (action !== "switch") expect(host.querySelector("[role=alert]")).toBeNull();
+        await render(other);
+        expect(host.querySelector("[role=alert]")).toBeNull();
+        await render(atlas);
+        expect(host.querySelector("[role=alert]")).toBeNull();
       } finally {
+        applyLocale("en");
         await unmount();
       }
     });

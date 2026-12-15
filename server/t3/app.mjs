@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { json, readBody } from "../http-helpers.ts";
 import { turnIndex } from "../turn-index.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
@@ -13,31 +14,45 @@ import { savedPage } from "./history.ts";
 import { chatWriters } from "./writers.mjs";
 import { postedCard } from "../../shared/chat-cards.ts";
 import { screenRoute } from "./screen.mjs";
-import { signedOutSelection } from "./providers.mjs";
+import { parseCallTag } from "../live-call.ts";
+import { isVoiceLine } from "../../shared/live-call.ts";
+import { ensureCatalog, signedOutSelection } from "./providers.mjs";
 
 function channel() {
   const listeners = new Map();
   const prefix = randomUUID();
   let sequence = 0;
   const cursor = () => prefix + ":" + sequence;
+  const ended = res => res.destroyed || res.writableEnded;
   function emit(frame, target) {
     sequence++;
     for (const [res, page] of listeners) {
-      if (target && target !== page) continue;
+      if (ended(res) || (target && target !== page)) continue;
       res.write("id: " + cursor() + "\ndata: " + JSON.stringify({ ...frame, seq: sequence }) + "\n\n");
     }
   }
   function events(res, page, chat, starts) {
-    if (res.destroyed) return;
+    if (ended(res)) return;
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     listeners.set(res, page);
-    const write = frame => res.write("data: " + JSON.stringify(frame) + "\n\n");
+    const write = frame => {
+      if (listeners.has(res) && !ended(res)) res.write("data: " + JSON.stringify(frame) + "\n\n");
+    };
+    function release() {
+      if (!listeners.delete(res)) return;
+      clearInterval(timer);
+      starts.checkPeer();
+    }
+    const timer = setInterval(() => write({ kind: "ping", now: Date.now() }), 10000);
+    res.once("close", release);
+    res.on("error", error => {
+      console.warn("Chat events disconnected", error.name);
+      release();
+    });
     write({ kind: "hello", resumed: false, cursor: cursor(), now: Date.now() });
     chat.replay(write, starts.requester(page));
-    const timer = setInterval(() => write({ kind: "ping", now: Date.now() }), 10000);
-    res.once("close", () => { clearInterval(timer); listeners.delete(res); starts.checkPeer(); });
   }
-  return { emit, events, cursor, connected: () => listeners.size > 0, close() { for (const res of listeners.keys()) res.end(); } };
+  return { emit, events, cursor, connected: () => listeners.size > 0, close() { for (const res of listeners.keys()) if (!ended(res)) res.end(); } };
 }
 
 function turns(bot) {
@@ -52,24 +67,38 @@ function turns(bot) {
 
 export function createApp(options, services = { openTools, startHost }) {
   const chats = new Map();
-  const { write, hold, idle, writer } = chatWriters(options);
+  const sending = new AsyncLocalStorage();
+  // Both sync readers announce the selected leaf after committing its rows.
+  const unsubscribe = options.record?.store.onChange(change => {
+    if (change.type === "message" && !change.imported && isVoiceLine(change.message)) {
+      // The call route already saved this line. Append it before a running
+      // job can land its reply on the previous leaf.
+      void chats.get(change.threadId)?.then(({ chat }) => chat.worker(options.clientMessage?.(change.message) ?? change.message))
+        .catch(error => console.warn("Call transcript unavailable", error.name));
+    }
+    if (change.type !== "thread") return;
+    void chats.get(change.threadId)?.then(({ chat, run }) => run(() => chat.refreshHistory()))
+      .catch(error => console.warn("Chat history update failed", error.name));
+  });
+  const { write, page: pageWriter, idle, writer } = chatWriters(options);
   let closing, tools;
   let prepared = options.prepared;
   const engine = createEngine(async contexts => {
     await options.restoreAccounts();
     // Running chats stay bound to these tools while the engine restarts.
     tools ??= await services.openTools(options.integrations);
+    const hostOptions = { ...options, museServers: tools.museServers, owner: tools.owner };
     if (prepared) {
       const start = prepared;
       prepared = undefined;
-      return start(tools.mcpServers, options.claudeAccounts, contexts, options);
+      return start(tools.mcpServers, options.claudeAccounts, contexts, hostOptions);
     }
-    return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts, options);
+    return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts, hostOptions);
   });
   async function server() {
     const current = engine.current();
     const running = await engine.get();
-    if (running.checking) await running.checking;
+    if (running.checking || !running.instances?.length) await ensureCatalog(running);
     else if (current === running) {
       try {
         await running.refresh?.();
@@ -84,6 +113,13 @@ export function createApp(options, services = { openTools, startHost }) {
   }
   async function open(bot, existing) {
     const stream = channel();
+    let commands = Promise.resolve();
+    function run(job) {
+      const result = commands.then(job);
+      commands = result.catch(() => {});
+      return result;
+    }
+    const page = pageWriter(bot, () => chat, engine.current, run, options.prepare);
     const starts = threadStarts(bot, { ...options, unanswered: (threadId, turnId) => {
       void interrupt(threadId, turnId).catch(error => console.warn("Chat interrupt failed", error.name));
     } }, stream);
@@ -92,26 +128,20 @@ export function createApp(options, services = { openTools, startHost }) {
     const copiedHistory = existing && options.copiedHistory
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
-    const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current,
+    const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current, sending, page,
       omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), rights: starts.rights,
-      emit(frame, page) {
-        if (frame.native) hold(bot, frame.event.type === "turn.started");
+      emit(frame, page, runId) {
         if ((frame.kind === "bot" && !frame.bot.busy) ||
             (frame.event?.type === "turn.completed" && !frame.retrying && !chat.snapshot().bots[0].busy)) idle(bot);
-        starts.emit(frame, page);
+        starts.emit(frame, page, runId);
       } });
-    let commands = Promise.resolve();
     return {
-      chat, stream, starts,
-      run(job) {
-        const result = commands.then(job);
-        commands = result.catch(() => {});
-        return result;
-      },
+      chat, stream, starts, run,
       async close() {
         stream.close();
         await commands;
         starts.close();
+        page.close();
         await chat.close();
       },
     };
@@ -151,7 +181,7 @@ export function createApp(options, services = { openTools, startHost }) {
   function assertLegacy(botId, source) {
     if (owns(botId, source)) throw new Error("The legacy engine cannot start in this chat");
   }
-  async function dispatch(bot, body, { source, resolve, page, phone }) {
+  async function dispatch(bot, body, { source, resolve, page, phone, call }) {
     if (source?.webReader || source?.readOnly) throw new Refusal(403, "This chat cannot run a read-only turn");
     const { chat, starts, run } = await getChat(bot, source?.userMessage);
     await chat.waitForProject?.();
@@ -163,7 +193,8 @@ export function createApp(options, services = { openTools, startHost }) {
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
       const { cardId, answered, ...input } = body;
       const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
-      const receipt = await write(bot, chat, () => starts.send(chat, input, page, source, resolve));
+      const receipt = await write(bot, chat, () => sending.run({ source, text: input.text },
+        () => starts.send(chat, input, page, source, resolve, call)));
       if (!receipt.cancelled) finish?.();
       return receipt;
     });
@@ -192,7 +223,8 @@ export function createApp(options, services = { openTools, startHost }) {
     if (closing) throw new Refusal(503, "Closing");
     if (path === "screen" || path.startsWith("screen/")) {
       return screenRoute(req, res, url, owner, options.lookup, getChat, engine.current,
-        bot => signedOutSelection((bot.pendingModelSelection ?? bot.modelSelection).instanceId, options));
+        bot => signedOutSelection((bot.pendingModelSelection ?? bot.modelSelection).instanceId, options),
+        () => options.record?.store?.bots ?? []);
     }
     if (!owner) throw new Refusal(403, "Access denied");
     if (path === "instances" && method === "GET") {
@@ -237,7 +269,9 @@ export function createApp(options, services = { openTools, startHost }) {
     const legacy = !url.pathname.startsWith("/api/t3/");
     if (!thread && method === "POST" && action === "/messages") {
       const input = legacy ? phoneMessage(body, threadId) : body;
-      const receipt = await dispatch(bot, input, { page, phone: legacy && !headers["x-trial-page"] });
+      const tag = legacy && parseCallTag(body.call);
+      const call = tag && (tag.ask || tag.order ? tag : body.call.sameBot === true ? { id: tag.id, sameBot: true } : undefined);
+      const receipt = await dispatch(bot, input, { page, call, phone: legacy && !headers["x-trial-page"] });
       options.sent?.(req, threadId);
       return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
     }
@@ -285,6 +319,7 @@ export function createApp(options, services = { openTools, startHost }) {
   }
   async function close() {
     closing = true;
+    unsubscribe?.();
     await Promise.allSettled([...chats.values()].map(async job => (await job).close()));
     try { await engine.close(); } finally { tools?.close(); }
   }

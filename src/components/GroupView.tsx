@@ -6,7 +6,7 @@ import { ActivityChip, ErrorRow, NoteMessage, PinnedBanner, commPeer } from "./C
 import { CodexAstraUpdateNotice } from "./EngineSetup";
 import { ChatGuide } from "./ChatGuide";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
-import { CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
+import { bubbleBodyClass, bubbleContentClass, CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { DaySeparator } from "./DaySeparator";
@@ -77,7 +77,7 @@ import { RoomNotice } from "./RoomNotice";
 import { RoomPicture } from "./RoomPicture";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { GroupArchiveBar } from "./GroupArchiveBar";
-import { PersonLabel, RoomJoinLine } from "./GroupPeople";
+import { PersonLabel, RoomJoinLine, RoomSpeaker, RoomWindow } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { placeJoins } from "@/lib/room-joins";
 import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
@@ -223,7 +223,7 @@ function ClusterLabel({ bot, teamBot, name, color }: { bot?: Bot; teamBot?: Team
         motionKey={0}
         animated={false}
       />
-      <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{name}</span>
+      <RoomSpeaker name={name} />
     </div>
   );
 }
@@ -411,6 +411,7 @@ export const Transcript = memo(function Transcript({
         const user = m.role === "user";
         const person = user && m.author?.kind === "person" ? m.author : null;
         const mine = user && !person;
+        const side = mine ? "user" : user ? "peer" : "bot";
         const streaming = m === streamingMessage;
         // rooms ship every branch, so two replies can share a parent
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
@@ -522,7 +523,7 @@ export const Transcript = memo(function Transcript({
             </div>
           ) : m.kind === "text" && (m.text || m.roomFiles?.length) ? (
             <div
-              data-orbit-message={user ? "user" : "bot"}
+              data-orbit-message={side}
               className={cn("group flex w-full flex-col outline-none", mine ? "animate-msg-in items-end" : "items-start")}
               tabIndex={-1}
               {...messageMenuProps(menuTarget, onMessageMenu)}
@@ -531,7 +532,7 @@ export const Transcript = memo(function Transcript({
               <div
                 data-orbit-message-body
                 data-strip={m.reactions?.length ? "" : undefined}
-                className={cn("relative w-fit max-w-[min(42rem,78%)]", !readOnly && "pb-8")}
+                className={bubbleBodyClass(user, !readOnly)}
               >
                 {mine && !readOnly && (
                   <div
@@ -555,10 +556,7 @@ export const Transcript = memo(function Transcript({
                 {!choicesOnly && (
                 <div
                   data-orbit-message-content
-                  className={cn(
-                    "w-fit max-w-full rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed break-words",
-                    user ? cn("whitespace-pre-wrap text-ink", mine ? "bg-bubble-user" : "bg-card") : "bg-card text-ink",
-                  )}
+                  className={bubbleContentClass(side)}
                 >
                   {m.replyToId && <RoomReplyQuote group={group} replyToId={m.replyToId} transcript={transcript} fallbackName={members.length === 1 ? members[0].name : undefined} />}
                   {user ? (
@@ -1460,7 +1458,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   return (
     <MediaViewerProvider threadId={group.threadId} messages={shown}>
     <main data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={waiting} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={waiting || teamWorking.length > 0} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       {!preview && <GroupCallOverlay group={group} members={members} />}
       <div
         className={cn(
@@ -1726,6 +1724,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             onRestoreReply={restoreReply}
             heldSlot={heldSlot}
           />
+          <RoomWindow name={group.name} />
         </>
       )}
       </ChatPeekPart>

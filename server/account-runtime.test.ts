@@ -14,6 +14,10 @@ import { createUsageRefresh } from "./usage-refresh.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
 
+async function flushed() {
+  for (let step = 0; step < 8; step += 1) await Promise.resolve();
+}
+
 const core = await import("./accounts.ts").catch(() => null);
 const runtime = await import("./account-runtime.ts").catch(() => null);
 const registries: ProviderRegistry[] = [];
@@ -216,34 +220,98 @@ describe("account removal references", () => {
     if (reference === "turn") f.providers.settled("detached-thread");
   });
 
-  it.each(["starting", "turn", "check", "models", "helpers", "sign-in", "engine", "usage", "session", "background", "pane"] as const)("names a %s holder in the log when it refuses sign-out", async (holder) => {
+  it.each(["starting", "turn", "helpers", "sign-in", "engine", "session", "background", "pane"] as const)("names a %s holder in the log when it refuses sign-out", async (holder) => {
     const f = await fixture();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const live = f.registry.get(f.account.id)!;
-    const work = f.registry as unknown as { modelRefreshInFlight: Map<string, Promise<void>>; helperWork: Map<string, number> };
+    const work = f.registry as unknown as { helperWork: Map<string, number> };
     const thread = f.store.bot(f.bot.id)!.tasks![0]!.threadId;
     if (holder === "starting") f.controller.holdStarting?.(f.account.id, f.account.generation);
     if (holder === "turn") f.providers.started("detached-thread", f.account.id);
-    if (holder === "check") {
-      live.snapshot = () => new Promise(() => {});
-      void f.registry.retryAccount(f.account.id);
-    }
-    if (holder === "models") work.modelRefreshInFlight.set(f.account.id, new Promise(() => {}));
     if (holder === "helpers") work.helperWork.set(f.account.id, 2);
     if (holder === "sign-in") vi.spyOn(f.registry.logins, "state").mockReturnValue("pending");
     if (holder === "engine") live.accountBusy = () => true;
-    if (holder === "usage") vi.spyOn(f.usage, "busy").mockReturnValue(true);
     if (holder === "session") live.adapter.hasSession = (threadId) => threadId === thread;
     if (holder === "background") live.adapter.hasBackgroundWork = (threadId) => threadId === thread;
     if (holder === "pane") f.request.mockResolvedValue(Response.json({ count: 2, unknown: 0, generations: { [f.account.generation]: 2 } }));
-    await expect(f.controller.remove(f.account.id)).rejects.toThrow("This account is still used by a bot, pending choice, turn or pane");
-    const named = { starting: "starting turn", turn: "provider reload hold", check: "sign-in check", models: "model refresh", helpers: "2 helper calls", "sign-in": "pending sign-in",
-      engine: "engine turn or helper", usage: "usage read", session: `task ${thread} session`, background: `task ${thread} background work`, pane: "2 live panes" }[holder];
+    await expect(f.controller.remove(f.account.id)).rejects.toMatchObject({
+      message: "This account is still used by a bot, pending choice, turn or pane",
+      code: holder === "pane" ? "helper-open" : "still-working",
+    });
+    const named = { starting: "starting turn", turn: "provider reload hold", helpers: "2 helper calls", "sign-in": "pending sign-in",
+      engine: "engine turn or helper", session: `task ${thread} session`, background: `task ${thread} background work`, pane: "2 live panes" }[holder];
     expect(warn).toHaveBeenCalledWith(`accounts: sign-out of ${f.account.id} refused, held by ${named}`);
     expect(f.logout).not.toHaveBeenCalled();
     if (holder === "turn") f.providers.settled("detached-thread");
-    work.modelRefreshInFlight.delete(f.account.id);
     work.helperWork.delete(f.account.id);
+  });
+
+  it.each(["check", "models", "usage"] as const)("waits for a running %s and then signs out", async (job) => {
+    const f = await fixture();
+    const live = f.registry.get(f.account.id)!;
+    const work = f.registry as unknown as { modelRefreshInFlight: Map<string, Promise<void>> };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    if (job === "check") {
+      live.snapshot = () => gate.then(() => ({ state: "available", authenticated: true, accountIdentity: f.account.identity }));
+      void f.registry.describe({ refresh: true });
+    }
+    if (job === "models") {
+      const tracked = gate.finally(() => { if (work.modelRefreshInFlight.get(f.account.id) === tracked) work.modelRefreshInFlight.delete(f.account.id); });
+      work.modelRefreshInFlight.set(f.account.id, tracked);
+    }
+    if (job === "usage") {
+      vi.spyOn(f.usage, "busy").mockReturnValue(true);
+      vi.spyOn(f.usage, "pending").mockReturnValue(gate);
+    }
+    const press = f.controller.remove(f.account.id);
+    void press.catch(() => {});
+    await flushed();
+    expect(f.registry.accountBlocked(f.account.id), "the press has the account before the short job ends").toBe(true);
+    expect(f.logout).not.toHaveBeenCalled();
+    release();
+    await press;
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
+    work.modelRefreshInFlight.delete(f.account.id);
+  });
+
+  it("presses twice and each wait ends on the open helper, not on the sign-in check", async () => {
+    const f = await fixture();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const live = f.registry.get(f.account.id)!;
+    let release!: (snapshot: ProviderSnapshot) => void;
+    let snapshots = 0;
+    live.snapshot = () => {
+      snapshots += 1;
+      return new Promise((resolve) => { release = resolve; });
+    };
+    f.request.mockImplementation(async () => Response.json({ count: 1, unknown: 0, generations: { [f.account.generation]: 1 } }));
+    const answer = { state: "available" as const, authenticated: true, accountIdentity: f.account.identity };
+    void f.registry.describe({ refresh: true });
+    const first = f.controller.remove(f.account.id);
+    void first.catch(() => {});
+    await flushed();
+    expect(f.registry.accountBlocked(f.account.id)).toBe(true);
+    expect(f.logout).not.toHaveBeenCalled();
+    const during = snapshots;
+    void f.registry.describe({ refresh: true });
+    await flushed();
+    expect(snapshots).toBe(during);
+    release(answer);
+    await expect(first).rejects.toMatchObject({ code: "helper-open" });
+    expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).toContain("live pane");
+    expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).not.toContain("sign-in check");
+    expect(f.logout).not.toHaveBeenCalled();
+    expect(f.registry.accountBlocked(f.account.id)).toBe(false);
+    void f.registry.describe({ refresh: true });
+    const second = f.controller.remove(f.account.id);
+    void second.catch(() => {});
+    await flushed();
+    expect(f.logout).not.toHaveBeenCalled();
+    expect(snapshots).toBe(during + 1);
+    release(answer);
+    await expect(second).rejects.toMatchObject({ code: "helper-open" });
+    expect(f.logout).not.toHaveBeenCalled();
   });
 
   it.each(["shell", "other account"])("allows sign-out with an unrelated %s pane", async () => {
