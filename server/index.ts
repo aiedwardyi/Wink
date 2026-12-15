@@ -8431,7 +8431,10 @@ async function runClaimedGroupMemberTurn(
   let replyText = "";
   const reply = ownTurnReply(staleTurnEvent);
   const timeoutMinutes = roomTurnTimeoutMinutes(cfg);
+  const operationCancelled = isCancelled;
   const outcome = await new Promise<"settled" | "dispatch_failed" | "stalled" | "timed_out">((resolve) => {
+    // Discovery can outlast a requester's access. Check the chain at dispatch and before binding a late start.
+    const isCancelled = () => operationCancelled?.() || Boolean(works && chainAsk && !hopWorks(askById(chainAsk), askAnswer(chainAsk)));
     let done = false;
     let unsub = () => {};
     let unregisterStall = () => {};
@@ -8477,10 +8480,7 @@ async function runClaimedGroupMemberTurn(
     const accountNote = accountNotices.forTurn(bot.id);
     if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
     dispatchAdapterTurn(threadId, () => {
-      // Discovery can outlast a requester's access. Check again before handing the engine its tools.
-      if (currentTurnEpoch(turnKey) !== epoch || isCancelled?.() ||
-          (chainAsk && works && !hopWorks(askById(chainAsk), askAnswer(chainAsk))) ||
-          (authority && !startAsk(authority, riders, !works || guestReadOnly))) {
+      if (currentTurnEpoch(turnKey) !== epoch || isCancelled?.() || (authority && !startAsk(authority, riders, !works || guestReadOnly))) {
         return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
       }
       const live = providerReload.started(threadId, selection.instanceId);

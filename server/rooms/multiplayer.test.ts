@@ -770,8 +770,8 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
     const dispatch = runner.getText(index).split("dispatchAdapterTurn(threadId, () => {")[1]!;
     const guard = dispatch.slice(0, dispatch.indexOf("const live ="));
-    const deps = { chainAsk: lead.id, works, askById, askAnswer, hopWorks, authority: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, isCancelled: undefined };
-    const allowed = new Function(...Object.keys(deps), js(guard.replace(/return Promise.reject.*;/, "return false;") + "return true;"));
+    const deps = { chainAsk: lead.id, works, askById, askAnswer, hopWorks, authority: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, operationCancelled: undefined };
+    const allowed = new Function(...Object.keys(deps), js(`const isCancelled = ${runnerConst("isCancelled")};\n` + guard.replace(/return Promise.reject.*;/, "return false;") + "return true;"));
     expect(allowed(...Object.values(deps))).toBe(true);
     setPersonWorks(group.hosted.roomId, sora.id, false);
     expect(allowed(...Object.values(deps))).toBe(false);
