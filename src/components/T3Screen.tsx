@@ -7,6 +7,7 @@ import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { useChatPages } from "@/lib/chat-pages";
 import { shareChatStream } from "@/lib/chat-stream";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { helperLinks } from "@/lib/helper-links";
@@ -14,6 +15,8 @@ import { chatScreen, mountScreen, screenReactions, setWorkSteps, stayInThread, t
 import { useDevicePixelRatio } from "@/lib/use-device-pixel-ratio";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
+import { useChatPreview } from "@/lib/chat-preview";
+import { CallWidgetSlot } from "./CallSlots";
 import { ChatCards } from "./ChatCards";
 import { ChatFrameMenu, ChatFramePin } from "./ChatFrameMenu";
 import { ChatFrameRing } from "./ChatFrameRing";
@@ -70,6 +73,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   active: boolean; backdrop: boolean; loaded: (id: string) => void; sceneSend: ComponentProps<typeof ChatScene>["sendRef"];
 }) {
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
+  const preview = useChatPreview();
   const [doc, setDoc] = useState<Document>();
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -81,19 +85,24 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (doc) return setWorkSteps(doc, steps);
   }, [doc, steps]);
 
-  const accounts = state.instances.filter(instance =>
-    instance.instanceId === bot.modelSelection.instanceId || instance.accountOf === bot.modelSelection.instanceId);
-  const connected = accounts.some(instance => instance.snapshot.authenticated === true);
+  const selection = bot.pendingModelSelection ?? bot.modelSelection;
+  const engine = selection.instanceId === "claudeAgent" ? "claude" : selection.instanceId;
+  const accounts = state.instances.filter(instance => instance.instanceId === engine || instance.accountOf === engine);
+  // The screen can open before the first account check rules out a free plan.
+  const connection = accounts.some(row => row.snapshot.authenticated && !needsPaidPlan(row.snapshot)) ? "connected"
+    : accounts.some(row => needsPaidPlan(row.snapshot)) ? "inactive_subscription" : "unknown";
   // A busy bot can refuse the first request even after the window has heard that work ended.
   const wasBusy = useRef(bot.busy);
   const refused = useRef(false);
+  const refreshing = useRef(false);
   useEffect(() => {
-    if (wasBusy.current && !bot.busy && (!screen || failed || refused.current)) setRetry(n => n + 1);
+    if (wasBusy.current && !bot.busy && (!screen || failed || refused.current || refreshing.current)) setRetry(n => n + 1);
     wasBusy.current = bot.busy;
   }, [bot.busy, failed, screen]);
 
   const showPage = useEffectEvent((value: typeof screen) => {
     // A refresh can fail while the current page is still usable.
+    refreshing.current = false;
     refused.current = value === undefined;
     if (refused.current && screen) return;
     setFailed(value === undefined);
@@ -105,12 +114,13 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    refreshing.current = true;
     chatScreen(bot.id, signal).then(
       value => { if (!signal.aborted) showPage(value); },
       () => { if (!signal.aborted) showPage(undefined); },
     );
     return () => controller.abort();
-  }, [bot.id, bot.cwd, bot.modelSelection.instanceId, bot.modelSelection.model, connected, retry]);
+  }, [bot.id, bot.cwd, selection.instanceId, selection.model, connection, retry]);
 
   useLayoutEffect(() => {
     if (doc && active) return helperLinks(doc, bot.threadId, bot.messages, bot.workerHistory);
@@ -132,15 +142,27 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   useLayoutEffect(() => {
     if (!doc) return;
     const observer = new MutationObserver(check);
+    // A valid shell can fire load even when the entry module failed.
+    const timeout = window.setTimeout(() => {
+      if (check()) return;
+      setDoc(undefined);
+      setFailed(true);
+    }, 30_000);
     function check() {
       if (doc?.querySelector('[data-testid="composer-editor"], [data-message-role], [role="alert"]')) {
+        window.clearTimeout(timeout);
         observer.disconnect();
         setReady(true);
+        return true;
       }
+      return false;
     }
     observer.observe(doc.body, { subtree: true, childList: true });
     check();
-    return () => observer.disconnect();
+    return () => {
+      window.clearTimeout(timeout);
+      observer.disconnect();
+    };
   }, [doc]);
 
   useEffect(() => {
@@ -170,6 +192,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       <Header {...props} bot={bot} />
       <ChatFramePin bot={bot} doc={ready ? doc : undefined} screenThreadId={screen?.threadId} />
     </div>}
+    {active && !props.hidden && !preview && <CallWidgetSlot className="col-start-1 row-start-5 px-3 pb-2 md:hidden" />}
     {active && <ChatCards key={bot.threadId} bot={bot} chatDocument={ready ? doc : undefined} />}
     {doc && <T3StartScreen doc={doc} bot={bot} shown={shown && !props.hidden} />}
     {doc && <ChatFrameRing doc={doc} shown={shown && !props.hidden} sendRef={sceneSend}

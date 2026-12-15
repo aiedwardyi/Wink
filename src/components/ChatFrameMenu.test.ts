@@ -168,6 +168,9 @@ async function mountFrame(options: {
       const tId = id === initialBot.id ? liveThreadId : `native:${id}`;
       return Response.json({ url: `/api/t3/screen/${encodeURIComponent(id)}/${encodeURIComponent(tId)}/`, threadId: tId });
     }
+    if (path === `/api/threads/${initialBot.threadId}/turns`) {
+      return Response.json({ ids: ["u1", liveUser.id], at: [1, 2], words: ["Monday", "Tuesday"], media: [0, 0], first: "u1" });
+    }
     if (path === `/api/bots/${initialBot.id}` && init?.method === "PATCH") {
       const change = JSON.parse(String(init.body));
       patches.push(change);
@@ -289,6 +292,36 @@ describe("message hover actions", () => {
   };
   const labels = (el: HTMLElement | null) => Array.from(el?.querySelectorAll("button") ?? [], button => button.title);
 
+  it("tracks Reply in a late, replaced, disabled or unmounted footer without moving the pointer", async () => {
+    const { doc } = await mountFrame({ html: fixture() });
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    const footer = doc.querySelector<HTMLElement>('[data-timeline-row-kind="assistant-meta"]')!;
+    const original = footer.querySelector<HTMLButtonElement>('[aria-label^="Reply"]')!;
+    const oldClick = vi.fn(), newClick = vi.fn();
+    original.onclick = oldClick;
+    footer.remove();
+    const reply = () => row.querySelector<HTMLButtonElement>('[title="Reply to message"]');
+    await enter(row);
+    expect(reply()).toBeNull();
+    await act(async () => { row.after(footer); });
+    await vi.waitFor(() => expect(reply()).toBeTruthy());
+    const replacement = doc.createElement("button");
+    replacement.setAttribute("aria-label", original.getAttribute("aria-label")!);
+    replacement.onclick = newClick;
+    await act(async () => {
+      original.replaceWith(replacement);
+      reply()!.click();
+    });
+    expect(newClick).toHaveBeenCalledOnce();
+    expect(oldClick).not.toHaveBeenCalled();
+    await act(async () => { replacement.disabled = true; });
+    await vi.waitFor(() => expect(reply()).toBeNull());
+    await act(async () => { replacement.disabled = false; });
+    await vi.waitFor(() => expect(reply()).toBeTruthy());
+    await act(async () => { footer.remove(); });
+    await vi.waitFor(() => expect(reply()).toBeNull());
+  });
+
   it("uses the original icons and order, omitting unsupported actions and edits during work", async () => {
     const { doc } = await mountFrame({ html: fixture() });
     const user = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
@@ -329,6 +362,57 @@ describe("message hover actions", () => {
     await act(async () => { document.querySelector<HTMLButtonElement>("[data-reaction-picker] button")!.click(); });
     expect(reactions).toEqual([expect.objectContaining({ messageId: "b1", threadId: baseBot.threadId })]);
     expect(reply.querySelector("[data-message-reactions]")).toBeTruthy();
+  });
+
+  it("keeps help links inside messages when the page adds them", async () => {
+    const { doc } = await mountFrame({ html: fixture() });
+    const targets = ["[data-user-message-body]", "[data-assistant-citation-source]"];
+    await act(async () => {
+      for (const target of targets) {
+        doc.querySelector(target)!.insertAdjacentHTML("beforeend", '<a href="https://t3.codes/help">Help</a>');
+      }
+    });
+    expect(doc.querySelectorAll('a[href="https://t3.codes/help"]')).toHaveLength(2);
+  });
+
+  it("shows a copy check only after a clipboard method succeeds", async () => {
+    const write = stubClipboard();
+    const { doc } = await mountFrame({ html: fixture() });
+    doc.querySelector('[data-timeline-row-kind="assistant-meta"] [aria-label="Copy message"]')!.remove();
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    const button = (await enter(row))!.querySelector<HTMLButtonElement>('[title="Copy message"]')!;
+    const fallback = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", { configurable: true, value: fallback });
+    try {
+      write.mockRejectedValue(new Error("denied"));
+      await act(async () => button.click());
+      expect(fallback).toHaveBeenCalledWith("copy");
+      expect(button.querySelector(".text-success")).toBeNull();
+      await act(async () => button.click());
+      expect(button.querySelector(".text-success")).toBeTruthy();
+    } finally {
+      if (original) Object.defineProperty(document, "execCommand", original);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("waits for the page to confirm a delegated copy", async () => {
+    const { doc } = await mountFrame({ html: fixture() });
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
+    Object.defineProperty(doc.defaultView!.navigator, "clipboard", { configurable: true, value: { writeText: vi.fn() } });
+    const native = row.querySelector<HTMLButtonElement>('[aria-label="Copy message"]')!;
+    const click = vi.fn();
+    native.onclick = click;
+    const button = (await enter(row))!.querySelector<HTMLButtonElement>('[title="Copy message"]')!;
+    await act(async () => button.click());
+    expect(click).toHaveBeenCalledOnce();
+    expect(button.querySelector(".text-success")).toBeNull();
+    await act(async () => {
+      native.disabled = true;
+      native.innerHTML = '<svg class="lucide-check"></svg>';
+    });
+    expect(button.querySelector(".text-success")).toBeTruthy();
   });
 
   it("retires the native rows including detached, floating and automation controls without disabling code copy", async () => {
@@ -385,12 +469,40 @@ describe("message hover actions", () => {
     expect(doc.activeElement).toBe(trigger);
   });
 
+  it("keeps the focused action mounted when the mouse crosses another message", async () => {
+    stubTouchScreen(false);
+    const { doc } = await mountFrame({ html: fixture() });
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    const next = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
+    await act(async () => row.querySelector<HTMLElement>('[tabindex="0"]')!.focus());
+    const button = row.querySelector<HTMLButtonElement>(actions + " button")!;
+    await act(async () => button.focus());
+    expect(await enter(next)).toBeNull();
+    expect(button.isConnected).toBe(true);
+    expect(doc.activeElement).toBe(button);
+    await act(async () => next.querySelector<HTMLElement>('[tabindex="0"]')!.focus());
+    expect(next.querySelector(actions)).toBeTruthy();
+  });
+
   it("keeps touch-only chats free of both action rows", async () => {
     stubTouchScreen();
     const { doc } = await mountFrame({ html: fixture() });
     const user = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
     expect(await enter(user)).toBeNull();
     expect(user.querySelector("button")!.closest("[inert]")).toBeTruthy();
+  });
+
+  it("keeps the user's controls while the streaming answer adds rows", async () => {
+    const html = fixture().replace('data-message-role="user">', 'data-message-role="user"><span aria-hidden="true"></span>');
+    const { doc } = await mountFrame({ html });
+    const user = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
+    const strip = await enter(user);
+    expect(strip).toBeTruthy();
+    const streaming = doc.querySelector('[data-message-id="streaming-1"]')!;
+    await act(async () => {
+      streaming.insertAdjacentHTML("afterend", '<div data-message-role="assistant" data-message-id="streaming-2"><div>More</div></div>');
+    });
+    expect(user.querySelector(actions)).toBe(strip);
   });
 
   it("shares one row, detaches it on recycling and never offers actions for a streaming answer", async () => {
@@ -584,6 +696,33 @@ describe("Acceptance 3: phone long press, ContextMenu key, and Shift+F10", () =>
 });
 
 describe("Acceptance 4: Reply, Copy, Pin, and Reactions all work end-to-end", () => {
+  it.each(["copy", "reply"])("rejects stale %s before the reused row's menu closes", async action => {
+    const write = stubClipboard();
+    const { doc } = await mountFrame();
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    const clicked = vi.fn();
+    row.querySelector(".meta")!.addEventListener("click", clicked);
+    await rightClick(row.querySelector("p")!);
+    const item = document.querySelector<HTMLButtonElement>(`[data-menu-${action}]`)!;
+    await act(async () => {
+      row.dataset.messageId = "saved-other";
+      // The click can arrive before the mutation observer runs.
+      item.click();
+    });
+    expect(clicked).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(menu()).toBeNull();
+  });
+
+  it("closes the open menu when a different message takes the row", async () => {
+    const { doc } = await mountFrame();
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    await rightClick(row.querySelector("p")!);
+    expect(menu()).toBeTruthy();
+    await act(async () => { row.dataset.messageId = "saved-other"; });
+    expect(menu()).toBeNull();
+  });
+
   it("Reply presses the page reply button (both inline and separate assistant-meta) and focuses composer", async () => {
     const { doc } = await mountFrame({ html: makeFrameHtml({ separateMeta: true }) });
     const composer = doc.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
@@ -652,6 +791,39 @@ describe("Acceptance 4: Reply, Copy, Pin, and Reactions all work end-to-end", ()
     expect(row.querySelector("[data-message-reactions]")).toBeNull();
     await act(async () => { row.dataset.messageId = "saved-b1"; });
     expect(row.querySelectorAll("[data-message-reactions]")).toHaveLength(1);
+  });
+
+  it.each(["wheel", "timeline"])("stops seeking a pinned message after a %s action", async action => {
+    const pin = { ...savedReply, id: "old", text: "Earlier hours" };
+    const bot = botWith([pin, savedUser, liveUser], { pinnedMessageId: pin.id, hasMore: true });
+    const { host, doc } = await mountFrame({ bot });
+    const list = doc.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const viewport = list.parentElement!;
+    viewport.dataset.assistantCitationViewport = "true";
+    const onSelect = vi.fn();
+    const onLoadEarlier = vi.fn();
+    const rows = [{ kind: "message", message: { id: "saved-u1" } }];
+    const history = { hasMoreHistory: true, loading: false, onLoadEarlier };
+    Object.assign(viewport, { __reactProps$test: { children: [
+      { props: { data: rows, ListHeaderComponent: { props: { children: [{ props: history }] } } } },
+      { props: { items: [{ rowIndex: 0 }], onSelect } },
+    ] } });
+    const jump = [...host.querySelectorAll("button")].find(b => b.textContent?.includes(pin.text))!;
+    await act(async () => jump.click());
+    expect(onLoadEarlier).toHaveBeenCalledOnce();
+    if (action === "wheel") {
+      list.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 40 }));
+    } else {
+      const strip = host.querySelector<HTMLElement>("[data-turn-rail-strip]")!;
+      strip.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse", clientX: 300, clientY: 20 }));
+      await vi.waitFor(() => expect(strip.getAttribute("aria-valuemax")).toBe("2"));
+      for (const key of ["Home", "Enter"]) strip.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      expect(onSelect).toHaveBeenCalledWith({ rowIndex: 0 });
+    }
+    // History arrives after the user has chosen a different destination.
+    rows.unshift({ kind: "message", message: { id: "saved-old" } });
+    for (let i = 0; i < 3; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(onSelect).toHaveBeenCalledTimes(action === "wheel" ? 0 : 1);
   });
 
   it("Pin shows in the bot pin line, syncs, jumps to the row, and unpins", async () => {

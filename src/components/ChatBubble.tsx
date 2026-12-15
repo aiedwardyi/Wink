@@ -49,16 +49,32 @@ export function bubbleContentClass(side: "user" | "bot" | "peer", webhook = fals
   );
 }
 
+type CopyProps = {
+  onCopy?: () => Promise<boolean | "delegated">;
+  nativeCopied?: boolean;
+};
+
 /** Hover/focus-revealed copy control shared by user + bot bubbles. */
-export function CopyButton({ text, className, onCopy }: { text: string; className?: string; onCopy?: () => void }) {
+export function CopyButton({ text, className, onCopy, nativeCopied }: CopyProps & { text: string; className?: string }) {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
+    let success = false;
     try {
-      if (onCopy) onCopy();
-      else await navigator.clipboard.writeText(text);
+      if (onCopy) {
+        const result = await onCopy();
+        if (result === "delegated") return;
+        success = result;
+      } else {
+        await navigator.clipboard.writeText(text);
+        success = true;
+      }
     } catch {
+      // A rejected write and a refused fallback share the same error.
+    }
+    if (!success) {
+      setCopied(false);
       dispatch?.({ type: "error", message: t("chat.copyFailed") });
       return;
     }
@@ -75,24 +91,23 @@ export function CopyButton({ text, className, onCopy }: { text: string; classNam
         className,
       )}
     >
-      {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+      {copied || nativeCopied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
     </button>
   );
 }
 
-type MessageActionsProps = {
+type MessageActionsProps = CopyProps & {
   threadId: string;
   message: Message;
   text: string;
   user: boolean;
   reactions?: boolean;
-  onCopy?: () => void;
   onEdit?: () => void;
   onRegenerate?: () => void;
   onReply?: () => void;
 };
 
-export function MessageActions({ threadId, message, text, user, reactions, onCopy, onEdit, onRegenerate, onReply }: MessageActionsProps) {
+export function MessageActions({ threadId, message, text, user, reactions, onCopy, nativeCopied, onEdit, onRegenerate, onReply }: MessageActionsProps) {
   const { t } = useI18n();
   const button = "rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink";
   return (
@@ -106,7 +121,7 @@ export function MessageActions({ threadId, message, text, user, reactions, onCop
         </button>
       )}
       {reactions && <ReactionBar threadId={threadId} message={message} />}
-      <CopyButton text={text} className="opacity-100" onCopy={onCopy} />
+      <CopyButton text={text} className="opacity-100" onCopy={onCopy} nativeCopied={nativeCopied} />
       {onRegenerate && (
         <button onClick={onRegenerate} aria-label={t("chat.regenerate")} title={t("chat.regenerate")} className={button}>
           <RefreshCw size={14} />

@@ -54,6 +54,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
     const observer = new MutationObserver(pill);
     observer.observe(doc.body, { childList: true, subtree: true });
     list.addEventListener("scroll", follow, { passive: true });
+    doc.addEventListener("wink:jump", page.cancel);
     list.addEventListener("wheel", page.cancel, { passive: true });
     list.addEventListener("pointerdown", page.cancel);
     measure();
@@ -65,6 +66,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
       resize.disconnect();
       observer.disconnect();
       list.removeEventListener("scroll", follow);
+      doc.removeEventListener("wink:jump", page.cancel);
       list.removeEventListener("wheel", page.cancel);
       list.removeEventListener("pointerdown", page.cancel);
     };
@@ -74,7 +76,8 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
     {(tall || bot.hasMore) && <TurnRail
       threadId={bot.threadId} messages={visibleMessages(bot)} scrollRef={scrollRef} page={page}
       following={following} enabled latestShown={latest}
-      onJump={page.jump} onLatest={page.latest}
+      onJump={id => { list.ownerDocument.dispatchEvent(new Event("wink:jump")); page.jump(id); }}
+      onLatest={() => { list.ownerDocument.dispatchEvent(new Event("wink:jump")); page.latest(); }}
       onWheel={deltaY => list.dispatchEvent(new WheelEvent("wheel", { deltaY }))}
     />}
   </div>;

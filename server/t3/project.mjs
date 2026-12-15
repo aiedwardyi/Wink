@@ -22,8 +22,8 @@ function handoff(messages) {
   return lines.length ? "\n\nEarlier conversation in another folder, for reference only. Use the current folder.\n" + JSON.stringify(lines) : "";
 }
 
-export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot }) {
-  let runtime, binding, cwd, hooks, transfer, verify, settled, owner, screenEngine;
+export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot, verifyWake, exited }) {
+  let watchedHost, runtime, binding, cwd, hooks, transfer, verify, settled, owner, screenEngine;
   const retained = new Map();
   function releaseAccounts() {
     for (const release of retained.values()) release();
@@ -35,6 +35,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     settled = undefined;
   }
   async function close() {
+    watchedHost = undefined;
     try { await runtime?.close(); } finally {
       runtime = undefined;
       binding?.close();
@@ -93,10 +94,19 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
         store.bind({ cwd, name });
       },
       onThread: attachThread,
+      isScreenInput: store.isNative,
       beforeSend: () => verify(),
       startServer: async () => server(host()),
     };
     function server(running) {
+      if (watchedHost !== running) {
+        watchedHost = running;
+        void running.closed?.then(() => {
+          if (watchedHost !== running) return;
+          watchedHost = undefined;
+          exited?.(running);
+        });
+      }
       return { ...running, cwd, spare: running.cwd, access: undefined, close: async () => {},
         async renew(requested) {
           const next = engine ? await engine(requested) : host();
@@ -114,18 +124,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     }
   }
 
-  async function send(input, page) {
-    await attach(current());
-    const { engine } = input;
-    const selected = host().providers.find(p => p.instanceId === engine);
-    verify = () => {
-      if (current().cwd !== cwd || !selected) throw new Refusal(409, "Chat changed");
-      const driver = selected.driverKind;
-      if (host().route && ["codex", "claudeAgent"].includes(driver) && host().route({ ...input, engine: driver }) !== engine) {
-        throw new Refusal(409, "The selected account changed. Try again.");
-      }
-    };
-    verify();
+  function accountOwner() {
     const running = host();
     if (owner !== running) {
       releaseAccounts();
@@ -136,6 +135,23 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
         releaseAccounts();
       });
     }
+    return running;
+  }
+
+  async function send(input, page) {
+    await attach(current());
+    const { engine } = input;
+    const selected = host().providers.find(p => p.instanceId === engine);
+    verify = () => {
+      verifyWake?.();
+      if (current().cwd !== cwd || !selected) throw new Refusal(409, "Chat changed");
+      const driver = selected.driverKind;
+      if (host().route && ["codex", "claudeAgent"].includes(driver) && host().route({ ...input, engine: driver }) !== engine) {
+        throw new Refusal(409, "The selected account changed. Try again.");
+      }
+    };
+    verify();
+    const running = accountOwner();
     const release = running.retain?.(engine);
     try {
       const receipt = await runtime.send(input, page);
@@ -168,6 +184,10 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       screenEngine = initial?.instanceId ?? screenEngine;
       await runtime.refreshRights?.(threadId, screenEngine);
       return scope;
+    },
+    resumed(engine) {
+      const running = accountOwner();
+      if (!retained.has(engine) && running.retain) retained.set(engine, running.retain(engine));
     },
     idle, context() {
       if (current().cwd !== cwd) throw new Refusal(409, "Chat changed");

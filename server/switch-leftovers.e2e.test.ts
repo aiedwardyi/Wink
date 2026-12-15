@@ -274,7 +274,7 @@ it("gives each of four promises its own ID, and after three close by ID a status
   ]);
   const input = await switched(id, "go on");
   expect(input).toMatch(/^- A3 open promise unchecked: I'll review the font\.$/m);
-  expect(input).toMatch(/^- \+1 more unchecked promises, each open by ID; a status question lists them: A4$/m);
+  expect(input).toMatch(/^- A4 open promise unchecked: I'll email the release calendar\.$/m);
   await updateAsks(id, threadId, ["A1", "A2", "A3"].map((ask) => ({ id: ask, status: "done" })));
   expect(await claudeTurn(id, "status?")).toMatch(/^- A4 open promise unchecked: I'll email the release calendar\.$/m);
 }, 90_000);

@@ -237,6 +237,7 @@ export interface Group {
   /** True while a member turn or queued room operation is in flight. */
   working?: boolean;
   waitingBotIds?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
   workerPermissions?: Message[];
@@ -518,6 +519,8 @@ export interface InstanceInfo {
     version?: string | null;
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
+    /** False when the launcher exists but failed the version check. */
+    cliMissing?: boolean;
   };
   models: Omit<ModelCatalog, "options"> & {
     nativeCatalog?: boolean | "thread";

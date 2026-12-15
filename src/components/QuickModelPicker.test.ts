@@ -18,6 +18,7 @@ import { effortFlowTier } from "./QuickModelPicker";
 import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const refreshInstances = vi.fn(async () => undefined);
 let root: Root;
 
 function makeInstance(
@@ -75,7 +76,7 @@ function StatefulPicker({ initial, instances, control }: { initial: ModelSelecti
       dispatch: (action: Action) => {
         if (action.type === "setModel") setSelection(action.selection);
       },
-      refreshInstances: async () => undefined,
+      refreshInstances,
     },
   }));
 }
@@ -138,6 +139,29 @@ afterEach(async () => {
 });
 
 describe("Quick picker style", () => {
+  it("explains an unavailable tab without offering installation", async () => {
+    const reason = "The version check timed out";
+    await mountPicker(atHigh, [claude, { ...codex, snapshot: { state: "unavailable", cliMissing: false, reason } }]);
+    await act(async () => triggerBtn().click());
+    await click('[data-quick-lab="codex"]');
+    expect(quickCard()!.querySelector('[data-quick-lab="codex"]')?.getAttribute("title")).toContain("Unavailable");
+    expect(quickCard()!.querySelector(".quick-setup-wrap")?.textContent).toBe("Unavailable");
+    expect(quickCard()!.querySelector(".quick-setup-wrap")?.getAttribute("title")).toBe(reason);
+  });
+
+  it("checks for new installations on open", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, "setTimeout").mockImplementation((fn, ms) => setTimeout(fn as () => void, ms));
+    vi.spyOn(window, "clearTimeout").mockImplementation((id) => clearTimeout(id));
+    try {
+      refreshInstances.mockClear();
+      await mountPicker(atHigh, [claude]);
+      await act(async () => triggerBtn().click());
+      await act(async () => { vi.runOnlyPendingTimers(); });
+      expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([
     ["atelier", "#1a1a18", "#004db2", "#b1ceef", "#96c1ee"],
     ["astra-dark", "#f4f6ff", "#6eb2ff", "#355a8a", "#385d8d"],

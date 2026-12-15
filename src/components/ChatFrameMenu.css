@@ -66,9 +66,11 @@ div[data-wink-reactions] {
   cursor: pointer;
 }
 
-[data-message-hover-actions] button:hover {
-  background: var(--color-raised);
-  color: var(--color-ink);
+@media (hover: hover) {
+  [data-message-hover-actions] button:hover {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
 }
 
 [data-message-hover-actions] svg { width: 14px; height: 14px; }
@@ -97,7 +99,16 @@ div[data-wink-reactions] {
   transition: opacity var(--motion-moderate) var(--ease-standard);
 }
 
-[data-message-role]:is(:hover, :focus-within, :has([data-reaction-bar] [aria-expanded="true"])) > div >
+@media (hover: hover) {
+  [data-message-role]:hover > div >
+  :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
+    opacity: 1;
+    pointer-events: auto;
+    @starting-style { opacity: 0; }
+  }
+}
+
+[data-message-role]:is(:focus-within, :has([data-reaction-bar] [aria-expanded="true"])) > div >
 :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
   opacity: 1;
   pointer-events: auto;

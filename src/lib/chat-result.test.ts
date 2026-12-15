@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { stayInThread } from "./t3-screen";
 import { focusChatResult } from "./chat-result";
 
 afterEach(() => document.body.replaceChildren());
@@ -62,6 +63,49 @@ it("asks the page's list for a result whose row is not mounted", async () => {
   expect(onSelect).toHaveBeenCalledWith({ rowIndex: 0 });
   expect(row.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
   cancel();
+});
+
+it("keeps the search result in view when the saved reading position loads", async () => {
+  const { doc, row } = fixture();
+  const screen = "/api/t3/screen/search/thread/";
+  const key = "wink:position:" + screen;
+  Object.defineProperty(doc, "location", { value: new URL("/lab/thread", location.href) });
+  doc.documentElement.dataset.winkScreen = screen;
+  sessionStorage.setItem(key, JSON.stringify({ id: "saved-earlier", offset: 0 }));
+  const stop = stayInThread(doc, "thread");
+  const list = doc.createElement("div");
+  list.className = "messages-timeline-scroll";
+  const earlier = list.appendChild(doc.createElement("div"));
+  earlier.dataset.messageId = "saved-earlier";
+  earlier.getBoundingClientRect = () => DOMRect.fromRect({ y: 100 - list.scrollTop, height: 50 });
+  row.scrollIntoView = () => { list.scrollTop = 500; };
+  list.append(row);
+  const landed = vi.fn();
+  const cancel = focusChatResult(doc, "match", landed);
+  try {
+    doc.body.append(list);
+    await vi.waitFor(() => expect(landed).toHaveBeenCalledOnce());
+    // Restoration waits for three identical measurements after initial positioning.
+    for (let i = 0; i < 6; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(list.scrollTop).toBe(500);
+  } finally {
+    cancel();
+    stop();
+    sessionStorage.removeItem(key);
+  }
+});
+
+it.each(["wheel", "keydown"])("cancels a pending search jump on %s", async type => {
+  const { doc, row } = fixture();
+  const landed = vi.fn();
+  const cancel = focusChatResult(doc, "match", landed);
+  try {
+    doc.body.dispatchEvent(new Event(type, { bubbles: true }));
+    doc.body.append(row);
+    for (let i = 0; i < 3; i++) await new Promise(resolve => doc.defaultView!.requestAnimationFrame(resolve));
+    expect(row.scrollIntoView).not.toHaveBeenCalled();
+    expect(landed).not.toHaveBeenCalled();
+  } finally { cancel(); }
 });
 
 it("abandons pending jumps on a chat switch", async () => {

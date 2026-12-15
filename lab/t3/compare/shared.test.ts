@@ -71,7 +71,7 @@ test("browser access is opt-in, separate from observer and MCP and revoked on cl
     if (runtime.inner) await assert.rejects(runtime.inner.session());
     const db = new DatabaseSync(join(root, "t3/userdata/statev2.sqlite"), { readOnly: true });
     try {
-      const scopes = db.prepare("SELECT subject, scopes FROM auth_sessions ORDER BY issued_at").all();
+      const scopes = db.prepare("SELECT subject, scopes FROM auth_sessions ORDER BY subject").all();
       assert.deepEqual(scopes.map(s => [s.subject, JSON.parse(String(s.scopes))]), [
         ["cli-issued-session", [read]], ["mcp-client", [read, operate]],
         ...(browser ? [["trial-browser", [read, operate]]] : []),

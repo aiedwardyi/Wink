@@ -178,7 +178,7 @@ describe("search_my_chats", () => {
     expect(rows).not.toContain(CANARY);
   });
 
-  it("opens to the owner's own typed turn only, never a teammate bot's ask, a routine or a wake in the 1:1", async () => {
+  it("opens search for typed and Auto turns in the bot's own chat", async () => {
     const { store, rando } = starzum();
     // the chat's token outlives the owner's turn: the peer turn dispatched after it is refused at the search
     const peer = await myChats(store, () => undefined)({ botId: rando.id, threadId: rando.threadId });
@@ -187,6 +187,9 @@ describe("search_my_chats", () => {
     expect(store.messagesFor(rando.threadId).some((row) => row.kind === "activity")).toBe(false);
     expect(ownerSearchOpen(rando, rando.threadId, new Set(), true, false)).toBe(true);
     expect(ownerSearchOpen(rando, rando.threadId, new Set(), false, false)).toBe(false);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), false, false, true)).toBe(true);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), false, true, true)).toBe(false);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set([rando.threadId]), false, false, true)).toBe(false);
     expect(ownerSearchOpen(rando, rando.threadId, new Set(), true, true)).toBe(false);
     expect(ownerSearchListed(rando, rando.threadId, new Set(), false)).toBe(true);
     expect(ownerSearchListed(rando, rando.threadId, new Set(), true)).toBe(false);

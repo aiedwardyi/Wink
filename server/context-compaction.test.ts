@@ -27,6 +27,7 @@ import type { Message } from "./store.ts";
 import { lastUserInstruction } from "./task-recovery-flush.ts";
 import { REPLY_MARKER, buildResumeFallback, buildTurnContext, replayDayLine, replayMessageText } from "./turn-context.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
+import { logSummaryCall } from "./summary-repair.ts";
 import { readContextCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 
@@ -67,6 +68,125 @@ const day = (at: number) => {
   const date = new Date(at);
   return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
+
+describe("replay across a failed batch", () => {
+  const planText = "Implementation plan: index the archive, then verify every link.";
+  const decision = "Agreed. Keep the index offline and show me the broken links.";
+  const first = "The archive was imported successfully. ".repeat(5).trim();
+  const last = "The final report was saved to the shared folder.";
+  const messages = [
+    message("u1", "Import the archive."),
+    message("b1", "a".repeat(8750), { role: "bot" }),
+    message("b2", planText, { role: "bot" }),
+    message("u2", decision),
+    ...Array.from({ length: 4 }, (_, i) => message("note" + i, "checked", { role: "bot" })),
+    message("b3", "b".repeat(8550), { role: "bot" }),
+    message("u3", "Write a report."),
+    message("b4", "c".repeat(8500), { role: "bot" }),
+    message("tail", "What remains?"),
+  ];
+  const input = { messages, contextWindow: 16_384, taskRecordText: "Goal: archive review" };
+  async function replay(row: ContextCompactionV1) {
+    const ready = await prepareModelContext({ ...input, messages: [...messages, compactionMessage("saved", "tail", row)] });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    expect(ready.compactionId).toBe("saved");
+    return buildTurnContext({ text: "continue", transcript: ready.transcript, fresh: false, rewound: false,
+      recycled: true, recycleReason: "compaction", replaysNatively: false }).turnText;
+  }
+
+  it.each([
+    ["short reply", "SUMMARY\nBrief.", "below-floor"],
+    ["refusal", "I cannot complete the request.", "missing-sentinel"],
+    ["chat answer", "Yes, I will check those links.", "missing-sentinel"],
+    ["empty body", "SUMMARY:", "empty-body"],
+    ["timeout", "", "timeout"],
+  ])("lands both good batches and the original exchange after a %s", async (_, reply, reason) => {
+    const plan = planCompaction(input);
+    if (!plan.needed) throw new Error("expected compaction");
+    const records: SummaryCallRecord[] = [];
+    const built = await buildCompaction({ ...input, plan, onSummaryCall: record => records.push(record),
+      summarize: async prompt => {
+        const history = prompt.split("<new_history>")[1]!;
+        if (history.includes("Import the archive.")) return "SUMMARY\n" + first;
+        if (history.includes("Write a report.")) return "SUMMARY\n" + last;
+        if (!reply) throw new Error("request timed out");
+        return reply;
+      },
+    });
+    if (built.status !== "ready") throw new Error(built.result);
+    const text = await replay(built.compaction);
+    for (const expected of [first, planText, decision, last, "What remains?"]) expect(text).toContain(expected);
+    if (reply) expect(text).not.toContain(reply);
+    const bad = records.filter(record => record.batch === 2);
+    expect(bad).toHaveLength(reply ? 2 : 1);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      logSummaryCall({ botId: "b", threadId: "t", phase: "build", engine: "test", model: null, run: 1, deadlineMs: null }, bad[0]!);
+      const line = String(warn.mock.calls[0]![0]);
+      expect(JSON.parse(line.slice("[summary] ".length))).toMatchObject({
+        batch: 2, batches: 3, inTokens: expect.any(Number), outTokens: expect.any(Number),
+        ...(reply ? { result: "invalid", check: reason, bodyTokens: expect.any(Number), minTokens: expect.any(Number) } : { result: reason }),
+      });
+      if (reply) expect(line).not.toContain(reply);
+      expect(line).not.toContain(decision);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([true, false])("keeps the exchange when no batch succeeds (inline %s)", async inline => {
+    const ready = await prepareModelContext({ ...input, summarize: inline ? async () => "Sorry, I cannot." : undefined });
+    if (ready.status !== "ready" || !ready.compaction) throw new Error("expected fallback");
+    const text = await replay(ready.compaction);
+    for (const expected of [planText, decision, "Import the archive.", "Write a report."]) expect(text).toContain(expected);
+  });
+
+  it("keeps the exchange through a repair that omits it", async () => {
+    const initial = await prepareModelContext(input);
+    if (initial.status !== "ready" || !initial.compaction) throw new Error("expected fallback");
+    const path = [...messages, compactionMessage("fallback", "tail", initial.compaction)];
+    const repaired = await repairModelContext({ ...input, messages: path, target: repairTarget(path)!,
+      summarize: async () => "SUMMARY\nReviewed the archive." });
+    if (repaired.status !== "ready") throw new Error(repaired.status);
+    const text = await replay(repaired.compaction);
+    for (const expected of [planText, decision, "Reviewed the archive."]) expect(text).toContain(expected);
+  });
+
+  it("keeps the decision when a long paste fills the failed batch before it", async () => {
+    const path = [...messages];
+    path.splice(2, 0, message("paste", "details ".repeat(1000)));
+    const ready = await prepareModelContext({ ...input, messages: path, summarize: async prompt =>
+      prompt.split("<new_history>")[1]!.includes(decision) ? "No summary" : "SUMMARY\n" + "Archive review in progress. ".repeat(100) });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    const { turnText } = buildTurnContext({ text: "continue", transcript: ready.transcript, fresh: true, rewound: false, replaysNatively: false });
+    expect(turnText).toContain(planText);
+    expect(turnText).toContain(decision);
+    expect(ready.estimatedTokens).toBeLessThanOrEqual(ready.budgetTokens);
+  });
+
+  it.each(["tagged", "plain"])("keeps revisions and new asks through two stand-ins around %s logs", async kind => {
+    const log = "validator output ".repeat(2000);
+    const paste = kind === "tagged" ? "Save the output.\n<pasted-text>\n" + log + "\n</pasted-text>" : log;
+    const before = "Meet on Monday in the atrium.";
+    const change = "Change to Friday in the loft.";
+    const ask = "Also check the ramps and mirror the photos.";
+    const rows = [message("first", before), message("log", paste)];
+    const prepare = () => prepareModelContext({ ...input, messages: rows, taskRecordText: "" });
+    const first = await prepare();
+    if (first.status !== "ready" || !first.compaction) throw new Error("expected first stand-in");
+    rows.push(compactionMessage("c1", "log", first.compaction), message("change", change),
+      message("tool", "", { role: "bot", kind: "activity", tool: { name: log, ok: true } }),
+      message("ask", ask), message("second", paste));
+    const second = await prepare();
+    if (second.status !== "ready" || !second.compaction) throw new Error("expected second stand-in");
+    const { turnText } = buildTurnContext({ text: "continue", transcript: second.transcript, fresh: true, rewound: false, replaysNatively: false });
+    expect(turnText).toContain(before);
+    expect(turnText).toContain(change);
+    expect(turnText.indexOf(change)).toBeGreaterThan(turnText.indexOf(before));
+    expect(turnText).toContain(ask);
+    if (kind === "tagged") expect(turnText).toContain("Save the output.");
+  });
+});
 
 describe("provider-neutral context compaction", () => {
   it("keeps the task record and recent work after more than 200 messages", async () => {
@@ -1059,7 +1179,7 @@ describe("provider-neutral context compaction", () => {
     for (const line of items) expect(line).toMatch(/^(Assistant: )?work item \d+: (detail ){17}detail ?$/);
   });
 
-  it("cuts a first line longer than its section at a word instead of emptying the section", async () => {
+  it("keeps the newest request ahead of an oversized opening paste", async () => {
     const result = await prepareModelContext({
       messages: [message("m0", `first request: ${"alpha beta ".repeat(400)}end`, { role: "user" }), ...longHistory(119, 1)],
       contextWindow: 2_048,
@@ -1069,7 +1189,8 @@ describe("provider-neutral context compaction", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     const requests = result.compaction!.summary.split("[User requests in this segment]\n")[1]!;
-    expect(requests).toMatch(/^first request: (alpha beta )*alpha( beta)?\n\[shortened for model context; full transcript remains available\]/);
+    expect(requests).toContain("work item 114:");
+    expect(requests).not.toContain("alpha beta");
   });
 
   it("trims the previous summary in a fallback at a line start", async () => {
@@ -1173,7 +1294,8 @@ describe("provider-neutral context compaction", () => {
     if (result.status !== "ready") return;
     expect(result.compaction?.summary).toContain("fact 1:");
     expect(result.compaction?.summary).toContain("fact 100:");
-    expect(result.compaction?.summary).toContain("work item 12");
+    expect(result.compaction?.summary).toContain("work item 10:");
+    expect(result.compaction?.summary).toContain("work item 118:");
     expect(result.estimatedTokens).toBeLessThanOrEqual(result.budgetTokens);
   });
 
@@ -1287,7 +1409,7 @@ describe("provider-neutral context compaction", () => {
       expect(result.status).toBe("ready");
       if (result.status !== "ready") return;
       expect(result.compaction?.summary).toContain("partial generated summary marker");
-      expect(warning).toHaveBeenCalledWith(expect.stringMatching(/^context compaction: summarizer failed \(summary provider unavailable .+\); using deterministic fallback$/));
+      expect(result.compaction?.summary).toContain("Conversation excerpts");
       expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
     } finally {
       warning.mockRestore();
@@ -1309,7 +1431,7 @@ describe("provider-neutral context compaction", () => {
     });
   });
 
-  it("names the summarizer error in the fallback warning", async () => {
+  it("names the failure category without logging provider text", async () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const result = await prepareModelContext({
@@ -1322,7 +1444,8 @@ describe("provider-neutral context compaction", () => {
       });
 
       expect(result.status).toBe("ready");
-      expect(warning).toHaveBeenCalledWith(expect.stringContaining("timed out"));
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("timeout"));
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("x timed out");
     } finally {
       warning.mockRestore();
     }
@@ -2474,16 +2597,16 @@ describe("summary repair", () => {
     expect(prompts.join("\n")).not.toContain("chained from the fallback");
   });
 
-  it("skips repair when the span needs more than four batches", async () => {
+  it("repairs a span needing more than four batches", async () => {
     const path = [
       ...longHistory(45),
       compactionMessage("cf", "m44", row({ summary: `${NOTICE}\ndigest`, coveredThroughId: "m40", firstKeptId: "m41", contextWindow: 1_024 })),
     ];
-    const summarize = vi.fn(async () => "SUMMARY\nnever");
+    const summarize = vi.fn(async () => "SUMMARY\nrepaired");
 
-    const result = await repairModelContext({ messages: path, target: repairTarget(path)!, taskRecordText: "Goal", summarize, maxBatches: 4 });
-    expect(result.status).toBe("too-large");
-    expect(summarize).not.toHaveBeenCalled();
+    const result = await repairModelContext({ messages: path, target: repairTarget(path)!, taskRecordText: "Goal", summarize });
+    expect(result.status).toBe("ready");
+    expect(summarize.mock.calls.length).toBeGreaterThan(4);
   });
 
   it("leaves the fallback in place when a repair call times out", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { installCommandFor, needsCli, needsSignIn, openInstallTerminalOrCopy, setupErrorAction } from "./EngineSetup";
+import { engineBadge, installCommandFor, needsCli, needsSignIn, openInstallTerminalOrCopy, setupErrorAction } from "./EngineSetup";
 import type { InstanceInfo } from "@/state/store";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -34,7 +34,7 @@ function instance(snapshot: InstanceInfo["snapshot"]): InstanceInfo {
 
 describe("needsCli / needsSignIn", () => {
   it("treats a missing binary as a CLI install, not a sign-in", () => {
-    const missing = instance({ state: "unavailable", reason: "`grok` CLI not found" });
+    const missing = instance({ state: "unavailable", reason: "`grok` CLI not found", cliMissing: true });
     expect(needsCli(missing)).toBe(true);
     expect(needsSignIn(missing)).toBe(false);
   });
@@ -52,6 +52,27 @@ describe("needsCli / needsSignIn", () => {
   });
 });
 
+describe("slow, checking and missing engines", () => {
+  const slow = { ...instance({ state: "unavailable", reason: "`grok` did not answer --version", cliMissing: false }), install: { command: { win32: "install grok" } } };
+  const checking = instance({ state: "checking" });
+  const missing = instance({ state: "unavailable", reason: "`grok` CLI not found", cliMissing: true });
+
+  it("never offers Install for an engine that is slow or still checking", () => {
+    for (const row of [slow, checking]) {
+      expect(needsCli(row)).toBe(false);
+      expect(setupErrorAction(row)).toBe("retry");
+    }
+    expect(engineBadge(slow)).toBe("unavailable");
+    expect(engineBadge(checking)).toBe("checking");
+  });
+
+  it("still offers Install when the CLI is absent", () => {
+    expect(needsCli(missing)).toBe(true);
+    expect(setupErrorAction(missing)).toBe("cli");
+    expect(engineBadge(missing)).toBe("not-installed");
+  });
+});
+
 describe("API key setup", () => {
   it("sends Meta Muse sign-in through the CLI, never Connections", () => {
     const muse: InstanceInfo = {
@@ -65,7 +86,7 @@ describe("API key setup", () => {
   });
 
   it("still installs the CLI first when the binary is absent", () => {
-    const missingCli = instance({ state: "unavailable", reason: "`grok` CLI not found" });
+    const missingCli = instance({ state: "unavailable", reason: "`grok` CLI not found", cliMissing: true });
     expect(needsCli(missingCli)).toBe(true);
     expect(setupErrorAction(missingCli)).toBe("cli");
   });

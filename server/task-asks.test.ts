@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
+import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, type TaskAsk } from "./task-asks.ts";
+import { readTaskResumePacket, taskStateUpdateSchema, writeTaskResumePacket } from "./task-state.ts";
+import { seedTaskResumePacket } from "./task-state-fold.ts";
 import { taskRecordBlock } from "./turn-context.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -55,18 +57,102 @@ describe("task asks", () => {
     expect(asks).toEqual([ask(1, { ask: "Fix the login redirect", status: "building", changedAt: NOW })]);
   });
 
+  it("keeps two 81-character asks distinct through clipping, reload and repeats", () => {
+    const threadId = "ask-identity";
+    const packet = seedTaskResumePacket({ botId: "fixture", threadId, text: "Check inventory", messageId: "m1", now: NOW, turnsAtWrite: 0 });
+    const prefix = "x".repeat(80);
+    const display = "x".repeat(79) + "…";
+    const parse = (ask: string, status: string, ref: string) =>
+      taskStateUpdateSchema([]).parse({ fromBotId: packet.botId, fromThreadId: threadId, asks: [{ ask, status, ref }] }).asks!;
+    const first = saved(mergeTaskAsks(packet, parse(prefix + "a", "building", "job-1"), NOW));
+    const second = saved(mergeTaskAsks(first, parse(prefix + "b", "waiting-for-user", "job-2"), NOW + 1));
+    expect(second.asks).toMatchObject([
+      { id: "A1", ask: display, status: "building", ref: "job-1" },
+      { id: "A2", ask: display, status: "waiting-for-user", ref: "job-2" },
+    ]);
+    writeTaskResumePacket({ ...packet, asks: second.asks, lastAskId: second.lastAskId });
+    const restored = readTaskResumePacket(threadId)!;
+    expect(restored.asks).toEqual(second.asks);
+    const replay = saved(mergeTaskAsks(restored, [
+      ...parse(prefix + "b", "building", "job-3"),
+      ...parse(prefix + "a", "open", ""),
+      { id: "a2", status: "done" },
+    ], NOW + 2));
+    expect(replay.lastAskId).toBe(2);
+    expect(replay.asks).toMatchObject([
+      { id: "A1", ask: display, status: "open" },
+      { id: "A2", ask: display, status: "done", ref: "job-3" },
+    ]);
+    expect(replay.asks[0]).not.toHaveProperty("ref");
+  });
+
+  it("never treats an old clipped display as proof of a full match", () => {
+    const display = "x".repeat(79) + "…";
+    const original = ask(1, { ask: display });
+    const full = "x".repeat(80) + " export";
+    const result = saved(mergeTaskAsks({ asks: [original] }, [
+      { ask: full, status: "open" },
+      { ask: full.toUpperCase(), status: "building" },
+      { id: "A2", ask: display, status: "waiting-for-user" },
+      { ask: full, status: "building" },
+    ], NOW));
+    expect(result.asks).toMatchObject([original, { id: "A2", ask: display, status: "building" }]);
+    expect(result.lastAskId).toBe(2);
+  });
+
+  it("keeps an obsolete filing key from closing an ask renamed by ID", () => {
+    const original = "x".repeat(80) + "a";
+    const filed = fileLeftovers(undefined, [{ ask: original }], NOW)!;
+    const renamed = saved(mergeTaskAsks(filed, [{ id: "A1", ask: "Check search", status: "open" }], NOW + 1));
+    const replay = saved(mergeTaskAsks(renamed, [{ ask: original, status: "done" }], NOW + 2));
+    expect(replay.asks).toMatchObject([
+      { id: "A1", ask: "Check search", status: "open" },
+      { id: "A2", status: "done" },
+    ]);
+    expect(asksBlock(renamed.asks, NOW + 2)).toContain("A1 open unchecked");
+    expect(fileLeftovers(renamed, [{ ask: "Check search" }], NOW + 2)).toBeNull();
+    expect(fileLeftovers(renamed, [{ ask: original }], NOW + 2)?.lastAskId).toBe(2);
+  });
+
+  it("ignores supplied identity marks even on direct updates", () => {
+    const original = "x".repeat(80) + "a";
+    const book = saved(mergeTaskAsks(undefined, [{ ask: original, status: "open" }], NOW));
+    const forged = { ask: "Other work", status: "done" as const, matchKey: book.asks[0].matchKey };
+    const replay = saved(mergeTaskAsks(book, [forged], NOW + 1));
+    expect(replay.asks).toMatchObject([{ id: "A1", status: "open" }, { id: "A2", status: "done" }]);
+    expect(replay.asks[1]).not.toHaveProperty("matchKey");
+  });
+
+  it("never treats a legacy ellipsis as a full match after punctuation is stripped", () => {
+    const display = "x".repeat(79) + "…";
+    const legacy = ask(1, { ask: display });
+    const result = saved(mergeTaskAsks({ asks: [legacy] }, [{ ask: display + "?", status: "done" }], NOW));
+    expect(result.asks).toMatchObject([legacy, { id: "A2", status: "done" }]);
+  });
+
+  it("matches full titles across filing and ID edits without changing reminders", () => {
+    const first = "x".repeat(80) + "a";
+    const next = "x".repeat(80) + "b";
+    const update = (ask: string, id?: string) => ({ ask, id, status: "open" as const });
+    const added = saved(mergeTaskAsks(undefined, [update(first)], NOW));
+    expect(added.asks[0].ask).toHaveLength(80);
+    expect(asksBlock(added.asks, NOW)).not.toContain("unchecked");
+    expect(asksBlock(added.asks, NOW + ASK_VERDICT_MS)).toContain("needs verdict");
+    expect(fileLeftovers(added, [{ ask: first }], NOW)).toBeNull();
+    const edited = saved(mergeTaskAsks(added, [update(next, "A1"), update(next), update(first)], NOW + 1));
+    expect(edited.note).toContain("added A2; merged into A1");
+    const short = saved(mergeTaskAsks(edited, [update("New title", "A1"), update("New title"), update(next)], NOW + 2));
+    expect(short.note).toContain("added A3; merged into A1");
+    const filed = fileLeftovers(undefined, [{ ask: first }], NOW)!;
+    const repeated = saved(mergeTaskAsks(filed, [update(first), update(next)], NOW + 1));
+    expect(repeated.note).toContain("added A2; merged into A1");
+    expect(asksBlock(repeated.asks, NOW + 1)).toContain("A1 open unchecked");
+  });
+
   it("restarts an ask's clock when the bot raises it again unchanged", () => {
     const { asks } = saved(mergeTaskAsks({ asks: [ask(1, { status: "waiting-for-user", changedAt: 0 })] }, [{ id: "A1", status: "waiting-for-user" }], NOW));
     expect(asks).toEqual([ask(1, { status: "waiting-for-user", changedAt: NOW })]);
     expect(asksNudge(asks, NOW, "thanks")).toBe("");
-  });
-
-  it("tells every bot to file a yes to its own proposal as an ask not started yet", () => {
-    expect(TASK_ASKS_PROMPT).toContain("Add each ask the user makes to update_task_state asks in the same turn, counting a yes to something you proposed; open means not started yet.");
-  });
-
-  it("tells every bot the plan, building asks and the asks list are its only lists for asks and work", () => {
-    expect(TASK_ASKS_PROMPT).toContain("Keep three lists for asks and work only: the plan is the to-do for now, asks marked building are the sprint, and the asks list holds every open ask; never start a separate list file, and keep your other records.");
   });
 
   it("keeps a decided ask not started under newer ones and reopens a declined one by id", () => {
@@ -532,13 +618,6 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       expect(again.asks[0]).toMatchObject({ id: "A1", ask: "Renew the domain", status: "building" });
       expect(again.asks[0]).not.toHaveProperty("until");
       expect(again.note).toBe("Asks saved: merged into A1; 1 open.");
-    });
-
-    it("tells every bot the list is whole, how to park, that repeats merge and how to judge an old ask", () => {
-      expect(TASK_ASKS_PROMPT).toContain("Wink lists every open ask in a fresh session and on a status question, otherwise the asks the user's words name and, on a message the user typed, the newest asks marked building or waiting on them, and merges a repeat into the ask it matches.");
-      expect(TASK_ASKS_PROMPT).toContain("Park an ask with until when it waits on a date.");
-      expect(TASK_ASKS_PROMPT).toContain("An ask with no ref, or waiting on the user, and no change in 3 days needs your verdict: build it (helper or time), park it or close it yourself, and ask the user about at most 3 at a time.");
-      expect(TASK_ASKS_PROMPT).not.toMatch(/6\+? hours|raise them with the user now/);
     });
   });
 

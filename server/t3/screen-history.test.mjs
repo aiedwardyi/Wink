@@ -83,3 +83,50 @@ test("find includes imported replies before and after local turns and at the tai
     assert.equal(result.match?.entryId, "saved-" + id);
   }
 });
+
+function search(history, ids, move) {
+  const input = { query: "find", ...move };
+  const merge = history.find(input);
+  const at = Math.max(0, ids.indexOf(input.start?.entryId));
+  const activeIndex = input.index ?? (at + (input.offset ?? 0) + ids.length) % ids.length;
+  const entries = ids.map((entryId, startIndex) => ({ entryId, runId: "run-" + entryId, startIndex, count: 1 }));
+  const navigation = ids.length <= 17 ? entries : Array.from({ length: 17 }, (_, i) =>
+    entries[(activeIndex + i - 8 + ids.length) % ids.length]);
+  const result = { totalMatches: ids.length, activeIndex, navigation };
+  merge(result);
+  return result;
+}
+
+test("Find follows the visible order through a synced reply in both directions", () => {
+  const peer = row("peer", "find Find");
+  const ids = ["find A", "find C"];
+  const history = screenHistory("chat", [peer], [native(ids[0]), peer, native(ids[1])]);
+  const first = search(history, ids, {});
+  assert.deepEqual(first.navigation.map(item => [item.entryId, item.startIndex]),
+    [["find A", 0], ["saved-peer", 1], ["find C", 3]]);
+  assert.equal(first.match.entryId, "find A");
+  const next = search(history, ids, { start: first.match, offset: 1 });
+  assert.equal(next.match.entryId, "saved-peer");
+  assert.equal(next.match.occurrence, 0);
+  const last = search(history, ids, { index: 3 });
+  assert.equal(last.match.entryId, "find C");
+  const back = search(history, ids, { start: last.match, offset: -1 });
+  assert.deepEqual(back.match, { entryId: "saved-peer", runId: "saved-run-peer", occurrence: 1 });
+  assert.deepEqual(search(history, ids, { start: back.match, offset: 1 }).match, last.match);
+  assert.deepEqual(search(history, ids, { start: last.match, offset: 1 }).match, first.match);
+});
+
+test("Find can step out of a synced match beyond the first navigation window", () => {
+  const peer = row("peer", "find");
+  const ids = Array.from({ length: 50 }, (_, i) => "find " + i);
+  const path = ids.map(native);
+  path.splice(26, 0, native("unmatched"), peer);
+  const history = screenHistory("chat", [peer], path);
+  const start = { entryId: "saved-peer", occurrence: 0 };
+  const next = search(history, ids, { start, offset: 1 });
+  assert.equal(next.totalMatches, 51);
+  assert.equal(next.activeIndex, 27);
+  assert.equal(next.match.entryId, ids[26]);
+  assert.equal(next.navigation.length, 17);
+  assert.equal(search(history, ids, { start, offset: -1 }).match.entryId, ids[25]);
+});

@@ -117,6 +117,7 @@ export class TeamReports {
         excludeImageMessageIds: body.exclude_image_message_ids,
         attachmentsDir: o.attachmentsDir, roots: o.roots(bot.id, body.fromThreadId), current: o.current(bot.id) });
     } catch (error) { return { error: (error as Error).message }; }
+    if (this.sending.has(report.id)) return { id: report.id, state: "unsent", text: "Submission pending. Retry this same report ID for a receipt." };
     const file = join(o.dir, `${report.id}.json`);
     if (!previous) { try { previous = JSON.parse(readFileSync(file, "utf8")); } catch {} }
     if (body.action === "retry" && !previous) return { error: "Saved report unavailable; collect this incident first." };
@@ -147,7 +148,6 @@ export class TeamReports {
     if (!reportOwnerConnected(o.status(), o.owner)) return previous?.receipt
       ? { ...previous.receipt, text: `${receiptText(previous.receipt)} Relay unavailable for a receipt refresh.` }
       : { id: report.id, state: "unsent", text: "Relay offline or reporting unsupported. A private local draft is saved; no confirmed delivery." };
-    if (this.sending.has(report.id)) return { id: report.id, state: "unsent", text: "Submission pending. Retry this same report ID for a receipt." };
     this.sending.add(report.id);
     try {
       const receipt = await o.send(report);

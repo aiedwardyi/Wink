@@ -1,4 +1,4 @@
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,7 +35,7 @@ import {
   type TaskResumePacket,
 } from "./task-state.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
-import { taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { fileLeftovers, mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 const packet = (overrides: Partial<TaskResumePacket> = {}): TaskResumePacket => ({
   v: 1,
@@ -97,6 +98,17 @@ describe("task resume packets", () => {
     expect(raw).not.toContain("abcdefgh12345678");
     expect(raw).not.toContain("abcdefghijklmnop");
     expect(raw).toContain("redacted");
+  });
+
+  it("recognizes a completed question after its saved title was redacted", () => {
+    const question = { ask: "Could you rotate token=abcdefgh12345678?" };
+    const filed = fileLeftovers(undefined, [question], 100)!;
+    writeTaskResumePacket(packet(filed), { dir });
+    const saved = readTaskResumePacket("thread-1", { dir })!;
+    expect(saved.asks![0].ask).toContain("redacted");
+    const done = mergeTaskAsks(saved, [{ id: "A1", status: "done" }], 300);
+    if ("error" in done) throw new Error(done.error);
+    expect(fileLeftovers(done, [question], 400)).toBeNull();
   });
 
   it("keeps the newest bounded entries and never writes more than 16 KiB", () => {
@@ -196,6 +208,242 @@ describe("task resume packets", () => {
     expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([...asks, ...filed]);
     stageTaskResumePacket(packet({ asks: [...asks, ...filed], nextAction: "Staged" }), { dir });
     expect(settleTaskResumePacket("thread-1", { dir })?.asks?.slice(-2)).toEqual(filed);
+  });
+
+  it.each(["lost stage", "failed save", "settled stage"])("recovers the right suffix after a same-time %s", (mode) => {
+    const prefix = "x".repeat(80);
+    const a = prefix + "a";
+    const b = prefix + "b";
+    const change = (book: TaskResumePacket, ask: string, id?: string) => {
+      const result = mergeTaskAsks(book, [{ ask, id, status: "open" }], 100);
+      if ("error" in result) throw new Error(result.error);
+      return { ...book, asks: result.asks, lastAskId: result.lastAskId };
+    };
+    const original = writeTaskResumePacket(change(packet(), a), { dir });
+    const renamed = change(original, b, "A1");
+    const path = join(dir, "thread-1.json");
+    const raw = readFileSync(path, "utf8");
+    if (mode === "failed save") {
+      const write = atomic.writeFileAtomic;
+      vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+        if (file === path) throw new Error("interrupted save");
+        write(file, ...args);
+      });
+      expect(() => writeTaskResumePacket(renamed, { dir })).toThrow("interrupted save");
+    } else {
+      stageTaskResumePacket(renamed, { dir });
+      expect(readFileSync(path + ".staged", "utf8").slice(65)).toBe(raw);
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+      if (mode === "lost stage") rmSync(path + ".staged");
+      else expect(settleTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+    }
+    const restored = readTaskResumePacket("thread-1", { dir })!;
+    expect(readFileSync(path, "utf8")).toBe(raw);
+    const settled = mode === "settled stage";
+    expect(restored).toEqual(settled ? renamed : original);
+    expect(change(restored, settled ? b : a).lastAskId).toBe(1);
+    expect(change(restored, settled ? a : b).lastAskId).toBe(2);
+  });
+
+  describe("read failures", () => {
+    const a = "x".repeat(80) + "a";
+    const b = "x".repeat(80) + "b";
+    const change = (book: TaskResumePacket, ask: string, ref: string, now: number, id?: string) => {
+      const result = mergeTaskAsks(book, [{ ask, id, ref, status: "open" }], now);
+      if ("error" in result) throw new Error(result.error);
+      return { ...book, asks: result.asks, lastAskId: result.lastAskId, updatedAt: now };
+    };
+    const target = (book: TaskResumePacket, ask: string) => {
+      const result = mergeTaskAsks(book, [{ ask, ref: "job-3", status: "done" }], 400);
+      if ("error" in result) throw new Error(result.error);
+      return result.asks.find((row) => row.status === "done")?.id;
+    };
+    const outcome = (book: TaskResumePacket | null) => book && [book.asks?.[0].ref, target(book, a), target(book, b)];
+    let faultCalls = 0;
+    // a busy code keeps failing for `times` calls: one short hold, or a hold that outlasts the read's retries
+    const failRead = (file: string, nth: number, code: string, run: () => unknown, { call = "readFileSync", times = 1 }: { call?: "readFileSync" | "lstatSync"; times?: number } = {}) => {
+      const read = fs[call] as (...args: unknown[]) => unknown;
+      let calls = 0;
+      let error: unknown;
+      const fault = vi.spyOn(fs, call).mockImplementation(((path: string, ...rest: unknown[]) => {
+        if (path === file && ++calls >= nth && calls < nth + times) throw Object.assign(new Error(`${code}: read failed`), { code });
+        return read(path, ...rest);
+      }) as never);
+      syncBuiltinESMExports();
+      try {
+        run();
+      } catch (caught) {
+        error = caught;
+      } finally {
+        fault.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(calls, "the injected read ran").toBeGreaterThanOrEqual(nth);
+      faultCalls = calls;
+      return error;
+    };
+    const saved = () => join(dir, "thread-1.json");
+
+    it.each([
+      ["readFileSync", "EBUSY", 0], ["readFileSync", "EBUSY", 1], ["readFileSync", "EIO", 0], ["readFileSync", "EIO", 1],
+      ["lstatSync", "EBUSY", 0], ["lstatSync", "EIO", 0], ["lstatSync", "EIO", 1],
+    ] as const)("keeps the saved identity when %s of the saved record fails while staging (%s, +%i ms)", (call, code, delta) => {
+      const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      const raw = readFileSync(saved(), "utf8");
+      const error = failRead(saved(), 1, code, () => stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir }), { call, times: Infinity });
+      settleTaskResumePacket("thread-1", { dir });
+      const restored = readTaskResumePacket("thread-1", { dir });
+      expect(outcome(restored)).toEqual(["job-1", "A1", "A2"]);
+      expect(restored).toEqual(original);
+      expect(readFileSync(saved(), "utf8")).toBe(raw);
+      expect(error).toMatchObject({ code });
+    });
+
+    it.each([
+      ["second stage read", ".json.staged", 2],
+      ["first stage read", ".json.staged", 1],
+      ["sidecar read", ".promises.json", 1],
+      ["second saved read", ".json", 2],
+    ] as const)("keeps a valid stage and its marks together when its %s fails during settlement", (_, end, nth) => {
+      for (const delta of [0, 1]) {
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir);
+        const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+        const renamed = stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir });
+        const error = failRead(join(dir, "thread-1" + end), nth, "EIO", () => settleTaskResumePacket("thread-1", { dir }));
+        expect(outcome(readTaskResumePacket("thread-1", { dir })), `+${delta} ms`).toEqual(["job-2", "A2", "A1"]);
+        expect(error).toMatchObject({ code: "EIO" });
+        expect(settleTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+        expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+      }
+    });
+
+    it.each([
+      ["first saved read", "readFileSync", ".json", 1, true],
+      ["first stage stat", "lstatSync", ".json.staged", 1, true],
+      ["marks read before the main write", "readFileSync", ".promises.json", 2, true],
+      ["marks read after the main write", "readFileSync", ".promises.json", 3, false],
+    ] as const)("keeps a valid stage and its marks together when its %s fails during settlement", (_, call, end, nth, beforeWrite) => {
+      for (const delta of [0, 1]) {
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir);
+        const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+        const renamed = stageTaskResumePacket(change(original, b, "job-2", 100 + delta, "A1"), { dir });
+        let settled: unknown;
+        const error = failRead(join(dir, "thread-1" + end), nth, "EIO", () => (settled = settleTaskResumePacket("thread-1", { dir })), { call });
+        expect(outcome(readTaskResumePacket("thread-1", { dir })), `+${delta} ms`).toEqual(["job-2", "A2", "A1"]);
+        // a fault after the main write is cleanup: the record and its versioned marks landed, so the save stands
+        if (beforeWrite) expect(error).toMatchObject({ code: "EIO" });
+        else expect([error, settled]).toEqual([undefined, renamed]);
+        // after the main write the stage no longer matches and is dropped, not committed again
+        expect(settleTaskResumePacket("thread-1", { dir })).toEqual(beforeWrite ? renamed : null);
+        expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+        expect(existsSync(join(dir, "thread-1.json.staged"))).toBe(false);
+      }
+    });
+
+    it.each([
+      ["readFileSync", "EBUSY"], ["readFileSync", "EPERM"], ["lstatSync", "EBUSY"], ["lstatSync", "EPERM"],
+    ] as const)("reads, stages and settles through a short hold when %s answers %s", (call, code) => {
+      const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      let read: unknown;
+      expect(failRead(saved(), 1, code, () => (read = readTaskResumePacket("thread-1", { dir })), { call, times: 3 })).toBeUndefined();
+      expect(read).toEqual(original);
+      let renamed: unknown;
+      expect(failRead(saved(), 1, code, () => (renamed = stageTaskResumePacket(change(original, b, "job-2", 100, "A1"), { dir })), { call, times: 3 })).toBeUndefined();
+      expect(failRead(saved(), 1, code, () => settleTaskResumePacket("thread-1", { dir }), { call, times: 3 })).toBeUndefined();
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(renamed);
+      expect(outcome(readTaskResumePacket("thread-1", { dir }))).toEqual(["job-2", "A2", "A1"]);
+    });
+
+    it("gives up on a read that stays busy and never takes it for a missing record", () => {
+      writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      expect(failRead(saved(), 1, "EBUSY", () => readTaskResumePacket("thread-1", { dir }), { times: Infinity })).toMatchObject({ code: "EBUSY" });
+      expect(faultCalls, "the same six tries as a busy rename").toBe(6);
+    });
+
+    it.each([
+      ["write", writeTaskResumePacket],
+      ["stage", stageTaskResumePacket],
+    ] as const)("restores the saved version when its exact plain text is given back on %s over a different stage", (_, save) => {
+      const original = writeTaskResumePacket(change(packet(), a, "job-1", 100), { dir });
+      const plain = JSON.parse(readFileSync(saved(), "utf8"));
+      stageTaskResumePacket(change(original, b, "job-2", 100, "A1"), { dir });
+      expect(outcome(save(plain, { dir }))).toEqual(["job-1", "A1", "A2"]);
+      expect(outcome(readTaskResumePacket("thread-1", { dir }))).toEqual(["job-1", "A1", "A2"]);
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(original);
+    });
+  });
+
+  it.each([
+    ["write", writeTaskResumePacket],
+    ["stage", stageTaskResumePacket],
+  ] as const)("returns plain rewrites with their saved identities on %s", (_, save) => {
+    const titles = ["a", "b"].map((end) => "x".repeat(80) + end);
+    const updates = titles.map((ask) => ({ ask, status: "open" as const }));
+    const added = mergeTaskAsks(undefined, updates, 100);
+    if ("error" in added) throw new Error(added.error);
+    writeTaskResumePacket(packet({ asks: added.asks, lastAskId: added.lastAskId }), { dir });
+    const plain = JSON.parse(readFileSync(join(dir, "thread-1.json"), "utf8"));
+    const saved = save({ ...plain, nextAction: "Review" }, { dir });
+    expect(saved).toEqual(readTaskResumePacket("thread-1", { dir }));
+    expect(mergeTaskAsks(saved, updates.toReversed(), 101)).toMatchObject({ lastAskId: 2 });
+  });
+
+  it("keeps an identical stage readable if its final marks cannot be committed", () => {
+    const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
+    const edited = { ...original, matchKey: "b".repeat(64) };
+    writeTaskResumePacket(packet({ asks: [original] }), { dir });
+    stageTaskResumePacket(packet({ asks: [edited] }), { dir });
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+      if (file.endsWith(".promises.json")) throw new Error("marks unavailable");
+      write(file, ...args);
+    });
+    expect(() => settleTaskResumePacket("thread-1", { dir })).toThrow("marks unavailable");
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([edited]);
+  });
+
+  it("keeps the new identity if a save lands before the marks are pruned", () => {
+    const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
+    const edited = { ...original, ref: "job-2", matchKey: "b".repeat(64) };
+    writeTaskResumePacket(packet({ asks: [original] }), { dir });
+    const write = atomic.writeFileAtomic;
+    vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+      write(file, ...args);
+      if (file === join(dir, "thread-1.json")) throw new Error("after rename");
+    });
+    expect(() => writeTaskResumePacket(packet({ asks: [edited] }), { dir })).toThrow("after rename");
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([edited]);
+  });
+
+  it("keeps clipped identities beside the packet and separate across staged edits", () => {
+    const original = { ...asks[0], ask: "x".repeat(79) + "…", matchKey: "a".repeat(64) };
+    const edited = { ...original, changedAt: 300, matchKey: "b".repeat(64) };
+    const promise = { ...asks[1], kind: "promise" as const, key: "c".repeat(64) };
+    const path = join(dir, "thread-1.json");
+    const marks = join(dir, "thread-1.promises.json");
+    writeTaskResumePacket(packet({ asks: [original, promise] }), { dir });
+    const plain = JSON.parse(readFileSync(path, "utf8"));
+    expect(plain.asks[0]).not.toHaveProperty("matchKey");
+    expect(plain.asks[1]).not.toHaveProperty("key");
+    const oldMark = z.union([z.number(), z.object({ at: z.number(), key: z.string().length(64), promise: z.literal(true).optional() }).strict()]);
+    expect(z.record(z.string(), oldMark).safeParse(JSON.parse(readFileSync(marks, "utf8"))).success).toBe(true);
+    const read = () => readTaskResumePacket("thread-1", { dir })?.asks;
+    const returned = writeTaskResumePacket({ ...plain, nextAction: "Keep working" }, { dir });
+    expect(returned.asks).toEqual([original, promise]);
+    expect(read()).toEqual([original, promise]);
+    stageTaskResumePacket(packet({ asks: [edited, promise] }), { dir });
+    expect(read()).toEqual([edited, promise]);
+    rmSync(path + ".staged");
+    expect(read()).toEqual([original, promise]);
+    stageTaskResumePacket(packet({ asks: [edited, promise] }), { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.asks).toEqual([edited, promise]);
+    expect(readFileSync(marks, "utf8")).not.toContain(original.matchKey);
+    const renamed = { ...asks[0], changedAt: edited.changedAt };
+    writeTaskResumePacket(packet({ asks: [renamed, promise] }), { dir });
+    expect(read()).toEqual([renamed, promise]);
+    expect(readFileSync(marks, "utf8")).not.toContain(edited.matchKey);
   });
 
   it("keeps the saved record's promise and key marks until the record replacing it is on disk", () => {
@@ -451,6 +699,22 @@ describe("task state asks update", () => {
     expect(parsed.data.asks?.[0]?.ref).toBe("PR #1348");
     expect(parsed.data.asks?.[1]).toEqual({ id: "A2", status: "done" });
     expect(clipped).toEqual(["asks.0.ask (116 > 80)"]);
+  });
+
+  it("derives clipped ask identities from the full words and rejects caller keys", () => {
+    const prefix = "x".repeat(80);
+    const update = { ask: prefix + "a", status: "open" };
+    const parsed = parse({ asks: [update, { ...update, ask: prefix + "b" }, { ...update, ask: prefix }] });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const [first, second, short] = parsed.data.asks!;
+    expect(first.ask).toBe(second.ask);
+    expect(first.matchKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(second.matchKey).not.toBe(first.matchKey);
+    expect(short).toEqual({ ask: prefix, status: "open" });
+    for (const field of ["key", "matchKey"]) {
+      expect(parse({ asks: [{ ...update, [field]: "a".repeat(64) }] }).success).toBe(false);
+    }
   });
 
   it("takes parked with an until date", () => {

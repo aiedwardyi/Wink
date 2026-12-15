@@ -3,6 +3,7 @@ import { Ellipsis } from "lucide-react";
 import { api, useStore, type InstanceInfo } from "@/state/store";
 import { emailNames } from "@/lib/account-email-names";
 import { accountReady, type UsageAccount } from "@/lib/accounts";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { cn } from "@/lib/cn";
 import { engineSignInFlow } from "@/lib/devices-setup";
 import { afterFold } from "@/lib/fold-press";
@@ -77,7 +78,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
   const { t } = useI18n();
   const signIn = useEngineSignIn(instance, onUpdated);
   const { connected, loading, computerOnly, waiting, failed, capture, busy, start } = signIn;
-  const status = waiting ? t(signIn.instruction) : failed ? t(failed) : "";
+  const status = waiting ? t(signIn.instruction) : failed ? t(failed) : signIn.planRequired ? t("engines.claudePaidPlan") : "";
   const line = !loading && (connected ? t("connections.connected") : status || t("accounts.signedOut"));
   const actions = loading || connected ? null : computerOnly ? <span data-computer-only="">{t("engines.signInFromComputer")}</span>
     : waiting ? <SignInActions signIn={signIn} />
@@ -131,7 +132,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   const actions = useRef<HTMLDivElement>(null);
   const name = named && saved && saved.revision >= revision ? saved : named;
   const fromEmail = name?.nickname === null && emailName ? emailName : undefined;
-  const ready = accountReady(account);
+  const ready = accountReady(account) && !needsPaidPlan(account.snapshot);
   const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent"].includes(account.driverKind);
   useEffect(() => {
     if (!menu) return;
@@ -194,7 +195,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
  * even when the failed row was retired while Connections was closed: the server keeps that result. */
 const pendingAdds = new Map<string, string>();
 
-export function AccountConnections({ accounts, reload }: { accounts: UsageAccount[]; reload: () => Promise<void> }) {
+export function AccountConnections({ accounts, reload, update }: { accounts: UsageAccount[]; reload: () => Promise<void>; update?: ReactNode }) {
   const { t } = useI18n();
   const { state } = useStore();
   const { board } = useUsageBoard();
@@ -294,7 +295,8 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
   return (
     <div data-engine-row={base} data-usage-engine="" data-usage-base={base} ref={drag.ref} onPointerDown={drag.onPointerDown} onKeyDown={drag.onKeyDown} className="min-w-0">
       <ConnectionRow mark={<ProviderBrandMark driverKind={accounts[0]!.driverKind} size={16} />}
-        label={<span className="min-w-0 truncate text-[14px] font-semibold text-ink">{accounts[0]!.displayName}</span>} actions={add || undefined} />
+        label={<><span className="min-w-0 truncate text-[14px] font-semibold text-ink">{accounts[0]!.displayName}</span>
+          {update}</>} actions={add || undefined} />
       <AccountGroup label={accounts[0]!.displayName} terminal={terminal}>
         {ordered(shown, drag.orders[base], (account) => account.instanceId).map((account) => {
           const drain = account.drain;

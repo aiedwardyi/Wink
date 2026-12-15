@@ -9,14 +9,13 @@ import { isPreview } from "./preview-mode.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
 import { redactSecretsInText } from "./redact.ts";
-import type { RoutineRequestOperation } from "../shared/routine-request.ts";
+import type { RoutineRequestOperation, RoutineRequestSchedule } from "../shared/routine-request.ts";
+import { intervalSchedule, nextInterval } from "./routine-interval.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import { activeRunForRoutine, runThread } from "../shared/working-thread.ts";
 import { WAKE_LATE_MS, wakeFireLine } from "./self-wake.ts";
 
-export type RoutineSchedule =
-  | { type: "once"; at: number }
-  | { type: "daily"; time: string; weekdays: number[] };
+export type RoutineSchedule = RoutineRequestSchedule;
 
 /** `cloud` runs the agent itself inside the bot's Box VM. `maus` keeps
  * using the provider selected on the MAUS and only borrows its configured
@@ -206,6 +205,7 @@ function cleanDays(days: unknown): number[] {
 }
 
 function cleanSchedule(schedule: RoutineSchedule): RoutineSchedule {
+  if (schedule?.type === "interval") return intervalSchedule.parse(schedule);
   if (schedule?.type === "once") {
     const at = Number(schedule.at);
     if (!Number.isFinite(at)) throw new Error("Choose a valid date and time");
@@ -221,6 +221,7 @@ function cleanSchedule(schedule: RoutineSchedule): RoutineSchedule {
 
 /** Next wall-clock occurrence in this computer's timezone, strictly after `after`. */
 export function nextOccurrence(schedule: RoutineSchedule, after: number): number | null {
+  if (schedule.type === "interval") return nextInterval(after, schedule.minutes);
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
   const [hour, minute] = schedule.time.split(":").map(Number);
   const weekdays = new Set(cleanDays(schedule.weekdays));
@@ -503,8 +504,8 @@ export class RoutineManager {
     );
   }
 
-  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create">, wake?: { threadId: string }): Routine {
-    if (request) {
+  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> | { threadId: string }, wake?: { threadId: string }): Routine {
+    if (request && "requestId" in request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
         const committed = this.routines.find((routine) => routine.id === receipt.resultId);
@@ -518,8 +519,7 @@ export class RoutineManager {
     const routine: Routine = {
       id: randomUUID(),
       ...clean,
-      // Only a confirmed chat card supplies `request`; the public calendar
-      // API cannot choose an arbitrary transcript as a reporting target.
+      // Only chat requests and wakes supply a reporting thread.
       sourceThreadId: request?.threadId ?? wake?.threadId,
       ...(wake ? { wake: true as const } : {}),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
@@ -528,7 +528,7 @@ export class RoutineManager {
     };
     this.commitMutation(() => {
       this.routines.unshift(routine);
-      if (request) this.rememberRoutineRequest(request, routine.id, at);
+      if (request && "requestId" in request) this.rememberRoutineRequest(request, routine.id, at);
     });
     this.emitRoutine(routine);
     return { ...routine, schedule: { ...routine.schedule } };
@@ -634,8 +634,8 @@ export class RoutineManager {
     if (changed) this.save();
   }
 
-  runNow(id: string, request?: RoutineRequestCommitFor<"run_now">): RoutineRun | null {
-    if (request) {
+  runNow(id: string, request?: RoutineRequestCommitFor<"run_now"> | { threadId: string }): RoutineRun | null {
+    if (request && "requestId" in request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
         const committed = this.runs.find((run) => run.id === receipt.resultId);
@@ -646,7 +646,7 @@ export class RoutineManager {
     if (!routine) return null;
     const existing = activeRunForRoutine(this.runs, id);
     if (existing) {
-      if (request) {
+      if (request && "requestId" in request) {
         this.commitMutation(() => {
           this.rememberRoutineRequest(request, existing.id, this.now());
         });
@@ -656,10 +656,10 @@ export class RoutineManager {
     let run!: RoutineRun;
     this.commitMutation(() => {
       run = this.newRun(routine, this.now(), true);
-      // A chat-confirmed "run now" reports back to the conversation that
+      // A chat "run now" reports back to the conversation that
       // invoked this one run. It must not silently rebind future schedules.
       if (request) run.sourceThreadId = request.threadId;
-      if (request) this.rememberRoutineRequest(request, run.id, this.now());
+      if (request && "requestId" in request) this.rememberRoutineRequest(request, run.id, this.now());
     });
     this.emitRun(run);
     queueMicrotask(() => void this.tick());
@@ -726,6 +726,11 @@ export class RoutineManager {
         if (this.preview || !routine.enabled || routine.nextRunAt == null || routine.nextRunAt > now) continue;
         let scheduledFor: number | null = routine.nextRunAt;
         let catchUpAt: number | null = null;
+        // An interval catches up once at the latest due slot, even after a long shutdown.
+        if (routine.schedule.type === "interval") {
+          const period = routine.schedule.minutes * 60_000;
+          scheduledFor += Math.floor((now - scheduledFor) / period) * period;
+        }
         while (scheduledFor !== null && scheduledFor <= now) {
           // a wake is never missed: one overdue past the catch-up window still fires, late
           if (now - scheduledFor > CATCH_UP_MS && !routine.wake) {

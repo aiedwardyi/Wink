@@ -90,6 +90,10 @@ html:not([data-terminal-chat]) [data-message-role="assistant"] .chat-markdown {
   border-left: 2px solid var(--color-hairline);
 }
 .chat-markdown :is(pre, code) { font: 13px/1.625 var(--font-mono); }
+/* The highlighter's dim punctuation loses contrast on dark code backgrounds. */
+.dark .chat-markdown pre.diffs .line > span[style*="#636363" i] {
+  color: var(--color-ink-secondary) !important;
+}
 .chat-markdown :not(pre) > code {
   padding: 1px 4px;
   border: 0;

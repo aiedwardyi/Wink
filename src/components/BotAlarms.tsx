@@ -2,17 +2,23 @@ import { ChevronDown, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
-import { localeTag, useI18n } from "@/lib/i18n";
+import { localeTag, useI18n, type Translate } from "@/lib/i18n";
 import type { Routine } from "@/lib/routines";
 import { formatTime } from "@/state/store";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { Fold } from "./Fold";
 
-function when(schedule: Routine["schedule"], tag: string, everyDay: string) {
+function when(schedule: Routine["schedule"], tag: string, t: Translate) {
+  if (schedule.type === "interval") {
+    const { minutes } = schedule;
+    if (minutes === 1) return t("bot.alarmsEveryMinute");
+    if (minutes === 60) return t("bot.alarmsEveryHour");
+    return minutes % 60 === 0 ? t("bot.alarmsHours", { count: minutes / 60 }) : t("bot.alarmsMinutes", { count: minutes });
+  }
   if (schedule.type === "once") return `${new Date(schedule.at).toLocaleDateString(tag, { month: "short", day: "numeric" })} ${formatTime(schedule.at, tag)}`;
   const [hour, minute] = schedule.time.split(":").map(Number);
   const time = formatTime(new Date(2026, 0, 4, hour, minute).getTime(), tag);
-  if (schedule.weekdays.length === 7) return `${everyDay} ${time}`;
+  if (schedule.weekdays.length === 7) return `${t("bot.alarmsEveryDay")} ${time}`;
   // 2026-01-04 is a Sunday, so day n of the week is the 4th plus n
   const days = [...schedule.weekdays].sort((a, b) => a - b).map((day) => new Date(2026, 0, 4 + day).toLocaleDateString(tag, { weekday: "short" }));
   return `${days.join(", ")} ${time}`;
@@ -42,7 +48,7 @@ export function BotAlarms({ routines: all, onDelete }: { routines: Routine[]; on
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-ink">{routine.name}</div>
                   <div className="text-[12px] text-ink-secondary">
-                    {when(routine.schedule, tag, t("bot.alarmsEveryDay"))}
+                    {when(routine.schedule, tag, t)}
                     {!routine.enabled && ` · ${t("bot.alarmsPaused")}`}
                   </div>
                 </div>

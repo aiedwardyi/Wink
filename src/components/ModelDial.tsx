@@ -12,7 +12,7 @@ import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
 import { ProviderMark } from "./ProviderIcons";
-import { EngineSetup, EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineBadge, engineChecking, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
 import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelDial.css";
 
@@ -166,6 +166,7 @@ export type ModelDialHandle = { key: (event: ReactKeyboardEvent) => boolean };
 type ModelDialProps = {
   surface: "silk" | "atelier" | "sage" | "astra-dark" | undefined;
   rows: PickerRow[];
+  current: ModelSelection;
   draft: ModelSelection;
   canCommit: (selection: ModelSelection) => boolean;
   onDraft: (next: ModelSelection) => void;
@@ -197,7 +198,7 @@ function Odometer({ value, int, dec }: { value: number | undefined; int: number;
   );
 }
 
-export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
+export function ModelDial({ surface, rows, current, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
   const { t } = useI18n();
   const phone = useMatch(`${PHONE_DIAL_QUERY}, ${NARROW_DIAL_QUERY}`, true);
   const models = pickerModels(rows);
@@ -210,8 +211,10 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
   const level = efforts.findIndex((option) => option.model ? option.model === draft.model : option.effort === draft.effort);
   const effort = efforts[level];
   const max = effort?.label === "max";
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => !engineChecking(row.instance) && (engineOffline(row.instance) || needsSignIn(row.instance));
   const labLocked = rows[lab] ? locked(rows[lab]!) : false;
+  const lockStatus = labLocked && item ? engineBadge(item.instance) : undefined;
+  const hidePick = lockStatus === "unavailable" && current.instanceId === draft.instanceId && current.model === draft.model;
   const pickable = canCommit(draft);
   const accent = (row?: PickerRow) => modelFamilyAccent(row?.instance.driverKind);
   const step = 360 / Math.max(count, 1);
@@ -342,7 +345,7 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
       const text = barText.current!;
       const word = document.createElement("b");
       word.textContent = effort ? modelEffortLabel(effort.label, t) : "-";
-      const tail = labLocked && item ? engineBadgeText(item.instance.snapshot, needsCli(item.instance) ? "not-installed" : "sign-in", t)
+      const tail = lockStatus && item ? engineBadgeText(item.instance.snapshot, lockStatus, t)
         : price ? t("model.dial.price", { input: formatUsd(price.input), output: formatUsd(price.output) }) : "";
       text.replaceChildren(`${t("model.dial.effort")} `, word, tail ? ` · ${tail}` : "");
     };
@@ -380,7 +383,7 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
     shown.current = { i: index, effort: effort?.label, cost: bigCost };
     const settle = window.setTimeout(() => setLive(`${item?.label ?? ""} ${names[index]?.name ?? ""}, ${t("model.effort")}: ${effort ? modelEffortLabel(effort.label, t) : "-"}`), 220);
     return () => clearTimeout(settle);
-  }, [sized, index, effort?.id, labLocked]);
+  }, [sized, index, effort?.id, lockStatus]);
 
   // Landing on max: the pointer overshoots, a head races the outer arc round once and a shockwave leaves the logo.
   const overdrive = () => {
@@ -603,6 +606,7 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
                   type="button"
                   tabIndex={-1}
                   className="dial-card"
+                  title={engineBadge(model.instance) === "unavailable" ? model.instance.snapshot.reason : undefined}
                   data-model-row={model.instance.instanceId}
                   data-model-cell={model.cell.options[0]!.id}
                   aria-pressed={j === index}
@@ -615,7 +619,7 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
                     <span className="dial-card-name">{names[j]!.name}{names[j]!.tag && <em>{names[j]!.tag}</em>}</span>
                     <span className="dial-card-line">{model.cell.offList ? t("model.offList") : option}</span>
                   </span>
-                  <span className="dial-card-badge">{locked(rows[labOf[j]!]!) ? <Lock size={12} aria-label={t("model.signInRequired")} /> : cost ? dialTier(cost.blend) : "-"}</span>
+                  <span className="dial-card-badge">{locked(rows[labOf[j]!]!) ? <Lock size={12} aria-label={engineBadgeText(rows[labOf[j]!]!.instance.snapshot, engineBadge(rows[labOf[j]!]!.instance), t)} /> : cost ? dialTier(cost.blend) : "-"}</span>
                 </button>
               );
             })}
@@ -625,7 +629,7 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
 
         <nav className="dial-rail" aria-label={t("model.engineAxis")}>
           <button type="button" aria-label={t("model.previousModel")} onClick={() => stepModel(-1)}><ArrowUp size={18} /></button>
-          <button type="button" data-pick aria-label={t("model.dial.pick")} disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}><Square size={16} /></button>
+          {!hidePick && <button type="button" data-pick aria-label={t("model.dial.pick")} disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}><Square size={16} /></button>}
           <button type="button" aria-label={t("model.nextModel")} onClick={() => stepModel(1)}><ArrowDown size={18} /></button>
         </nav>
         <div className="dial-typeahead" data-on={typed.on || undefined} data-miss={typed.i < 0 || undefined} aria-hidden>
@@ -635,9 +639,9 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
         <section className="dial-stats">
           {labLocked && needsCli(rows[lab]!.instance)
             ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
-            : labLocked
+            : labLocked && needsSignIn(rows[lab]!.instance)
             ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" /></div>
-            : <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
+            : !hidePick && <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
           <div className="dial-stat">
             <div className="dial-ring" data-none={intel == null || undefined}>
               <div className="track" />

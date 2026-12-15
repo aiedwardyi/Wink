@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { pickedMention } from "../../shared/chat-mentions";
 import { BotChat } from "@/App";
 import { SKIN_CHANGE_EVENT } from "@/lib/skins";
 import { rainbowBoxMode, saveRainbowBox } from "@/lib/rainbow-box";
@@ -194,12 +195,42 @@ it.each(["astra", "astra-dark", "glass-waves", "night-rain"])("keeps the %s back
   }
 });
 
+function meteredChat() {
+  const claude: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", authenticated: true },
+    models: { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }] }, capabilities: { rateLimits: true } };
+  return renderScreen(screenResponse, { ...bot, modelSelection: { instanceId: "claude", model: "claude-opus-5-5" } }, [claude]);
+}
+
+it("keeps the last visible answer above usage as the phone timeline scrolls", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  vi.stubGlobal("visualViewport", Object.assign(new EventTarget(), { height: 320, width: 392, offsetTop: 0 }));
+  const chat = await meteredChat();
+  try {
+    const doc = await loadPage(chat.frame()!);
+    await timeline(doc, '<div class="messages-timeline-scroll"><div data-message-role="assistant" data-message-id="a">답변</div></div>' +
+      '<form data-chat-composer-form>' + composer + "</form>");
+    const list = doc.querySelector(".messages-timeline-scroll")!;
+    const meter = doc.querySelector<HTMLElement>("[data-usage-meter]")!;
+    vi.spyOn(doc.defaultView!.frameElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 64, 392, 256));
+    vi.spyOn(meter, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 156, 360, 24));
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 392, 256));
+    let top = 56;
+    vi.spyOn(list.firstElementChild!, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, top, 360, 48));
+    await act(async () => meter.click());
+    const sheet = document.querySelector<HTMLElement>("[data-usage-quick]")!;
+    expect(sheet.style.maxHeight).toBe("51px");
+    top = 16;
+    await act(async () => { list.dispatchEvent(new Event("scroll")); });
+    expect(sheet.style.maxHeight).toBe("86px");
+  } finally { await chat.unmount(); }
+});
+
 it("keeps the plan windows on the message box, with their quick view and its presses", async () => {
   const previous = document.documentElement.dataset.skin;
   document.documentElement.dataset.skin = "precision";
-  const claude: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", authenticated: true },
-    models: { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }] }, capabilities: { rateLimits: true } };
-  const chat = await renderScreen(screenResponse, { ...bot, modelSelection: { instanceId: "claude", model: "claude-opus-5-5" } }, [claude]);
+  const chat = await meteredChat();
   const box = '<div data-chat-canvas><div class="messages-timeline-scroll"></div></div><div data-chat-composer-overlay><form data-chat-composer-form>' + composer + "</form></div>";
   try {
     const doc = await loadPage(chat.frame()!);
@@ -658,14 +689,90 @@ it("gives the matching bot row its own face above files and excludes hidden and 
     expect(doc.defaultView!.getComputedStyle(eyes).position).toBe("absolute");
     doc.querySelector<HTMLElement>("[data-bot-face]")!.click();
     expect(insertContentAt).toHaveBeenCalledWith({ from: 1, to: 3 }, [
-      { type: "composer-mention", attrs: { source: "@봄 날", path: "\u2063@봄 날" } }, { type: "text", text: " " },
+      { type: "composer-mention", attrs: { source: "[\u2063@봄 날](./%E2%81%A3bot/two/%E2%81%A3@%EB%B4%84%20%EB%82%A0)", path: "\u2063@봄 날" } }, { type: "text", text: " " },
     ]);
+  } finally { await chat.unmount(); }
+});
+
+it("carries the chosen ID in the chip source when the two faces share a name", async () => {
+  const peers = ["first", "second"].map(id => ({ ...bot, id, name: "봄", threadId: id }));
+  const chat = await renderScreen(screenResponse, bot, [], peers);
+  try {
+    const doc = await loadPage(chat.frame()!);
+    const insertContentAt = vi.fn();
+    Object.assign(doc.querySelector("textarea")!, { editor: {
+      state: { selection: { from: 3, $from: { parent: { textBetween: () => "@봄" } } } }, commands: { insertContentAt },
+    } });
+    await timelineMenu(doc);
+    doc.querySelectorAll<HTMLElement>("[data-bot-face]")[1]!.click();
+    expect(insertContentAt.mock.calls[0]![1][0].attrs).toEqual({
+      path: "\u2063@봄", source: "[\u2063@봄](./%E2%81%A3bot/second/%E2%81%A3@%EB%B4%84)",
+    });
   } finally { await chat.unmount(); }
 });
 
 async function timelineMenu(doc: Document) {
   await act(async () => { doc.body.appendChild(doc.createElement("div")).dataset.composerCommandDrawer = "true"; });
 }
+
+it("links the editor to the visible mention selection and restores the page on dismissal", async () => {
+  const peers = ["봄이", "봄날"].map(name => ({ ...bot, name, id: name, threadId: name }));
+  const chat = await renderScreen(screenResponse, bot, [], peers);
+  try {
+    const doc = await loadPage(chat.frame()!);
+    await timeline(doc, `<form><div role="status" aria-atomic="true" class="sr-only">No matches</div>
+      <textarea data-testid="composer-editor" aria-controls="projects" aria-activedescendant="project"></textarea></form>`);
+    const box = doc.querySelector("textarea")!;
+    const status = doc.querySelector('[role="status"]')!;
+    Object.assign(box, { editor: { state: { selection: { from: 3, $from: { parent: { textBetween: () => "@봄" } } } } } });
+    await timelineMenu(doc);
+    const drawer = doc.querySelector("[data-composer-command-drawer]")!;
+    const list = doc.querySelector("[data-wink-mentions]")!;
+    const linked = (attribute: string) => doc.getElementById(box.getAttribute(attribute)!);
+    expect(linked("aria-controls")).toBe(list);
+    expect(status.getAttribute("aria-hidden")).toBe("true");
+    expect(linked("aria-activedescendant")).toBe(list.children[0]);
+    await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(linked("aria-activedescendant")).toBe(list.children[1]);
+    expect(linked("aria-activedescendant")?.getAttribute("aria-selected")).toBe("true");
+    await act(async () => { box.setAttribute("aria-activedescendant", "next-project"); });
+    expect(linked("aria-activedescendant")).toBe(list.children[1]);
+    await act(async () => drawer.remove());
+    expect(box.getAttribute("aria-controls")).toBe("projects");
+    expect(box.getAttribute("aria-activedescendant")).toBe("next-project");
+    expect(status.hasAttribute("aria-hidden")).toBe(false);
+  } finally { await chat.unmount(); }
+});
+
+it("dismisses a filtered project before letting the editor handle its original key", async () => {
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!);
+    const box = doc.querySelector("textarea")!;
+    Object.assign(box, { editor: { state: { selection: { from: 10, $from: { parent: { textBetween: () => "@marigold" } } } } } });
+    doc.head.appendChild(doc.createElement("style")).textContent = readFileSync("src/components/ScreenComposer.css", "utf8");
+    await timelineMenu(doc);
+    const drawer = doc.querySelector("[data-composer-command-drawer]")!;
+    const option = drawer.appendChild(doc.createElement("button"));
+    option.dataset.composerItemId = "project:e:p";
+    option.setAttribute("aria-selected", "true");
+    expect(doc.defaultView!.getComputedStyle(option).display).toBe("none");
+    let active = true;
+    const handled: string[] = [];
+    box.addEventListener("keydown", event => {
+      if (event.key === "Escape") { active = false; event.preventDefault(); }
+      else if (active) { handled.push("project"); event.preventDefault(); }
+      else handled.push(event.key);
+    });
+    for (const key of ["Enter", "Tab", "ArrowDown", "ArrowUp"]) {
+      active = true;
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      box.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(handled.at(-1)).toBe(key);
+    }
+  } finally { await chat.unmount(); }
+});
 
 it.each([
   ["Enter", "@봄", 2], ["Tab", "@봄", 2], ["Enter", "@", 2], ["Tab", "@", 2], ["Enter", "@", 0],
@@ -690,8 +797,34 @@ it.each([
     expect(selected()).toBe(name);
     await press(key);
     expect(pick).toHaveBeenCalledExactlyOnceWith({ from: 1, to: 1 + query.length }, [
-      { type: "composer-mention", attrs: { source: "@" + name, path: "\u2063@" + name } }, { type: "text", text: " " },
+      { type: "composer-mention", attrs: { source: pickedMention(remaining.at(-1)!), path: "\u2063@" + name } }, { type: "text", text: " " },
     ]);
+  } finally { await chat.unmount(); }
+});
+
+it("follows the caret inside a mention without consuming keys for an old query", async () => {
+  const peers = ["봄이", "봄날"].map(name => ({ ...bot, name, id: name, threadId: name }));
+  const chat = await renderScreen(screenResponse, bot, [], peers);
+  try {
+    const doc = await loadPage(chat.frame()!);
+    const box = doc.querySelector("textarea")!;
+    const pick = vi.fn();
+    const selection = { from: 4, $from: { parent: { textBetween: () => "@봄날".slice(0, selection.from - 1) } } };
+    Object.assign(box, { editor: { state: { selection }, commands: { insertContentAt: pick } } });
+    await timelineMenu(doc);
+    expect(doc.querySelectorAll("[data-bot-face]")).toHaveLength(1);
+    selection.from--;
+    const space = () => new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: " ", inputType: "insertText" });
+    const key = (key: string) => new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    for (const event of [space(), key("Enter"), key("Tab")]) {
+      expect.soft(box.dispatchEvent(event)).toBe(true);
+    }
+    expect(pick).not.toHaveBeenCalled();
+    await act(async () => { doc.dispatchEvent(new Event("selectionchange")); });
+    expect(doc.querySelectorAll("[data-bot-face]")).toHaveLength(2);
+    expect(box.dispatchEvent(space())).toBe(true);
+    expect(box.dispatchEvent(key("Tab"))).toBe(false);
+    expect(pick).toHaveBeenCalledWith({ from: 1, to: 3 }, expect.any(Array));
   } finally { await chat.unmount(); }
 });
 
@@ -714,6 +847,14 @@ it("completes a hand-typed bot name on space without taking a prefix or an IME e
     expect(pick).not.toHaveBeenCalled();
     box.dispatchEvent(space());
     expect(pick).toHaveBeenCalledOnce();
+    const { path, source } = pick.mock.calls[0]![1][0].attrs;
+    expect(source).toBe("[\u2063@봄](./%E2%81%A3@%EB%B4%84)");
+    const restored = decodeURIComponent(source.slice(source.indexOf("](./") + 4, -1));
+    expect(restored).toBe(path);
+    const chip = doc.body.appendChild(doc.createElement("button"));
+    chip.dataset.composerMentionChip = "true";
+    chip.textContent = restored;
+    expect(chip.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))).toBe(false);
   } finally { await chat.unmount(); }
 });
 
@@ -848,6 +989,30 @@ it("recovers the helper twice, resets on success and offers a fresh attempt afte
   } finally { await act(async () => root.unmount()); }
 });
 
+it.each([false, true])("recovers a stalled shell at 30 seconds only if still unready (ready %s)", async ready => {
+  const chat = await renderScreen();
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const frame = chat.frame()!;
+    const doc = await loadPage(frame, "native", true, false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    expect(chat.frame()).toBe(frame);
+    if (ready) await act(async () => {
+      doc.body.appendChild(doc.createElement("textarea")).dataset.testid = "composer-editor";
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    if (ready) {
+      expect(chat.frame()).toBe(frame);
+      expect(chat.host.querySelector("[role=alert] button")).toBeNull();
+    } else {
+      expect(chat.frame()).toBeNull();
+      expect(chat.host.querySelector("textarea")).toBeTruthy();
+      await act(async () => chat.host.querySelector<HTMLButtonElement>("[role=alert] button")!.click());
+      expect(chat.frame()?.getAttribute("src")).toBe("/api/t3/screen/one/native/");
+    }
+  } finally { vi.useRealTimers(); await chat.unmount(); }
+});
+
 it("opens the saved chat with a retry button after two failed recoveries", async () => {
   const chat = await renderScreen(() => Response.json({ url: "/api/t3/screen/one/other/", threadId: "other" }));
   try {
@@ -915,6 +1080,26 @@ it("opens a new folder's page in a new frame, once the bot is done in the old on
     await chat.render({ ...bot, cwd: "/second", busy: false });
     expect(chat.frame()?.getAttribute("src")).toBe(next);
     expect(chat.frame()).not.toBe(before);
+  } finally { await chat.unmount(); }
+});
+
+it("retries the changed folder when its refusal arrives after work ends", async () => {
+  let refuse!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { refuse = resolve; });
+  const next = "/api/t3/screen/one/next/";
+  const fetchScreen = vi.fn(async () => Response.json({ url: next, threadId: "next" }))
+    .mockImplementationOnce(async () => screenResponse())
+    .mockImplementationOnce(() => pending);
+  const chat = await renderScreen(fetchScreen, { ...bot, cwd: "/first", busy: true });
+  try {
+    const original = chat.frame();
+    await chat.render({ ...bot, cwd: "/second", busy: true });
+    expect(fetchScreen).toHaveBeenCalledTimes(2);
+    expect(chat.frame()).toBe(original);
+    await chat.render({ ...bot, cwd: "/second", busy: false });
+    await act(async () => refuse(Response.json({ error: "Chat changed" }, { status: 409 })));
+    expect(fetchScreen).toHaveBeenCalledTimes(3);
+    expect(chat.frame()?.getAttribute("src")).toBe(next);
   } finally { await chat.unmount(); }
 });
 
@@ -1456,4 +1641,38 @@ it("mirrors an explicit draft, applies a header pick to this thread, and follows
   expect(shown.at(-1)?.selection).toEqual(thread.modelSelection);
   off();
   expect(changed.size).toBe(0);
+});
+
+it.each(["", "Newer draft"])("opens an old unsent draft once with %j in the new composer", async current => {
+  const saved = "Unsent <check> — 내일 확인";
+  const id = "bot:one:wink";
+  const other = { "bot:one:other": "elsewhere" };
+  const original = { [id]: saved, ...other };
+  localStorage.setItem("omb-drafts", JSON.stringify(original));
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const box = doc.createElement("div");
+    box.dataset.testid = "composer-editor";
+    box.textContent = current;
+    const insertContentAt = vi.fn((_range, nodes) => {
+      box.textContent = nodes[0].text;
+      return true;
+    });
+    Object.assign(box, { editor: {
+      get isEmpty() { return !box.textContent; },
+      commands: { insertContentAt },
+    } });
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    expect(box.textContent).toBe(current || saved);
+    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(original);
+    if (!current) expect(insertContentAt).toHaveBeenCalledWith({ from: 1, to: 1 }, [{ type: "text", text: saved }]);
+
+    await act(async () => { box.textContent = ""; });
+    expect(insertContentAt).toHaveBeenCalledTimes(current ? 0 : 1);
+    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(current ? original : other);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
+  }
 });

@@ -18,6 +18,8 @@ import { setWake } from "./self-wake.ts";
 import type { JsonValue } from "./schema.ts";
 
 class MemoryStore implements RoutineRequestStore {
+  autoApprove = false;
+  bot() { return { autoApprove: this.autoApprove }; }
   readonly threads = new Map<string, RoutineRequestMessage[]>();
   private sequence = 0;
 
@@ -109,6 +111,26 @@ function cardFingerprint(card: RoutineRequestOptionCard, messageId: string): str
 }
 
 describe("RoutineRequestService", () => {
+  it("confirms an interval schedule and keeps it after a restart", async () => {
+    const { service, clock, options } = harness();
+    const source = { botId: "bot-a", threadId: "thread-a" };
+    const schedule = { type: "interval", minutes: 120 } as const;
+    const card = await service.propose({ ...source, proposal: createProposal({ schedule }) });
+    expect(card.nextRunAt).toBe(clock.now + 7_200_000);
+    expect(card.summary).toContain("Every 2 hours");
+    expect(service.resolve({ ...source, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+    expect(new RoutineManager(options).listRoutines()[0]?.schedule).toEqual(schedule);
+  });
+
+  it("honors a switch to Ask during a cloud check", async () => {
+    const { service, routines, store } = harness(undefined, async () => ({ ready: true }));
+    store.autoApprove = true;
+    const pending = service.propose({ botId: "bot-a", threadId: "thread-a", proposal: createProposal({ runOn: "cloud" }) });
+    store.autoApprove = false;
+    expect((await pending).messageId).toBeTruthy();
+    expect(routines.listRoutines()).toHaveLength(0);
+  });
+
   it("normalizes weekly input, scrubs hidden payload text, and creates a durable confirmation card", async () => {
     const { service, store, routines } = harness();
     const secret = "sk-proj-abcdefghijklmnopqrstuv";
@@ -144,9 +166,9 @@ describe("RoutineRequestService", () => {
       operation: {
         routine: {
           durationMinutes: routine.durationMinutes,
-          schedule: routine.schedule.type === "once"
-            ? { at: routine.schedule.at, type: "once" }
-            : { weekdays: [...routine.schedule.weekdays], time: routine.schedule.time, type: "daily" },
+          schedule: routine.schedule.type === "daily"
+            ? { weekdays: [...routine.schedule.weekdays], time: routine.schedule.time, type: "daily" }
+            : { ...routine.schedule },
           instructions: routine.instructions,
           runOn: routine.runOn,
           name: routine.name,

@@ -68,13 +68,26 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     return closing ??= shutdown();
   }
 
+  // A page steer can restart the same run with a new primary input.
+  function replacedByPage(state, run) {
+    return run.id === state.runId && run.threadId === state.threadId &&
+      run.userMessageId !== state.messageId && live?.isScreenInput?.(run.userMessageId);
+  }
+
   function publish(thread, error) {
     if (closing || (thread.steering && !error)) return;
     for (const [runId, state] of thread.runs) {
       const snapshot = thread.projection?.read(runId);
-      if (error && link && isQueued(snapshot?.run)) continue;
+      if (error && link && (isQueued(snapshot?.run) || (state.delivery === "queued" && !state.owner))) continue;
       if (!snapshot && !error) {
         if (chatConsent) thread.consent.finish(state);
+        continue;
+      }
+      if (!error && replacedByPage(state, snapshot.run)) {
+        thread.runs.delete(runId);
+        thread.consent?.finish(state);
+        onEvent({ threadId: thread.winkId, messageId: state.winkId, runId, type: "interrupted",
+          attemptId: state.attemptId, attemptOrdinal: state.ordinal });
         continue;
       }
       const events = error ? [{ type: "error", text: error.message, connectionLost: true }] : observe(state, snapshot);
@@ -218,6 +231,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       if (!run || run.threadId !== route.t3ThreadId || run.id !== runId) {
         throw new Error("Missing accepted T3 run");
       }
+      if (replacedByPage(state, run)) { runs.delete(runId); continue; }
       // Prime the stream cursor without playing historical text through onEvent again.
       observe(state, snapshot);
       if (run.userMessageId !== state.messageId && !state.owner) throw new Error("Unexpected resumed T3 input");
@@ -390,8 +404,9 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const thread = getThread(threadId);
     if (mode === "steer" && !thread.id && !live?.resume) throw new Error("No T3 run to steer");
     const input = Object.freeze({ threadId, messageId, text, engine, model, mode,
+      ...(live && request.internal && { internal: true }),
       ...(live && effort !== undefined && { effort }) });
-    const signature = JSON.stringify([text, engine, model, mode, input.effort]);
+    const signature = JSON.stringify([text, engine, model, mode, input.effort, input.internal]);
     const prior = thread.receipts.get(messageId);
     if (prior && prior.signature !== signature) throw new Error("Conflicting messageId");
     if (prior?.promise) return prior.promise;

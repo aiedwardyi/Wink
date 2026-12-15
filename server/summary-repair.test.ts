@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "./store.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
+import { prepareModelContext } from "./context-compaction.ts";
+import { buildTurnContext } from "./turn-context.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
@@ -144,14 +146,17 @@ describe("summary repair queue", () => {
   });
 
   it("keeps a sibling summary eligible after exhaustion on its shared fallback", async () => {
-    const { threads, repair } = setup(async () => "SUMMARY\nrepaired");
-    const shared = fallbackThread("a", "x".repeat(6_000));
+    const { threads, repair } = setup(async () => { throw new Error("unavailable"); });
+    const shared = fallbackThread("a");
     const branch = (id: string) => [...shared, message(id + "21", "more work"),
       compaction(id, row("a", { coveredThroughId: "am20", firstKeptId: id + "21", previousCompactionId: "acf" }))];
     const original = branch("left");
     threads.set("t", original);
-    repair.onSettled("bot", "t");
-    await repair.idle();
+    for (const wait of [0, 10 * MINUTE, 60 * MINUTE]) {
+      await vi.advanceTimersByTimeAsync(wait);
+      repair.onSettled("bot", "t");
+      await repair.idle();
+    }
     const next = branch("right");
     expect(repair.gaveUp(original)).toBe(true);
     expect(repair.gaveUp(next)).toBe(false);
@@ -284,19 +289,34 @@ describe("summary repair queue", () => {
     expect(appended).toEqual([]);
   });
 
-  it("gives up on a fallback too large to repair, and says so", async () => {
-    const generateText = vi.fn(async () => "SUMMARY\nrepaired");
+  it("repairs all eight batches before replaying the saved row", async () => {
+    const seen: string[] = [];
+    const generateText = vi.fn(async (prompt: string) => {
+      await vi.advanceTimersByTimeAsync(70_000);
+      const name = /Batch [a-h]/.exec(prompt.split("<new_history>")[1]!)![0];
+      seen.push(name);
+      return "SUMMARY\n" + seen.join(", ");
+    });
     const { threads, appended, repair } = setup(generateText);
-    threads.set("t", fallbackThread("a", "x".repeat(6_000)));
+    threads.set("t", [
+      ...[..."abcdefgh"].map(letter => message(letter, "Batch " + letter + " " + "x".repeat(3900))),
+      message("tail", "the latest question"),
+      compaction("fallback", row("", { summary: NOTICE, coveredThroughId: "h", firstKeptId: "tail", sourceMessageCount: 8 })),
+    ]);
     expect(repair.gaveUp(threads.get("t")!)).toBe(false);
 
     repair.onSettled("bot", "t");
     await repair.idle();
 
-    expect(generateText).not.toHaveBeenCalled();
-    expect(appended).toEqual([]);
-    expect(repair.gaveUp(threads.get("t")!)).toBe(true);
-    expect(repair.gaveUp(fallbackThread("b"))).toBe(false);
+    const ready = await prepareModelContext({ messages: threads.get("t")!, contextWindow: 8192, taskRecordText: "Goal" });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    const { turnText } = buildTurnContext({ text: "continue", transcript: ready.transcript, fresh: true, rewound: false, replaysNatively: false });
+    for (const letter of "abcdefgh") expect(turnText).toContain("Batch " + letter);
+    expect(turnText).toContain("the latest question");
+    expect(turnText).not.toContain(NOTICE);
+    expect(generateText).toHaveBeenCalledTimes(8);
+    expect(appended).toHaveLength(1);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
   });
 
   it("keeps a fallback reserved while its last run can still land", async () => {

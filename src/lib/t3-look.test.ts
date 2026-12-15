@@ -16,9 +16,10 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         import { applySkin } from "/src/lib/skins";
         import { themeScreen } from "/src/lib/t3-screen";
         import frame from "/src/components/T3Screen.css?inline";
+        import menu from "/src/components/ChatFrameMenu.css?inline";
         document.head.appendChild(document.createElement("style")).textContent = css;
         const doc = document.querySelector("iframe").contentDocument;
-        doc.head.appendChild(doc.createElement("style")).textContent = frame;
+        doc.head.appendChild(doc.createElement("style")).textContent = frame + menu;
         window.switchSkin = id => { applySkin(id); themeScreen(doc); };
       ` : null,
     }],
@@ -37,7 +38,11 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       const doc = document.querySelector("iframe")!.contentDocument!;
       doc.body.innerHTML = `<div id="root" data-wink-inner>
         <div data-message-role="user"><div style="container-type:inline-size;display:flex;flex-direction:column"><div data-user-message-bubble><div class="chat-markdown"><p>Question</p></div></div></div></div>
-        <div data-message-role="assistant"><div><div data-assistant-citation-source><div class="chat-markdown"><p>Reply</p></div></div></div></div>
+        <div data-message-role="assistant"><div><div data-assistant-citation-source><div class="chat-markdown"><p>Reply</p>
+          <div class="chat-markdown-codeblock">
+            <pre class="diffs"><code><span class="line"><span style="color:#636363">;</span></span></code></pre>
+          </div>
+        </div></div></div></div>
         <div data-slot="composer-shell"><div data-chat-composer-main-surface data-orbit-composer-frame><div data-chat-composer-body>
           <div class="grid"><div data-testid="composer-editor">Draft</div><div class="text-placeholder">Placeholder</div></div>
         </div></div></div>
@@ -66,7 +71,9 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         for (const [i, surface] of targets.entries()) {
           const expected = getComputedStyle(original[i]);
           const actual = getComputedStyle(surface);
-          for (const el of surface.querySelectorAll("p, [data-testid=composer-editor], .text-placeholder")) {
+          for (const el of surface.querySelectorAll("p, [data-testid=composer-editor], .text-placeholder, .diffs .line span")) {
+            const punctuation = el.matches(".diffs .line span");
+            if (punctuation && !doc.documentElement.classList.contains("dark")) continue;
             const layers = [];
             for (let node: Element | null = el; node; node = node.parentElement) layers.unshift(getComputedStyle(node).backgroundColor);
             context.clearRect(0, 0, 1, 1);
@@ -74,7 +81,9 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
             const color = getComputedStyle(el).color;
             const fg = luminance(color);
             const ratio = Math.max(bg / fg, fg / bg);
-            if (ratio < 4.5 || (!el.matches(".text-placeholder") && color !== expected.color) || actual.backgroundColor !== expected.backgroundColor) {
+            if (punctuation) {
+              if (ratio < 4.5) errors.push(id + " code punctuation contrast " + ratio.toFixed(2) + ": " + color);
+            } else if (ratio < 4.5 || (!el.matches(".text-placeholder") && color !== expected.color) || actual.backgroundColor !== expected.backgroundColor) {
               errors.push(`${id} ${el.textContent} ${ratio.toFixed(2)}: ${color} on ${actual.backgroundColor}, expected ${expected.color} on ${expected.backgroundColor}`);
             }
           }
@@ -99,6 +108,29 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       return errors;
     }, OFFERED_SKINS.map(({ id }) => ({ id, terminal: isTerminalSkin(id) })));
     expect(failures).toEqual([]);
+    const clockVisible = await page.evaluate(() => {
+      Reflect.get(window, "switchSkin")("logfile");
+      const doc = document.querySelector("iframe")!.contentDocument!;
+      const body = doc.querySelector('[data-message-role="assistant"] > div')!;
+      const clock = body.appendChild(doc.createElement("button"));
+      clock.className = "tabular-nums";
+      clock.textContent = "10:00";
+      clock.focus();
+      return doc.activeElement === clock && clock.getClientRects().length > 0;
+    });
+    expect(clockVisible).toBe(true);
+    const linkClickable = await page.evaluate(() => {
+      const doc = document.querySelector("iframe")!.contentDocument!;
+      const body = doc.querySelector('[data-message-role="assistant"] > div')!;
+      const line = body.querySelector("p")!;
+      line.style.textAlign = "right";
+      line.innerHTML = '<a href="/notes">Go</a>';
+      body.insertAdjacentHTML("beforeend", "<div data-message-hover-actions><button><svg></svg></button></div>");
+      const link = line.querySelector("a")!;
+      const rect = link.getBoundingClientRect();
+      return doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === link;
+    });
+    expect(linkClickable).toBe(true);
   } finally {
     await browser.close();
   }

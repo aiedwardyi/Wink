@@ -1,8 +1,8 @@
-import { useEffectEvent, useLayoutEffect, useMemo, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { chatMessageId } from "@/lib/chat-message-id";
 import { messageList, screenTimeline } from "@/lib/screen-timeline";
-import { ChatFrameActions, ROW, rowMessage, replyButton, copyMessage, visibleText } from "./ChatFrameActions";
+import { ChatFrameActions, ROW, rowMessage, replyAction, copyMessage, visibleText } from "./ChatFrameActions";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
 import { PinnedBanner } from "./ChatView";
@@ -19,13 +19,30 @@ type Props = { bot: Bot; doc: Document; screenThreadId: string };
 export function ChatFramePin({ bot, doc, screenThreadId }: { bot: Bot; doc?: Document; screenThreadId?: string }) {
   const dispatch = useStoreDispatch();
   const pinned = bot.pinnedMessageId && visibleMessages(bot).find(m => m.id === bot.pinnedMessageId);
+  const pending = useRef<ReturnType<typeof screenTimeline> | null>(null);
+  useLayoutEffect(() => {
+    if (!doc) return;
+    const input = new AbortController();
+    function cancel() {
+      pending.current?.cancel();
+      pending.current = null;
+    }
+    for (const type of ["wink:jump", "wheel", "pointerdown", "keydown"]) {
+      doc.addEventListener(type, cancel, { capture: true, signal: input.signal });
+    }
+    return () => { input.abort(); cancel(); };
+  }, [doc, screenThreadId]);
   const jump = (id: string) => {
     if (!doc || !screenThreadId) return;
+    doc.dispatchEvent(new Event("wink:jump"));
     const row = [...doc.querySelectorAll<HTMLElement>(ROW)].find(({ dataset }) =>
       dataset.messageId === id || chatMessageId(screenThreadId, dataset.messageId!) === id);
     const list = messageList(doc);
     if (row) row.scrollIntoView({ block: "center" });
-    else if (list) screenTimeline(list, screenThreadId).jump(id);
+    else if (list) {
+      pending.current = screenTimeline(list, screenThreadId);
+      pending.current.jump(id);
+    }
   };
   return <PinnedBanner bot={bot} pinnedId={bot.pinnedMessageId}
     messages={pinned ? [{ ...pinned, text: visibleText(pinned.text ?? "") }] : []}
@@ -88,7 +105,7 @@ function useReplyChips(doc: Document, thread: string, messages: Map<string, Mess
 
 export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
   const { state, dispatch } = useStore();
-  const [request, setRequest] = useState<MessageMenuRequest | null>(null);
+  const [request, setRequest] = useState<(MessageMenuRequest & { rowId?: string }) | null>(null);
   const { value: menu, closing } = usePresence(request);
   const older = state.olderPatches[bot.threadId];
   const messages = useMemo(() => {
@@ -108,7 +125,7 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     const result = rowMessage(opener, screenThreadId, messages);
     if (!result) return;
     const { message, user, copyText, stored } = result;
-    setRequest({ kind: "message", ...point, opener, target: {
+    setRequest({ kind: "message", ...point, opener, rowId: opener.dataset.messageId, target: {
       threadId: bot.threadId, message, copyText, user, pinned: bot.pinnedMessageId === message.id, canPin: stored, canFork: stored,
     } });
   });
@@ -163,6 +180,16 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     };
   }, [doc]);
 
+  useLayoutEffect(() => {
+    if (request?.kind !== "message") return;
+    const { opener, rowId } = request;
+    const observer = new MutationObserver(() => {
+      if (opener.dataset.messageId !== rowId) setRequest(null);
+    });
+    observer.observe(opener, { attributeFilter: ["data-message-id"] });
+    return () => observer.disconnect();
+  }, [request]);
+
   const close = () => setRequest(null);
   function renderMenu() {
     if (!menu) return null;
@@ -171,10 +198,11 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     if (menu.kind === "selection") return <SelectionMenu {...props} text={menu.text} />;
     const { target } = menu;
     const { message, user, canPin, threadId, copyText } = target;
-    const reply = !user && replyButton(opener);
+    const sameRow = () => opener.isConnected && opener.dataset.messageId === menu.rowId;
+    if (!sameRow()) return null;
     return <MessageMenu key={message.id} {...props} target={target}
-      onReply={reply && !reply.disabled ? () => reply.click() : undefined}
-      onCopy={() => copyMessage(opener, copyText)}
+      onReply={user ? undefined : replyAction(opener)}
+      onCopy={() => { if (sameRow()) copyMessage(opener, copyText); }}
       onPin={() => dispatch({ type: "updateBot", botId: bot.id, patch: { pinnedMessageId: target.pinned ? "" : message.id } })}
       onReact={canPin && !user ? emoji => dispatch({ type: "toggleReaction", threadId, messageId: message.id, emoji, message }) : undefined} />;
   }

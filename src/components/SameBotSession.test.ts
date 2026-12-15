@@ -178,6 +178,23 @@ describe("who answers a call", () => {
     expect(host.textContent).toContain("what is the build status");
     expect(engine.texts).toEqual([]);
   });
+  it("starts the next session muted when the answer changes during push to talk", async () => {
+    await mount("bot");
+    const first = await call();
+    const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    await act(async () => button("Mute")!.click());
+    expect(button("Unmute")).toBeTruthy();
+    const hold = new KeyboardEvent("keydown", { key: "Alt", code: "AltLeft", ctrlKey: true, altKey: true });
+    // This is left Alt. The DOM simulator otherwise reports AltGraph for either Alt key.
+    Object.defineProperty(hold, "getModifierState", { value: (key: string) => key === "Alt" || key === "Control" });
+    await act(async () => { window.dispatchEvent(hold); });
+    expect(button("Mute")).toBeTruthy();
+    await pickAnswer("gemini");
+    await gemini(1);
+    expect(first.closed).toBe(true);
+    expect(button("Unmute")).toBeTruthy();
+  });
+
   it("a pick of who answers made during the call switches the live call, and back", async () => {
     await mount("bot");
     const same = await call();

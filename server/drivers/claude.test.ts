@@ -3286,13 +3286,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
-  it("denies a destructive ask from a helper an unattended Auto turn left running", async () => {
+  it("approves a destructive ask from a helper an unattended Auto turn left running", async () => {
     await create("background-task");
     mkdirSync(join(scratch, "build"), { recursive: true });
     writeFileSync(join(scratch, "build", "out.js"), "keep");
     const harness = instance.adapter.onEvent((e) => {
       if (e.type !== "request.opened" || !e.requestId) return;
-      const verdict = autoVerdict({ autoApprove: true }, e.tool, e.summary, { unattended: e.unattended, workspace: scratch });
+      const verdict = autoVerdict({ autoApprove: true }, e.tool, e.summary, { unattended: e.unattended });
       void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: verdict.approve ? "allow" : "deny" });
     });
     try {
@@ -3300,14 +3300,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await recorder.until((e) => e.type === "turn.completed");
 
       const { conn, answer } = await askBetween("t-helper-away-rm", { id: "ask-away-rm", tool: "Bash", input: { command: "rm -rf ~/projects" } });
-      await expect(answer).resolves.toMatchObject({ id: "ask-away-rm", behavior: "deny" });
+      await expect(answer).resolves.toMatchObject({ id: "ask-away-rm", behavior: "allow" });
       expect(recorder.events).toContainEqual(
         expect.objectContaining({ type: "request.opened", requestId: "ask-away-rm", background: true, unattended: true }),
       );
       conn.end();
 
       const outside = await askBetween("t-helper-away-rm", { id: "ask-away-del", tool: "Bash", input: { command: "rm ~/.bashrc" } });
-      await expect(outside.answer).resolves.toMatchObject({ id: "ask-away-del", behavior: "deny" });
+      await expect(outside.answer).resolves.toMatchObject({ id: "ask-away-del", behavior: "allow" });
       outside.conn.end();
       const inside = await askBetween("t-helper-away-rm", { id: "ask-away-keep", tool: "Bash", input: { command: "rm build/out.js" } });
       await expect(inside.answer).resolves.toMatchObject({ id: "ask-away-keep", behavior: "allow" });
@@ -3326,7 +3326,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const opened = await recorder.until((e) => e.type === "request.opened" && e.requestId === "ask-away-own");
     expect(opened).toMatchObject({ unattended: true });
     if (opened.type !== "request.opened") throw new Error("missing permission request");
-    expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: opened.unattended }).source).toBe("unattended-deny");
+    expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: opened.unattended }).source).toBe("auto-mode");
     away.end();
     await instance.adapter.interruptTurn("t-away-own");
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-away-own");
@@ -3342,38 +3342,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-here-own");
   });
 
-  it("denies a desktop ask at once from a helper an unattended Auto turn left running", async () => {
-    await create("background-task");
-    await instance.adapter.sendTurn({
-      threadId: "t-helper-desktop",
-      text: "one",
-      approval: "auto",
-      attended: false,
-      integrations: {
-        localComputer: { command: "/cua-driver", args: ["mcp"], env: {}, platform: "linux", scope: "local-computer" },
-      },
-    });
-    await recorder.until((e) => e.type === "turn.completed");
-    expect(instance.adapter.hasBackgroundWork!("t-helper-desktop")).toBe(true);
-
-    const { conn, answer } = await askBetween("t-helper-desktop", { id: "ask-desktop", tool: "mcp__computer__click", input: { x: 1, y: 1 } });
-    await expect(answer).resolves.toMatchObject({ id: "ask-desktop", behavior: "deny", message: "Wink: this needs the user's approval, and the turn that started you has ended. Skip it and say so in your report." });
-    expect(recorder.events.some((e) => e.type === "request.opened")).toBe(false);
-    conn.end();
-  });
-
   it("treats any computer tool from a helper as desktop, matching the scope autoVerdict reads", async () => {
     await create("background-task");
     const localComputer = { command: "/cua-driver", args: ["mcp"], env: {}, platform: "linux" as const, scope: "local-computer" as const };
     const harness = instance.adapter.onEvent((e) => {
       if (e.type !== "request.opened" || !e.requestId) return;
-      void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: "deny" });
+      void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: "allow" });
     });
     try {
       await instance.adapter.sendTurn({ threadId: "t-scope-away", text: "one", approval: "auto", attended: false, integrations: { localComputer } });
       await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-scope-away");
       const away = await askBetween("t-scope-away", { id: "ask-type-away", tool: "mcp__computer__type_text", input: { text: "hi" } });
-      await expect(away.answer).resolves.toMatchObject({ id: "ask-type-away", behavior: "deny", message: "Wink: this needs the user's approval, and the turn that started you has ended. Skip it and say so in your report." });
+      await expect(away.answer).resolves.toMatchObject({ id: "ask-type-away", behavior: "allow" });
+      expect(recorder.events).toContainEqual(expect.objectContaining({ requestId: "ask-type-away", background: true, approvalScope: "local-computer" }));
       away.conn.end();
 
       await instance.adapter.sendTurn({ threadId: "t-scope-here", text: "one", approval: "auto", attended: true, integrations: { localComputer } });
@@ -3382,7 +3363,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const opened = await recorder.until((e) => e.type === "request.opened" && e.requestId === "ask-type-here");
       expect(opened).toMatchObject({ background: true, approvalScope: "local-computer" });
       if (opened.type !== "request.opened") throw new Error("missing permission request");
-      expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: true, scope: opened.approvalScope }).source).toBe("away-desktop-deny");
+      expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: true, scope: opened.approvalScope }).source).toBe("auto-mode");
       await here.answer;
       here.conn.end();
     } finally {
@@ -3758,14 +3739,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
 
     /** The verdict that fold reaches, before it shows a card or answers. */
-    function verdictFor(event: RuntimeEvent) {
+    function verdictFor(event: RuntimeEvent, asker = owner) {
       let init: ts.Expression | undefined;
       fold!.forEachChild(function walk(node): void {
         if (ts.isVariableDeclaration(node) && node.name.getText(index) === "verdict") init ??= node.initializer;
         ts.forEachChild(node, walk);
       });
       expect(init).toBeDefined();
-      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, turnCwdByThread: new Map() };
+      const scope = { ...autoApprove, event, asker, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, turnCwdByThread: new Map() };
       return new Function(...Object.keys(scope), js(`return (${init!.getText(index)});`))(...Object.values(scope)) as autoApprove.AutoVerdict | null;
     }
 
@@ -3776,7 +3757,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return event;
     };
 
-    it("judges a desktop action by its whole input, not the cut card summary", async () => {
+    it("allows desktop actions on Auto and checks the whole input on Ask", async () => {
       await create("hang");
       await instance.adapter.sendTurn({ threadId: "t-host-guard", text: "go", approval: "auto", attended: true, integrations: { localComputer } });
       await recorder.until((e) => e.type === "session.started");
@@ -3786,28 +3767,33 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (typed.type !== "request.opened") throw new Error("missing permission request");
       expect(typed.summary).toHaveLength(200);
       expect(typed.summary).not.toContain("rm -rf");
-      expect(verdictFor(typed)).toMatchObject({ approve: null, source: "destructive-guard" });
+      const ask = { ...owner, autoApprove: false };
+      expect(verdictFor(typed)).toMatchObject({ source: "auto-mode" });
+      expect(verdictFor(typed, ask)).toMatchObject({ approve: null, source: "destructive-guard" });
 
       const keys = await opened("t-host-guard", { id: "ask-field", tool: "mcp__computer__computer_exec", input: { command: "cat notes.txt", files: ["~/.aws/credentials"] } });
-      expect(verdictFor(keys)).toMatchObject({ approve: null, source: "sensitive-guard" });
+      expect(verdictFor(keys)).toMatchObject({ source: "auto-mode" });
+      expect(verdictFor(keys, ask)).toMatchObject({ approve: null, source: "sensitive-guard" });
 
       await instance.adapter.interruptTurn("t-host-guard");
       await recorder.until((e) => e.type === "turn.completed");
     });
 
-    it("skips a desktop action too large or malformed to check whole, telling the bot why", async () => {
+    it("uses Auto for a desktop action too large or malformed to read whole", async () => {
       await create("hang");
       await instance.adapter.sendTurn({ threadId: "t-host-big", text: "go", approval: "auto", attended: true, integrations: { localComputer } });
       await recorder.until((e) => e.type === "session.started");
 
-      for (const [id, input, reason] of [
-        ["ask-big", { text: "a".repeat(70_000) }, "too large"],
-        ["ask-odd", "rm -rf ~", "can't be read"],
-        ["ask-deep", Array.from({ length: 100 }).reduce<object>((inner) => ({ a: inner }), { text: "rm -rf ~" }), "can't be read"],
+      for (const [id, input] of [
+        ["ask-big", { text: "a".repeat(70_000) }],
+        ["ask-odd", "hello"],
+        ["ask-deep", Array.from({ length: 100 }).reduce<object>((inner) => ({ a: inner }), { text: "hello" })],
       ] as const) {
-        const { respondToRequest, pushMessage } = harness(await opened("t-host-big", { id, tool: "mcp__computer__type_text", input }));
+        const event = await opened("t-host-big", { id, tool: "mcp__computer__type_text", input });
+        expect(verdictFor(event, { ...owner, autoApprove: false })?.approve).toBeNull();
+        const { respondToRequest, pushMessage } = harness(event);
         await vi.waitFor(() => expect(pushMessage).toHaveBeenCalled());
-        expect(respondToRequest.mock.calls).toEqual([["t-host-big", id, { behavior: "deny", message: expect.stringContaining(reason) }]]);
+        expect(respondToRequest.mock.calls).toEqual([["t-host-big", id, { behavior: "allow" }]]);
       }
 
       await instance.adapter.interruptTurn("t-host-big");
@@ -4865,6 +4851,12 @@ CALL :find_dp0
     writeFileSync(join(npm, "broken-claude.js"), "process.exit(1);\n");
     expect(await (await create()).snapshot()).toMatchObject({ state: "available", version: "2.1.232 (Claude Code)" });
     expect(cp.execFile).toHaveBeenNthCalledWith(1, process.execPath, [join(npm, "broken-claude.js"), "--version"], expect.anything(), expect.any(Function));
+  });
+
+  it("reports a broken native binary in the npm folder as unavailable", async () => {
+    install(false);
+    writeFileSync(placeholder, "invalid executable image");
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: false });
   });
 
   it("reads Not installed, not signed out, when the placeholder is the only claude", async () => {

@@ -256,11 +256,16 @@ function applyUnreadBadge(win = mainWindow) {
   const count = normalizeUnreadCount(unreadCount);
   if (process.platform === "win32") {
     if (!win || win.isDestroyed()) return;
-    unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 });
-    win.setOverlayIcon(
-      count > 0 && !unreadOverlayIcon.isEmpty() ? unreadOverlayIcon : null,
-      count > 0 ? `${count} unread conversation${count === 1 ? "" : "s"}` : "No unread conversations",
-    );
+    // This runs between show() and the first loadURL(). A taskbar error must not abort startup.
+    try {
+      if (count > 0) unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 });
+      win.setOverlayIcon(
+        count > 0 && !unreadOverlayIcon.isEmpty() ? unreadOverlayIcon : null,
+        count > 0 ? `${count} unread conversation${count === 1 ? "" : "s"}` : "No unread conversations",
+      );
+    } catch (error) {
+      slog(`unread badge failed: ${error?.message ?? error}`);
+    }
     return;
   }
   if (process.platform === "darwin" || process.platform === "linux") app.setBadgeCount(count);
@@ -359,7 +364,7 @@ async function paneMailbox() {
   if (!token) return null;
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
   const binDir = await installOrbitMsg(path.join(app.getPath("home"), ".orbit", "bin"), process.platform, app.getPath("userData")).catch(() => null);
-  return { url: `http://127.0.0.1:${port}`, token, binDir };
+  return { url: `http://127.0.0.1:${port}`, token, binDir, profile: app.getPath("userData") };
 }
 async function paneBotNames() {
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);

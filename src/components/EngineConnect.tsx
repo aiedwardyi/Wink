@@ -48,7 +48,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
   const [signing, setSigning] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map((instance) => instance.pickerSnapshot
-    ? { ...instance, snapshot: { ...instance.snapshot, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
+    ? { ...instance, snapshot: { ...instance.snapshot, reason: instance.pickerSnapshot.reason, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
     : instance).sort((a, b) => ORDER.indexOf(a.driverKind) - ORDER.indexOf(b.driverKind));
   const olderMac = claudeNeedsNewerMac();
   const supported = engines.filter(supportedForSetup);
@@ -112,7 +112,8 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
     const installed = instance.snapshot.state === "available";
     const ready = engineReady(instance);
     const checking = engineChecking(instance);
-    const featured = instance === recommended && !ready && !checking;
+    const unavailable = !installed && !checking && !needsCli(instance);
+    const featured = instance === recommended && !ready && !checking && !unavailable;
     const attempt = attempts[instance.instanceId];
     const lastPaste = pasteStatuses[instance.instanceId];
     const pasteStatus = !macInstall || pasteOwner === pasteId(instance.instanceId) ? lastPaste : undefined;
@@ -127,7 +128,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
             : t("engineConnect.install", { name: instance.displayName });
     const accountKey = ACCOUNTS.get(instance.driverKind);
     const installName = featured && !installed && accountKey ? `${instance.displayName} · ${t(accountKey)}` : instance.displayName;
-    const macCommand = macInstall && !installed && !checking && installCommandFor(instance.install, instance.installHost);
+    const macCommand = macInstall && needsCli(instance) && installCommandFor(instance.install, instance.installHost);
     if (macCommand && (instance === guideRow || working || failed)) {
       const failure = attempt?.until ? "retry" : "failed";
       const phase = pasteStatus ?? (working ? "running" : failed ? failure : null);
@@ -162,7 +163,8 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
     const help = featured && !macCommand && (installed || instance.driverKind === "claudeAgent")
       && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
-    const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
+    const button = unavailable ? named(t("engines.unavailable"))
+      : installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => {
         if (!engineReady(next)) return;

@@ -1,4 +1,6 @@
 import { resolve, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
@@ -17,11 +19,33 @@ export function canonicalAccountHome(home: string): string {
   return process.platform === "win32" ? path.toLowerCase() : path;
 }
 
-export function claudeAccountAdmission(status: { loggedIn: boolean; email?: unknown; authMethod?: string; configDirectory?: string }, account?: AccountContext) {
+export const claudeAuthSchema = z.object({
+  loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional(),
+  orgId: z.unknown().optional(), subscriptionType: z.unknown().optional(), planTier: z.unknown().optional(),
+});
+type ClaudeStatus = z.infer<typeof claudeAuthSchema>;
+
+function freeClaudePlan(status: ClaudeStatus, dir?: string) {
+  if (status.authMethod !== "claude.ai") return false;
+  if (status.subscriptionType === "free") return status.planTier == null || status.planTier === "other" || status.planTier === "free";
+  // A null subscription and "other" tier also occur when the CLI couldn't establish a paid plan.
+  if (status.subscriptionType !== null || status.planTier !== "other") return false;
+  if (typeof status.orgId !== "string" || !status.orgId || typeof status.email !== "string" || !status.email) return false;
+  try {
+    const file = join(dir || homedir(), ".claude.json");
+    const { oauthAccount } = JSON.parse(readFileSync(file, "utf8"));
+    return oauthAccount?.organizationType === "claude_free" && oauthAccount.organizationUuid === status.orgId && oauthAccount.emailAddress === status.email;
+  } catch {
+    return false;
+  }
+}
+
+export function claudeAccountAdmission(status: ClaudeStatus, account?: AccountContext, configDir?: string) {
   const admitted = !account || (status.authMethod === "claude.ai" && Boolean(status.configDirectory) && canonicalAccountHome(status.configDirectory!) === canonicalAccountHome(account.home));
   const signedIn = status.loggedIn && admitted;
   const email = typeof status.email === "string" ? status.email.trim() : "";
   return { signedIn, ...(account ? { engineSignedIn: status.loggedIn } : {}),
+    ...(signedIn && freeClaudePlan(status, account?.home ?? configDir) ? { reason: "inactive_subscription" as const } : {}),
     ...(account && signedIn && email ? { identity: createHash("sha256").update(email.toLowerCase()).digest("hex") } : {}),
   };
 }

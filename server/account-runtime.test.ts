@@ -31,7 +31,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function fixture(kind = "codex", usage = createUsageRefresh()) {
+async function fixture(kind = "codex", usage = createUsageRefresh(), botActive = () => false) {
   expect(core, "account service exists").not.toBeNull();
   expect(runtime, "account runtime exists").not.toBeNull();
   const root = join(DATA_DIR, `runtime-${++serial}`);
@@ -64,7 +64,7 @@ async function fixture(kind = "codex", usage = createUsageRefresh()) {
   vi.stubGlobal("fetch", request);
   const controller = runtime!.createAccountRuntime({
     accounts, registry, providers, store, reload: () => providers.reload(configs()), rateLimits, saveRateLimits: () => {}, usage, availability,
-    invalidateWaits: waits, botActive: () => false,
+    invalidateWaits: waits, botActive,
     terminal: () => ({ url: "http://127.0.0.1:1", token: "fixture" }), configBusy: () => false,
   });
   controllers.push(controller);
@@ -244,6 +244,52 @@ describe("account removal references", () => {
     expect(f.logout).not.toHaveBeenCalled();
     if (holder === "turn") f.providers.settled("detached-thread");
     work.helperWork.delete(f.account.id);
+  });
+
+  it("waits for every routed chat on the same login before allowing sign-out", async () => {
+    const f = await fixture();
+    const id = f.account.id;
+    const release = f.registry.retainChatAccount(id);
+    const second = f.registry.retainChatAccount(id);
+    release();
+    await expect(f.controller.remove(id)).rejects.toMatchObject({
+      code: "still-working", message: "This account is still used by a bot, pending choice, turn or pane",
+    });
+    expect(f.logout).not.toHaveBeenCalled();
+    second();
+    await f.controller.remove(id);
+    expect(f.logout).toHaveBeenCalledOnce();
+  });
+
+  it("a late usage read cannot hide the busy bot while sign-out waits for models", async () => {
+    const active = vi.fn(() => true);
+    const f = await fixture("codex", createUsageRefresh(), active);
+    await f.controller.remove(f.account.id);
+    f.logout.mockClear();
+    let finishModels!: () => void;
+    const models = new Promise<void>(resolve => { finishModels = resolve; });
+    vi.spyOn(f.registry, "glance").mockReturnValue(models);
+    const press = f.controller.remove("codex");
+    await flushed();
+    expect(f.registry.accountBlocked("codex")).toBe(true);
+    vi.spyOn(f.usage, "busy").mockReturnValue(true);
+    finishModels();
+    await expect(press).rejects.toMatchObject({ code: "still-working" });
+    expect(active).toHaveBeenCalled();
+    expect(f.logout).not.toHaveBeenCalled();
+  });
+
+  it.each(["helper", "session"])("a second refresh cannot hide an active %s", async holder => {
+    const f = await fixture();
+    const id = f.account.id;
+    const live = f.registry.get(id)!;
+    if (holder === "helper") live.accountBusy = () => true;
+    else live.adapter.hasSession = () => true;
+    // SAFETY: install the late job in the same map the registry reads after its first wait.
+    const work = f.registry as unknown as { modelRefreshInFlight: Map<string, Promise<void>> };
+    work.modelRefreshInFlight.set(id, Promise.resolve());
+    await expect(f.controller.remove(id)).rejects.toMatchObject({ code: "still-working" });
+    expect(f.logout).not.toHaveBeenCalled();
   });
 
   it.each(["check", "models", "usage"] as const)("waits for a running %s and then signs out", async (job) => {

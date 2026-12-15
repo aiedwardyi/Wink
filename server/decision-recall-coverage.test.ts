@@ -48,6 +48,16 @@ function buildRequests(count = 1_300): TaskAsk[] {
 }
 
 describe("decision recall and first-turn request coverage", () => {
+  it("sends the last saved plan step and every open promise even on a plain restart", () => {
+    const plan = Array.from({ length: 20 }, (_, i) => ({ status: "pending" as const, step: "Check the archive " + "in detail ".repeat(12) + i }));
+    const asks = buildRequests(6).map(ask => ({ ...ask, kind: "promise" as const }));
+    const record = { goal: "Release", completed: [], blockers: [], nextAction: "", plan, asks };
+    const turn = buildTurnContext({ text: "continue", transcript: [], fresh: false, rewound: false, recycled: true,
+      replaysNatively: false, taskRecord: record });
+    for (const { step } of plan) expect(turn.turnText).toContain(step);
+    for (const { ask } of asks) expect(turn.turnText).toContain(ask);
+  });
+
   it("delivers all 310 complete decisions with superseding corrections and all 1,300 request IDs on the first status turn", () => {
     const timeline = buildDecisions();
     const picks = currentPicks(timeline);

@@ -1,4 +1,4 @@
-// Forum recall: before a typed turn, at most one solved fix from the thread's project, by the ask hold's match rules.
+// Forum recall: before a typed or Auto turn, at most one solved fix from the thread's project, by the ask hold's match rules.
 // Logged and scored in the hold log like a held call. Off unless features.forumRecall.
 import type { Board, BoardPost } from "./board.ts";
 import { solvedMatches, type BoardCalls } from "./board-calls.ts";
@@ -77,7 +77,7 @@ export function createBoardRecall(deps: BoardRecallDeps) {
 
 export type BoardRecall = ReturnType<typeof createBoardRecall>;
 
-/** Recall rides memory lookup, so it gets the typed-turn gate and the accepted and release paths every engine already has. */
+/** Recall rides memory lookup, so it gets the same turn checks and the accepted and release paths every engine already has. */
 export function withBoardRecall(lookup: MemoryLookup, recall: BoardRecall): MemoryLookup {
   return {
     ...lookup,

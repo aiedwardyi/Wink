@@ -146,7 +146,7 @@ describe("saved keys prompt", () => {
         cfg.tts = { key };
         expect(prompt(true)).toBe(key ? `${base}${line("ElevenLabs API Key (ttsKey)")}` : base);
         expect(prompt(false)).toBeFalsy();
-        expect(prompt(true, 1)).toBeFalsy();
+        expect(prompt(true, 1)).toBe(prompt(true));
       }
     }
   });

@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import * as boot from "./boot-page.mjs";
+import { nativePageLook, skinChrome, skinThemeSource, isKnownSkin } from "./skin-overlay.cjs";
+import { WINDOWS_CAPTION_HEIGHT, windowChromeOptions } from "./window-chrome.mjs";
+import { normalizeUnreadCount, resolveWindowState } from "./window-state.cjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const main = readFileSync(join(here, "main.mjs"), "utf8");
@@ -14,6 +19,71 @@ function sourceBetween(source, start, end) {
   }
   return source.slice(from, to);
 }
+
+describe("Windows packaged first window", () => {
+  // Run the real create -> connecting -> reveal path without starting Electron.
+  function launch({ createFromPath, setOverlayIcon }, unreadCount = 0) {
+    const events = [];
+    const noop = () => {};
+    const display = { workArea: { x: 0, y: 0, width: 1440, height: 900 } };
+    const win = {
+      isDestroyed: () => false, isVisible: () => false, on: noop, once: noop,
+      setBackgroundColor: noop, show: () => events.push("shown"), setOverlayIcon,
+      webContents: {
+        on: noop, setWindowOpenHandler: noop, getURL: () => events.at(-1),
+        session: { webRequest: { onBeforeSendHeaders: noop } },
+      },
+      loadURL: async (url) => { events.push(url); },
+    };
+    const badge = main.match(/^function applyUnreadBadge\([\s\S]*?^}/m)[0];
+    const create = sourceBetween(main, "function createWindow()", "async function runPackagedSmoke");
+    runInNewContext(`${badge}\n${create}\nconst win = createWindow(); serverReady = true; revealPackagedApp(win);`, {
+      ...boot, packagedBootPhase: boot.BOOT_CONNECTING, SERVER_PORT: 8799, serverReady: false,
+      app: { isPackaged: true }, process: { platform: "win32", env: {} }, mainWindow: null,
+      BrowserWindow: function () { return win; }, screen: { getPrimaryDisplay: () => display, getAllDisplays: () => [display] },
+      nativeImage: { createFromPath }, unreadCount, unreadOverlayIcon: null, normalizeUnreadCount,
+      readWindowState: () => null, resolveWindowState, installWindowStatePersistence: noop,
+      nativeTheme: {}, startSkin: () => "onyx", skinChrome, skinThemeSource, isKnownSkin,
+      nativeLook: (skin) => nativePageLook(skin, "system-ui"), serveNativeFonts: noop, FONTS_DIR: "",
+      WINDOWS_CAPTION_HEIGHT, windowChromeOptions, uiLocale: () => "en", nativeText: (key) => key,
+      path: { join }, __dirname: here, BRAND: null, APP_ICON: "icon.png", verifyProbe: null,
+      retargetUpdater: noop, holdBrandTitle: noop, brandTaskbar: noop, brandWindowOptions: noop,
+      windowsAppUserModelId: noop, slog: (message) => events.push(message),
+    });
+    return events;
+  }
+
+  it("reaches the connecting and app pages even if the taskbar rejects the badge", () => {
+    const events = launch({
+      createFromPath: () => ({ resize: () => ({}) }),
+      setOverlayIcon() { throw new Error("taskbar unavailable"); },
+    });
+    expect(events[0]).toBe("shown");
+    expect(boot.isConnectingPageUrl(events.at(-2))).toBe(true);
+    expect(events.at(-1)).toBe("http://127.0.0.1:8799");
+    expect(events).toContain("unread badge failed: taskbar unavailable");
+  });
+
+  it("clears the badge on launch without reading the icon file", () => {
+    const badges = [];
+    const events = launch({
+      createFromPath() { throw new Error("unnecessary icon read"); },
+      setOverlayIcon: (icon) => badges.push(icon),
+    });
+    expect(badges).toEqual([null]);
+    expect(events.at(-1)).toBe("http://127.0.0.1:8799");
+  });
+
+  it("still restores an unread overlay when a window reopens", () => {
+    const icon = { isEmpty: () => false };
+    const badges = [];
+    launch({
+      createFromPath: () => ({ resize: () => icon }),
+      setOverlayIcon: (...args) => badges.push(args),
+    }, 2);
+    expect(badges).toEqual([[icon, "2 unread conversations"]]);
+  });
+});
 
 describe("packaged cold launch does not hide the window behind the harness", () => {
   it("does not start a built-in browser on launch or activation", () => {

@@ -4,6 +4,7 @@ const BOT_ROUTE = /^\/api\/(?:internal\/(?:agents|ask-bot|ask-user|board-post|bo
 
 /** A bot's own token opens only the routes its agents and terminal tools call (Antigravity hands both its token), plus its own worker map; the boot token opens the rest. */
 export function botRoute(path: string, botId: string): boolean {
+  if (path === "/api/internal/helper-jobs") return true;
   return BOT_ROUTE.test(path) || path.startsWith(`/api/bots/${botId}/map/`) && /^(?:live|file|repo|flow)$/.test(path.slice(`/api/bots/${botId}/map/`.length));
 }
 

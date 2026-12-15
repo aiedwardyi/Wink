@@ -59,6 +59,11 @@ async function setup(t, extra = {}) {
     },
   };
   host.openT3 = async ({ live }) => ({
+    async send(input) {
+      await live.prepare(input);
+      return { runId: "2", delivery: "queued" };
+    },
+    async stop() { return []; },
     resume(threadId) {
       const scope = { threadId, t3ThreadId: "native", projectId: "project" };
       live.onThread(scope, threadId === bot.threadId ? projection : threadProjection("native"));
@@ -73,7 +78,8 @@ async function setup(t, extra = {}) {
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
 
   async function request(path, body, headers = {}) {
-    const req = Object.assign(Readable.from(body ? [JSON.stringify(body)] : []), { method: body ? "POST" : "GET", headers });
+    const req = Object.assign(Readable.from(typeof body === "function" ? body() : body ? [JSON.stringify(body)] : []),
+      { method: body ? "POST" : "GET", headers });
     const res = Object.assign(new EventEmitter(), { setHeader() {}, writeHead(status) { this.status = status; },
       write(text) { if (text.startsWith("data:")) replies.push(JSON.parse(text.slice(5))); },
       end(text) { if (text) this.body = JSON.parse(text); } });
@@ -141,6 +147,21 @@ for (const route of ["app", "/api/bots/bot/interrupt", "/api/t3/bots/bot/interru
     assert.equal(f.app.writer("bot"), undefined);
   });
 }
+
+test("a Stop that arrives while its reply ends leaves the next reply alone", async t => {
+  const f = await setup(t);
+  await f.send("1");
+  await f.send("2");
+  f.snapshot([run("1"), run("2", "queued")]);
+  const stop = await f.request("/api/bots/bot/interrupt", async function* () {
+    f.snapshot([run("1", "completed"), run("2")], [input("1"), answer("1"), input("2")]);
+    yield JSON.stringify({ threadId: "first" });
+  });
+  assert.equal(stop.status, 200, JSON.stringify(stop.body));
+  assert.equal(stop.body.stopped, false);
+  assert.deepEqual(f.commands.filter(c => c.payload.type === "run.interrupt"), []);
+  assert.equal(await f.app.interrupt("first", "2"), true);
+});
 
 for (const started of [false, true]) test("another page cannot send during " + (started ? "a reply" : "dispatch"), async t => {
   const f = await setup(t);
@@ -248,6 +269,32 @@ test("a resumed queue holds the bot across the gap between acknowledgement and p
   f.snapshot([run("1", "completed")]);
   assert.equal(f.app.writer("bot"), undefined);
   assert.deepEqual(f.held, []);
+});
+
+for (const pickedUp of [false, true]) test("Stop " + (pickedUp ? "keeps a phone turn that started" : "parks a held phone send and releases its account"), async t => {
+  const f = await setup(t);
+  await f.send("1");
+  f.snapshot([run("1")]);
+  const phone = { "x-trial-page": "phone" };
+  const sent = await f.request("/api/bots/bot/messages", { sendId: "waiting", text: "keep this", deliver: "after" }, phone);
+  assert.equal(sent.body.queued, true, JSON.stringify(sent.body));
+  f.snapshot([run("1"), run("2", "queued")]);
+  assert.equal(f.held.length, 2);
+  const stop = await f.request("/api/bots/bot/interrupt", { threadId: "first" });
+  assert.equal(stop.body.stopped, true);
+  assert.deepEqual(stop.body.returned, []);
+  f.snapshot([run("1", "interrupted"), pickedUp ? run("2") : { ...run("2", "queued"), queueHeld: true }]);
+  const state = (await f.request("/api/t3/bots?botId=bot", undefined, phone)).body;
+  assert.equal(state.bots[0].busy, pickedUp);
+  assert.equal(f.app.writer("bot"), pickedUp ? "first" : undefined);
+  assert.equal(f.held.length, pickedUp ? 1 : 0);
+  assert.equal(f.commands.some(c => c.payload.type === "queued-run.cancel"), false);
+  if (pickedUp) return;
+  assert.deepEqual(state.queued.first.map(row => row.text), ["keep this"]);
+  assert.deepEqual((await f.request("/api/t3/bots?botId=bot")).body.queued.first, []);
+  const other = await f.open("other");
+  await other("3");
+  assert.equal(f.app.writer("bot"), "other");
 });
 
 test("the page Stop holds the queue and a later pickup is stopped by its own id", async t => {

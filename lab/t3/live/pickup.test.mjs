@@ -112,9 +112,12 @@ test("A33 a durable binding rechecks persona, memory, project and quote after re
     memory = "today";
     bot.name = "Changed";
     pickup = createPickup(root, options);
-    assert.deepEqual(pickup.prepareTurn(bot, "do that", "source"), queued);
+    const second = pickup.prepareTurn(bot, "do that", "source");
+    assert.notEqual(second.text, queued.text);
+    assert.equal(second.text.slice(44), queued.text.slice(44));
     assert.notEqual(pickup.prepareTurn(bot, "do that").text, queued.text);
     const resolved = pickup.resolve(id);
+    assert.equal(pickup.resolve(second.text.slice(6, 42)), resolved);
     assert.match(resolved, /You are Changed/);
     assert.ok(resolved.includes("Project " + root + " memory today"));
     assert.match(resolved, /quoted excerpt ---\nthe plan/);

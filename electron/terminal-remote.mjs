@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
 import { orbitBinFiles } from "./terminal-mailbox.mjs";
 import { quoteWindows } from "./terminal-worker.mjs";
+import { helperArgv, helperScript, workerProcess } from "./helper-runner.mjs";
 import { CLAUDE_PANE_ENV, CODE_MODE_CAVEATS } from "../shared/claude-launch-env.mjs";
 
 const GB = 1024 ** 3;
@@ -42,7 +43,7 @@ export function remoteHost(name, hosts) {
   return { name, ssh, root: root.replace(/\//g, "\\"), account };
 }
 
-/** The bot's claude args minus its home worker settings; claude is the only remote engine so far. */
+/** The bot's claude args minus its home worker settings. */
 export function remoteArgs(command) {
   const match = CLAUDE_RE.exec(command ?? "");
   if (!match || /[\r\n]/.test(command)) throw new Error("Remote terminals run a one-line claude command");
@@ -59,7 +60,7 @@ export function remoteSlot(host, panes, at, random = randomInt) {
 }
 
 /** The typed line: a fixed bootstrap that takes the pane's own $env:ORBIT_* at run time, so the grant is never typed. */
-export function remoteLaunchLine({ host, port, cwd, args }) {
+export function remoteLaunchLine({ host, port, cwd, args, launch }) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue",
@@ -75,7 +76,7 @@ export function remoteLaunchLine({ host, port, cwd, args }) {
     "New-Item -ItemType Directory -Force $env:ORBIT_SCRATCH | Out-Null",
     "$env:TEMP = $env:ORBIT_SCRATCH; $env:TMP = $env:ORBIT_SCRATCH",
     `Set-Location -LiteralPath ${quoteWindows(cwd)}`,
-    `& claude${args} --settings ${quoteWindows(`${host.root.replace(/\\/g, "/")}/bin/claude-worker.json`)} --strict-mcp-config`,
+    launch ?? `& claude${args} --settings ${quoteWindows(`${host.root.replace(/\\/g, "/")}/bin/claude-worker.json`)} --strict-mcp-config`,
   ].join("\n");
   if (script.length > SCRIPT_LIMIT) throw new Error("Remote launch is too long; keep the prompt under 10 KB");
   const env = `('${ENV_KEYS.map((key, index) => `$env:${key} = ''{${index}}''; `).join("")}' -f ${ENV_KEYS.map((key) => `$env:${key}`).join(", ")})`;
@@ -110,10 +111,19 @@ function remoteCwd(cwd, host) {
   return cwd.replace(/\//g, "\\");
 }
 
-const probeScript = (host) => [
+const probeScript = (host, codex) => [
   "Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue",
   `$hash = try { [IO.File]::ReadAllText(${quoteWindows(`${host.root}\\bin\\${BIN_HASH}`)}).Trim() } catch { '' }`,
-  "$account = try { (claude auth status | Out-String | ConvertFrom-Json).email } catch { '' }",
+  ...(codex ? [
+    "$homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }",
+    "$account = try {",
+    ...workerProcess(["codex"]),
+    "  $auth = Get-Content -Raw -LiteralPath (Join-Path $homeDir 'auth.json') | ConvertFrom-Json",
+    "  $part = $auth.tokens.id_token.Split('.')[1].Replace('-','+').Replace('_','/')",
+    "  $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part.PadRight([Math]::Ceiling($part.Length / 4) * 4, '='))) | ConvertFrom-Json",
+    "  if (!$env:OPENAI_API_KEY -and !$env:CODEX_API_KEY -and ($null -eq $auth.auth_mode -or $auth.auth_mode -eq 'chatgpt')) { $claims.email }",
+    "} catch { '' }",
+  ] : ["$account = try { (claude auth status | Out-String | ConvertFrom-Json).email } catch { '' }"]),
   "@{ free = [int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024; hash = $hash; account = [string]$account } | ConvertTo-Json -Compress",
 ].join("\n");
 
@@ -127,21 +137,37 @@ const pushScript = (host) => [
 
 export function createRemoteHosts({ hosts, ssh = runSsh, now = Date.now }) {
   return {
-    /** Probes the host, refuses another account or too little memory, refreshes its bin and returns the typed launch line. */
-    async open({ name, command, cwd, slot }) {
-      const args = remoteArgs(command);
+    /** Probes the host, checks the account and memory, refreshes its bin and returns the typed launch line. */
+    async open({ name, command, cwd, slot, run, warn }) {
+      const codex = /^\s*codex(?:\.exe)?(?:\s|$)/i.test(command);
+      const args = codex ? "" : remoteArgs(command);
       const host = remoteHost(name, await hosts());
       const dir = remoteCwd(cwd, host);
+      const bin = host.root.replace(/\\/g, "/") + "/bin";
+      const argv = helperArgv(codex ? command : "claude" + args);
+      argv[0] = codex ? "codex" : "claude";
+      if (codex) {
+        for (let i = 1; i < argv.length; i++) {
+          if (argv[i] === "-c" && /^notify\s*=/.test(argv[i + 1])) argv.splice(i--, 2);
+        }
+        argv.push("-c", `notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','${bin}/orbit-msg.ps1','--notify','last-assistant-message']`);
+      } else argv.push("--settings", bin + "/claude-worker.json", "--strict-mcp-config");
+      const launch = run ? helperScript(run, argv) : codex ? [
+        ...workerProcess(argv),
+        "$child = [Diagnostics.Process]::Start($info)",
+        "$child.WaitForExit()",
+        "exit $child.ExitCode",
+      ].join("\n") : undefined;
       const deadline = now() + OPEN_MS;
-      const probe = JSON.parse(await ssh(host.ssh, probeScript(host), "", OPEN_MS));
-      if (String(probe.account).toLowerCase() !== host.account) throw new Error(`claude on ${name} is signed in to another account.`);
+      const probe = JSON.parse(await ssh(host.ssh, probeScript(host, codex), "", OPEN_MS));
+      if (String(probe.account).toLowerCase() !== host.account) throw new Error(`${argv[0]} on ${name} is signed in to another account.`);
       const needed = RESERVE + PANE_MEMORY * (1 + slot.starting);
-      if (!(probe.free >= needed)) throw new Error(`Not enough free memory on ${name} (${gb(probe.free)} GB free, ${gb(needed)} GB needed). Close a finished pane there or use another host.`);
+      if (probe.free < needed) warn?.(`Low memory on ${name} (${gb(probe.free)} GB free, ${gb(needed)} GB needed).`);
       const files = orbitBinFiles(`${host.root}\\bin`).map(([file, content]) => ({ name: file, data: Buffer.from(content).toString("base64") }));
       const hash = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16);
       // The hash goes last, so an interrupted push is redone on the next open.
       if (probe.hash !== hash) await ssh(host.ssh, pushScript(host), JSON.stringify([...files, { name: BIN_HASH, data: Buffer.from(hash).toString("base64") }]), Math.max(1, deadline - now()));
-      return remoteLaunchLine({ host, port: slot.port, cwd: dir, args });
+      return remoteLaunchLine({ host, port: slot.port, cwd: dir, args, launch });
     },
   };
 }

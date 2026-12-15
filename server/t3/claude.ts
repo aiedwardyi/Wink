@@ -21,7 +21,7 @@ export function claudeAccounts(cfg: AppConfig, accounts: AccountService, bots: B
   return { main, order, accounts: rows.map(row => ({
     id: row.id,
     home: row.existing ? instanceConfigs(cfg).claude?.environment?.CLAUDE_CONFIG_DIR : accounts.get(row.id)?.home,
-    ready: row.state === "ready" && !row.userSignedOut && !accounts.drains[row.id] && registry.accountAvailable(row.id),
+    ready: row.state === "ready" && !row.userSignedOut && !accounts.drains[row.id] && registry.accountAvailable(row.id) && !registry.inactiveSubscription(row.id),
     windows: limits.get(row.id)?.windows,
   })) };
 }

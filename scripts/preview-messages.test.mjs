@@ -62,7 +62,6 @@ const messages = async () => (await request("/api/t3/bots?botId=bot")).body.bots
 it("reopens posted cards, catches up a closed-page decision and routes a phone response once", async () => {
   const service = [
     { kind: "options", card: { askUser: true, options: ["yes"] } },
-    { kind: "screen", image: "layout.png" },
     { kind: "secret", secret: { label: "Test key" } },
     { kind: "connector", connector: { label: "Test app" } },
     { kind: "options", card: { requestId: "schedule", routineRequest: { operation: { action: "delete", id: "sample" } } } },
@@ -72,7 +71,7 @@ it("reopens posted cards, catches up a closed-page decision and routes a phone r
   await send("start");
   for (const card of service) await app.card("thread", card);
   await app.close();
-  service[3].connector.status = "connected";
+  service[2].connector.status = "connected";
   const respondCard = vi.fn((_res, threadId, requestId, behavior) => {
     const row = service.find(item => item.card?.requestId === requestId);
     if (row.card.answered) throw Object.assign(new Error("Approval unavailable"), { status: 409 });
@@ -81,7 +80,7 @@ it("reopens posted cards, catches up a closed-page decision and routes a phone r
     return { ok: true };
   });
   app = open(undefined, { copiedHistory: () => service, respondCard });
-  expect((await messages()).slice(-6)).toMatchObject(service);
+  expect((await messages()).slice(-5)).toMatchObject(service);
   const decide = path => request(path, { requestId: "peer", behavior: "allow" });
   expect((await decide("/api/threads/thread/respond")).status).toBe(200);
   expect((await messages()).at(-1).card.answered).toBe("allow");

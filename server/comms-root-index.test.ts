@@ -185,8 +185,7 @@ it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queue
   turnRegistry.settle("fold-turn");
 });
 
-it("keeps the comms depth cap and wires captured roots into every busy room path", () => {
-  expect(source.text).toContain("const MAX_COMMS_DEPTH = 1;");
+it("wires captured roots into every busy room path", () => {
   const busy = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "queueBusyRoomMember");
   const busyPath = ["rootId", "authority", "hands", "chainAsk", "turnRootId"];
   // the lane's hand-off: the teammate's ask is settled, so it carries the ask only for its start recheck, plus the chain's asker

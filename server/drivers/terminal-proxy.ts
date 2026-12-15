@@ -2,11 +2,11 @@
 // accepted as a tool argument, so a model cannot switch its terminal target.
 import { existsSync } from "node:fs";
 import { desktopSupportDir } from "../data-dir.ts";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
 import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
-import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { TERMINAL_KEYS, type TerminalKey } from "../terminal-keys.ts";
@@ -21,6 +21,7 @@ const TOKEN = process.env.OMB_TERMINAL_TOKEN ?? "";
 const BOT_ID = process.env.OMB_BOT_ID ?? "";
 const HARNESS = process.env.OMB_HARNESS_URL?.replace(/\/$/, "") ?? "";
 const COMMS_TOKEN = process.env.OMB_COMMS_TOKEN ?? "";
+const proxySession = randomUUID();
 const ACCOUNT_NAMES: Record<string, string> = JSON.parse(process.env.OMB_ACCOUNT_NAMES || "{}");
 // agy mounts this proxy machine-wide, so a process without a bot's terminal grant gets no tools.
 const TOOLS_ENABLED = Boolean(HOST && TOKEN && BOT_ID);
@@ -61,8 +62,8 @@ export function workerReportText(platform: NodeJS.Platform, claudeSettings = exi
         env: `--no-daemon ${CODEX_PANE_ENV.map((setting) => `-c "${setting}" `).join("")}`,
         // Windows PowerShell 5.1 strips double quotes from native arguments, so the TOML uses only single quotes.
         notify: `-c ${quoteWindows(`notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','''${ORBIT_MSG_PS1}''','--notify','last-assistant-message']`)} `,
-        read: "Do not poll it for a worker's final report: that arrives on its own as a pane note in this thread.",
-        spawn: `Every card, Claude included, ends with the line the worker runs last: orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> "<text>". That report arrives as a pane note in this thread; do not poll for it.`,
+        read: "Reports can arrive as pane notes. Missing evidence means unknown.",
+        spawn: `To send a report as a pane note, run orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> --plain "<sentence>" "<text>". Verify job exit separately.`,
       }
     : {
         claude: "",
@@ -112,9 +113,10 @@ export function claudeState(screenText = ""): "busy" | "idle" | undefined {
 
 // Handed out by terminal_playbook: only a session that launches workers pays for it.
 export const WORKER_LAUNCH_TEXT =
-  "To run a worker: cwd is a git worktree, never the live checkout, except one editing worker in place for a plain folder or a checkout with uncommitted changes, after a safety copy (a read-only review of a plain folder runs in a scratch copy of it, never in place); label is \"NICKNAME | MODEL | EFFORT\". Wrap the prompt in single quotes, fill every <...> slot, never use \\\" escapes. " +
-  `Claude: claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${REPORT_TEXT.claude}'Read <card path> and do it.' Never send /effort in a pane: it changes the user's own default. Wink answers the folder-trust menu itself. ` +
-  `Codex: codex --model <model-id> -c model_reasoning_effort=<effort> -c "projects={'<cwd>'={trust_level='trusted'}}" ${REPORT_TEXT.env}${REPORT_TEXT.notify}'<prompt>'. Use the pane's absolute native cwd in the trust table. Leave sandbox and approval settings to Wink and Codex. ` +
+  "Shared Windows Claude and Codex rounds register automatically. Keep the returned jobId for retries. To queue a successor, set after to the first ID. Check list_bots with groupJobs true. Retry the queued ID and command after successful exit to launch it. Missing evidence means unknown. " +
+  "Use a short label and an optional absolute working folder. Replace placeholders and quote the prompt. " +
+  `Claude: claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${REPORT_TEXT.claude}'<prompt>'. Wink answers the folder-trust menu itself. ` +
+  `Codex: codex --model <model-id> -c model_reasoning_effort=<effort> -c "projects={'<cwd>'={trust_level='trusted'}}" ${REPORT_TEXT.env}${REPORT_TEXT.notify}'<prompt>'. Use the pane's absolute native cwd in the trust table. ` +
   "Muse: muse --model <model-id> --reasoning-effort <effort> --yolo '<prompt>'. " +
   "Grok: grok -m <model-id> --effort <effort> --always-approve --trust '<prompt>' (it may ask a y/n trust question first; send y). " +
   `Gemini: ${REPORT_TEXT.agy}agy --model <model-id> --dangerously-skip-permissions -i '<prompt>'. ` +
@@ -133,6 +135,8 @@ export const TOOLS = [
       properties: {
         sessionId: { type: "string", description: "Pane session id, or a unique prefix of at least 8 characters, from the pane list; omit for the main terminal." },
         waitFor: { type: "string", description: "Plain substring to wait for on screen before returning." },
+        groupJobs: { type: "boolean", description: "Return only this group’s shared job statuses. No terminal content." },
+        jobId: { type: "string", description: "Look up this exact shared job in the current group, including older finishes." },
         timeoutMs: { type: "integer", description: "Max time to wait for waitFor, in milliseconds. Default 15000, max 60000." },
       },
       additionalProperties: false,
@@ -159,17 +163,18 @@ export const TOOLS = [
   {
     name: "terminal_spawn",
     description:
-      "Open a labeled pane (a terminal-view tab) in cwd and type command plus Enter if given. Returns sessionId and generation. Max 128 live panes per bot; a new one needs up to 0.6 GB free. " +
-      "Panes with host run claude on that PC: up to 64 per host, memory permitting. The shell is PowerShell on Windows. " +
-      "To run a worker, call terminal_playbook first: it returns each engine's launch command, the model ids and the card rules. A worker launch is held until this session has read it.\n" +
-      CARD_RULES_TEXT,
+      "Open a labeled pane (a terminal-view tab) in cwd and type command plus Enter if given. Returns sessionId and generation. Low memory adds a warning. " +
+      "Panes with host run Claude or Codex on that PC. The shell is PowerShell on Windows. " +
+      "The first worker launch returns the playbook. Use terminal_playbook for launch commands and model ids.",
     inputSchema: {
       type: "object",
       properties: {
-        label: { type: "string", description: "Short pane label shown on its tab, e.g. \"NICKNAME | MODEL | EFFORT\". Max 40 characters." },
+        label: { type: "string", description: "Short pane label shown on its tab. Max 40 characters." },
         cwd: { type: "string", description: "Absolute working folder. Omit for the bot's terminal folder." },
         command: { type: "string", description: "Optional first command; Enter is added." },
-        host: { type: "string", description: "Optional PC from ~/.orbit/remote-hosts.json, e.g. \"work\". Needs a one-line claude command; cwd is a folder on that PC (default its root)." },
+        host: { type: "string", description: "Enabled PC alias for a one-line Claude or Codex command. Use that PC's native cwd." },
+        jobId: { type: "string", description: "Stable shared round ID in the current hosted group. Reuse on retries." },
+        after: { type: "string", description: "Predecessor jobId. Queues until successful exit. Retry the same jobId to launch when eligible." },
       },
       required: ["label"],
       additionalProperties: false,
@@ -194,16 +199,22 @@ export const TOOLS = [
   {
     name: "terminal_playbook",
     description:
-      "Return the worker playbook's on-demand part: cards, token budget, audit cards, worktrees, clean up, verify before push, reports and panes, then each engine's launch command and the worker model ids. Call it before you write a card or launch a worker, when a worker report arrives, and before you verify, land, push or clean up a worker's result. Skip it when that text is already in this conversation. A worker launch is held until this session has read it.",
+      "Return the worker playbook with launch commands and model ids.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
 
-type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined };
+type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined; sharedRoom?: boolean; platform?: NodeJS.Platform; requestId?: string | number };
+
+function roundId(config: TerminalConfig) {
+  // RPC ids belong to one client connection. A fresh client can start again at 1.
+  if (config.requestId === undefined) return randomUUID();
+  return createHash("sha256").update(JSON.stringify([proxySession, config.botId ?? BOT_ID, config.requestId])).digest("hex").slice(0, 32);
+}
 type SendInput = { sessionId: string; generation: number; text: string };
-type SpawnInput = { label: string; cwd?: string; command?: string; host?: string };
-type Pane = { sessionId: string; generation: number; label: string | null; main?: boolean; exited?: boolean; screenText?: string; context?: { tokens?: number; left: number }; account?: { id: string; generation: number } };
+type SpawnInput = { label: string; cwd?: string; command?: string; host?: string; helperRun?: string };
+type Pane = { sessionId: string; generation: number; label: string | null; main?: boolean; host?: string; exited?: boolean; screenText?: string; context?: { tokens?: number; left: number }; account?: { id: string; generation: number } };
 
 type Snapshot = {
   botId?: string;
@@ -228,13 +239,14 @@ export function terminalSnapshotText(snapshot: Snapshot, nameOf?: (id: string) =
   if (snapshot.state === "no-terminal") return "This bot has no active Wink terminal session.";
   // the screen is padded with blank rows to its full height
   const rows = sent ? (snapshot.screenText ?? "").trimEnd().split("\n") : [];
+  const host = snapshot.panes?.find(pane => pane.sessionId === snapshot.sessionId)?.host;
   const lines = [
     `Terminal session: ${snapshot.sessionId ?? "unknown"} (generation ${snapshot.generation ?? "unknown"})`,
     `Label: ${snapshot.label || "(none)"}`,
-    `Working folder: ${snapshot.cwd ?? "unknown"}`,
+    ...(host ? [`Execution PC: ${host}`, `Local transport folder: ${snapshot.cwd ?? "unknown"}`] : [`Working folder: ${snapshot.cwd ?? "unknown"}`]),
     `Sequence: ${snapshot.seq ?? 0}`,
     `Captured at: ${snapshot.capturedAt ? new Date(snapshot.capturedAt).toISOString() : "unknown"}`,
-    `State: ${snapshot.exited ? `exited (${snapshot.exitCode ?? "unknown"})` : "running"}`,
+    `State: ${snapshot.exited ? `exited (${snapshot.exitCode ?? "unknown"})` : "shell open (worker status unconfirmed)"}`,
     ...(claudeState(snapshot.screenText) ? [`Claude: ${claudeState(snapshot.screenText)}`] : []),
     `Truncated: ${snapshot.truncated === true ? "yes" : "no"}`,
     ...(snapshot.waited === "timeout" ? ["Waited for text: timed out"] : snapshot.waited === "hit" ? ["Waited for text: found"] : []),
@@ -249,7 +261,7 @@ export function terminalSnapshotText(snapshot: Snapshot, nameOf?: (id: string) =
       const claude = claudeState(pane.screenText);
       const context = pane.context ? ` · context ${pane.context.tokens !== undefined ? `${Math.round(pane.context.tokens / 1000)}k` : `${pane.context.left}% left`}` : "";
       const name = pane.account && nameOf?.(pane.account.id);
-      const account = name ? ` · on ${name}` : "";
+      const account = (name ? ` · on ${name}` : "") + (pane.host ? ` · PC ${pane.host}` : "");
       lines.push(`- ${pane.label || (pane.main ? "main" : "(unlabeled)")}: sessionId ${pane.sessionId} (generation ${pane.generation})${pane.main ? ", main" : ""}${pane.exited ? ", exited" : ""}${claude ? `, Claude: ${claude}` : ""}${context}${account}`);
     }
   }
@@ -266,11 +278,13 @@ function readDeadlineMs(route: { waitFor?: string; timeoutMs?: number }): number
   return bounded + READ_WAIT_HTTP_MARGIN_MS;
 }
 
+class LaunchRejected extends Error {}
+
 async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
   const host = config.host ?? HOST;
   const token = config.token ?? TOKEN;
   const botId = config.botId ?? BOT_ID;
-  if (!host || !token || !botId) throw new Error("the shared terminal is not enabled for this bot");
+  if (!host || !token || !botId) throw new LaunchRejected("the shared terminal is not enabled for this bot");
   const url = `${host}/v1/bots/${encodeURIComponent(botId)}/terminal`;
   const post = route.send ? { path: "send", body: route.send } : route.spawn ? { path: "open", body: route.spawn } : route.close ? { path: "close", body: route.close } : null;
   const signal = AbortSignal.timeout(route.spawn ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
@@ -295,6 +309,7 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
       // oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- The condition above checks the response object and error field.
       ? (payload as { error: string }).error
       : `terminal host: HTTP ${response.status}`;
+    if (route.spawn && payload && typeof payload === "object" && "notDispatched" in payload && payload.notDispatched === true) throw new LaunchRejected(message);
     throw new Error(message);
   }
   // oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- The proxy accepts the documented terminal envelopes.
@@ -306,13 +321,55 @@ export function readTerminalSnapshot(fetchImpl: typeof fetch = fetch, config: Te
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-function spawnTerminalPane(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}): Promise<{ sessionId: string; generation: number; hold?: string; line?: string }> {
+function spawnInput(args: Record<string, unknown>): SpawnInput {
   const { label, cwd, command, host } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || (cwd !== undefined && typeof cwd !== "string") || (command !== undefined && typeof command !== "string") || (host !== undefined && typeof host !== "string")) {
-    return Promise.reject(new Error("terminal_spawn needs a label, with optional string cwd, command and host"));
+    throw new Error("terminal_spawn needs a label, with optional string cwd, command and host");
   }
-  return terminalRequest(fetchImpl, config, { spawn: { label, cwd, command, host } });
+  return { label, cwd, command, host };
+}
+
+type Reservation = { jobId: string; attempt: string; automatic?: boolean; after?: unknown; host?: unknown };
+const pendingReservations = new Map<string, { attempt: string; busy: boolean }>();
+
+async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: Reservation | { jobId: string; release: string } | { lookup: unknown }) {
+  const harness = config.harness ?? HARNESS;
+  const token = config.commsToken ?? COMMS_TOKEN;
+  if (!harness || !token) throw new Error("Shared job status unavailable");
+  const response = await fetchImpl(`${harness}/api/internal/helper-jobs`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(args ?? {}), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`Shared job unavailable (HTTP ${response.status})`);
+  const data = await response.json() as { run?: unknown; helpers?: unknown; ok?: unknown; ordinary?: unknown } | null;
+  if (args && "release" in args) {
+    if (data?.ok !== true) throw new Error("Missing release confirmation");
+    return { released: true };
+  }
+  if (args && "jobId" in args && typeof data?.run === "string" && /^[a-f0-9-]{36}$/.test(data.run)) return { run: data.run };
+  if (args && "automatic" in args && args.automatic && data?.ordinary === true) return { ordinary: true };
+  if (!Array.isArray(data?.helpers)) throw new Error("Missing job confirmation");
+  return { text: JSON.stringify(data.helpers) };
+}
+
+async function reserveHelper(fetchImpl: typeof fetch, config: TerminalConfig, jobId: string, automatic: boolean, host?: unknown, after?: unknown): Promise<{ run?: string; text?: string; ordinary?: boolean }> {
+  const key = JSON.stringify([config.botId ?? BOT_ID, jobId]);
+  const pending = pendingReservations.get(key);
+  if (pending?.busy) return { text: `Reservation in progress for ${jobId}.` };
+  const request = { attempt: pending?.attempt ?? randomUUID(), busy: true };
+  pendingReservations.set(key, request);
+  try {
+    const job = await groupHelpers(fetchImpl, config, {
+      jobId, host, after, attempt: request.attempt, automatic: !pending && automatic ? true : undefined,
+    });
+    // Consume the attempt before /open, even if its reply never arrives.
+    pendingReservations.delete(key);
+    return job;
+  } catch (error) {
+    request.busy = false;
+    throw new Error(`Shared jobId ${jobId}: reservation unconfirmed. ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
@@ -419,14 +476,14 @@ async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, s
 
 // Best effort too: no answer means no usage line and no hold.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>): Promise<{ hold?: string; line?: string }> {
+async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>): Promise<{ hold?: string; line?: string; playbook?: string }> {
   const { label, command, cwd } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
   return launchCheck(fetchImpl, config, { label, command, cwd });
 }
 
-async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }): Promise<{ hold?: string; line?: string }> {
+async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }): Promise<{ hold?: string; line?: string; playbook?: string }> {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) return {};
@@ -438,9 +495,9 @@ async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, laun
   }).catch(() => undefined);
   const payload: unknown = response?.ok ? await response.json().catch(() => undefined) : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- JSON response is narrowed to the documented hold/line envelope before reading it.
-  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown } : undefined;
+  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown; playbook?: unknown } : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Each field is checked as a string before the model sees it.
-  return { hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined };
+  return { playbook: typeof body?.playbook === "string" ? formatPlaybook(body.playbook) : undefined, hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined };
 }
 
 async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): Promise<string> {
@@ -458,18 +515,27 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
   const text = payload && typeof payload === "object" ? (payload as { text?: unknown }).text : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The field is checked as a string before the model sees it.
   if (!response.ok || typeof text !== "string" || !text) throw new Error(`worker playbook: HTTP ${response.status}`);
-  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n${CARD_RULES_TEXT}`;
+  return formatPlaybook(text);
+}
+
+function formatPlaybook(text: string) {
+  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}`;
 }
 
 const TOOL_NAMES = new Set<string>(TOOLS.map((tool) => tool.name));
-const ENGINE = /(?:^|[\\/])(?:claude|codex|grok|muse|agy)(?:\.(?:exe|cmd|ps1))?$/i;
+const ENGINE = /(?:^|[\\/])(?:claude|codex|grok|muse|agy|gemini)(?:\.(?:exe|cmd|ps1))?$/i;
 // A zsh "%" prompt, not an engine footer's "100%".
 const SHELL_PROMPT = /[$#>]$|(?<!\d)%$/;
 
 // An engine in command position, so a launch typed into a bare pane meets terminal_spawn's hold; quoted text and --version do not.
 function launchLine(text: string): boolean {
   for (const command of text.match(/(?:'[^']*'|"[^"]*"|[^;&|\r\n'"])+/g) ?? []) {
-    const [first, ...rest] = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+    const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+    if (/^(?:npx|pnpm|npm|bunx)$/i.test(words[0] ?? "")) {
+      words.shift();
+      if (words[0] === "exec") words.shift();
+    }
+    const [first, ...rest] = words;
     if (first && ENGINE.test(first.replace(/^(['"])(.*)\1$/, "$2")) && !(rest.length && rest.every((arg) => /^(?:-v|-h|--version|--help)$/.test(arg)))) return true;
   }
   return false;
@@ -491,15 +557,43 @@ export async function callTool(
 ) {
   if (!TOOL_NAMES.has(name)) return { content: [{ type: "text", text: `Unknown tool: ${name}` }], isError: true };
   try {
+    if (name === "terminal_read" && (args.groupJobs === true || args.jobId !== undefined)) {
+      const status = await groupHelpers(fetchImpl, config, args.jobId !== undefined ? { lookup: args.jobId } : undefined);
+      return { content: [{ type: "text", text: status.text ?? "Unknown" }] };
+    }
     if (name === "terminal_spawn") {
       const usage = await spawnUsage(fetchImpl, config, args);
       if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };
-      const pane = await spawnTerminalPane(args, fetchImpl, config);
-      if (pane.hold) return { content: [{ type: "text", text: pane.hold }] };
+      const spawn = spawnInput(args);
+      const automatic = (config.sharedRoom ?? (process.env.OMB_SHARED_ROOM === "1")) && (config.platform ?? process.platform) === "win32"
+        && typeof args.command === "string" && /^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command);
+      const jobId = args.jobId ?? (automatic ? roundId(config) : undefined);
+      if (jobId !== undefined || args.after !== undefined) {
+        if (typeof jobId !== "string" || !jobId || typeof args.command !== "string" || !/^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command)) throw new Error("Use a direct Claude or Codex command for a shared round");
+        const job = await reserveHelper(fetchImpl, config, jobId, args.jobId === undefined && args.after === undefined, args.host, args.after);
+        if (!job.run && !job.ordinary) return { content: [{ type: "text", text: `No new launch. Last confirmation: ${job.text}` }] };
+        spawn.helperRun = job.run;
+      }
+      const run = spawn.helperRun;
+      const release = async () => {
+        if (!run || typeof jobId !== "string") return false;
+        return groupHelpers(fetchImpl, config, { jobId, release: run }).then(() => true, () => false);
+      };
+      type Opened = { sessionId: string; generation: number; hold?: string; line?: string; warning?: string };
+      const pane = await terminalRequest<Opened>(fetchImpl, config, { spawn }).catch(async error => {
+        if (!run) throw error;
+        // A timeout or a lost reply can hide a successful write. Only an explicit refusal permits a retry.
+        if (error instanceof LaunchRejected && await release()) throw new Error(`Shared jobId ${jobId}: not launched. ${error.message}`);
+        throw new Error(`Shared jobId ${jobId}: launch unconfirmed. Check this ID before retrying. ${error.message}`);
+      });
+      if (pane.hold) {
+        await release();
+        return { content: [{ type: "text", text: pane.hold }] };
+      }
       void postLaunchNote(fetchImpl, config, pane.sessionId);
-      const opened = `Opened pane "${String(args.label).trim()}": sessionId ${pane.sessionId} (generation ${pane.generation}). Use terminal_read and terminal_send with this sessionId.`;
+      const opened = `Opened pane "${String(args.label).trim()}": sessionId ${pane.sessionId} (generation ${pane.generation}).${run ? ` Shared jobId ${jobId}. Check status for execution evidence.` : ""} Use terminal_read and terminal_send with this sessionId.`;
       const line = pane.line ?? usage.line;
-      return { content: [{ type: "text", text: line ? `${opened}\n${line}` : opened }] };
+      return { content: [{ type: "text", text: [opened, line, pane.warning, usage.playbook].filter(Boolean).join("\n") }] };
     }
     if (name === "terminal_playbook") return { content: [{ type: "text", text: await workerPlaybook(fetchImpl, config) }] };
     if (name === "terminal_close") {
@@ -508,16 +602,18 @@ export async function callTool(
       return { content: [{ type: "text", text }] };
     }
     if (name === "terminal_send") {
+      let playbook: string | undefined;
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
       if (typeof args.text === "string" && typeof args.sessionId === "string" && args.sessionId.trim() && launchLine(args.text)) {
         const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId);
-        const { hold } = barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
-        if (hold) return { content: [{ type: "text", text: hold }] };
+        const check = barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
+        if (check.hold) return { content: [{ type: "text", text: check.hold }] };
+        playbook = check.playbook;
       }
       const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {
         if (lineSubmitted(args) && before.sessionId && !sentToMain(before)) void postLaunchNote(fetchImpl, config, before.sessionId, true, submittedAgo);
       });
-      return { content: [{ type: "text", text: terminalSnapshotText(snapshot, config.nameOf, true) }] };
+      return { content: [{ type: "text", text: [terminalSnapshotText(snapshot, config.nameOf, true), playbook].filter(Boolean).join("\n") }] };
     }
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
     const sessionId = typeof args.sessionId === "string" && args.sessionId ? args.sessionId : undefined;
@@ -561,7 +657,8 @@ async function handle(message: Json) {
     if (!TOOLS_ENABLED || typeof params.name !== "string" || !TOOL_NAMES.has(params.name)) return rpcError(id, -32602, `Unknown tool: ${String(params.name ?? "")}`);
     // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- Tool arguments are narrowed to a record before validation.
     const args = params.arguments && typeof params.arguments === "object" ? params.arguments as Json : {};
-    ok(id, await callTool(params.name, fetch, { nameOf: (account) => Object.hasOwn(ACCOUNT_NAMES, account) ? ACCOUNT_NAMES[account] : undefined }, args));
+    const requestId = typeof id === "string" || typeof id === "number" ? id : undefined;
+    ok(id, await callTool(params.name, fetch, { requestId, nameOf: (account) => Object.hasOwn(ACCOUNT_NAMES, account) ? ACCOUNT_NAMES[account] : undefined }, args));
   } else if (id !== undefined) {
     rpcError(id, -32601, `Method not found: ${method}`);
   }

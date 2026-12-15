@@ -473,3 +473,22 @@ test("a dropped events page cannot take down the next page or receive later upda
     await app.close();
   }
 });
+
+test("the registry holds the routed account, not just the selected engine", async () => {
+  const closed = Promise.withResolvers();
+  const active = [];
+  const accounts = [{ id: "claude", ready: true, windows: [{ usedPercent: 100, resetsAt: Date.now() + 60000 }] },
+    { id: "second", home: "second", ready: true }];
+  const host = providerSettings({}, () => {}, () => ({ accounts, main: "claude" }), undefined,
+    id => { active.push(id); return () => active.splice(active.indexOf(id), 1); })({ closed: closed.promise });
+  const release = host.retain(host.screenInstance("claudeAgent"));
+  assert.deepEqual(active, ["second"]);
+  const end = host.retain("claudeAgent");
+  release();
+  assert.deepEqual(active, ["claude"]);
+  closed.resolve();
+  await closed.promise;
+  assert.deepEqual(active, []);
+  end();
+  assert.deepEqual(active, []);
+});

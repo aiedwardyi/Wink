@@ -24,6 +24,15 @@ export function threadStarts(bot, options, stream) {
     return { depth, runtimeMode };
   }
 
+  function joined() {
+    if (active?.source.commsDepth && active.resolve) {
+      const text = active.answer?.text?.trim() || active.partial?.trim();
+      active.resolve({ replied: !!text, text: text || bot.name + " is now helping their person." });
+      active.resolve = undefined;
+    }
+    options.screenJoined?.({ id: bot.id, threadId: bot.threadId });
+  }
+
   function checkPeer() {
     if (!active?.source.commsDepth || !requests.size || stream.connected()) return;
     const id = active.original;
@@ -58,7 +67,7 @@ export function threadStarts(bot, options, stream) {
     if (!frame.native && event?.type === "turn.started") {
       if (active?.retrying) {
         // Provider retries are one dispatch for permissions, receipts and usage.
-        active = { ...active, id: event.turnId, retrying: false, answer: undefined, error: undefined };
+        active = { ...active, id: event.turnId, retrying: false, partial: undefined, answer: undefined, error: undefined };
       } else {
         const item = pending.get(event.turnId);
         pending.delete(event.turnId);
@@ -79,6 +88,9 @@ export function threadStarts(bot, options, stream) {
       if (frame.message.kind === "activity" && frame.message.tool?.ok === false) turn.error = frame.message;
     }
     if (turn && event?.turnId === turn.id) {
+      if (turn.resolve && event.type === "content.delta" && event.streamKind === "assistant_text") {
+        turn.partial = (turn.partial ?? "") + event.delta;
+      }
       const open = turn.requests ?? requests;
       if (event.type === "turn.completed") open.clear();
       if (frame.retrying) turn.retrying = true;
@@ -122,7 +134,11 @@ export function threadStarts(bot, options, stream) {
     if (!source) {
       let receipt;
       try {
-        receipt = await chat.send(active?.internal ? { ...body, deliver: "after" } : body, page, call ? { call } : undefined);
+        // A peer turn started on the service page. Steer through that same owner.
+        const takeover = active?.source.commsDepth && !body.deliver;
+        if (takeover) joined();
+        const input = active?.internal && !takeover ? { ...body, deliver: "after" } : body;
+        receipt = await chat.send(input, takeover ? internal : page, call ? { call } : undefined);
         return receipt;
       } finally {
         if (!receipt?.queued) dispatchModes.delete(sendId);
@@ -145,8 +161,9 @@ export function threadStarts(bot, options, stream) {
   }
 
   return {
-    emit, send, rights, checkPeer,
+    emit, send, rights, checkPeer, joined,
     requester: page => active?.requester ?? (active?.internal ? internal : page),
+    nativeRun: () => [...native.keys()].at(-1),
     async interrupt(chat, turnId) {
       if (native.size && await chat.interruptNative(turnId)) return true;
       if (!active || (turnId && active.original !== turnId)) return false;

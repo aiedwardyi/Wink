@@ -130,8 +130,19 @@ export function createDreamLive(deps: DreamLiveDeps) {
     await deps.cite(botId);
     const threads = deps.threads(botId);
     const at = now();
+    // a chat whose record will not read is skipped in both passes; the rest are still checked
+    const unread = new Set<string>();
+    const packetOf = (threadId: string) => {
+      try {
+        return deps.packet(threadId);
+      } catch (error) {
+        if (!unread.has(threadId)) console.error(`task state: ${threadId} could not be read for the ask check; skipped`, error);
+        unread.add(threadId);
+        return undefined;
+      }
+    };
     // every gh check first, so no thread's stretch waits on one
-    for (const threadId of threads) for (const ask of candidates(deps.packet(threadId), at)) deps.merged(botId, threadId, ask, true);
+    for (const threadId of threads) for (const ask of candidates(packetOf(threadId) ?? null, at)) deps.merged(botId, threadId, ask, true);
     await deps.checked();
     const plan: DreamAsks = { threads: threads.length, skipped: 0, unchecked: 0, items: [] };
     for (const threadId of threads) {
@@ -143,7 +154,11 @@ export function createDreamLive(deps: DreamLiveDeps) {
         plan.skipped += 1;
         continue;
       }
-      const packet = deps.packet(threadId);
+      const packet = unread.has(threadId) ? undefined : packetOf(threadId);
+      if (packet === undefined) {
+        plan.skipped += 1;
+        continue;
+      }
       if (!packet) continue;
       const closing: { ask: TaskAsk; prs: MergedPr[] }[] = [];
       for (const ask of candidates(packet, at)) {

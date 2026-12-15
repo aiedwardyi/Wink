@@ -13,11 +13,12 @@ const start = { type: "turn.started", provider: "codex", threadId: "thread", tur
 const complete = { ...start, type: "turn.completed", ok: true, usage: { input: 17, output: 6 } } as const;
 const reply = { role: "bot", kind: "text", id: "answer", at: 1, text: "Done" } as const;
 
-it("limits chat search to the owner's typed message at pickup and revokes it on other turns", () => {
+it("grants search on typed messages and owner Auto turns, excluding peer and read-only turns", () => {
   const excluded = new Set<string>();
   const grantSearch = vi.fn();
+  const bot = { ...chat, autoApprove: false };
   const deps = {
-    store: { bot: () => chat, taskByThread: () => ({}), otherChatAsks: () => [] },
+    store: { bot: () => bot, taskByThread: () => ({}), otherChatAsks: () => [] },
     taskPacketForWrite: () => null, persistTaskPacket: () => null, notOwnerChats: () => excluded,
     closeMergedAsks: () => ({ ids: [], shown: () => null, notes: () => [] }),
     stampShownAsks: vi.fn(), closing: vi.fn(), grantSearch,
@@ -33,6 +34,10 @@ it("limits chat search to the owner's typed message at pickup and revokes it on 
   expect(check({ commsDepth: 1 }, false)).toBeUndefined();
   check({ cardContinuation: true }, false);
   check({ unattended: true }, false);
+  bot.autoApprove = true;
+  check({ unattended: true }, true);
+  check({ cardContinuation: true, paneNoteWake: true }, true);
+  check({ commsDepth: 1 }, false);
   expect(check({ guest: true }, false)).toBeUndefined();
   expect(check({ groupReply: true }, false)).toBeUndefined();
   check({ readOnly: true }, false);
@@ -71,6 +76,15 @@ function services() {
   };
   return { ...deps, hooks: chatLifecycle(deps as unknown as Parameters<typeof chatLifecycle>[0]) };
 }
+
+it.each(["preparation", "pickup"])("checks a withdrawn wake before %s", stage => {
+  const { hooks } = services();
+  const verifyWake = () => { throw new Error("withdrawn"); };
+  const source = { keepGoingWake: true, verifyWake };
+  const message = { id: "wake", text: "continue", at: 1 };
+  expect(() => stage === "preparation" ? hooks.prepare(chat, source, model, message.text)
+    : hooks.tasks.input(chat, source, message, false)).toThrow("withdrawn");
+});
 
 it("retires the Resume card only when the continuation actually answered", () => {
   const { hooks } = services();

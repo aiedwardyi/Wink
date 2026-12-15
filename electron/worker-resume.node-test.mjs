@@ -454,7 +454,7 @@ test("a recovered BLOCKED worker launches with its question", async (t) => {
 function gatedRecovery(t, count, freeMemory) {
   const rows = Array.from({ length: count }, (_, index) => record("claude", { label: `W${index + 1}` }));
   const f = fixture(t, rows);
-  const g = { ...f, rows, children: [], clock: 0, opens: 0 };
+  const g = { ...f, rows, children: [], warnings: [], clock: 0, opens: 0 };
   const owner = { id: 1, isDestroyed: () => false, send() {} };
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT, now: () => g.clock,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => freeMemory(g), setPriority() {},
@@ -469,33 +469,40 @@ function gatedRecovery(t, count, freeMemory) {
   });
   t.after(() => host.dispose());
   g.options = { ...f.options, wait: async (ms) => { f.waits.push(ms); g.clock += ms; },
-    host: { openForBot: (...args) => { g.opens += 1; return host.openForBot(...args); }, workerResumeStatus: () => "resumed", closeForBot: (...args) => host.closeForBot(...args) } };
+    host: {
+      async openForBot(...args) {
+        g.opens += 1;
+        const pane = await host.openForBot(...args);
+        if (pane.warning) g.warnings.push(pane.warning);
+        return pane;
+      },
+      workerResumeStatus: () => "resumed", closeForBot: (...args) => host.closeForBot(...args),
+    } };
   return g;
 }
 
-test("recovered workers refused only while earlier ones load wait for them, and all 16 resume", async (t) => {
+test("all 16 workers resume on the first attempt even when memory readings lag", async (t) => {
   assert.ok(recovery);
   // The reading lags: no resumed worker has loaded yet, so it stays at 6 GB.
   const g = gatedRecovery(t, 16, () => 6 * 1024 ** 3);
   await recovery.recoverWorkers(g.options);
   assert.equal(g.children.length, 16);
-  assert.equal(g.opens, 16 + 20);
-  assert.equal(g.clock, 70_000);
+  assert.equal(g.opens, 16);
+  assert.equal(g.clock, 30_000);
+  assert.match(g.warnings.at(-1), /Low memory/);
   assert.equal(g.notes.length, 1);
   assert.equal(g.notes[0].text, `RESUMED: ${g.rows.map((row) => `${row.label} (claude)`).join(", ")}.`);
 });
 
-test("a recovered worker that still does not fit once the others have loaded is listed with the memory reason", async (t) => {
+test("a low-memory warning does not prevent the last worker from resuming", async (t) => {
   assert.ok(recovery);
   const g = gatedRecovery(t, 3, (run) => (1.5 - run.children.length * 0.6) * 1024 ** 3);
   await recovery.recoverWorkers(g.options);
-  assert.equal(g.children.length, 2);
-  assert.equal(g.clock, 124_000);
-  const [resumed, heading, listed, guidance] = g.notes[0].text.split("\n");
-  assert.equal(resumed, "RESUMED: W1 (claude), W2 (claude).");
-  assert.match(heading, /^RESTARTED: /);
-  assert.match(listed, /^- W3 \(resume failed: not enough free memory\) \[pane /);
-  assert.match(guidance, /Spawn a FRESH worker to continue, or tell the user\.$/);
+  assert.equal(g.children.length, 3);
+  assert.equal(g.opens, 3);
+  assert.equal(g.clock, 4_000);
+  assert.match(g.warnings.at(-1), /Low memory \(0\.3 GB free/);
+  assert.equal(g.notes[0].text, "RESUMED: W1 (claude), W2 (claude), W3 (claude).");
   assert.equal(g.runs.restarted().size, 0);
 });
 

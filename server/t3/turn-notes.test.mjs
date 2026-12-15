@@ -99,6 +99,26 @@ function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) 
     reply: ok => finish(ok), tick() { now += KEEP_GOING_INTERVAL_MS; keepGoing.tick(); } };
 }
 
+test("a late service reply settles only its own notes, including on retry", async t => {
+  const f = fixture(t, [], false, { conversation: "thread" });
+  const accepted = [], taken = [];
+  const send = id => f.pickup.prepareTurn(f.bot, id, undefined, true, "", () => {
+    taken.push(id);
+    return "note " + id;
+  }, { turnKey: id, accepted: () => accepted.push(id) }).text.slice(6, 42);
+  await f.send("first", { sendId: "A" });
+  const b = send("B");
+  const text = f.pickup.resolve(b, "thread");
+  f.reply();
+  assert.deepEqual(accepted, []);
+  f.pickup.ended("thread", false, "B");
+  f.pickup.ended("thread", true, "A");
+  assert.equal(f.pickup.resolve(b, "thread"), text);
+  f.pickup.ended("thread", true, "B");
+  assert.deepEqual(accepted, ["B"]);
+  assert.deepEqual(taken, ["B"]);
+});
+
 test("service turns commit the brief on success and collect notes even with an empty task block", async t => {
   const f = fixture(t, [], true, { conversation: "session" });
   f.options.tasks.input = () => "";
@@ -193,6 +213,12 @@ test("typed questions recall memory, release on failed delivery and accept on a 
   }
   assert.equal(f.recall.filter(Array.isArray).length, 2);
   assert.equal(checks, 2);
+  f.bot.autoApprove = true;
+  assert.match(await f.send("What color?", { cardContinuation: true, keepGoingWake: true }), /Remember cobalt/);
+  f.reply();
+  assert.doesNotMatch(await f.send("What color?", { commsDepth: 1 }), /Remember cobalt/);
+  f.reply();
+  assert.equal(checks, 3);
 });
 
 test("the page sends only tagged text even when its user row is saved before pickup", async t => {
@@ -294,9 +320,10 @@ test("Agentic Mode sends the next approved step after a reply and stops when swi
   assert.equal(f.turns.length, 2);
   assert.ok(f.turns[1].includes(keepGoingPrompt("Test the export")));
   assert.equal(f.turns[1].split(KEEP_GOING_RULES).length, 2);
-  assert.deepEqual(f.keepGoing.fromTool("bot", "thread", true, f.packet()), { ok: true });
-  f.keepGoing.disable("bot", true);
   assert.ok(f.keepGoing.fromTool("bot", "thread", true, f.packet()).error);
+  assert.deepEqual(f.keepGoing.fromTool("bot", "thread", true, f.packet(), undefined, true), { ok: true });
+  f.keepGoing.disable("bot", true);
+  assert.ok(f.keepGoing.fromTool("bot", "thread", true, f.packet(), undefined, true).error);
   f.reply();
   f.tick();
   assert.equal(f.turns.length, 2);
@@ -372,4 +399,35 @@ test("a normal message with no new facts adds zero bytes to the existing private
     f.reply();
   }
   t.diagnostic("Average added bytes over ten ordinary sends with one memory hit = " + extra / 10);
+});
+
+test("picked identities survive namesakes and longer names without changing displayed words", async t => {
+  const f = fixture(t);
+  const host = { instances: f.instances, providers: f.instances, prepareTurn: f.pickup.prepareTurn,
+    openT3: async () => ({ resume: () => ({ threadId: "thread", t3ThreadId: "native" }), close() {} }) };
+  const second = { id: "second", name: "봄" };
+  const peers = [{ id: "first", name: "봄" }, second, { id: "longer", name: "봄 날" }, { id: "sam", name: "Sam" }];
+  const mentions = chatMentions(() => [f.bot, ...peers]);
+  const chat = await createChat({ ...f.options, bot: f.bot, host, mentions, bind() {}, emit() {} });
+  try {
+    const page = await chat.screen();
+    const picked = "[\u2063@봄](./%E2%81%A3bot/second/%E2%81%A3@%EB%B4%84)";
+    for (const [messageId, text, expected, ids] of [
+      ["same", picked, "@봄", ["second"]],
+      ["prefix", picked + " 날 부탁해 @Sam", "@봄 날 부탁해 @Sam", ["second", "sam"]],
+      ["typed", "@봄 날 부탁해", "@봄 날 부탁해", ["longer"]],
+      ["mixed", "@봄 " + picked + " " + picked, "@봄 @봄 @봄", ["first", "second"]],
+    ]) {
+      const payload = { type: "message.dispatch", messageId, text };
+      await page.prepare(payload);
+      assert.equal(payload.text.slice(44), expected);
+      const prompt = f.pickup.resolve(payload.text.slice(6, 42));
+      assert.deepEqual([...prompt.matchAll(/ask_bot bot_id ([^)]+)/g)].map(match => match[1]), ids);
+    }
+    second.section = "Another";
+    await assert.rejects(page.prepare({ type: "message.dispatch", messageId: "moved", text: picked }), { status: 409 });
+    second.section = "";
+    second.hidden = true;
+    await assert.rejects(page.prepare({ type: "queued-run.edit", runId: "hidden", text: picked }), { status: 409 });
+  } finally { await chat.close(); }
 });

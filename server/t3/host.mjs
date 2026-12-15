@@ -74,7 +74,7 @@ async function launchHost(root, request) {
       providerInstances, mcpServers: input.mcpServers, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
       defaultRuntimeMode: "approval-required", backgroundCompactionEnabled: true,
       continueThreadsAfterServerUpdate: false,
-    })), claudeAccounts, options.codexAccounts);
+    })), claudeAccounts, options.codexAccounts, options.retainAccount);
   }
   const port = await freePort();
   const env = engineEnv(process.env, home, port);
@@ -110,7 +110,7 @@ async function launchHost(root, request) {
         ? { type: "usage_limit_reached", message } : message;
       return chatUsageLimit("claude", failure, account.windows)?.usageLimit;
     }
-    return Object.assign(providers, server, { usageLimit, prepareTurn: pickup?.prepareTurn, ended: pickup?.ended, close });
+    return Object.assign(providers, server, { usageLimit, prepareTurn: pickup?.prepareTurn, ended: pickup?.ended, cancelled: pickup?.cancelled, close });
   } catch (error) {
     await close();
     throw error;

@@ -58,7 +58,6 @@ const entrySchema = z.object({
   approvedAt: z.number(),
   startAfter: startAfterSchema.optional(),
   paused: z.enum(["no-progress", "bot-paused", "usage-unknown", "usage-stale"]).optional(),
-  offByUser: z.literal(true).optional(),
   receipts: z.array(receiptSchema),
 });
 const fileSchema = z.object({ v: z.literal(1), bots: z.record(z.string(), entrySchema) });
@@ -69,15 +68,6 @@ type Receipt = z.infer<typeof receiptSchema>;
 function usagePause(reason: Entry["paused"]): boolean {
   return reason === "usage-unknown" || reason === "usage-stale";
 }
-
-/** Why only the user's own message may turn the switch back on. */
-function heldForUser(entry: Entry): string | undefined {
-  if (entry.offByUser) return "off (the user turned it off)";
-  if (entry.paused === "no-progress") return "paused (two tries made no progress)";
-  if (entry.paused === "bot-paused") return "paused (the user asked to stop)";
-}
-
-const staysHeld = (held: string) => `Agentic Mode stays ${held} until a turn the user typed turns it on`;
 
 export interface KeepGoingTurnOptions {
   threadId: string;
@@ -193,16 +183,29 @@ export class KeepGoing {
   }
 
   /** Stops future dispatch only; running work and panes are left alone. */
-  disable(botId: string, byUser = false): void {
+  disable(botId: string, byUser = true): void {
+    if (byUser) this.userTurns.delete(botId);
     const entry = this.bots[botId];
     if (!entry) return;
-    if (byUser) entry.offByUser = true;
     entry.on = false;
     entry.revision++;
-    delete entry.paused;
+    if (byUser) entry.paused = "bot-paused";
+    else if (entry.paused !== "bot-paused") delete entry.paused;
     delete entry.startAfter;
     this.lastCheck.delete(botId);
-    this.save();
+    if (!this.save()) {
+      throw Object.assign(new Error("Agentic Mode is off, but Wink could not save that. Try again before you restart."), { status: 409 });
+    }
+  }
+
+  /** A later approval cannot authorize a wake already waiting to start. */
+  wakeGuard(botId: string, threadId: string) {
+    const revision = this.bots[botId]?.revision;
+    return () => {
+      if (this.bots[botId]?.revision !== revision || !this.rules(botId, threadId)) {
+        throw Object.assign(new Error("Agentic Mode wake cancelled"), { code: "BOT_BUSY" });
+      }
+    };
   }
 
   /** Turn instructions while the switch is on and unpaused. */
@@ -219,25 +222,29 @@ export class KeepGoing {
     else this.userTurns.delete(botId);
   }
 
-  /** Any turn in the bot's own chat may approve, delay or turn off, except to undo the user's own stop. */
-  fromTool(botId: string, threadId: string, on: boolean, packet: TaskResumePacket | null, startAfter?: unknown): { ok: true } | { error: string } {
-    const entry = this.bots[botId];
-    const held = entry && this.userTurns.get(botId) !== threadId && heldForUser(entry);
-    if (!on) this.disable(botId);
+  /** Auto can start this task or retry a stall. Only the person can override a Stop. */
+  fromTool(botId: string, threadId: string, on: boolean, packet: TaskResumePacket | null, startAfter?: unknown, auto = false): { ok: true } | { error: string } {
+    const canStart = this.userTurns.get(botId) === threadId || (auto && this.bots[botId]?.paused !== "bot-paused");
+    if (!on) this.disable(botId, false);
     else if (this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode runs only in this bot's own chat, not in a group or another task. Tell the user to turn it on there." };
     else if (startAfter !== undefined) {
       const parsed = startAfterSchema.safeParse(startAfter);
       if (!parsed.success) return { error: "start_after must be RFC3339 with an offset" };
+      const entry = this.bots[botId];
       if (!entry?.on) return { error: "start_after requires Agentic Mode to be on" };
       if (entry.ownerDeviceId !== this.deps.deviceId()) return { error: "Agentic Mode belongs to another PC" };
       if (entry.threadId !== threadId || this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode task changed" };
-      if (held) return { error: staysHeld(held) };
-      if (heldForUser(entry)) this.enable(botId, threadId, packet);
+      if (entry.paused === "no-progress" || entry.paused === "bot-paused") {
+        if (!canStart) {
+          return { error: `Agentic Mode stays paused (${entry.paused === "no-progress" ? "two tries made no progress" : "the user asked to stop"}) until a turn the user typed turns it on` };
+        }
+        this.enable(botId, threadId, packet);
+      }
       const current = this.bots[botId]!;
       current.startAfter = parsed.data;
       current.revision++;
       this.save();
-    } else if (held) return { error: staysHeld(held) };
+    } else if (!canStart) return { error: "only a turn the user started with their own message can turn Agentic Mode on" };
     else this.enable(botId, threadId, packet);
     return { ok: true };
   }
@@ -245,7 +252,7 @@ export class KeepGoing {
   pause(botId: string, reason: NonNullable<Entry["paused"]>): void {
     const entry = this.bots[botId];
     if (!entry?.on) return;
-    if (entry.paused && !(reason === "bot-paused" && usagePause(entry.paused))) return;
+    if (entry.paused && (reason !== "bot-paused" || entry.paused === reason)) return;
     entry.paused = reason;
     this.save();
     this.deps.changed(botId);
@@ -336,7 +343,7 @@ export class KeepGoing {
       this.log(`Agentic Mode: ${botId} dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
       return { skipped: "dispatch-failed" };
     }
-    this.log(`Agentic Mode: ${botId} started "${gate.step}"`);
+    this.log(`Agentic Mode: ${botId} started a pending step`);
     return { dispatched: gate.step };
   }
 
@@ -398,12 +405,14 @@ export class KeepGoing {
     (this.deps.log ?? console.info)(line);
   }
 
-  private save(): void {
+  private save(): boolean {
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       writeFileAtomic(this.file, `${JSON.stringify({ v: 1, bots: this.bots }, null, 2)}\n`, { mode: 0o600 });
+      return true;
     } catch (error) {
       console.error("Agentic Mode: save failed", error);
+      return false;
     }
   }
 }

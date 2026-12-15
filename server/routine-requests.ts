@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { newId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { intervalSchedule, intervalText } from "./routine-interval.ts";
 import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
 import {
   nextOccurrence,
@@ -49,6 +50,7 @@ const ROUTINE_REQUEST_FINGERPRINT_VERSION = 1 as const;
 const jsonObjectSchema = z.record(z.string(), z.custom<JsonValue>());
 
 const routineToolScheduleSchema = z.discriminatedUnion("type", [
+  intervalSchedule,
   z.object({ type: z.literal("once"), at: z.string().max(64) }).strict(),
   z.object({
     type: z.literal("weekly"),
@@ -84,6 +86,7 @@ const storedWeekdaysSchema = z.array(z.number().int().min(0).max(6)).min(1).max(
   "Stored routine weekdays must be unique",
 );
 const storedScheduleSchema = z.discriminatedUnion("type", [
+  intervalSchedule,
   z.object({ type: z.literal("once"), at: z.number().int().nonnegative() }).strict(),
   z.object({
     type: z.literal("daily"),
@@ -150,6 +153,7 @@ export interface RoutineRequestMessage {
 
 /** Kept narrow so the domain can be tested without constructing the full app store. */
 export interface RoutineRequestStore {
+  bot(id: string): { autoApprove?: boolean } | null | undefined;
   messagesFor(threadId: string): RoutineRequestMessage[];
   appendMessage(
     threadId: string,
@@ -193,7 +197,9 @@ export interface ProposeRoutineRequestArgs {
 
 export interface RoutineProposalResult {
   requestId: string;
-  messageId: string;
+  messageId?: string;
+  applied?: true;
+  resultId?: string;
   title: string;
   /** Short response returned to the proposing agent. */
   summary: string;
@@ -261,6 +267,7 @@ function duration(value: number | undefined): number {
 }
 
 function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): RoutineRequestSchedule {
+  if (schedule.type === "interval") return schedule;
   if (schedule.type === "once") {
     const parts = RFC3339_WITH_OFFSET.exec(schedule.at);
     if (!parts) {
@@ -365,9 +372,7 @@ function normalizedOperation(
 }
 
 function asSchedule(schedule: RoutineRequestSchedule): RoutineSchedule {
-  return schedule.type === "once"
-    ? { type: "once", at: schedule.at }
-    : { type: "daily", time: schedule.time, weekdays: [...schedule.weekdays] };
+  return schedule.type === "daily" ? { ...schedule, weekdays: [...schedule.weekdays] } : { ...schedule };
 }
 
 function nextForOperation(operation: RoutineRequestOperation, manager: RoutineManager, now: number): number | null {
@@ -396,6 +401,7 @@ function formatInstant(at: number, timeZone: string): string {
 }
 
 function scheduleText(schedule: RoutineRequestSchedule, timeZone: string): string {
+  if (schedule.type === "interval") return intervalText(schedule.minutes);
   if (schedule.type === "once") return `${formatInstant(schedule.at, timeZone)} (${timeZone})`;
   const days = schedule.weekdays.map((day) => WEEKDAY_LABEL[day]).join(", ");
   return `${days} at ${schedule.time} (${timeZone})`;
@@ -621,6 +627,15 @@ export class RoutineRequestService {
     };
     const timeZone = this.timeZone();
     const copy = cardCopy(operation, this.routines, timeZone, cardAt);
+    // Read the current mode after cloud readiness, immediately before applying or posting.
+    const persistence = this.canPersist?.(botId, threadId);
+    if (persistence && !persistence.ok) {
+      throw new RoutineRequestError(persistence.error, persistence.status);
+    }
+    const result = { requestId, title: copy.title, summary: copy.summary, detail: copy.detail, nextRunAt: copy.nextRunAt, timeZone };
+    if (this.store.bot(botId)?.autoApprove) {
+      return { ...result, applied: true, resultId: this.apply(payload) };
+    }
     const messageInput: Parameters<RoutineRequestStore["appendMessage"]>[1] = {
       role: "bot",
       kind: "options",
@@ -634,23 +649,8 @@ export class RoutineRequestService {
       },
     };
     if (args.from) messageInput.from = args.from;
-    // This check and append are deliberately adjacent and synchronous. JS
-    // cannot interleave another completed proposal between the capacity /
-    // ownership decision and the durable transcript write.
-    const persistence = this.canPersist?.(botId, threadId);
-    if (persistence && !persistence.ok) {
-      throw new RoutineRequestError(persistence.error, persistence.status);
-    }
     const message = this.store.appendMessage(threadId, messageInput);
-    return {
-      requestId,
-      messageId: message.id,
-      title: copy.title,
-      summary: copy.summary,
-      detail: copy.detail,
-      nextRunAt: copy.nextRunAt,
-      timeZone,
-    };
+    return { ...result, messageId: message.id };
   }
 
   private async requireCloudReadiness(operation: RoutineRequestOperation): Promise<void> {
@@ -766,7 +766,7 @@ export class RoutineRequestService {
         return { claimed: true, state: "denied" };
       }
       revalidateOperation(payload.operation, this.routines, this.now());
-      const resultId = this.apply(payload, message.id, fingerprint);
+      const resultId = this.apply(payload, requestCommit(payload, message.id));
       return this.settleApplied(args.threadId, message.id, card, payload, resultId);
     } catch (error) {
       const status = error instanceof RoutineRequestError ? error.status : 400;
@@ -853,73 +853,27 @@ export class RoutineRequestService {
     }
   }
 
-  private apply(payload: RoutineRequestCardData, messageId: string, fingerprint: string): string {
-    const operation = payload.operation;
+  private apply(payload: RoutineRequestCardData, receipt?: RoutineRequestCommit): string {
+    const { operation, threadId } = payload;
     switch (operation.action) {
       case "create":
-        return this.routines.create(inputFromDefinition(operation.routine, payload.botId), {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
-          action: "create",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
-        }).id;
-      case "update": {
-        verifyManageSnapshot(operation, this.routines);
-        const updated = this.routines.update(operation.routineId, updateFromChanges(operation.changes), {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
-          action: "update",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
-        });
-        if (!updated) throw new RoutineRequestError("That routine no longer exists", 404);
-        return updated.id;
-      }
+        return this.routines.create(inputFromDefinition(operation.routine, payload.botId),
+          receipt ? { ...receipt, action: "create" } : { threadId }).id;
+      case "update":
       case "pause":
       case "resume": {
-        verifyManageSnapshot(operation, this.routines);
-        const updated = this.routines.update(operation.routineId, { enabled: operation.action === "resume" }, {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
-          action: operation.action,
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
-        });
+        const changes = operation.action === "update" ? updateFromChanges(operation.changes) : { enabled: operation.action === "resume" };
+        const updated = this.routines.update(operation.routineId, changes, receipt && { ...receipt, action: operation.action });
         if (!updated) throw new RoutineRequestError("That routine no longer exists", 404);
         return updated.id;
       }
       case "run_now": {
-        verifyManageSnapshot(operation, this.routines);
-        const run = this.routines.runNow(operation.routineId, {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
-          action: "run_now",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
-        });
+        const run = this.routines.runNow(operation.routineId, receipt ? { ...receipt, action: "run_now" } : { threadId });
         if (!run) throw new RoutineRequestError("That routine no longer exists", 404);
         return run.id;
       }
       case "delete":
-        verifyManageSnapshot(operation, this.routines);
-        if (!this.routines.remove(operation.routineId, {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
-          action: "delete",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
-        })) {
+        if (!this.routines.remove(operation.routineId, receipt && { ...receipt, action: "delete" })) {
           throw new RoutineRequestError("That routine no longer exists", 404);
         }
         return operation.routineId;

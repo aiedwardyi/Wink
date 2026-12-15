@@ -109,7 +109,7 @@ export function reactionSystemGuidance(direct = false): string {
 
 /** Appended only when the react tool is actually mounted on this turn. */
 export function reactionToolGuidance(): string {
-  return "You can also react to the user's message yourself with the react tool. React when it genuinely fits the moment (wins, approvals, thanks, jokes), roughly 1 in 3 user messages, never every message, and never just because a message contains a particular word.";
+  return "Use react to add an emoji to a message.";
 }
 
 // bot reactions on user messages are the bot's own output, not feedback;

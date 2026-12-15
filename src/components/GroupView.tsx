@@ -33,10 +33,11 @@ import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
-import { isOpenRequest } from "../../shared/open-question";
+import { isAskUserCard, needsYou, openRequests, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
@@ -102,7 +103,7 @@ import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChat
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
 import { inSendOrder, turnPresenceWaiting, withAcceptedMessages } from "@/lib/send-accept";
-import { picturedReplies } from "@/lib/show-pane";
+import { picturedReplies, usePeopleThread } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
 import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
@@ -1220,36 +1221,51 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
   const room = group.room && "teamBots" in group.room ? group.room : undefined;
-  const teamWorking = (room?.working ?? []).flatMap((work) => {
+  const teamWorking = (room?.working ?? []).flatMap((work, at, all) => {
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
-    return bot ? [{ ...work, bot }] : [];
+    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ ...work, bot }] : [];
   });
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;
   const online = room ? room.online ?? NO_ONLINE : undefined;
+  const { messages: history, pageHead, hasMore } = group;
+  const readWaitingIds = useMemo(() => {
+    let ids: string[] | undefined;
+    return () => {
+      if (ids) return ids;
+      const open = needsYou({ messages: history, pageHead, hasMore });
+      const requests = open.request ? openRequests(history) : [];
+      ids = [...new Set([...open.questions, ...requests].flatMap((message) => message.from?.botId ?? []))];
+      return ids;
+    };
+  }, [history, pageHead, hasMore]);
+  const waitingIds = usePeopleThread() === group.threadId ? readWaitingIds() : undefined;
+  const working = useMemo(() => [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])], [busyBotId, since, room?.working]);
+  const queuedIds = group.waitingBotIds;
   const readMembers = useCallback(() => ({
     bots: [...members, ...(room?.teamBots ?? [])],
     people: room?.people ?? [],
     host: hostName,
     me: { id: "host", host: true },
-    working: [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
-    online,
-  }), [members, room, hostName, busyBotId, since, online]);
+    working, online, queued: queuedIds, needs: new Set(readWaitingIds()),
+  }), [members, room, hostName, working, online, queuedIds, readWaitingIds]);
+  const offline = useOfflineJobs(group);
+  const helpers = useHelperReceipts(group.helpers, group.threadId);
   const readJobs = useCallback((): GroupJobsInput => {
-    const open = needsYou(group);
     return {
       ...readMembers(),
       lines: hostJobLines(group.messages, hostName),
-      queued: group.waitingBotIds,
-      needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
+      offline,
+      helpers,
     };
-  }, [group, hostName, readMembers]);
+  }, [group, hostName, readMembers, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: working.map(bot => bot.id), waitingIds, queuedIds,
     name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, online, directory: state.bots, instances: state.instances, t,
-  }), [groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
+  }), [working, waitingIds, queuedIds, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;

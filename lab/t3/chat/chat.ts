@@ -66,6 +66,7 @@ type Body = Record<string, unknown>;
 type Attempt = {
   startedAt: number;
   hidden?: boolean;
+  parked?: boolean;
   requester?: string;
   runId: string;
   attemptId?: string;
@@ -136,6 +137,8 @@ export type ChatOptions = {
   identity?: { botId: string; threadId: string };
   sidebar?: true;
   engine?: "codex" | "acp";
+  queueHeld?: (runId: string) => boolean | undefined;
+  resumed?: (engine: string) => void;
   onDelta?: (event: RunEvent, partial: string) => void;
   live?: {
     preferences?: { instances: () => readonly InstanceInfo[]; selection: () => ModelSelection; pick: (value: ModelSelection) => void };
@@ -180,7 +183,21 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   const unacknowledged = new Map<string, { signature: string; events: RunEvent[] }>();
   const runtime = await openT3({ root, onEvent });
 
-  const currentTurn = () => active ?? queued.values().next().value;
+  // Stop can leave the engine's queue on hold. Keep those drafts with their
+  // senders without treating them as work until the queue actually resumes.
+  const currentTurn = () => active ?? Array.from(queued.values()).find(turn => !turn.parked);
+
+  function refreshQueue() {
+    let changed = false;
+    for (const turn of queued.values()) {
+      const held = options.queueHeld?.(turn.runId);
+      if (held === undefined || held === !!turn.parked) continue;
+      turn.parked = held;
+      if (!held && turn.providerInstanceId) options.resumed?.(turn.providerInstanceId);
+      changed = true;
+    }
+    if (changed) announce();
+  }
 
   function bot(): Bot & { trialMessage: string | null } {
     const current = currentTurn();
@@ -468,6 +485,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     unacknowledged.delete(sendId);
     if (delivery === "queued") {
       row.queueId = sendId;
+      turn.parked = options.queueHeld?.(runId);
       queued.set(sendId, turn);
       announce();
     } else {
@@ -555,7 +573,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
 
   const unregister = runtime.branch && registerBranches(root, bot, runtime.branch);
   return {
-    stop, patch, retry, replay, profiles,
+    stop, patch, retry, replay, profiles, refreshQueue,
     worker(row: Message) {
       if (closed) return;
       const saved = messages.find(item => item.id === row.id);

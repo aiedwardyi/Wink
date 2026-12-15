@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -35,7 +35,7 @@ function identity(value, name) {
   }
 }
 
-function payload({ text, engine, model, mode, effort }, select) {
+function payload({ internal, text, engine, model, mode, effort }, select) {
   if (typeof text !== "string" || !text.trim()) throw new TypeError("Invalid text");
   identity(engine, "engine");
   if (select !== undefined) {
@@ -45,7 +45,9 @@ function payload({ text, engine, model, mode, effort }, select) {
   if (mode !== "queue" && mode !== "steer") throw new TypeError("Invalid mode");
   identity(model, "model");
   if (effort !== undefined) identity(effort, "effort");
-  return JSON.stringify({ text, engine, model, mode, effort });
+  // Only typed drafts need recoverable text. Service prompts need equality on replay.
+  const body = internal ? { privateHash: createHash("sha256").update(JSON.stringify(text)).digest("hex") } : { text };
+  return JSON.stringify({ ...body, engine, model, mode, effort });
 }
 
 export function createReceipts({ root, select, dataDir = scratch }) {

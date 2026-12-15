@@ -1,3 +1,5 @@
+import { isAltGraph } from "./push-to-talk";
+
 /** Editing stays in the composer. Only a shortcut claimed by the host consumes a key.
  * A modifier can be pressed outside the page and released inside it. */
 export function forwardChatShortcuts(doc: Document, options: AddEventListenerOptions) {
@@ -21,6 +23,8 @@ export function forwardChatShortcuts(doc: Document, options: AddEventListenerOpt
       // Push to talk ends on either release, even if both modifiers are up.
       if (!/^(?:Control|Alt)(?:Left|Right)$/.test(code)) return;
     } else {
+      // Cloning a keyboard event loses the layout's modifier state.
+      if (isAltGraph(event)) return;
       if (composing || event.isComposing || event.keyCode === 229 || key === "Escape" || code === "Escape") return;
       if (!ctrlKey && !metaKey && !altKey && !/^F\d+$/.test(code || key)) return;
       if ((ctrlKey || metaKey) && !altKey && /^(?:Key[ABCIUVXYZ]|Enter|NumpadEnter)$/.test(code)) return;

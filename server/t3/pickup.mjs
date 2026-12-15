@@ -6,6 +6,7 @@ import { personalInstructions } from "../../lab/t3/live/context.mjs";
 import { promptWithReply } from "../replies.ts";
 import { toldInstructions } from "./told.mjs";
 import { chatFolder, history } from "./history.ts";
+import { withEarlierPlans } from "./record.ts";
 import { closedAskNotes } from "../ask-user.ts";
 import { routineCardsSinceLastUserTurn } from "../context-compaction.ts";
 import { callLinesSinceLastUserTurn } from "../live-call.ts";
@@ -15,17 +16,22 @@ import { planPaneDelivery } from "../pane-delivery.ts";
 import { endsNoteWindow } from "../pane-wake.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken } from "../quick-ask.ts";
 import { stoppedRepliesSinceLastUserTurn } from "../stopped-reply.ts";
-import { turnStartedByUser } from "../turn-context.ts";
+import { autoOwnerTurn, turnStartedByUser } from "../turn-context.ts";
 import { supportsWorkspaceFiles } from "../workspace.ts";
 
 export function personMessage(source) {
   return turnStartedByUser(source) && !source.peerSender && !source.unattended && !source.guest && !source.groupReply;
 }
 
+export function mayRecall(bot, source) {
+  return personMessage(source) || !source.peerSender && !source.groupReply && autoOwnerTurn(bot, source);
+}
+
 // Read the active branch at pickup. A queued message may have been edited,
 // and its user row may already be there when the engine asks for its input.
-export function providerNotes(notes, { id, threadId }, source, message, { driver, instanceId, model, session, fresh, history }) {
+export function providerNotes(notes, bot, source, message, { driver, instanceId, model, session, fresh, history }) {
   if (!notes) return "";
+  const { id, threadId } = bot;
   const { store, keepGoing, memoryLookup } = notes;
   const task = store.taskByThread(id, threadId);
   const rows = store.activePath(threadId);
@@ -50,7 +56,7 @@ export function providerNotes(notes, { id, threadId }, source, message, { driver
   const window = notes.window(id, threadId, instanceId, model) ?? 128_000;
   const pane = source.paneNoteWake ? undefined : planPaneDelivery(rows, skip, task, window);
   const mail = pane ? mailForTurn(store, threadId, pane.ids, window, pane.tokens) : [];
-  const recall = typed && supportsWorkspaceFiles(driver)
+  const recall = mayRecall(bot, source) && supportsWorkspaceFiles(driver)
     ? memoryLookup.take(id, threadId, fresh ? undefined : session, message.text) : [];
   const lines = [
     account.text, ...(pane?.notes ?? []), ...mail.map(part => part.text),
@@ -150,15 +156,17 @@ export function createPickup(root, { lookup, context, record, museServers, owner
     }
     if (input.once === undefined && conversation && input.delivery?.freshContext) told.compacted(conversation);
     if (!same || prior?.fresh || prior?.stale) input.standing = standing(bot);
-    const { text, fresh } = told.next(conversation, input.standing, input.threadId);
+    if (input.once === undefined) input.turnKey = input.delivery?.turnKey;
+    const { text, fresh } = told.next(conversation, input.standing, input.threadId, input.turnKey);
     if (input.once === undefined) {
-      const previous = typeof input.previous === "function" ? input.previous() : input.previous;
-      input.once = (previous ?? "") + (input.task?.(fresh) ?? "");
+      input.once = ((typeof input.previous === "function" ? input.previous() : input.previous) ?? "") + (input.task?.(fresh) ?? "");
       input.quote = quote;
     }
     input.conversation = conversation;
     input.delivered = told.current(conversation);
-    const instructions = text + input.once;
+    // A session that already holds the chat does not need its plans quoted again.
+    const instructions = text + (record && (fresh || !conversation)
+      ? withEarlierPlans(record.store.activePath(input.threadId), input.once) : input.once);
     const prefix = instructions ? instructions + "\n\n" : "";
     input.rendered = input.text !== undefined
       ? prefix + quote + input.text
@@ -167,11 +175,21 @@ export function createPickup(root, { lookup, context, record, museServers, owner
     return input.rendered;
   }
 
-  function ended(chat, ok) {
-    told.ended(chat, ok);
-    for (const [id, input] of retries) if (input.threadId === chat) retries.delete(id);
+  function cancelled(threadId, messageId) {
+    if (!messageId) return;
     for (const [id, input] of internal) {
-      if (input.threadId !== chat || input.rendered === undefined) continue;
+      if (input.threadId !== threadId || input.delivery?.pageMessageId !== messageId || input.rendered !== undefined) continue;
+      internal.delete(id);
+      db.prepare("DELETE FROM input_aliases WHERE id = ?").run(id);
+    }
+  }
+
+  function ended(chat, ok, turnKey) {
+    told.ended(chat, ok, turnKey);
+    const matches = input => input.threadId === chat && (!turnKey || !input.turnKey || input.turnKey === turnKey);
+    for (const [id, input] of retries) if (matches(input)) retries.delete(id);
+    for (const [id, input] of internal) {
+      if (!matches(input) || input.rendered === undefined) continue;
       internal.delete(id);
       if (ok) input.delivery?.accepted?.();
       else {
@@ -208,5 +226,5 @@ export function createPickup(root, { lookup, context, record, museServers, owner
       child.stdin.write(reply.replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029") + "\n");
     });
   }
-  return { prepareTurn, resolve, ended, attach, close() { if (db.isOpen) db.close(); } };
+  return { prepareTurn, resolve, ended, cancelled, attach, close() { if (db.isOpen) db.close(); } };
 }

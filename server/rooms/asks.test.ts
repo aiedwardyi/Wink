@@ -6,7 +6,7 @@ import { DATA_DIR } from "../config.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "../steer-queue.ts";
 import { Store } from "../store.ts";
 import {
-  admitAsk, askAllowsRequest, askById, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, handOffRefused, hostedTurnRefused,
+  admitAsk, askAllowsRequest, askById, askRequests, askRiders, asksWork, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, handOffRefused, hostedTurnRefused,
   finishEnd, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
 } from "./asks.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
@@ -66,6 +66,19 @@ afterEach(() => {
 });
 
 describe("ask states", () => {
+  it.each(["lead", "rider"])("cancels a prepared work turn if the %s loses work access", revoked => {
+    for (const person of [mina, jun]) setPersonWorks(group.hosted.roomId, person.id, true);
+    const lead = ask(mina);
+    const rider = ask(jun);
+    const riders = askRiders(lead.id);
+    const works = asksWork([lead, ...riders]);
+    expect(works).toBe(true);
+    setPersonWorks(group.hosted.roomId, revoked === "lead" ? mina.id : jun.id, false);
+    expect(startAsk(lead.id, riders, !works)).toBe(false);
+    expect(askRequests(lead)).toEqual([]);
+    expect([lead, rider].map(row => askById(row.id)?.state)).toEqual(["cancelled", "cancelled"]);
+  });
+
   it("starts held without a grant and queued with one", () => {
     expect(ask(mina, "held").state).toBe("held");
     expect(ask(mina).state).toBe("queued");

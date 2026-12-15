@@ -6,40 +6,74 @@ import { nativeMessageId } from "./screen-turns.mjs";
 const fold = text => text.toLowerCase().replace(/\s+/g, " ").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/ς/g, "σ");
 const wrap = (index, count) => (index % count + count) % count;
 
-// Saved rows are added to the page after the engine takes its snapshot.
-function findSaved(rows, input) {
+// The engine returns at most 17 entries. Use the active path to ask for
+// the right window, then use the engine's actual counts at the visible anchors.
+function findSaved(rows, input, threadId, saved) {
   if (typeof input.query !== "string" || input.query.length > 200) return;
   const query = fold(input.query.trim());
   if (!query) return;
-  const entries = [];
-  let count = 0, start;
+  const entries = [], anchors = new Map();
+  let count = 0, local = 0, start;
   for (const row of rows) {
-    const entryId = "saved-" + row.id;
     const text = fold(row.role === "user" ? savedMessage(row.text).text : (row.text ?? ""));
     let hits = 0;
     for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) hits++;
-    if (entryId === input.start?.entryId) start = count + Math.min(input.start.occurrence, hits);
-    if (hits) entries.push({ entryId, runId: "saved-run-" + row.id, startIndex: count, count: hits });
+    if (!saved.has(row.id)) {
+      anchors.set(row.id, entries.length);
+      local += hits;
+      continue;
+    }
+    const entryId = "saved-" + row.id;
+    if (entryId === input.start?.entryId) start = count + local + Math.min(input.start.occurrence, hits);
+    if (hits) entries.push({ entryId, runId: "saved-run-" + row.id, startIndex: count, count: hits, local });
     count += hits;
   }
   if (!count) return;
 
   const { index, offset = 0 } = input;
   if (!input.start) start = 0;
-  // Ask for the engine's side of the boundary if a step leaves saved history.
-  if (index !== undefined) input.index = Math.max(0, index - count);
-  else if (start !== undefined && offset) {
-    const target = start + offset;
-    input.offset = target < 0 ? target : Math.max(0, target - count);
+  if (index !== undefined || (start !== undefined && offset)) {
+    const target = index ?? start + offset;
+    let position = target;
+    for (const entry of entries) {
+      const before = target - entry.startIndex - entry.local;
+      if (before <= 0) break;
+      position -= Math.min(before, entry.count);
+    }
+    if (index !== undefined) input.index = position;
+    else input.offset = position;
   }
 
   return result => {
     if (result.complete === false) return;
     const native = result.totalMatches;
     const total = count + native;
-    const origin = start ?? (native ? count + wrap(result.activeIndex - offset, native) : 0);
-    const activeIndex = index === undefined ? wrap(origin + offset, total) : Math.min(index, total - 1);
-    const navigation = entries.concat((result.navigation ?? []).map(entry => ({ ...entry, startIndex: count + entry.startIndex })));
+    const hits = [...(result.navigation ?? [])].sort((a, b) => a.startIndex - b.startIndex);
+    const navigation = [];
+    let inserted = 0, lower = 0, cursor = 0;
+    // Native start indices stay absolute even when the window wraps or omits matches.
+    function insert(until, upper) {
+      while (cursor < until) {
+        const { local, ...entry } = entries[cursor++];
+        const position = Math.max(lower, Math.min(upper, local));
+        entry.startIndex += position;
+        if (input.start?.entryId === entry.entryId) start = entry.startIndex + Math.min(input.start.occurrence, entry.count);
+        navigation.push(entry);
+        inserted += entry.count;
+      }
+    }
+    const origin = native ? wrap(result.activeIndex - offset, native) : 0;
+    let from = 0;
+    for (const entry of hits) {
+      const boundary = anchors.get(nativeMessageId({ threadId, messageId: entry.entryId }));
+      if (boundary !== undefined) insert(boundary, entry.startIndex);
+      else while (entries[cursor]?.local <= entry.startIndex) insert(cursor + 1, entry.startIndex);
+      if (origin >= entry.startIndex && origin < entry.startIndex + entry.count) from = origin + inserted;
+      navigation.push({ ...entry, startIndex: entry.startIndex + inserted });
+      lower = entry.startIndex + entry.count;
+    }
+    insert(entries.length, native);
+    const activeIndex = index === undefined ? wrap((start ?? from) + offset, total) : Math.min(index, total - 1);
     const at = navigation.findIndex(entry => activeIndex >= entry.startIndex && activeIndex < entry.startIndex + entry.count);
     if (at < 0) return;
     const { entryId, runId, startIndex } = navigation[at];
@@ -70,6 +104,7 @@ export function screenHistory(threadId, rows, path = rows) {
       if (!text && !picture) continue;
       // A picture the new chat already shows is a live row. Weaving it again would show it twice.
       if (picture && !saved.has(row.id)) continue;
+      searchable.push(row);
       if (!saved.has(row.id)) {
         // Resume and other server sends use independent UUIDs. Keep their
         // following imports at the end until the next screen turn anchors them.
@@ -80,7 +115,6 @@ export function screenHistory(threadId, rows, path = rows) {
         }
         continue;
       }
-      searchable.push(row);
       if (anchor === undefined) earlier.push(row);
       else if (anchor === null) tail.push(row);
       else {
@@ -153,7 +187,8 @@ export function screenHistory(threadId, rows, path = rows) {
   }
   return {
     find(input) {
-      if (searchable.length) return findSaved(searchable, input);
+      if (tail.length) indexRows();
+      if (searchable.length) return findSaved(searchable, input, threadId, saved);
     },
     // Imported messages have no engine event sequence. A replay alone misses them.
     requests(frames) {

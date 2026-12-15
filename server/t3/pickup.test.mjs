@@ -10,11 +10,11 @@ import { createPickup } from "./pickup.mjs";
 
 const encode = data => Buffer.from(JSON.stringify(data)).toString("base64url");
 
-function fixture(t) {
+function fixture(t, extra) {
   const cwd = mkdtempSync(join(tmpdir(), "pickup-"));
   const bot = { cwd, id: "bot", name: "Bot", threadId: "chat" };
   let rule = "standing rule", calls = 0;
-  const options = { lookup: () => bot, context: () => rule, owner: () => ({ botId: bot.id, threadId: bot.threadId }) };
+  const options = { lookup: () => bot, context: () => rule, owner: () => ({ botId: bot.id, threadId: bot.threadId }), ...extra };
   let pickup, stdout, response;
   const lines = [];
   const pending = new Map();
@@ -53,6 +53,26 @@ test("a held message keeps its own pickup after reopening with another message o
   assert.doesNotMatch(f.read(old, "a"), /private instruction/);
   f.end(true);
   assert.match(f.read(next, "a"), /private instruction/);
+});
+
+test("a session gets its newest earlier plans once, and again only after its chat was shortened", t => {
+  const rows = Array.from({ length: 40 }, (_, i) => [
+    { id: "plan" + i, role: "bot", kind: "text", text: "Plan " + i + ": " + "one more step. ".repeat(60) },
+    { id: "yes" + i, role: "user", kind: "text", text: "go ahead" },
+  ]).flat();
+  const f = fixture(t, { record: { store: { activePath: () => rows } } });
+  const first = f.read(f.prepare(), "a");
+  assert.match(first, /Plan 39:/);
+  assert.doesNotMatch(first, /Plan 0:/);
+  assert.ok(first.length < 14_000, "the plans took " + first.length + " characters");
+  assert.ok(first.indexOf("Plan 38:") < first.indexOf("Plan 39:"));
+  f.end(true);
+  const next = f.read(f.prepare(), "a");
+  assert.doesNotMatch(next, /Plan \d/);
+  assert.ok(next.length < 200, "an ordinary message carried " + next.length + " characters");
+  f.end(true);
+  f.compact("a");
+  assert.match(f.read(f.prepare(), "a"), /Plan 39:/);
 });
 
 test("standing text with Unicode separators crosses the provider pipe as a single line", t => {

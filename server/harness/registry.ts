@@ -16,7 +16,7 @@ import { clearVersionCache, cliRevision } from "../procs.ts";
 import { accountLaunch, type AccountContext } from "../account-policy.ts";
 import { MISSING_HOME, missingAccountHome } from "../accounts.ts";
 import { EngineLogin, type LoginCapture, type SignInMode } from "../engine-login.ts";
-import { withWslProbeSnapshot } from "../wsl-gate.ts";
+import { withWslProbeReason, withWslProbeSnapshot } from "../wsl-gate.ts";
 import { warmPool as sharedWarmPool, type WarmPool } from "../drivers/warm-pool.ts";
 import { retiredEngineLabel } from "../../shared/model-selection.ts";
 import { shownLogin } from "../../shared/usage-identity.ts";
@@ -44,7 +44,7 @@ export type RegistryEntry =
   | { instanceId: InstanceId; live?: undefined; shadow: ShadowInstance };
 
 const MODEL_REFRESH_TTL_MS = 5_000;
-const PROBE_REVISION = 2;
+const PROBE_REVISION = 4;
 
 /** The part of a describe() row that costs process launches. */
 interface Probe {
@@ -76,7 +76,7 @@ const savedProbeSchema = z.object({
   key: z.string(),
   snapshot: z.object({
     state: z.enum(["available", "unavailable"]), reason: z.string().optional(),
-    authenticated: z.boolean().optional(), authChecked: z.boolean().optional(), account: z.string().optional(), version: z.string().nullable().optional(),
+    authenticated: z.boolean().optional(), authChecked: z.boolean().optional(), account: z.string().optional(), version: z.string().nullable().optional(), cliMissing: z.boolean().optional(),
     billing: z.enum(["metered", "subscription"]).optional(),
   }),
   cliCandidates: z.array(z.string()),
@@ -137,6 +137,7 @@ export class ProviderRegistry {
   private blockedChecks = new Map<InstanceId, Probe>();
   private probing = new Map<InstanceId, Promise<Probe>>();
   private probedListeners = new Set<(instanceId: InstanceId) => void>();
+  private chatWork = new Map<InstanceId, number>();
   private helperWork = new Map<InstanceId, number>();
   private tracked = new WeakSet<ProviderInstance>();
   private driversByKind: Map<string, AnyProviderDriver>;
@@ -350,13 +351,16 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
+  inactiveSubscription(id: string) { return this.known(id)?.snapshot.reason === "inactive_subscription"; }
   /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
-  private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
+  private signInChanged(id: InstanceId, live: ProviderInstance, answer: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) {
     const probe = this.probed.get(id);
     if (this.get(id) !== live || this.accounts.has(id) || this.logins.verifying(id) || !probe) return;
-    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
-    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
+    const { authenticated, account } = answer;
+    const reason = "reason" in answer ? answer.reason : probe.snapshot.reason;
+    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account && probe.snapshot.reason === reason) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account, reason } });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
   }
@@ -382,13 +386,23 @@ export class ProviderRegistry {
       (confirmed ? snapshot?.authenticated === true : snapshot?.authenticated !== false);
   }
   accountBusy(id: string) { return this.accountBusyReason(id) !== undefined; }
+  retainChatAccount(id: InstanceId) {
+    if (this.accountBlocked(id)) throw new Error("Account authentication is unavailable");
+    this.chatWork.set(id, (this.chatWork.get(id) ?? 0) + 1);
+    return () => {
+      const remaining = this.chatWork.get(id)! - 1;
+      if (remaining) this.chatWork.set(id, remaining);
+      else this.chatWork.delete(id);
+    };
+  }
   accountBusyReason(id: string) {
-    // Where checks and the logout share one line, a running check holds nothing: the logout waits its turn.
-    if (this.probing.has(id) && !this.queuesSignOut(id)) return "sign-in check";
-    if (this.modelRefreshInFlight.has(id)) return "model refresh";
+    if (this.chatWork.has(id)) return "chat turn";
     if (this.helperWork.has(id)) return `${this.helperWork.get(id)} helper call${this.helperWork.get(id) === 1 ? "" : "s"}`;
     if (this.logins.state(id) === "pending") return "pending sign-in";
     if (this.get(id)?.accountBusy?.() === true) return "engine turn or helper";
+    // A check sharing the login's queue already runs ahead of sign-out.
+    if (this.probing.has(id) && !this.queuesSignOut(id)) return "sign-in check";
+    if (this.modelRefreshInFlight.has(id)) return "model refresh";
   }
   /** Its sign-out waits in the login's line of checks, which may take as long as a check does. */
   queuesSignOut(id: string) { return Boolean(this.get(id)?.afterSignInCheck); }
@@ -890,7 +904,7 @@ export class ProviderRegistry {
         else {
           const refresh = (async () => {
             try {
-              await inst.refreshModels!();
+              await withWslProbeReason(opts?.rescan ? "rescan" : "passive", () => inst.refreshModels!());
             } finally {
               if (this.byId.get(inst.instanceId)?.live === inst) {
                 this.modelRefreshAt.set(inst.instanceId, this.now());

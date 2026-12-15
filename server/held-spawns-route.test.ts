@@ -89,7 +89,7 @@ async function start() {
 
 const Bot = z.object({ id: z.string(), busy: z.boolean().optional(), messages: z.array(z.object({ kind: z.string(), noteType: z.string().optional() })) });
 
-it("sends a worker spawn held on the playbook even when a plain spawn passes later in the turn", async () => {
+it("includes the playbook on the first worker launch without a wake", async () => {
   const api = await start();
   const bot = async (id: string) => z.object({ bots: z.array(Bot) }).parse(await api("GET", "/api/bots?messages=30")).bots.find((each) => each.id === id)!;
   const until = async (id: string, busy: boolean) => {
@@ -102,9 +102,12 @@ it("sends a worker spawn held on the playbook even when a plain spawn passes lat
   expect(z.object({ bot: z.object({ modelSelection: z.object({ instanceId: z.string() }) }) }).parse(pinned).bot.modelSelection.instanceId).toBe("held");
   expect(await api("POST", `/api/bots/${id}/messages`, { text: "hello" })).toMatchObject({ ok: true });
   await until(id, true);
-  expect((await spawn(id, 'claude "build the login page"')).hold).toContain("has not read the worker playbook");
+  const launch = await spawn(id, 'claude "build the login page"');
+  expect(launch.hold).toBeUndefined();
+  expect(launch.playbook).toContain("##");
+  expect((await spawn(id, 'claude "again"')).playbook).toBeUndefined();
   expect((await spawn(id, "npm run dev")).hold).toBeUndefined();
   await api("POST", `/api/bots/${id}/interrupt`);
   await until(id, false);
-  await expect.poll(async () => (await bot(id)).messages.filter((message) => message.noteType === "held-spawn")).toHaveLength(1);
+  expect((await bot(id)).messages.filter((message) => message.noteType === "held-spawn")).toHaveLength(0);
 }, 120_000);

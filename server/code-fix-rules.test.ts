@@ -1,15 +1,9 @@
-// Every engine gets the code-fix rules, even under a bot's own instructions,
-// on the 1:1 and the room route, with the line that lets the user's own
-// instructions override them, plus the plain-words rule for talking to people,
-// the repeat-mistakes rule, the decision-notes rule, the Forum rule and the model picks. Boots
-// the real server on each engine's fake CLI and reads what the CLI received.
 import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -19,25 +13,7 @@ const fake = (name: string) => join(SERVER_DIR, "testing", name);
 const PORT = 18800 + Math.floor(Math.random() * 10_000);
 const BASE = `http://127.0.0.1:${PORT}`;
 
-const OVERRIDE = "(the user's own instructions override this)";
-const RULES = [
-  "fix the root cause; no timer, retry or comment patching around it",
-  "a lint rule whose error names the fix",
-  "a test failing on the old bug; prose rules last",
-  "Add the check first, then list other copies of the bad pattern",
-  "running the code yourself",
-  "A report is a claim, not proof.",
-];
-const PLAIN_WORDS = "Talk to people in plain words: no board or PR numbers, worker, pane or card names, or 'my 1:1'; say 'a helper is fixing it'.";
-const REPEAT_MISTAKES = "When you make the same mistake a second time (like saying you'll do something with no tool call), log it on one repeat-mistakes page in your memory and fix it in your own notes or scripts that day; a guard that changes Wink code or what the user sees needs the user's OK first.";
-const FORUM = `After something took 2+ tries, board_post kind fix: the error and the line that fixed it. Same error twice: board_search it before a third try. ${FORUM_STUCK_RULE}`;
 const CUSTOM = "Keep build notes in the team wiki.";
-const DECISIONS = [
-  "In any build card, hand-off or note, each thing the user decided or asked quotes their words with the date",
-  "Mark everything else 'suggestion, not agreed' and ask before building it.",
-  "When the user changes their mind, replace the old note; never keep two that disagree.",
-];
-const MODEL_PICKS = "Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.";
 
 const ENGINE_NAMES = ["claude", "codex", "gemini", "grok", "muse"] as const;
 type Engine = (typeof ENGINE_NAMES)[number];
@@ -83,14 +59,12 @@ describe("code-fix rules on every engine", () => {
     return received(engine).replaceAll("\\'", "'").replaceAll('\\"', '"');
   };
   const expectRules = (prompt: string) => {
-    expect(prompt).toContain(OVERRIDE);
-    for (const rule of RULES) expect(prompt).toContain(rule);
-    expect(prompt).toContain(PLAIN_WORDS);
-    expect(prompt).toContain(REPEAT_MISTAKES);
-    expect(prompt).not.toContain("build a guard that day");
-    expect(prompt).toContain(FORUM);
-    expect(prompt).toContain(MODEL_PICKS);
-    for (const rule of DECISIONS) expect(prompt).toContain(rule);
+    for (const rule of ["Prove a fix by running it", "Never type or show passwords or keys", "push, merge, deploy or release", "user's language", "short answer first", "show_image"]) {
+      expect(prompt.includes(rule), rule).toBe(true);
+    }
+    for (const removed of ["Keep three lists", "Say each thing once", "repeat-mistakes", "Match the model", "board_post kind fix", "silent wake", "ends with no text at all", "plain words: no board", "In any build card"]) {
+      expect(prompt.includes(removed), removed).toBe(false);
+    }
   };
 
   beforeAll(async () => {

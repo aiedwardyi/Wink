@@ -3,6 +3,8 @@ import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
+import { ownerSearchOpen } from "./one-mind.ts";
+import { autoOwnerTurn, turnStartedByUser } from "./turn-context.ts";
 import { renderSkillInstructions } from "./skill-library.ts";
 import { workspaceDir } from "./workspace.ts";
 
@@ -59,13 +61,29 @@ describe("turn setup", () => {
     expect(integrations.agents?.env.OMB_READ_ONLY_TURN === "1").toBe(readOnly);
   });
 
+  it.each([
+    ["wake", true, { automationSource: "wake" }, true],
+    ["routine", true, { automationSource: "schedule" }, true],
+    ["helper report", true, { cardContinuation: true }, true],
+    ["Ask wake", false, { automationSource: "wake" }, false],
+    ["guest wake", true, { automationSource: "wake", guest: {} }, false],
+    ["peer", true, { commsDepth: 1 }, false],
+  ] as const)("grants chat search for a %s according to the current turn", (_, autoApprove, opts, open) => {
+    const grant = nodes(ts.isExpressionStatement).find((node) => node.getText(source).startsWith("grantSearch(bot.id, threadId, integrations.agents"))!;
+    const grantSearch = vi.fn();
+    new Function("grantSearch", "bot", "threadId", "integrations", "ownerSearchOpen", "notOwnerChats", "turnStartedByUser", "opts", "readOnly", "userMessage", "autoOwnerTurn", grant.getText(source))(
+      grantSearch, { id: "b", threadId: "t", autoApprove }, "t", { agents: { env: { OMB_OWNER_CHATS: "1" } } }, ownerSearchOpen, () => new Set(), turnStartedByUser, opts, false, { id: "ask" }, autoOwnerTurn,
+    );
+    expect(grantSearch).toHaveBeenCalledWith("b", "t", open, "ask");
+  });
+
   it("stops a typed turn's search short of its own ask when a second send folds in first", () => {
     const grant = nodes(ts.isExpressionStatement).find((node) => node.getText(source).startsWith("grantSearch(bot.id, threadId, integrations.agents"))!;
     const ask = { id: "ask", role: "user" };
     const grantSearch = vi.fn();
-    new Function("grantSearch", "bot", "threadId", "integrations", "ownerSearchOpen", "notOwnerChats", "turnStartedByUser", "opts", "readOnly", "store", "userMessage", grant.getText(source))(
+    new Function("grantSearch", "bot", "threadId", "integrations", "ownerSearchOpen", "notOwnerChats", "turnStartedByUser", "opts", "readOnly", "store", "userMessage", "autoOwnerTurn", grant.getText(source))(
       grantSearch, { id: "b" }, "t", { agents: { env: { OMB_OWNER_CHATS: "1" } } }, () => true, () => new Set(), () => true, {}, false,
-      { activePath: () => [ask, { id: "folded", role: "user" }] }, ask,
+      { activePath: () => [ask, { id: "folded", role: "user" }] }, ask, autoOwnerTurn,
     );
     expect(grantSearch).toHaveBeenCalledWith("b", "t", true, "ask");
   });
@@ -79,13 +97,13 @@ describe("turn setup", () => {
     expect(integrations.agents).toBeUndefined();
   });
 
-  it.each([0, 1])("keeps coordination limits with agents mounted on path %s", (index) => {
+  it.each([0, 1])("enables peer coordination with agents mounted on path %s", (index) => {
     const declarations = nodes(ts.isVariableDeclaration);
     const gate = declarations.filter((node) => node.name.getText(source) === "canMessage")[index];
     const coordination = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "chiefOfStaffSystemPrompt")[index]!;
     const evaluate = new Function("integrations", "commsDepth", "hop", "MAX_COMMS_DEPTH", "works", "readOnly", `const canMessage = ${gate?.initializer?.getText(source) ?? "Boolean(integrations.agents)"}; return ${coordination.arguments[2]!.getText(source)};`);
     expect(evaluate({ agents: {} }, 0, 0, 1, true, false)).toBe(true);
-    expect(evaluate({ agents: {} }, 1, 1, 1, true, false)).toBe(false);
+    expect(evaluate({ agents: {} }, 1, 1, 1, true, false)).toBe(true);
     expect(evaluate({ agents: {} }, 0, 0, 1, false, true)).toBe(false);
   });
 

@@ -5,16 +5,22 @@ import { RESULT_HIGHLIGHT_MS } from "./motion-character";
 import { messageList, screenTimeline } from "./screen-timeline";
 
 export function focusChatResult(doc: Document, id: string, landed: () => void) {
+  doc.dispatchEvent(new Event("wink:jump"));
   const thread = decodeURIComponent(doc.location.pathname.split("/").at(-1)!);
   const observer = new MutationObserver(scan);
   let page: ReturnType<typeof screenTimeline> | undefined;
   let stopped = false;
   // An old result can need every earlier page first.
   const timeout = setTimeout(cancel, 30_000);
+  const input = new AbortController();
+  for (const type of ["wink:jump", "wheel", "pointerdown", "keydown"]) {
+    doc.addEventListener(type, cancel, { capture: true, signal: input.signal });
+  }
 
   function cancel() {
     stopped = true;
     clearTimeout(timeout);
+    input.abort();
     observer.disconnect();
     page?.cancel();
   }

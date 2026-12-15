@@ -4,6 +4,7 @@ import { closeMessageDb, scanThreadRows, searchMessages } from "../message-db.ts
 import { redactSecretsInText } from "../redact.ts";
 import { Store } from "../store.ts";
 import { asksNudge } from "../task-asks.ts";
+import { bootPaneWakes, paneNoteWaiting, paneWakeChats, PANE_WAKE_PROMPT } from "../pane-wake.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import type { createApp as productionApp } from "./app.mjs";
 import { chatLifecycle } from "./lifecycle.ts";
@@ -22,6 +23,7 @@ const { catalog } = await vi.importActual<{ catalog(profiles: object[]): object[
 
 const prompts: string[] = [];
 const frames: Frame[] = [];
+let finish: () => void;
 const secret = "sk-" + "x".repeat(44);
 let application: ReturnType<typeof productionApp> | undefined;
 
@@ -32,7 +34,8 @@ async function openT3({ live, onEvent }: EventSink & { live: { prepare(input: Na
     async send(input: NativeSend) {
       await live.prepare(input);
       const runId = input.messageId;
-      onEvent({ ...input, type: "error", text: "failed " + secret, runId });
+      finish = () => onEvent({ ...input, type: "error", text: "failed " + secret, runId });
+      if (input.text !== "working") finish();
       return { delivery: "started", runId };
     },
   };
@@ -64,6 +67,8 @@ function fixture(folder = () => DATA_DIR, recall?: string) {
   const bot = store.createBot({ name: "Example" }, { seedMessages: false });
   const pull = vi.fn(async () => {});
   const settle = vi.fn(async () => {});
+  // SAFETY: Only prepare is used here for typed messages and worker notes.
+  const { prepare } = chatLifecycle({ store, limitWaits: { held: () => false } } as unknown as Parameters<typeof chatLifecycle>[0]);
   const notes = recall ? chatLifecycle({
     store, keepGoing: { rules: () => "" }, notes: {
       owner: () => "Owner", sync: () => [], window: () => 128_000,
@@ -74,7 +79,7 @@ function fixture(folder = () => DATA_DIR, recall?: string) {
   const app = application = createApp({
     root: DATA_DIR, record: { store, pull, settle },
     restoreAccounts: async () => {}, context: () => "", pin() {}, lookup: () => ({ ...bot, cwd: folder() }),
-    started() {}, settled() {}, tool() {}, request() {}, prepare() { return undefined; },
+    started() {}, settled() {}, tool() {}, request() {}, prepare,
     tasks: { notes, input: () => asksNudge([{ id: "A1", ask: "Private marigold", status: "building", at: 1, changedAt: 1 }], 2, "hello", [], true), landed() {} },
     claudeAccounts: vi.fn(), codexAccounts: vi.fn(), pick: vi.fn(),
     answerCard: vi.fn(), respondCard: vi.fn(),
@@ -96,6 +101,29 @@ it("keeps the sprint and recalled facts in the provider input and out of search,
   expect(JSON.stringify([frames, await app.page(bot.threadId)])).not.toMatch(/marigold|persimmon/);
 });
 
+it.each(["idle", "working", "follow-up"])("keeps the first helper report pending across restart while %s", async state => {
+  const { app, store, bot } = fixture();
+  const { id, threadId } = bot;
+  await app.start(id, state === "working" ? "working" : "check");
+  const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "[pane worker01] DONE: verified",
+    workerSessionId: "worker01", origin: "home" });
+  app.launch(threadId, note);
+  if (state === "working") {
+    finish();
+    expect(store.activePath(threadId).at(-1)?.kind).toBe("activity");
+    expect((await app.page(threadId))?.messages.at(-1)?.parentId).toBe(note.id);
+  }
+  if (state === "follow-up") await app.start(id, "continue");
+  const reopened = new Store(() => bot.modelSelection);
+  const wakes = (saved: Store) => bootPaneWakes(paneWakeChats(saved), key => saved.activePathBack(key), "home");
+  expect(reopened.activePath(threadId).map(row => row.id)).toContain(note.id);
+  expect(paneNoteWaiting(reopened, id, threadId)).toBe(true);
+  expect(wakes(reopened)).toContainEqual({ botId: id, threadId });
+  await app.start(id, PANE_WAKE_PROMPT, { paneNoteWake: true, cardContinuation: true });
+  expect(prompts.at(-1)).toContain("DONE: verified");
+  expect(wakes(new Store(() => bot.modelSelection))).toEqual([]);
+});
+
 it("1 reuses a prewritten user row and sends once when its send id differs from its stable id", async () => {
   const { app, store, bot } = fixture();
   const userMessage = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "queued", sendId: "receipt", image: "chart.png" });
@@ -108,6 +136,54 @@ it("1 reuses a prewritten user row and sends once when its send id differs from 
   const page = (await app.page(bot.threadId))!;
   expect(page.messages.map(row => row.id)).toEqual(rows.map(row => row.id));
   expect(page.messages[0]).toMatchObject(userMessage);
+});
+
+it("carries the original plan and decision past the recent rows on import and a folder switch", async () => {
+  let cwd = DATA_DIR;
+  const { app, store, bot } = fixture(() => cwd);
+  const plan = "Implementation plan: index the archive, then verify every link.";
+  const decision = "Agreed. Keep the index offline and show me the broken links.";
+  store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: plan });
+  store.appendMessage(bot.threadId, { role: "user", kind: "text", text: decision });
+  for (let i = 0; i < 50; i++) {
+    store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "checking ".repeat(100) });
+  }
+  await app.start(bot.id, "continue");
+  cwd += "/other";
+  await app.start(bot.id, "carry on");
+  expect(prompts).toHaveLength(2);
+  for (const prompt of prompts) {
+    expect(prompt).toContain(plan);
+    expect(prompt).toContain(decision);
+  }
+});
+
+it("restores a queued turn's plan from the selected path after restart", async () => {
+  const { store, bot } = fixture();
+  const { createPickup } = await vi.importActual<{
+    createPickup(root: string, options: object): {
+      prepareTurn(bot: object, text: string): { text: string };
+      resolve(id: string): string;
+      close(): void;
+    };
+  }>("./pickup.mjs");
+  const current = { ...bot, cwd: DATA_DIR };
+  const options = { record: { store }, lookup: () => current, context: () => "" };
+  const proposal = "First build the local index, then check the links.";
+  const answer = "Yes, do that and keep the index offline.";
+  store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: proposal });
+  store.appendMessage(bot.threadId, { role: "user", kind: "text", text: answer });
+  store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "Hidden plan detail", summarized: true });
+  const before = createPickup(DATA_DIR, options);
+  const id = before.prepareTurn(current, "continue").text.slice(6, 42);
+  before.close();
+  const after = createPickup(DATA_DIR, options);
+  try {
+    const prompt = after.resolve(id);
+    expect(prompt).toContain(proposal);
+    expect(prompt).toContain(answer);
+    expect(prompt).not.toContain("Hidden plan detail");
+  } finally { after.close(); }
 });
 
 it("hands a peer message to a changed project exactly once", async () => {
@@ -279,5 +355,26 @@ it("6 split native output is safe in the live stream, replay, stopped row and fi
     const stream = frames.map(f => f.event?.delta ?? "").join("");
     expect(stream).not.toContain(secret);
     expect(stream).toContain(redactSecretsInText(secret));
+  } finally { await chat.close(); }
+});
+
+it("reacts to the current row while an open chat still holds the older text", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  const row = store.appendMessage(threadId, { role: "bot", kind: "text", text: "first" });
+  const chat = await createChat({ root: DATA_DIR, bot, host: await services.startHost(), record: { store },
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const edit = { ...row, text: "updated on PC two" };
+    store.applySyncChanges(bot.id, threadId, [
+      { kind: "row", value: edit, rowId: row.id, cursor: 1, conflict: false },
+    ]);
+    expect(store.row(threadId, row.id)?.text).toBe(edit.text);
+    expect(chat.snapshot().bots[0].messages[0].text).toBe("first");
+    const reacted = chat.react(row.id, "👍", "owner");
+    expect(store.row(threadId, row.id)?.text).toBe(edit.text);
+    expect(reacted.text).toBe(edit.text);
+    expect(store.row(threadId, row.id)?.reactions).toHaveLength(1);
   } finally { await chat.close(); }
 });

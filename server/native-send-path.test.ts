@@ -774,10 +774,10 @@ describe("native send path", () => {
     const sending = h.send("continue");
     await vi.advanceTimersByTimeAsync(0);
     h.record.text = "Change the harbor plan";
-    h.generateText.mockRejectedValueOnce(new Error("summary unavailable"));
+    h.generateText.mockRejectedValue(new Error("summary unavailable"));
     await finish(30_000);
     const result = await sending;
-    expect(h.generateText).toHaveBeenCalledTimes(2);
+    expect(h.generateText).toHaveBeenCalledTimes(7);
     expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text), { timeoutMs: 60_000 });
     expect(h.appended).toHaveLength(1);
     expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
@@ -921,6 +921,8 @@ describe("native send path", () => {
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, OFFICIAL_CODEX_PROVIDER,
+      // the send reads the task record before its line is saved
+      taskPacketForWrite: (thread: string) => store.taskPacket(thread),
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(scope.describeInstances).toHaveBeenCalledOnce();
@@ -1141,11 +1143,11 @@ describe("native send path", () => {
   it("keeps a seeded resume immediate after the background tail fails", async () => {
     const h = await replayHandoff(60);
     h.rows.at(-1)!.text = harbor(155_000);
-    h.generateText.mockRejectedValueOnce(new Error("unavailable"));
+    for (let i = 0; i < 6; i++) h.generateText.mockRejectedValueOnce(new Error("unavailable"));
     h.build.onSettled("bot", THREAD);
     await quiet();
     await h.build.idle();
-    expect(h.generateText).toHaveBeenCalledOnce();
+    expect(h.generateText).toHaveBeenCalledTimes(6);
     h.generateText.mockClear();
     const { prepared, summaryWaitMs } = await h.send();
     expect(prepared.status).toBe("ready");

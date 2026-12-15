@@ -32,8 +32,15 @@ export function toldInstructions(db) {
     }
   }
 
-  function next(id, now, chat) {
+  function next(id, now, chat, turnKey) {
     if (!id) return { text: now, fresh: false };
+    // A new pickup can beat the previous turn's final event. Its changes aren't confirmed yet.
+    const pending = turns.get(id);
+    if (pending && turnKey && pending.turnKey !== turnKey) {
+      turns.delete(id);
+      drop.run(id);
+      keep(id, { base: held.get(id)?.base });
+    }
     const entry = held.get(id) ?? {};
     const prior = entry.text ?? (read.get(id)?.hash === digest(now) ? now : undefined);
     const fresh = entry.fresh ?? (prior === undefined);
@@ -41,14 +48,14 @@ export function toldInstructions(db) {
     let text = changes !== null && changes.length < now.length ? changes : now;
     if (entry.stale && text !== now) text = override + (text ? "\n" + text : "");
     // Steers share a turn. Roll all of them back to the original entry on failure.
-    if (!turns.has(id)) turns.set(id, { chat, entry });
+    if (!turns.has(id)) turns.set(id, { chat, entry, turnKey });
     keep(id, { base: entry.base, text: now, fresh: false });
     return { text, fresh };
   }
 
-  function ended(chat, ok) {
+  function ended(chat, ok, turnKey) {
     for (const [id, turn] of turns) {
-      if (turn.chat !== chat) continue;
+      if (turn.chat !== chat || (turnKey && turn.turnKey && turnKey !== turn.turnKey)) continue;
       turns.delete(id);
       const current = held.get(id);
       if (!ok) keep(id, turn.entry);

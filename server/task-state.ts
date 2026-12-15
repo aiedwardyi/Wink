@@ -4,11 +4,11 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { z } from "zod";
 
-import { writeFileAtomic } from "./atomic.ts";
+import { retryingBusy, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, clippedAskTitle, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -179,6 +179,7 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
       at, changedAt: Math.max(0, Math.trunc(item.changedAt)),
     };
     if (item.key) kept.key = item.key;
+    if (item.matchKey) kept.matchKey = item.matchKey;
     return [kept];
   });
   if (asks?.length) normalized.asks = asks;
@@ -216,8 +217,7 @@ export function serializeBounded(packet: TaskResumePacket): string {
 const MARK_BYTES = 65;
 const stagedPath = (path: string): string => `${path}.staged`;
 
-// an older build reads a packet with an ask kind or field it does not know as no packet at all, so promise kinds and the keys of
-// filed asks live beside it, by id and creation time: a number marks a promise, an object a filed ask
+// Older builds reject unknown ask fields, so promise kinds and full-word keys live beside the packet.
 const marksPath = (path: string): string => path.replace(/\.json$/, ".promises.json");
 const marksSchema = z.record(z.string(), z.union([
   z.number().transform((at) => ({ at, promise: true as const, key: undefined })),
@@ -228,11 +228,21 @@ const markOf = (ask: TaskAsk): z.input<typeof marksSchema>[string] => {
   if (!ask.key) return ask.at;
   return ask.kind === "promise" ? { at: ask.at, key: ask.key, promise: true } : { at: ask.at, key: ask.key };
 };
-const marksOf = (asks: readonly TaskAsk[] | undefined) => Object.fromEntries((asks ?? []).filter((ask) => ask.kind === "promise" || ask.key).map((ask) => [ask.id, markOf(ask)]));
+// A staged rename can share the saved ask's id and creation time. Keep both versions until commit.
+const matchSlot = (ask: TaskAsk) => `match:${ask.id}:${ask.changedAt}:${createHash("sha256").update(ask.ask).digest("base64url")}`;
+function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSchema> {
+  const marks: z.input<typeof marksSchema> = {};
+  for (const ask of asks ?? []) {
+    if (ask.kind === "promise" || ask.key) marks[ask.id] = markOf(ask);
+    if (ask.matchKey) marks[matchSlot(ask)] = { at: ask.at, key: ask.matchKey };
+  }
+  return marks;
+}
 
 function readMarks(path: string): PromiseMarks {
+  const text = fileText(marksPath(path)) ?? "{}";
   try {
-    const parsed = marksSchema.safeParse(JSON.parse(fileText(marksPath(path)) ?? "{}"));
+    const parsed = marksSchema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : {};
   } catch {
     return {};
@@ -240,36 +250,72 @@ function readMarks(path: string): PromiseMarks {
 }
 
 function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket {
-  const mark = (ask: TaskAsk) => marks[ask.id]?.at === ask.at ? marks[ask.id] : undefined;
-  if (!packet.asks?.some(mark)) return packet;
+  if (!packet.asks || !Object.keys(marks).length) return packet;
   return { ...packet, asks: packet.asks.map((ask) => {
-    const found = mark(ask);
-    if (!found) return ask;
+    const mark = (slot: string) => marks[slot]?.at === ask.at ? marks[slot] : undefined;
+    const found = mark(ask.id);
+    const matchKey = mark(matchSlot(ask))?.key;
+    if (!found && !matchKey) return ask;
     const filed = { ...ask };
-    if (found.promise && !filed.kind) filed.kind = "promise";
-    if (found.key) filed.key = found.key;
+    if (found?.promise && !filed.kind) filed.kind = "promise";
+    if (found?.key) filed.key = found.key;
+    if (matchKey) filed.matchKey = matchKey;
     return filed;
   }) };
 }
 
-const rawMark = (mark: PromiseMarks[string]): z.input<typeof marksSchema>[string] =>
-  !mark.key ? mark.at : mark.promise ? { at: mark.at, key: mark.key, promise: true } : { at: mark.at, key: mark.key };
+// The stage includes its header, so even byte-identical packet bodies have separate marks.
+const versionOf = (raw: string) => `pending:${createHash("sha256").update(raw).digest("base64url")}:`;
 
-/** Before the packet, beside the marks the saved packet still reads, so a failed or cut write loses none of them;
- * a mark whose ask never landed matches no ask's creation time, and the next commit drops it. */
-function writeMarks(path: string, saved: TaskResumePacket): void {
-  const kept = Object.entries(readMarks(path)).map(([id, mark]) => [id, rawMark(mark)]);
-  setMarks(path, { ...Object.fromEntries(kept), ...marksOf(saved.asks) });
+function marksFor(marks: PromiseMarks, raw: string): PromiseMarks {
+  const current: PromiseMarks = {};
+  const prefix = versionOf(raw);
+  for (const [slot, mark] of Object.entries(marks)) {
+    if (slot.startsWith(prefix)) current[slot.slice(prefix.length)] = mark;
+    else if (!slot.startsWith("pending:")) current[slot] ??= mark;
+  }
+  return current;
 }
 
-/** Once a packet is on disk: only its own asks' marks. */
-function pruneMarks(path: string, packet: TaskResumePacket): void {
-  const kept = Object.entries(readMarks(path)).filter(([id, mark]) => packet.asks?.some((ask) => ask.id === id && ask.at === mark.at));
-  setMarks(path, Object.fromEntries(kept.map(([id, mark]) => [id, rawMark(mark)])));
+function prepareMarks(path: string, raw: string, saved: TaskResumePacket, staging: boolean) {
+  const committed = fileText(path) ?? "";
+  const header = savedMark(committed);
+  const text = staging ? header + raw : raw;
+  const stored = readMarks(path);
+  const stage = stagedRecord(path, saved.threadId, header);
+  const base = committed ? recordOf(committed, saved.threadId) : null;
+  const prior = base && marked(base, marksFor(stored, committed));
+  const pending = stage && marked(stage.packet, marksFor(stored, stage.text));
+  // An exact replay of the saved text restores that version, not a different stage's marks.
+  const superseded = stage && raw === committed && stage.raw !== raw;
+  const active = superseded ? prior : pending ?? prior;
+  const packet = active?.asks ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks) })) : saved;
+  const next = marksOf(packet.asks);
+  // Identical committed bytes cannot signal a rename. The atomic sidecar replacement commits it.
+  if (staging || text !== committed) {
+    const kept = marksOf(prior?.asks);
+    const occupied = new Set(prior?.asks?.map((ask) => ask.id));
+    const add = (version: string, asks: readonly TaskAsk[] | undefined) => {
+      const prefix = versionOf(version);
+      for (const ask of asks ?? []) {
+        for (const [slot, mark] of Object.entries(marksOf([ask]))) {
+          // Older readers can still see new rows without replacing a saved row's identity.
+          if (!occupied.has(ask.id)) kept[slot] = mark;
+          else if (JSON.stringify(kept[slot]) !== JSON.stringify(mark)) kept[prefix + slot] = mark;
+        }
+        occupied.add(ask.id);
+      }
+    };
+    if (stage && stage.text !== text) add(stage.text, pending?.asks);
+    add(text, packet.asks);
+    setMarks(path, kept);
+  }
+  return { packet, next, text, alreadyStaged: stage?.text === text, superseded, marksPrepared: staging || text !== committed };
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
   const text = Object.keys(marks).length ? JSON.stringify(marks) : "";
+  if (Buffer.byteLength(text, "utf8") > TASK_STATE_READ_MAX_BYTES) throw new Error("task marks exceed the read limit");
   if ((fileText(marksPath(path)) ?? "") === text) return;
   if (text) writeFileAtomic(marksPath(path), text, { mode: 0o600 });
   else rmSync(marksPath(path), { force: true });
@@ -281,10 +327,11 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
   const path = taskStatePath(normalized.threadId, dir);
   const marks = marksOf(normalized.asks);
   const asks = normalized.asks?.map((ask) => {
-    if (ask.kind !== "promise" && !ask.key) return ask;
+    if (ask.kind !== "promise" && !ask.key && !ask.matchKey) return ask;
     const plain = { ...ask };
     if (plain.kind === "promise") delete plain.kind;
     delete plain.key;
+    delete plain.matchKey;
     return plain;
   });
   const serialized = serializeBounded(asks ? { ...normalized, asks } : normalized);
@@ -293,12 +340,17 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
 
 function fileText(path: string, maxBytes = TASK_STATE_READ_MAX_BYTES): string | null {
   try {
-    const status = lstatSync(path);
-    if (!status.isFile() || status.isSymbolicLink() || status.size > maxBytes) return null;
-    const raw = readFileSync(path, "utf8");
-    return Buffer.byteLength(raw, "utf8") > maxBytes ? null : raw;
-  } catch {
-    return null;
+    // a short hold (a scanner, an indexer) is waited out the way a save's rename is; a lasting one still throws
+    return retryingBusy(() => {
+      const status = lstatSync(path);
+      if (!status.isFile() || status.isSymbolicLink() || status.size > maxBytes) return null;
+      const raw = readFileSync(path, "utf8");
+      return Buffer.byteLength(raw, "utf8") > maxBytes ? null : raw;
+    });
+  } catch (error) {
+    // only a missing file is absent: a failed read taken as empty would replace its marks or drop its stage
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
 }
 
@@ -313,16 +365,16 @@ function recordOf(raw: string | null, threadId: ThreadId): TaskResumePacket | nu
 }
 
 /** Names the saved file a record is staged over: any later save changes it, so a staged file that save could not remove reads as stale. */
-function savedMark(path: string): string {
-  return `${createHash("sha256").update(fileText(path) ?? "").digest("hex")}\n`;
+function savedMark(raw: string): string {
+  return `${createHash("sha256").update(raw).digest("hex")}\n`;
 }
 
-function stagedRecord(path: string, threadId: ThreadId): { raw: string; packet: TaskResumePacket } | null {
+function stagedRecord(path: string, threadId: ThreadId, header?: string): { text: string; raw: string; packet: TaskResumePacket } | null {
   const text = fileText(stagedPath(path), TASK_STATE_READ_MAX_BYTES + MARK_BYTES);
-  if (!text || text.slice(0, MARK_BYTES) !== savedMark(path)) return null;
+  if (!text || text.slice(0, MARK_BYTES) !== (header ?? savedMark(fileText(path) ?? ""))) return null;
   const raw = text.slice(MARK_BYTES);
   const packet = recordOf(raw, threadId);
-  return packet && { raw, packet };
+  return packet && { text, raw, packet };
 }
 
 function dropStaged(path: string): void {
@@ -338,11 +390,24 @@ export function writeTaskResumePacket(
   options: TaskStateOptions = {},
 ): TaskResumePacket {
   const { path, serialized, saved } = sealed(packet, options.dir ?? TASK_STATE_DIR);
-  writeMarks(path, saved);
+  return commitPacket(path, serialized, saved);
+}
+
+function commitPacket(path: string, serialized: string, saved: TaskResumePacket): TaskResumePacket {
+  const prepared = prepareMarks(path, serialized, saved, false);
   writeFileAtomic(path, serialized, { mode: 0o600 });
-  dropStaged(path);
-  pruneMarks(path, saved);
-  return saved;
+  // An unchanged header cannot invalidate a different stage. Keep a matching one until its marks land.
+  if (prepared.superseded) unlinkSync(stagedPath(path));
+  try {
+    setMarks(path, prepared.next);
+  } catch (error) {
+    // unchanged bytes: replacing the marks is the commit itself
+    if (!prepared.marksPrepared) throw error;
+    // the record landed with its versioned marks already beside it, so pruning them waits for the next save
+    console.error("task state: marks cleanup after a save failed; the next save prunes them", error);
+  }
+  if (!prepared.superseded) dropStaged(path);
+  return prepared.packet;
 }
 
 /** A send's record, on disk before its dispatch but without the fsync; settleTaskResumePacket pays that after.
@@ -352,9 +417,9 @@ export function stageTaskResumePacket(
   options: TaskStateOptions = {},
 ): TaskResumePacket {
   const { path, serialized, saved } = sealed(packet, options.dir ?? TASK_STATE_DIR);
-  writeMarks(path, saved);
-  writeFileSync(stagedPath(path), savedMark(path) + serialized, { mode: 0o600 });
-  return saved;
+  const prepared = prepareMarks(path, serialized, saved, true);
+  if (!prepared.alreadyStaged) writeFileSync(stagedPath(path), prepared.text, { mode: 0o600 });
+  return prepared.packet;
 }
 
 export function settleTaskResumePacket(
@@ -364,10 +429,9 @@ export function settleTaskResumePacket(
   const path = taskStatePath(threadId, options.dir ?? TASK_STATE_DIR);
   if (!existsSync(stagedPath(path))) return null;
   const staged = stagedRecord(path, threadId);
-  if (staged) writeFileAtomic(path, staged.raw, { mode: 0o600 });
+  if (staged) return commitPacket(path, staged.raw, staged.packet);
   dropStaged(path);
-  if (staged) pruneMarks(path, staged.packet);
-  return staged ? marked(staged.packet, readMarks(path)) : null;
+  return null;
 }
 
 export function readTaskResumePacket(
@@ -375,8 +439,11 @@ export function readTaskResumePacket(
   options: TaskStateOptions = {},
 ): TaskResumePacket | null {
   const path = taskStatePath(threadId, options.dir ?? TASK_STATE_DIR);
-  const packet = stagedRecord(path, threadId)?.packet ?? recordOf(fileText(path), threadId);
-  return packet && marked(packet, readMarks(path));
+  const stage = stagedRecord(path, threadId);
+  const raw = stage?.text ?? fileText(path);
+  if (raw === null) return null;
+  const packet = stage?.packet ?? recordOf(raw, threadId);
+  return packet && marked(packet, marksFor(readMarks(path), raw));
 }
 
 export function deleteTaskResumePacket(
@@ -448,7 +515,7 @@ export function taskStateUpdateSchema(clipped: string[]) {
   }).strict()).transform((items) =>
     items.map((item, index) => ({
       ...item,
-      ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
+      ...(item.ask && item.ask.length > ASK_LIMITS.ask ? clippedAskTitle(item.ask, clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask)) : {}),
       ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
     })),
   );

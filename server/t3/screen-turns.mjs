@@ -32,12 +32,12 @@ const answer = row => row.type === "assistant_message" && row.phase !== "comment
 
 // The engine subscription keeps recording even when the page is asleep. A run typed in
 // the screen never passes through Wink's own send, so its start and end come from here.
-export function nativeTurns(store, publish, lifecycle = () => {}, chat, page) {
+export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, cancelled) {
   const runs = new Set();
   const submitted = new Set();
   const queued = new Map();
   const live = new Map();
-  const promoted = new Set();
+  const promoted = new Map();
   let thread, running;
   function target(id) {
     for (const runId of live.keys()) {
@@ -73,22 +73,28 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page) {
     if (run) Object.assign(bot, { busy: true, trialMessage: run.userMessageId, workingThreadId: chat.threadId,
       activity: run.status === "waiting" ? "waiting-on-you" : "working" });
   }
-  function finish(run, event, error) {
+  function finish(run, event, error, host) {
+    const firstInput = live.get(run.id).input;
     live.delete(run.id);
     page?.release(run.userMessageId);
-    lifecycle(run, { type: "turn.completed", ...event }, error);
+    lifecycle(run, { type: "turn.completed", ...event }, error, firstInput, host);
   }
   // Promotion reuses the queued text. Its pickup can beat the new projection.
   function promote({ queuedRunId, targetRunId }) {
     const queued = thread?.run(queuedRunId);
-    if (queued?.status === "queued" && active.has(thread.run(targetRunId)?.status)) promoted.add(queued.userMessageId);
+    if (queued?.status === "queued" && active.has(thread.run(targetRunId)?.status)) promoted.set(queued.userMessageId, targetRunId);
   }
-  function steerSelection({ type, deliveryIntent, dispatchMode }) {
+  function steerTarget({ type, deliveryIntent, dispatchMode }) {
     if (type !== "message.dispatch") return;
     const id = deliveryIntent === "steer" ? running
       : dispatchMode?.type === "steer_active" ? dispatchMode.targetRunId : undefined;
     const run = id && thread?.run(id);
-    if (active.has(run?.status)) return run.modelSelection;
+    if (active.has(run?.status)) return run;
+  }
+  function ownerInput(runId) {
+    const run = thread?.run(runId);
+    const messageId = live.get(runId)?.input ?? run?.userMessageId;
+    if (run && store.isNative(messageId)) return nativeMessageId({ threadId: run.threadId, messageId });
   }
   // An edit names the run it changes, not the message. Wink's own sends keep their files themselves.
   function track({ messageId, runId, attachments }) {
@@ -160,6 +166,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page) {
       queued.delete(runId);
       if (run.status === "cancelled" && !run.startedAt && !live.has(runId)) {
         submitted.delete(run.userMessageId);
+        cancelled?.(run.userMessageId);
         page?.release(run.userMessageId);
         continue;
       }
@@ -176,7 +183,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page) {
           },
           onHelper() {}, onConsent() {},
         });
-        live.set(runId, { run, consent, tools });
+        live.set(runId, { run, consent, tools, input: run.userMessageId });
         page?.claim(run.userMessageId, run.providerInstanceId ?? run.modelSelection.instanceId);
         lifecycle(run, { type: "turn.started" });
       }
@@ -220,7 +227,19 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page) {
       }
     }
   }
-  return { track, observe, controls, decorate, steerSelection, promote, through: async sequence => thread?.through(sequence), promoted: id => promoted.delete(id), busy: () => live.size > 0 };
+  function queueHeld(runId) {
+    const run = thread?.run(runId);
+    if (run && !ended.has(run.status)) return run.status === "queued" && run.queueHeld === true;
+  }
+  function exited(host) {
+    for (const { run } of [...live.values()]) {
+      finish(run, { ok: false, stopReason: "interrupted" }, undefined, host);
+    }
+    // The next projection will reclaim any waiting messages.
+    page?.close();
+  }
+  return { track, observe, exited, queueHeld, controls, decorate, steerTarget, ownerInput, promote, promotedRun: id => promoted.get(id),
+    through: async sequence => thread?.through(sequence), promoted: id => promoted.delete(id), busy: () => live.size > 0 };
 }
 
 // The same frame Wink's own sends produce, so every service that follows a turn sees this one.

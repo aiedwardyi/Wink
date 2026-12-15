@@ -1842,7 +1842,7 @@ describe("context compaction e2e", () => {
     expect(compacted.prompt).toContain(": Review the model picker PR\n");
     expect(compacted.prompt).toContain("- A3 building: ");
     expect(compacted.prompt).not.toContain("Drop the old skin");
-    expect(compacted.system).toContain("Add each ask the user makes to update_task_state asks in the same turn");
+    expect(compacted.system).toContain("Use update_task_state for progress");
     expect(compacted.tools).toContain("agents-proxy");
 
     const resumed = await turn(`${bot.name}: thanks`);

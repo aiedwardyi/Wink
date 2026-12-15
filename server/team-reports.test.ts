@@ -425,3 +425,17 @@ describe("private team reporting", () => {
     expect(held.report.missing.some((line) => line.includes("truncated or hidden"))).toBe(true);
   });
 });
+
+it("reports a pending submission before a late receipt can overwrite a draft", async () => {
+  const f = await fixture();
+  const sending = f.service.handle({ ...f.args, action: "send", summary: "Original" });
+  const edit = await f.service.handle({ ...f.args, action: "draft", summary: "Revised" });
+  expect(edit.state).toBe("unsent");
+  expect(edit.text).toContain("pending");
+  const receipt = await sending;
+  expect(receipt).toMatchObject({ id: edit.id, state: "accepted" });
+  expect(f.calls()).toBe(1);
+  const saved = JSON.parse(readFileSync(join(f.senderDir, "drafts", `${receipt.id}.json`), "utf8"));
+  expect(saved.report.summary).toBe("Original");
+  expect(saved.receipt.id).toBe(receipt.id);
+});

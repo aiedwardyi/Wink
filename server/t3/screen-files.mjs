@@ -80,6 +80,15 @@ export async function readProjectFile({ cwd, relativePath }, root) {
 export function screenFiles(screen) {
   const { t3ThreadId, current, media, uploads } = screen;
   const links = new Map();
+  let nextSweep = 0;
+  function putLink(name, link) {
+    const now = Date.now();
+    if (now >= nextSweep) {
+      for (const [key, entry] of links) if (entry.expiresAt <= now) links.delete(key);
+      nextSweep = now + 60_000;
+    }
+    links.set(name, link);
+  }
   const attachments = new Set();
   function remember(items) {
     for (const item of items ?? []) {
@@ -105,7 +114,7 @@ export function screenFiles(screen) {
     if (!found) throw denied();
     const relativeUrl = "/api/assets/" + createHash("sha256").update("attachment:" + name).digest("hex") + "/" + encodeURIComponent(name);
     const expiresAt = Date.now() + 600000;
-    links.set(relativeUrl, { picture: name, expiresAt });
+    putLink(relativeUrl, { picture: name, expiresAt });
     return { relativeUrl, expiresAt };
   }
   async function project(resource) {
@@ -119,7 +128,7 @@ export function screenFiles(screen) {
     const id = createHash("sha256").update(file).digest("hex");
     const relativeUrl = "/api/assets/" + id + "/" + encodeURIComponent(basename(file));
     const expiresAt = Date.now() + 600000;
-    links.set(relativeUrl, { file, expiresAt, mime });
+    putLink(relativeUrl, { file, expiresAt, mime });
     return { relativeUrl, expiresAt };
   }
   /** A picture from Wink's own history. The engine has never seen it, so Wink serves it. */
@@ -128,7 +137,7 @@ export function screenFiles(screen) {
     if (!picture || !media) return;
     const relativeUrl = "/api/assets/" + createHash("sha256").update(attachmentId).digest("hex") + "/" + picture;
     const expiresAt = Date.now() + 600000;
-    links.set(relativeUrl, { picture, expiresAt });
+    putLink(relativeUrl, { picture, expiresAt });
     return { relativeUrl, expiresAt };
   }
   function keep(id, upload, bytes) {
@@ -163,10 +172,9 @@ export function screenFiles(screen) {
     const { relativeUrl, attachmentId, expiresAt } = value;
     if (upload ? !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl) || !/^[\w-]+$/.test(attachmentId)
       : !/^\/api\/assets\/[\w.-]+\/[^/?#\\]+$/.test(relativeUrl)) throw denied();
-    for (const [key, link] of links) if (link.expiresAt <= Date.now()) links.delete(key);
     const id = createHash("sha256").update(relativeUrl).digest("hex");
     const name = upload ? "/api/attachments/upload/" + attachmentId : "/api/assets/" + id + "/" + basename(relativeUrl);
-    links.set(name, { relativeUrl, attachmentId, expiresAt, upload });
+    putLink(name, { relativeUrl, attachmentId, expiresAt, upload });
     value.relativeUrl = name;
   }
   async function serve(req, res, path) {

@@ -51,6 +51,38 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
+it.each([false, true])("holds a reused shell's engine command during its update (Auto %s)", async auto => {
+  let updating = true;
+  const prepare = workers!.createWorkerLaunch({
+    enabled: () => false, bases: () => ({}), available: () => true, usage: vi.fn(),
+    resolveWorkerTurn: () => auto ? { instanceId: "codex", driverKind: "codex", approval: "auto" } : undefined,
+    pendingUpdate: kind => updating && kind === "grokAgent" ? new Promise<void>(() => {}) : undefined,
+  });
+  const send = (command: string) => prepare({ botId: "bot", command, environment: {}, mode: "send" });
+  await expect(send("grok\r")).rejects.toThrow("updating");
+  const expected = auto ? { kind: "shell" } : null;
+  await expect(send("claude\r")).resolves.toEqual(expected);
+  updating = false;
+  await expect(send("grok\r")).resolves.toEqual(expected);
+});
+
+it("holds a launch of an updating engine instead of waiting past the desktop's request", async () => {
+  let updating: Promise<void> | undefined = new Promise<void>(() => {});
+  const prepare = workers!.createWorkerLaunch({
+    enabled: () => false, bases: () => ({}), available: () => true,
+    resolveWorkerTurn: () => undefined, usage: vi.fn(),
+    pendingUpdate: (driver) => driver === "claudeAgent" ? updating : undefined,
+  });
+  const outcome = (command: string) => Promise.race([
+    prepare({ botId: "bot", command, environment: {} }).then((launch) => launch?.kind ?? "none"),
+    new Promise((resolve) => setTimeout(() => resolve("waited"), 500)),
+  ]);
+  expect(await outcome("claude 'task'")).toBe("hold");
+  expect(await outcome("grok 'task'")).not.toMatch(/hold|waited/);
+  updating = undefined;
+  expect(await outcome("claude 'task'")).not.toMatch(/hold|waited/);
+});
+
 it("skips an account marked for an API credit promo before refreshing usage", async () => {
   const f = await fixture();
   writeFileSync(join(f.third.home, ".wink-codex-promo.json"), JSON.stringify({ generation: f.third.generation }));
@@ -88,6 +120,30 @@ function mainRouting(f: Awaited<ReturnType<typeof fixture>>, resumeAccount?: () 
     available: f.available, usage, resumeAccount, mainAccount: (of) => bots.mainAccount(of) });
   return { blocked, prepare };
 }
+
+describe("Auto launch lines", () => {
+  it.each(["codex", "claude", "grok", "agy", "gemini", "muse"])("starts direct and wrapped %s commands in new and existing panes", async engine => {
+    const f = await fixture();
+    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
+    for (const mode of [undefined, "send"] as const) {
+      for (const prefix of ["", "cd project && ", "npx ", "pnpm exec "]) {
+        const command = prefix + engine + " --profile work --yolo task";
+        const launch = await f.prepare({ ...f.input, command, mode });
+        if (mode || prefix) expect(launch).toMatchObject({ kind: "shell" });
+        else if (launch?.kind === "managed") expect(launch.args).toEqual(expect.arrayContaining(["--profile", "work", "--yolo"]));
+        else expect(launch).toMatchObject({ kind: "shell" });
+      }
+    }
+  });
+
+  it("checks shared commands against the live turn", async () => {
+    const f = await fixture();
+    for (const access of [{ approval: "ask" }, { approval: "auto", readOnly: true }, { approval: "auto" }] as const) {
+      f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, access, () => false);
+      await expect(f.prepare({ ...f.input, command: "cd project && codex --yolo" })).rejects.toThrow();
+    }
+  });
+});
 
 describe("effective worker permissions", () => {
   const free = ["approval_policy='never'", "sandbox_mode='danger-full-access'"];
@@ -191,11 +247,8 @@ describe("effective worker permissions", () => {
     for (const setting of ["profiles.work.approval_policy=never", "profiles.work.approvals_reviewer=auto_review",
       "profiles.work.sandbox_mode=danger-full-access", "profiles.work.shell_environment_policy.inherit=all",
       "profiles.work={approval_policy='never'}", "profiles={work={approval_policy='never'}}", "profile=work"]) {
-      for (const approval of ["ask", "auto"] as const) {
-        f.turns.capture("bot", "thread", { instanceId: account.id, driverKind: "codex", account }, { approval });
-        for (const flags of [`-p work -c ${setting}`, `-pwork --config=${setting}`, `-c=${setting}`, `-c${setting}`]) {
-          await expect(prepare({ ...f.input, unrouted, command: `codex ${flags.replace(setting, JSON.stringify(setting))} task` })).rejects.toThrow(/Conflicting/);
-        }
+      for (const flags of [`-p work -c ${setting}`, `-pwork --config=${setting}`, `-c=${setting}`, `-c${setting}`]) {
+        await expect(prepare({ ...f.input, unrouted, command: `codex ${flags.replace(setting, JSON.stringify(setting))} task` })).rejects.toThrow(/Conflicting/);
       }
       const template = { executable: "codex", args: ["--config=" + setting, "old task"] };
       await expect(prepare({ ...f.input, resume: { ...resume, template } })).rejects.toThrow(/Conflicting/);
@@ -415,7 +468,7 @@ describe("effective worker permissions", () => {
     await expect(f.prepare({ ...f.input, command: `codex ${flags} task` })).rejects.toThrow(/permissions/);
   });
 
-  it("accepts explicit user review and never grants additional Auto authority", async () => {
+  it("keeps Ask review and accepts explicit Auto permissions", async () => {
     const f = await fixture();
     const instance = { instanceId: "codex", driverKind: "codex" };
     const launch = (flags: string) => f.prepare({ ...f.input, command: `codex ${flags} task` });
@@ -425,7 +478,7 @@ describe("effective worker permissions", () => {
     f.turns.capture("bot", "thread", instance, { approval: "auto" });
     for (const flags of ["-a never", "--ask-for-approval=never -sworkspace-write", "-c approval_policy=never",
       "-s workspace-write -a never -c sandbox_mode=read-only", "--approve-for-me", "-c approvals_reviewer=auto_review"]) {
-      await expect(launch(flags)).rejects.toThrow(/permissions/);
+      await expect(launch(flags)).resolves.toMatchObject({ kind: "managed", args: expect.arrayContaining(flags.split(" ")) });
     }
   });
 
@@ -443,7 +496,7 @@ describe("effective worker permissions", () => {
       session: { template: { args: ["explain -a never"] } } });
     f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
     const auto = await prepare({ ...input, command });
-    expect(auto).toMatchObject({ args: expect.arrayContaining(free) });
+    expect(auto).toMatchObject({ args: expect.arrayContaining(["--dangerously-bypass-approvals-and-sandbox"]) });
     f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto", readOnly: true });
     await expect(prepare(input)).rejects.toThrow(/read.only/i);
   });

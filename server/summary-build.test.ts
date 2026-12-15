@@ -715,7 +715,11 @@ describe("summary build after settle", () => {
     expect(calls[0]!.signal?.aborted).toBe(failure === "cap");
     expect(appended).toHaveLength(1);
     expect(appended[0]!.compaction.previousCompactionId).toBe("saved");
-    expect(appended[0]!.compaction.coveredThroughId).not.toBe("large");
+    if (failure === "provider") {
+      expect(appended[0]!.compaction.coveredThroughId).toBe("large");
+      expect(appended[0]!.compaction.summary).toContain("keep TIDE-32");
+      expect(appended[0]!.compaction.summary).toContain("Conversation excerpts");
+    } else expect(appended[0]!.compaction.coveredThroughId).not.toBe("large");
     await build.settle("t", claudeSend, 90_000, () => true);
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(appended).toHaveLength(1);
@@ -907,7 +911,7 @@ describe("summary build after settle", () => {
     expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
   });
 
-  it("builds in the same settle that finds the fallback too large to repair", async () => {
+  it("builds from the repaired long thread in the same settle", async () => {
     const generateText = vi.fn(async () => "SUMMARY\nbuilt");
     const threads = new Map<string, Message[]>();
     const appended: ContextCompactionV1[] = [];
@@ -960,9 +964,9 @@ describe("summary build after settle", () => {
     await repair.idle();
     await build.idle();
 
-    expect(generateText).toHaveBeenCalledOnce();
-    expect(appended).toHaveLength(1);
-    expect(appended[0]!.previousCompactionId).toBe("fallback");
+    expect(generateText.mock.calls.length).toBeGreaterThan(4);
+    expect(appended).toHaveLength(2);
+    expect(appended[1]!.previousCompactionId).toBe("row-0");
     expect(isFallbackSummary(appended[0]!.summary)).toBe(false);
     build.dispose();
     repair.dispose();

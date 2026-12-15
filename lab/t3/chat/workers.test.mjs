@@ -48,6 +48,27 @@ test("a native helper keeps one row from pending through a late result and resta
   assert.equal(restored.frames.length, 0);
 });
 
+test("a native completion rounded to seconds clears the worker when the reply ends", async () => {
+  const running = { ...child, status: "running", startedAt: new Date(1206).toISOString() };
+  const { rows, event } = await setup([], [running], { ...root, status: "running" });
+  event({ ...running, startedAt: new Date(1000).toISOString(), status: "completed", result: "Ready." });
+  assert.equal(rows[0].helper.state, "done");
+  assert.equal(rows[0].helper.replyActive, true);
+  event(root, "run.updated");
+  assert.equal(rows[0].helper.replyActive, false);
+});
+
+test("a rounded completion cannot settle a second launch in the same second", async () => {
+  const done = { ...child, startedAt: new Date(1000).toISOString(), status: "completed", result: "First." };
+  const { rows, event } = await setup([], [done]);
+  const resumed = { ...child, startedAt: new Date(1206).toISOString(), status: "running" };
+  event(resumed);
+  event(done);
+  assert.equal(rows[0].helper.state, "working");
+  event({ ...resumed, status: "completed", result: "Second." });
+  assert.equal(rows[0].helper.result, "Second.");
+});
+
 test("a helper finishing before its parent leaves the list when that reply ends", async () => {
   const { rows, event } = await setup([], [delegated], { ...root, status: "running" });
   event({ ...delegated, status: "completed", result: "Ready" });

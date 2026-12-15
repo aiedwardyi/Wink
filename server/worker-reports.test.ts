@@ -11,6 +11,7 @@ import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, type MailboxIdentity } from "./mailbox.ts";
 import { applySyncedRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
+import { bootPaneWakes, paneWakeChats } from "./pane-wake.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { Store, type Message } from "./store.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
@@ -53,6 +54,14 @@ function settled() {
 
 const snapshot = () => Response.json({ sessionId, label, panes: [{ sessionId, main: false }] });
 
+it("recovers a report received before the first turn settles", async () => {
+  const { id, threadId, post } = settled();
+  expect((await post({ kind: "report", text: report })).status).toBe(200);
+  const reopened = new Store(select);
+  const chats = paneWakeChats(reopened).filter(chat => chat.botId === id);
+  expect(bootPaneWakes(chats, key => reopened.activePath(key).toReversed(), "local")).toEqual([{ botId: id, threadId }]);
+});
+
 async function resumed() {
   const f = settled();
   const result = await terminalResumeResponse(f.context, f.id, { sessionId, submittedAgo: 1000, afterMessageId: f.afterMessageId }, async () => snapshot());
@@ -89,7 +98,7 @@ it.each(["before", "during"] as const)("orders queued reports by send time when 
       expect.soft(state(f.rows())).toBe(expected);
       await f.post({ text: "Progress." });
       expect.soft(state(f.rows())).toBe(expected);
-      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(expected);
+      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(fresh ? "done" : "unknown");
     }
   }
 });
@@ -235,14 +244,14 @@ it("does not resurrect a report across a hidden resume, a branch switch or a syn
   const leaf = rows.at(-1)!.id;
   replaceThread(threadId, rows, leaf);
   const read = (id: string) => state([], workerPermissions(threadId, id));
-  expect(read(leaf)).toBe("working");
+  expect(read(leaf)).toBe("unknown");
   expect.soft(read("done")).toBe("done");
   const fork = { ...rows[1]!, id: "fork", text: note(report.replace("DONE", "FAIL")) };
   applySyncedRows(threadId, [fork]);
   expect.soft(read(fork.id)).toBe("failed");
-  expect(read(leaf)).toBe("working");
+  expect(read(leaf)).toBe("unknown");
   applySyncedRows(threadId, [{ ...fork, text: note("Progress.") }]);
-  expect(read(fork.id)).toBe("working");
+  expect(read(fork.id)).toBe("unknown");
   applySyncedRows(threadId, [fork]);
   expect.soft(read(fork.id)).toBe("failed");
 });

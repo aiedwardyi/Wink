@@ -1,3 +1,4 @@
+import { sharedIds } from "./instance-ids.ts";
 import { hostCatalog } from "../../lab/t3/live/host-catalog.mjs";
 import { reason } from "./reason.mjs";
 import { catalog } from "../../lab/t3/live/models.mjs";
@@ -45,13 +46,14 @@ export async function ensureCatalog(host) {
       throw new Refusal(503, /timed out/i.test(error.message)
         ? "Loading chat engines timed out. Try again." : "Could not load chat engines. Try again.");
     }
-    if (!host.instances.length) throw new Refusal(503, "No chat engines are available right now. Check Settings > Connections.");
+    // A successful refresh can list signed-out accounts without any usable models.
+    if (!host.instances.length && !host.display?.length) throw new Refusal(503, "No chat engines are available right now. Check Settings > Connections.");
   })().finally(() => recovering.delete(host));
   recovering.set(host, check);
   return check;
 }
 
-export function providerSettings(base, save, claude, codex) {
+export function providerSettings(base, save, claude, codex, retainAccount) {
   const using = new Map();
   let settings, snapshot, pending;
   const groups = () => ({ claudeAgent: claude(), ...(codex && { codex: codex() }) });
@@ -77,13 +79,19 @@ export function providerSettings(base, save, claude, codex) {
     settings = next;
   }
 
+  const releases = new Set();
   function retain(id) {
+    const drop = retainAccount?.(sharedIds.get(id) ?? id);
     using.set(id, (using.get(id) ?? 0) + 1);
-    return () => {
+    const release = () => {
+      if (!releases.delete(release)) return;
+      drop?.();
       const remaining = using.get(id) - 1;
       if (remaining) using.set(id, remaining);
       else using.delete(id);
     };
+    releases.add(release);
+    return release;
   }
 
   function candidates(group, engine, model, effort) {
@@ -142,6 +150,7 @@ export function providerSettings(base, save, claude, codex) {
 
   configure();
   return server => {
+    void server.closed?.then(() => { for (const release of releases) release(); });
     async function load() {
       configure();
       snapshot = await hostCatalog(server, read);

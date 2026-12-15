@@ -69,6 +69,16 @@ export function shutdownStampsForClose(input: {
     stamps.push({ threadId, botId, reason });
   };
 
+  // one record that will not read is left unstamped, so the rest of a close still stamps and saves
+  const packetOf = (threadId: string) => {
+    try {
+      return { packet: input.packetFor(threadId) };
+    } catch (error) {
+      console.error(`task state: ${threadId} could not be read at close; left unstamped`, error);
+      return null;
+    }
+  };
+
   const roomBusy = new Set(
     input.groups.flatMap((group) => (group.busyBotId ? [group.busyBotId] : [])),
   );
@@ -89,19 +99,35 @@ export function shutdownStampsForClose(input: {
 
   for (const bot of input.bots) {
     if (bot.busy) continue;
-    const reason = idleReopenStampReason(input.packetFor(bot.threadId));
+    const read = packetOf(bot.threadId);
+    const reason = read && idleReopenStampReason(read.packet);
     if (reason) add(bot.threadId, bot.id, reason);
   }
 
   for (const group of input.groups) {
     if (group.busyBotId) continue;
-    const packet = input.packetFor(group.threadId);
+    const read = packetOf(group.threadId);
+    if (!read) continue;
+    const { packet } = read;
     const botId = packet?.botId ?? group.memberIds[0];
     const reason = idleReopenStampReason(packet);
     if (botId && reason) add(group.threadId, botId, reason);
   }
 
   return stamps;
+}
+
+/** Close saves each record still waiting on its own: one that throws is logged, so the rest and the final save still run. */
+export function persistPendingAtClose<T>(threadIds: readonly string[], packetFor: (threadId: string) => T | undefined, persist: (packet: T) => void): void {
+  for (const threadId of threadIds) {
+    const packet = packetFor(threadId);
+    if (!packet) continue;
+    try {
+      persist(packet);
+    } catch (error) {
+      console.error(`task state: close save failed for ${threadId}`, error);
+    }
+  }
 }
 
 export function lastUserInstruction(

@@ -66,6 +66,18 @@ test("a replaced system prompt overrides older changes once, even on a failed tu
   assert.equal(reopened.next("unknown", changed, "other").text, warning);
 });
 
+test("a late finish cannot commit or roll back a newer pickup in the same conversation", t => {
+  const { ledger, db } = open(t);
+  ledger.next("c", base, "chat", "A");
+  assert.deepEqual(ledger.next("c", changed, "chat", "B"), { text: changed, fresh: true });
+  ledger.ended("chat", true, "A");
+  assert.deepEqual(toldInstructions(db).next("c", changed, "chat"), { text: changed, fresh: true });
+  ledger.ended("chat", false, "A");
+  assert.deepEqual(ledger.next("c", changed, "chat", "B"), empty);
+  ledger.ended("chat", true, "B");
+  assert.deepEqual(toldInstructions(db).next("c", changed, "chat"), empty);
+});
+
 test("failed turns undo all steers, and compaction during a turn survives a restart", t => {
   const { db, ledger } = open(t);
   ledger.next("c", base, "chat");

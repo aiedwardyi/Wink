@@ -9,7 +9,7 @@ type Scope = { pane: string; bot: string; teacher: string };
 type Kind = "report" | "auto" | "stall" | undefined;
 type Dependencies = {
   secret: string;
-  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf">;
+  store: Pick<Store, "bots" | "appendMessage" | "activeLeaf" | "markPaneNotesDelivered">;
   receipts: ReturnType<typeof createMailboxReceipts>;
   origin: string;
   label: (scope: Scope) => Promise<string | null>;
@@ -84,6 +84,8 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     if (input.permission) row.workerPermission = input.permission;
     if (input.permission === "closed") row.quiet = true;
     const message = deps.store.appendMessage(source.threadId, row);
+    // Boot checks only chats with a delivery cursor, even during the first turn.
+    if (input.kind === "report") deps.store.markPaneNotesDelivered(source.id, source.threadId, undefined);
     accepted = !row.quiet;
     return { ok: true, id: message.id };
   }, input.kind !== "auto").catch(error => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { openT3 } from "../runtime.mjs";
@@ -116,6 +117,7 @@ function harness(t, cwd = "isolated") {
         chunk(rows.map(([type, payload]) => ({ kind: "event", sequence: ++sequence, event: { threadId, type, payload } })));
         return sequence;
       };
+      state.drop = () => this.onclose();
       changes.set(threadId, update);
       update(state.run ? [state.run] : [], state.attempt ? [state.attempt] : [], state.items);
     }
@@ -174,8 +176,25 @@ function durable(t, instanceId) {
     live.close();
     rmSync(root, { recursive: true });
   });
-  return { ...trial, reconnect() { live.close(); connect(); } };
+  return { ...trial, root, reconnect() { live.close(); connect(); } };
 }
+
+test("service receipts compare private input without storing a recoverable draft", async t => {
+  const { open, root, live, reconnect } = durable(t, request.engine);
+  const service = { ...request, internal: true, text: "private instructions and notes" };
+  const first = await open();
+  const receipt = await first.send(service);
+  await first.close();
+  reconnect();
+  const db = new DatabaseSync(resolve(root, "receipts/receipts.sqlite"), { readOnly: true });
+  try {
+    const { payload } = db.prepare("SELECT payload FROM receipts").get();
+    assert.ok(!payload.includes(service.text));
+    assert.match(JSON.parse(payload).privateHash, /^[a-f0-9]{64}$/);
+  } finally { db.close(); }
+  assert.deepEqual(live.receipts.reserve(service).receipt, receipt);
+  assert.throws(() => live.receipts.reserve({ ...service, text: "other" }), /Conflicting/);
+});
 
 test("a catalog instance can be reserved without admitting an unknown instance or model", async t => {
   const { open, live, inputs } = durable(t, request.engine);
@@ -493,6 +512,49 @@ test("projection and Stop follow the accepted thread and latest attempt only", a
   assert.equal(projections.length, 2);
   assert.equal(runtime.scope("wink", "run-1"), undefined);
   await assert.rejects(runtime.stop({ threadId: "wink", runId: "run-1" }), /finished/);
+});
+
+test("a drop between queue pickup and the first attempt preserves the waiting send", async t => {
+  const { live, open, state, inputs } = harness(t);
+  live.resume = resumeWith(new Map());
+  state.respond = (name, args, result) => name === "t3_thread_send" ? { ...result, delivery: "queued" } : result;
+  const runtime = await open();
+  await runtime.send(request);
+  state.run = { id: "run-1", threadId: "native-1", userMessageId: "msg-1", rootNodeId: "root-1",
+    activeAttemptId: "attempt-1", status: "starting" };
+  state.drop();
+  await runtime.resume("wink");
+  state.drop();
+  assert.deepEqual(state.events, []);
+  state.attempt = { id: "attempt-1", runId: "run-1", rootNodeId: "root-1", attemptOrdinal: 1, status: "running" };
+  state.run.status = "running";
+  await runtime.resume("wink");
+  snapshot(state.changes.get("native-1"), 1, "completed", "answer");
+  assert.deepEqual(state.events.map(e => e.type), ["delta", "done"]);
+  assert.equal(inputs("t3_thread_send").length, 1);
+  assert.equal(inputs("t3_thread_interrupt").length, 0);
+});
+
+test("a page restart retires the service reply once and stays with the page on reopen", async t => {
+  const { live, open, state } = durable(t, "codex");
+  live.resume = resumeWith(new Map());
+  live.isScreenInput = id => id === "page";
+  const runtime = await open();
+  await runtime.send({ ...request, engine: "codex" });
+  const change = state.changes.get("native-1");
+  snapshot(change, 1, "running", "partial");
+  snapshot(change, 2, "running", "private", "page");
+  snapshot(change, 2, "completed", "private answer", "page");
+  assert.deepEqual(state.events.map(e => [e.type, e.messageId, e.attemptId]), [
+    ["delta", "first", "attempt-1"], ["interrupted", "first", "attempt-1"],
+  ]);
+  assert.equal(runtime.scope("wink", "run-1"), undefined);
+  await runtime.close();
+  snapshot(([run], [attempt], items) => Object.assign(state, { run, attempt, items }), 2, "completed", "private answer", "page");
+  const next = await open();
+  await next.resume("wink");
+  assert.equal(next.scope("wink", "run-1"), undefined);
+  assert.equal(state.events.length, 2);
 });
 
 test("a steering restart ignores a stale completion on the same run", async t => {

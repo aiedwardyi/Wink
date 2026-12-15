@@ -18,7 +18,7 @@ import T3Screen from "./T3Screen";
 import { WORDS } from "./LiveCallBar";
 import * as desktop from "./DesktopCapabilities";
 
-const fakes = vi.hoisted(() => ({ engines: [] as Array<{ events: LiveEvents; texts: string[] }>, level: 0, micError: "", capture: vi.fn(), frame: undefined as ((pcm: ArrayBuffer) => void) | undefined, config: undefined as (() => Promise<Response>) | undefined, token: undefined as (() => Response | Promise<Response>) | undefined, messages: undefined as (() => Response) | undefined, key: false, played: undefined as boolean | undefined, sse: undefined as { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined }));
+const fakes = vi.hoisted(() => ({ engines: [] as Array<{ events: LiveEvents; texts: string[] }>, level: 0, micError: "", capture: vi.fn(), closeMic: vi.fn(), frame: undefined as ((pcm: ArrayBuffer) => void) | undefined, config: undefined as (() => Promise<Response>) | undefined, token: undefined as (() => Response | Promise<Response>) | undefined, messages: undefined as (() => Response) | undefined, key: false, played: undefined as boolean | undefined, sse: undefined as { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined }));
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
 vi.mock("@/lib/live-call/gemini", () => ({
   GeminiLive: class {
@@ -45,7 +45,7 @@ vi.mock("@/lib/live-call/audio", () => ({
     endTurn() {}
     tune() {}
     flush() {}
-    close() {}
+    close() { fakes.closeMic(); }
     boop() {}
     heardShare() { return 1; }
     level() { return fakes.level; }
@@ -135,6 +135,7 @@ afterEach(() => {
   fakes.engines.length = 0;
   fakes.micError = "";
   fakes.capture.mockClear();
+  fakes.closeMic.mockClear();
   fakes.frame = undefined;
   fakes.config = undefined;
   fakes.token = undefined;
@@ -149,6 +150,10 @@ afterEach(() => {
 const markup = '<div id="root"><div data-chat-composer-main-surface><textarea data-testid="composer-editor"></textarea><div data-chat-composer-actions="right"><button type="submit"></button></div></div></div>';
 
 async function loadCallPage(host: HTMLElement, id = atlas.id) {
+  // happy-dom treats every Alt press as AltGraph, including cloned shortcuts.
+  vi.spyOn(KeyboardEvent.prototype, "getModifierState").mockImplementation(function (this: KeyboardEvent, name) {
+    return name === "AltGraph" ? this.key === "AltGraph" : name === "Alt" ? this.altKey : name === "Control" && this.ctrlKey;
+  });
   const iframe = host.querySelector<HTMLIFrameElement>(`iframe[data-t3-screen="${id}"]`)!;
   const page = document.body.appendChild(document.createElement("iframe"));
   onTestFinished(() => page.remove());
@@ -167,6 +172,50 @@ async function loadCallPage(host: HTMLElement, id = atlas.id) {
 }
 
 describe("call button in the message box", () => {
+  it("hides the call launcher while the phone shows question actions", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      const actions = doc.querySelector("[data-chat-composer-actions]")!;
+      const footer = doc.createElement("div");
+      footer.dataset.chatComposerFooter = "true";
+      footer.style.display = "none";
+      await act(async () => {
+        actions.replaceWith(footer);
+        footer.append(actions);
+        footer.insertAdjacentHTML("beforebegin", "<div data-chat-composer-mobile-pending-actions></div>");
+      });
+      expect(doc.querySelector("[data-wink-call-slot]")).toBeNull();
+      expect(button(host, "Call Atlas")!.closest("[hidden]")).toBeTruthy();
+      await act(async () => { doc.body.innerHTML = markup; });
+      expect(doc.querySelector("[data-wink-call-slot]")).toBeTruthy();
+      expect(button(host, "Call Atlas")!.closest("[hidden]")).toBeNull();
+    } finally { await unmount(); }
+  });
+
+  it("releases resize targets when the composer is replaced", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    const watched = new Set<Element>();
+    vi.stubGlobal("ResizeObserver", class {
+      targets = new Set<Element>();
+      observe(element: Element) { this.targets.add(element); watched.add(element); }
+      unobserve(element: Element) { this.targets.delete(element); watched.delete(element); }
+      disconnect() { for (const element of this.targets) this.unobserve(element); }
+    });
+    try {
+      const doc = await loadCallPage(host);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => { doc.body.innerHTML = `<form>${markup}</form>`; });
+        expect(watched.has(doc.querySelector("form")!)).toBe(true);
+        expect(watched.has(doc.querySelector("[data-chat-composer-main-surface]")!)).toBe(true);
+        expect([...watched].filter(el => el.ownerDocument === doc && !el.isConnected)).toHaveLength(0);
+      }
+    } finally { await unmount(); }
+    expect(watched.size).toBe(0);
+  });
+
   it("keeps one live call across composer replacements and returns focus to the editor on End", async () => {
     await Promise.all([warmCallSlots(), warmCallViews()]);
     const { host, unmount } = await mount(false, true, "gemini", T3Screen);
@@ -209,13 +258,89 @@ describe("call button in the message box", () => {
       expect(currentCall()).toBe(atlas.id);
       expect(first.querySelector("[data-wink-call-slot]")).toBeNull();
       await loadCallPage(host, "two");
-      expect(button(host, "End")).toBeNull();
+      expect(host.querySelector("[data-call-end]")).toBeNull();
       await act(async () => button(host, "Call Sunny")!.click());
       expect(document.body.textContent + host.textContent).toContain("Switch call");
       expect(currentCall()).toBe(atlas.id);
       await render(atlas);
       await act(async () => button(host, "End")!.click());
       expect(currentCall()).toBeNull();
+    } finally { await unmount(); }
+  });
+
+  it("leaves a muted call alone for AltGr and honors both orders of Control and Alt", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      await act(async () => button(host, "Call Atlas")!.click());
+      await act(async () => fakes.engines[0].events.ready());
+      await act(async () => button(host, "Mute")!.click());
+      const mute = vi.spyOn(LiveCall.prototype, "mute");
+      const key = async (code: string, key: string, ctrlKey: boolean, altKey: boolean, up = false, graph = false) => {
+        const event = new KeyboardEvent(up ? "keyup" : "keydown", { key, code, ctrlKey, altKey, bubbles: true, cancelable: true });
+        if (graph) Object.defineProperty(event, "getModifierState", { value: (name: string) => name === "AltGraph" });
+        await act(async () => { doc.querySelector("textarea")!.dispatchEvent(event); });
+        return event.defaultPrevented;
+      };
+      await key("ControlLeft", "Control", true, false);
+      expect(await key("AltRight", "AltGraph", true, true)).toBe(false);
+      await key("AltRight", "AltGraph", true, false, true);
+      expect(await key("AltRight", "Alt", true, true, false, true)).toBe(false);
+      await key("ControlLeft", "Control", false, false, true);
+      expect(mute).not.toHaveBeenCalled();
+      for (const ctrlFirst of [true, false]) {
+        await key(ctrlFirst ? "ControlLeft" : "AltLeft", ctrlFirst ? "Control" : "Alt", ctrlFirst, !ctrlFirst);
+        expect(await key(ctrlFirst ? "AltLeft" : "ControlLeft", ctrlFirst ? "Alt" : "Control", true, true)).toBe(true);
+        await key("ControlLeft", "Control", false, true, true);
+        await key("AltLeft", "Alt", false, false, true);
+        expect(mute.mock.calls).toEqual([[false], [true]]);
+        mute.mockClear();
+      }
+      await act(async () => button(host, "End")!.click());
+    } finally { await unmount(); }
+  });
+
+  it("returns to mute when the editor window loses focus during push to talk", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      await act(async () => button(host, "Call Atlas")!.click());
+      await act(async () => fakes.engines[0].events.ready());
+      await act(async () => button(host, "Mute")!.click());
+      const box = doc.querySelector("textarea")!;
+      await act(async () => {
+        box.focus();
+        box.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Alt", code: "AltLeft", ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+        }));
+      });
+      expect(button(host, "Mute")).toBeTruthy();
+      await act(async () => { doc.defaultView!.dispatchEvent(new Event("blur")); });
+      expect(button(host, "Unmute")).toBeTruthy();
+    } finally { await unmount(); }
+  });
+
+  it("ends capture from the phone widget after switching chats", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, render, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      await loadCallPage(host);
+      await act(async () => button(host, "Call Atlas")!.click());
+      await act(async () => fakes.engines[0].events.ready());
+      expect(fakes.capture).toHaveBeenCalledOnce();
+      expect(host.querySelector("[data-call-widget]")).toBeNull();
+      await render({ ...atlas, id: "two", threadId: "second", name: "Sunny" });
+      const widget = () => host.querySelector<HTMLElement>("[data-call-widget]");
+      expect(widget()?.classList.contains("md:hidden")).toBe(true);
+      await loadCallPage(host, "two");
+      expect(host.querySelectorAll("[data-call-widget]")).toHaveLength(1);
+      expect(fakes.closeMic).not.toHaveBeenCalled();
+      await act(async () => button(widget()!, "End")!.click());
+      expect(currentCall()).toBeNull();
+      expect(fakes.closeMic).toHaveBeenCalledOnce();
+      expect(widget()).toBeNull();
     } finally { await unmount(); }
   });
 

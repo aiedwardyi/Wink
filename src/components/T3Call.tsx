@@ -57,7 +57,8 @@ export function T3Call({ bot, doc, hidden, blocked }: Props) {
         ?? surface?.querySelector("[data-chat-composer-transition-prompt]")?.parentElement;
       const field = surface?.querySelector<HTMLElement>(editor);
       const draft = field?.tagName === "TEXTAREA" ? (field as HTMLTextAreaElement).value : field?.textContent;
-      const show = on || (available && !!actions && !draft?.trim());
+      const show = on || (available && !!actions && !draft?.trim() &&
+        !surface?.querySelector("[data-chat-composer-mobile-pending-actions]"));
       setPresent(!!surface);
       if (!surface || !show) {
         slot.remove();
@@ -85,14 +86,15 @@ export function T3Call({ bot, doc, hidden, blocked }: Props) {
       buttons.style.top = anchor.top - top + "px";
     };
     const resize = new ResizeObserver(layout);
-    resize.observe(buttons);
-    resize.observe(doc.documentElement);
     // A streaming reply changes the page with every word. Only the message box moves the buttons.
     let surface: Element | null = null;
     const typing = new MutationObserver(layout);
     function find() {
       if (surface?.isConnected) return;
       typing.disconnect();
+      resize.disconnect();
+      resize.observe(buttons);
+      resize.observe(doc.documentElement);
       surface = doc.querySelector("[data-chat-composer-main-surface]");
       if (surface) {
         // A row under the box moves it without changing its size.

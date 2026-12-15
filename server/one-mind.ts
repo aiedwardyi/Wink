@@ -56,9 +56,9 @@ export function ownerSearchListed(bot: Chats, threadId: string, skip: ReadonlySe
   return !readOnly && ownerChats(bot, skip).includes(threadId);
 }
 
-/** A 1:1 turn's search grant: a turn the owner typed in one of their chats, never a teammate bot's ask, a routine, a wake or a resume, nor a read-only turn. */
-export function ownerSearchOpen(bot: Chats, threadId: string, skip: ReadonlySet<string>, typed: boolean, readOnly: boolean): boolean {
-  return typed && ownerSearchListed(bot, threadId, skip, readOnly);
+/** The same token can serve owner turns, Auto turns and peer questions. Check each dispatch. */
+export function ownerSearchOpen(bot: Chats, threadId: string, skip: ReadonlySet<string>, typed: boolean, readOnly: boolean, auto = false): boolean {
+  return (typed || auto) && ownerSearchListed(bot, threadId, skip, readOnly);
 }
 
 /** A room only gets the search tool when there is something of the owner's to search. */

@@ -12,7 +12,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
   );
   const report = db.prepare(
     "SELECT rowid AS position, json, json_extract(json, '$.workerSessionId') AS session, " +
-    "json_extract(json, '$.from.botId') AS owner, instr(text, 'DONE ') AS completion, at FROM messages INDEXED BY messages_worker_reports " +
+    "json_extract(json, '$.from.botId') AS owner, at FROM messages INDEXED BY messages_worker_reports " +
     `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`,
   );
   const position = db.prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?");
@@ -39,13 +39,13 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     for (const row of reportPages(cursor, end)) {
       const key = JSON.stringify([row.owner, row.session]);
       if (sessionId && row.session !== sessionId) continue;
-      const needed = mode === "permissions" && row.completion && (completed.get(key) ?? -1) < Number(row.at);
+      const needed = mode === "permissions" && (completed.get(key) ?? -1) < Number(row.at);
       if (!sessionId && !needed && ((reports.get(key) ?? -1) >= Number(row.at) || reports.size >= WORKER_STATUS_LIMIT)) continue;
       const message = rowToMessage({ json: String(row.json) });
       if (message.verify || message.roomEcho) continue;
       const time = reportTime(message);
       if (time === undefined) continue;
-      if (needed && parsePaneNote(message.text!).status === "done") completed.set(key, time);
+      if (needed && !message.queuedReport?.turnEnded) completed.set(key, time);
       if (reports.size < WORKER_STATUS_LIMIT || reports.has(key)) reports.set(key, message.at);
       yield message;
       if (mode === "reports" && reports.size >= WORKER_STATUS_LIMIT) return;

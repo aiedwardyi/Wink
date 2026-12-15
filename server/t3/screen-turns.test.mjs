@@ -14,7 +14,7 @@ import { LimitWaits } from "../limit-wait.ts";
 import { Store } from "../store.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
 import { seedTaskResumePacket } from "../task-state-fold.ts";
-import { TASK_ASKS_PROMPT } from "../task-asks.ts";
+import { TASK_STATE_GUIDANCE } from "../task-asks.ts";
 import { createPickup } from "./pickup.mjs";
 import { createApp } from "./app.mjs";
 import { createChat } from "./chat.mjs";
@@ -48,6 +48,7 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
     usageStats: { capturing: () => false, runtime() {}, sent() {} }, ...stats, usageBoard: { turnStarted() {}, turnSettled() {} },
     accountGeneration() {}, clearUnattended() {}, resumePaneWakes() {}, drain() {}, notify(note) { alerts.push(note.kind); },
   });
+  hooks.screenJoined = chat => joins.push(chat);
   const starts = threadStarts(bot, hooks, { emit() {} });
   const projection = threadProjection("native");
   const instances = catalog([{ instanceId: "claudeAgent", driver, enabled: true, installed: true,
@@ -61,9 +62,10 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
     openT3: async ({ live }) => ({
       resume() { live.onThread(scope, projection); return scope; }, close() {},
     }) };
-  const pickup = tasks && createPickup(root, { lookup: () => bot, context: () => "" });
-  if (pickup) Object.assign(host, { prepareTurn: pickup.prepareTurn, ended: pickup.ended });
-  const chat = await createChat({ screenSent: hooks.screenSent, screenJoined: chat => joins.push(chat), tasks: tasks && hooks.tasks, root, bot, host, lookup: () => bot, pin() {}, bind() {}, context: () => "", emit: starts.emit });
+  const pending = new Map();
+  const pickup = tasks && createPickup(root, { lookup: () => bot, context: () => "" }, pending);
+  if (pickup) Object.assign(host, { prepareTurn: pickup.prepareTurn, ended: pickup.ended, cancelled: pickup.cancelled });
+  const chat = await createChat({ screenSent: hooks.screenSent, screenJoined: starts.joined, tasks: tasks && hooks.tasks, root, bot, host, lookup: () => bot, pin() {}, bind() {}, context: () => "", emit: starts.emit });
   t.after(async () => { await chat.close(); pickup?.close(); rmSync(root, { recursive: true, force: true }); });
   const screen = await chat.screen();
   async function prepare(messageId, text, extra, page = screen) {
@@ -82,7 +84,45 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
     projection.update([{ kind: "event", sequence: ++sequence, event: { type, threadId: "native", payload } }]);
   }
   if (start) snapshot();
-  return { tools, finishes, joins, bot, chat, screen, activities, alerts, task, limitWaits, resetsAt, snapshot, update, first, prepare, saved: () => savedPage(root, bot.threadId)?.messages ?? [] };
+  return { starts, pending, tools, finishes, joins, bot, chat, screen, activities, alerts, task, limitWaits, resetsAt, snapshot, update, first, prepare, saved: () => savedPage(root, bot.threadId)?.messages ?? [] };
+}
+
+for (const way of ["page", "promotion", "send"]) {
+  test("a " + way + " steer releases a teammate before the private reply", async t => {
+    const { starts, screen, prepare, update, joins } = await typed(t);
+    const replies = [];
+    const sends = [];
+    const event = (type, extra) => starts.emit({ kind: "runtime", model: run.modelSelection, event: { turnId: "peer", type, ...extra } });
+    const chat = {
+      snapshot: () => ({ bots: [{}] }),
+      async send(body, page) {
+        sends.push({ body, page });
+        if (body.sendId === "peer") event("turn.started");
+        return {};
+      },
+    };
+    await starts.send(chat, { sendId: "peer", text: "question" }, undefined, { commsDepth: 1 }, reply => replies.push(reply));
+    if (way !== "promotion") event("content.delta", { streamKind: "assistant_text", delta: "shared part" });
+    if (way === "page") await prepare("private", "mine", { deliveryIntent: "steer" });
+    if (way === "promotion") {
+      await prepare("private", "mine", { deliveryIntent: "queue" });
+      update("run.created", { ...run, id: "waiting", userMessageId: "private", status: "queued" });
+      assert.deepEqual(replies, []);
+      await screen.prepare({ type: "queued-message.promote-to-steer", queuedRunId: "waiting", targetRunId: run.id });
+    }
+    if (way === "send") {
+      await starts.send(chat, { sendId: "private", text: "mine" }, "local");
+      assert.equal(sends[1].body.deliver, undefined);
+      assert.equal(sends[1].page, sends[0].page);
+    }
+    assert.deepEqual(replies, [way === "promotion" ? { replied: false, text: "Bot is now helping their person." }
+      : { replied: true, text: "shared part" }]);
+    assert.equal(joins.length, 1);
+    event("content.delta", { streamKind: "assistant_text", delta: "private" });
+    starts.emit({ kind: "message", message: { role: "bot", kind: "text", text: "private" } });
+    event("turn.completed", { ok: true });
+    assert.equal(replies.length, 1);
+  });
 }
 
 const ask = (id, ask, status = "open") => ({ id, ask, status, at: Date.now(), changedAt: Date.now() });
@@ -163,12 +203,13 @@ test("service sends record the displayed request, continuations keep it and peer
 });
 
 test("a failed page turn restores the brief and a clear renews the task in the same folder", async t => {
-  const { first, prepare, snapshot } = await typed(t, true, taskServices([ask("A1", "Restore drafts")]));
+  const { first, prepare, snapshot, update } = await typed(t, true, taskServices([ask("A1", "Restore drafts")]));
   assert.match(first.read("current"), /You are Bot/);
   snapshot([], "interrupted");
   const retry = (await prepare("again", "Try again")).read("current");
   assert.match(retry, /You are Bot/);
   assert.match(retry, /Wink task record/);
+  update("run.created", { ...run, id: "retried", userMessageId: "again", activeAttemptId: null, status: "completed" });
   assert.doesNotMatch((await prepare("later", "More")).read("current"), /You are Bot|Wink task record/);
   const clear = (await prepare("clear", "/clear", { freshContext: true })).read("current");
   assert.match(clear, /You are Bot/);
@@ -204,7 +245,7 @@ test("only a landed reply rests shown asks and saves the merged closes shown to 
     const tasks = taskServices([ask("A1", "Choose theme", "waiting-for-user"), ask("A9", "Old branch", "building")]);
     const { first, snapshot } = await typed(t, false, tasks);
     const text = first.read();
-    assert.ok(!text.includes(TASK_ASKS_PROMPT)); // This fixture supplies no standing context.
+    assert.ok(!text.includes(TASK_STATE_GUIDANCE)); // This fixture supplies no standing context.
     assert.match(text, /A9 merged/);
     assert.doesNotMatch(text, /Old branch/);
     snapshot();
@@ -212,10 +253,35 @@ test("only a landed reply rests shown asks and saves the merged closes shown to 
     assert.equal(tasks.shown.length, 1);
     const [[thread, sent, key]] = tasks.shown;
     assert.match(sent, /Choose theme/);
-    assert.ok(!sent.includes(TASK_ASKS_PROMPT));
+    assert.ok(!sent.includes(TASK_STATE_GUIDANCE));
     assert.deepEqual(tasks.closes, [[thread, key, ["A9"]]]);
     assert.deepEqual(tasks.landed, [[thread, key, ok]]);
   }
+});
+
+test("a fresh chat keeps interruption context private when a new request replaces the previous one", async t => {
+  const tasks = taskServices([]);
+  tasks.taskPacketForWrite().flushReason = "stop";
+  const { first, saved } = await typed(t, true, tasks);
+  assert.match(first.read(), /previous turn was interrupted/);
+  assert.deepEqual(saved().map(row => row.text), ["Hello"]);
+});
+
+test("a page restart settles the original notes and leaves a later pickup intact", async t => {
+  const tasks = taskServices();
+  const { first, prepare, update } = await typed(t, true, tasks);
+  first.read("session");
+  const steer = await prepare("replacement", "change", { deliveryIntent: "steer" });
+  assert.doesNotMatch(steer.read("session"), /You are Bot/);
+  const replacement = { ...run, userMessageId: "replacement" };
+  update("run.updated", replacement);
+  const next = await prepare("next", "Next question");
+  const text = next.read("session");
+  update("run.updated", { ...replacement, status: "completed" });
+  update("run-attempt.updated", { ...attempt, status: "completed" });
+  assert.equal(tasks.landed[0][1], tasks.shown[0][2]);
+  assert.equal(next.read("session"), text);
+  assert.match(text, /You are Bot/);
 });
 
 test("the sprint stays out of the page, saved rows and steers into an active reply", async t => {
@@ -425,6 +491,20 @@ test("a waiting message is saved when its turn begins, with the text it has then
   update("run.updated", run);
   assert.deepEqual(saved().map(row => row.text), ["Changed"]);
   assert.deepEqual(activities, ["working"]);
+});
+
+test("a cancelled waiting message drops only its private input and alias", async t => {
+  const { first, prepare, pending, snapshot, update } = await typed(t, false, taskServices());
+  snapshot();
+  // Equal-length messages share a public route but have separate pending instructions.
+  const waiting = await prepare("later", "Other", { deliveryIntent: "queue" });
+  const queued = { ...run, id: "queued", userMessageId: "later", startedAt: null, status: "queued" };
+  update("run.created", queued);
+  assert.equal(pending.size, 2);
+  update("run.updated", { ...queued, status: "cancelled" });
+  assert.equal(pending.size, 1);
+  assert.equal(waiting.read(), undefined);
+  assert.match(first.read(), /Wink task record/);
 });
 
 test("a waiting message that is taken back is never saved or counted", async t => {

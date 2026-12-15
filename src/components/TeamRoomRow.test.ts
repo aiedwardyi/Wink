@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
 import type { RoomLine } from "@/lib/team-rooms";
+import { TRANSCRIPT_TAIL_SIZE } from "@/lib/transcript-window";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 
 vi.mock("@/lib/room-translate", async (importOriginal) => ({
@@ -281,6 +282,50 @@ describe("room transcript reads like a 1:1 chat", () => {
     const host = await show([line("a", now - 3 * day), line("b", now - 3 * day + 1000), line("c", now)]);
     expect(host.querySelectorAll("[data-day-separator]")).toHaveLength(2);
     expect(host.textContent).toContain("Today");
+  });
+
+  it.each(["cold", "cached"])("opens a %s joined room at the newest rows and reveals cached history before paging", async (open) => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.stubGlobal("Image", class { src = ""; });
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const loadOlder = vi.fn<(beforeCommit: () => void) => void>();
+    const picture = (id: string) => ({ id, name: id + ".png", bytes: 10, type: "image/png" });
+    const history = Array.from({ length: 200 }, (_, i) => line(String(i), i));
+    history[0].files = [picture("first")];
+    history[199].files = [picture("last")];
+    history[199].replyToId = "0";
+    const render = (lines: RoomLine[]) => act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, {
+      lines, mine: () => false, base: "/api/joined/rooms/r1", label: "Room", onReply: () => {}, hasMore: true, loadOlder,
+    }))));
+    if (open === "cold") await render([]);
+    await render(history);
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    const rows = () => pane.querySelectorAll("[data-mid]");
+    expect(rows()).toHaveLength(TRANSCRIPT_TAIL_SIZE);
+    const last = pane.querySelector<HTMLElement>('[data-mid="199"]')!;
+    expect(last.textContent).toContain("text 0");
+    await act(async () => last.querySelector<HTMLElement>('[aria-label="Preview attached image last.png"]')!.click());
+    expect(document.querySelector("[data-viewer-previous]")).not.toBeNull();
+    await act(async () => document.querySelector<HTMLElement>("[data-viewer-close]")!.click());
+    await render([...history, line("200", 200)]);
+    expect(pane.querySelector('[data-mid="199"]')).toBe(last);
+    expect(pane.querySelector('[data-mid="200"]')).not.toBeNull();
+    const scrollUp = () => act(async () => {
+      pane.scrollTop = 0;
+      pane.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    while (rows().length < 201) {
+      const count = rows().length;
+      await scrollUp();
+      expect(rows().length).toBeGreaterThan(count);
+      expect(loadOlder).not.toHaveBeenCalled();
+    }
+    await scrollUp();
+    expect(loadOlder).toHaveBeenCalledOnce();
+    await act(async () => loadOlder.mock.calls[0][0]());
+    await render([line("older", -1), ...history, line("200", 200)]);
+    expect(pane.querySelector('[data-mid="older"]')).not.toBeNull();
   });
 
   it("opens room pictures in the shared viewer with next", async () => {

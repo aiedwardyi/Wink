@@ -119,10 +119,15 @@ export function createHelperTracker({ publish, onResult }) {
       if (job) {
         const prior = job.task;
         if (sequence <= job.sequence || !sameChild(prior, task)) return;
+        // Native completions can repeat the launch time at whole-second precision.
+        if (task.origin === "provider_native" && terminal.has(task.status) && prior.startedAt !== null &&
+            task.startedAt === Math.floor(prior.startedAt / 1000) * 1000 && task.startedAt > (job.previousStart ?? -Infinity)) {
+          task.startedAt = prior.startedAt;
+        }
         if (prior.startedAt !== null && (task.startedAt === null || task.startedAt < prior.startedAt)) return;
         // A provider can explicitly resume a task under the same native ID.
         if (prior.startedAt !== null && task.startedAt > prior.startedAt && task.origin === "provider_native") {
-          job = { after: sequence - 1 };
+          job = { after: sequence - 1, previousStart: prior.startedAt };
         } else if (job.sent) {
           if (job.row.status !== task.status) return;
           task.result ??= job.row.result;

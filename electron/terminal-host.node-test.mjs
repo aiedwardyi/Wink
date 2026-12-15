@@ -13,6 +13,7 @@ import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
+import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
@@ -40,6 +41,51 @@ function fixture(options = {}) {
   return { host, event, owner, children, events, input: { botId: "bot-1", cols: 80, rows: 24 } };
 }
 
+for (const failure of ["missing folder", "oversized prompt"]) {
+  test(`registered launch rejects ${failure} before publishing a pane and permits retry`, { skip: process.platform !== "win32" }, async t => {
+    let ready = failure !== "missing folder";
+    const f = fixture({ platform: "win32", owner: () => f.owner,
+      mailbox: () => ({ profile: os.tmpdir(), token: "fixture", url: "http://127.0.0.1:9" }),
+      resolveCwd: async () => ready ? os.tmpdir() : path.join(os.tmpdir(), randomUUID()) });
+    const bridge = createTerminalBridge({ host: f.host });
+    t.after(async () => { await bridge.close(); await f.host.dispose(); });
+    const access = await bridge.start();
+    const open = (prompt) => fetch(access.url + "/v1/bots/bot-1/terminal/open", {
+      method: "POST", headers: { authorization: "Bearer " + terminalReadGrant(access.token, "bot-1") },
+      body: JSON.stringify({ label: "Review", command: "codex " + prompt, helperRun: randomUUID() }),
+    });
+    const rejected = await open(ready ? "a".repeat(9500) : "review");
+    assert.equal(rejected.ok, false);
+    const body = await rejected.json();
+    assert.match(body.error, ready ? /too long/ : /folder is unavailable/);
+    assert.equal(f.events.filter(([name]) => name === "terminal:opened").length, 0);
+    assert.equal(f.children.length, 0);
+    assert.equal(body.notDispatched, true);
+    ready = true;
+    assert.equal((await open("review")).ok, true);
+    assert.equal(f.children.length, 1);
+    assert.equal(f.children[0].writes.length, 1);
+  });
+}
+
+test("a possible first write never permits a second launch", { skip: process.platform !== "win32" }, async t => {
+  let writes = 0;
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  f.owner.send = channel => {
+    if (channel === "terminal:opened") f.children[0].write = () => { writes++; throw new Error("write interrupted"); };
+  };
+  const bridge = createTerminalBridge({ host: f.host });
+  t.after(async () => { await bridge.close(); await f.host.dispose(); });
+  const access = await bridge.start();
+  const response = await fetch(access.url + "/v1/bots/bot-1/terminal/open", {
+    method: "POST", headers: { authorization: "Bearer " + terminalReadGrant(access.token, "bot-1") },
+    body: JSON.stringify({ label: "Review", command: "codex review", helperRun: randomUUID() }),
+  });
+  assert.equal(writes, 1);
+  assert.equal(response.ok, false);
+  assert.equal((await response.json()).notDispatched, undefined);
+});
+
 describe("captured worker account projections", () => {
   test("normalizes supported engines and excludes other managed engines from account runs", async (t) => {
     let owner;
@@ -48,8 +94,56 @@ describe("captured worker account projections", () => {
     owner = f.owner;
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
+  });
+
+  test("never opens or types a worker the server holds for an engine update", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "hold", hold: "Held: updating" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    for (const command of ["grok", "codex"]) assert.deepEqual(await f.host.openForBot("bot-1", { label: command, command }), { hold: "Held: updating" });
+    assert.equal(f.children.length, 0);
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("an engine counts as in use while its pane is still opening, once for each open", async (t) => {
+    let owner;
+    const folders = [];
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }),
+      resolveCwd: () => new Promise((resolve, reject) => folders.push({ resolve, reject })) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const first = f.host.openForBot("bot-1", { label: "one", command: "grok" });
+    const second = f.host.openForBot("bot-1", { label: "two", command: "grok" });
+    while (folders.length < 2) await wait(5);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    folders[0].reject(new Error("no folder"));
+    await assert.rejects(first);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    folders[1].resolve(os.tmpdir());
+    await second;
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    f.children[0].exit({ exitCode: 0 });
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("a worker started in a pane whose last command finished counts as in use until it ends", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "reuse", command: "npm test" });
+    f.children[0].data(startedMark(pane, "npm test"));
+    f.children[0].data(finishedMark(pane));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    await f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text: "grok\r" });
+    f.children[0].data(startedMark(pane, "grok"));
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    f.children[0].data(finishedMark(pane, 2));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
   });
 
   test("uses captured worker accounts in both account-runs and Panes", async (t) => {
@@ -1654,52 +1748,7 @@ test("40 bot panes across 3 bots and the user's terminals all open with 64 GB fr
   assert.equal(f.children.length, 42);
 });
 
-test("openForBot refuses a pane under its engine floor, but main terminals stay ungated", async () => {
-  let owner;
-  let free = 100 * 1024 ** 2 - 1;
-  const f = fixture({ owner: () => owner, freeMemory: () => free });
-  owner = f.owner;
-  await assert.rejects(f.host.openForBot("bot-1", { label: "w" }), /Not enough free memory for another terminal \(0\.1 GB free, 0\.1 GB needed\)\. Close a finished pane with terminal_close or open it on another PC with host\./);
-  await f.host.open(f.event, f.input);
-  await assert.rejects(f.host.openForBot("bot-1", { label: "w" }), /needed\)\. Open: main 1\. Close a finished pane/);
-  free = 100 * 1024 ** 2;
-  await f.host.openForBot("bot-1", { label: "w" });
-});
-
-test("a refused pane names each bot holding terminals, then the main ones", async () => {
-  let owner;
-  let free = 8 * 1024 ** 3;
-  let names = { "bot-1": "Pokkey", "bot-2": "Wink" };
-  let lookups = 0;
-  let clock = 0;
-  const f = fixture({ owner: () => owner, now: () => (clock += 60_000), freeMemory: () => free, botNames: async () => { lookups += 1; if (!names) throw new Error("server down"); return names; } });
-  owner = f.owner;
-  await f.host.open(f.event, f.input);
-  for (const [botId, label] of [["bot-2", "w1"], ["bot-1", "w1"], ["bot-1", "w2"], ["bot-3", "w1"], ["bot-2", "done"]]) await f.host.openForBot(botId, { label });
-  f.children.at(-1).exit({ exitCode: 0 });
-  assert.equal(lookups, 0);
-  free = 0.5 * 1024 ** 3;
-  const claude = { label: "w2", command: "claude --model opus 'hi'" };
-  await assert.rejects(f.host.openForBot("bot-2", claude), /\(0\.5 GB free, 0\.6 GB needed\)\. Open: Pokkey 2, Wink 1, bot-3 1, main 1\. Close a finished pane with terminal_close or open it on another PC with host\./);
-  names = null;
-  await assert.rejects(f.host.openForBot("bot-2", claude), /Open: bot-1 2, bot-2 1, bot-3 1, main 1\./);
-  assert.equal(lookups, 2);
-});
-
-test("worker panes drop to below-normal priority, main terminals stay normal, and a refusal never fails the spawn", async () => {
-  let owner;
-  const calls = [];
-  let refuse = false;
-  const f = fixture({ owner: () => owner, setPriority: (...args) => { calls.push(args); if (refuse) throw new Error("EACCES"); } });
-  owner = f.owner;
-  await f.host.open(f.event, f.input);
-  await f.host.openForBot("bot-1", { label: "w1" });
-  refuse = true;
-  await f.host.openForBot("bot-1", { label: "w2" });
-  assert.deepEqual(calls, [[102, os.constants.priority.PRIORITY_BELOW_NORMAL], [103, os.constants.priority.PRIORITY_BELOW_NORMAL]]);
-});
-
-test("a pane opens exactly when free memory covers its own floor, as in 1.0.208", async () => {
+test("all panes open, with a warning below the engine floor", async () => {
   let owner;
   let free = 0;
   let clock = 0;
@@ -1711,8 +1760,9 @@ test("a pane opens exactly when free memory covers its own floor, as in 1.0.208"
       free = tenths / 10 * 1024 ** 3;
       const open = f.host.openForBot(`bot-${cases}`, { label: "w", command });
       cases += 1;
-      if (free >= floor * 1024 ** 2) assert.ok((await open).sessionId, `${command} at ${tenths / 10} GB`);
-      else await assert.rejects(open, /Not enough free memory/, `${command} at ${tenths / 10} GB`);
+      const pane = await open;
+      assert.ok(pane.sessionId);
+      assert.equal(Boolean(pane.warning), free < floor * 1024 ** 2);
     }
   }
   assert.equal(cases, 150);
@@ -1733,18 +1783,18 @@ test("the gate reads the engine past $env prefixes, paths and extensions", async
   owner = f.owner;
   const agy = await f.host.openForBot("bot-1", { label: "a", command: "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy --model gemini-4-argon-high -i 'hi'" });
   assert.ok(agy.sessionId);
-  await assert.rejects(f.host.openForBot("bot-1", { label: "c", command: "C:\\tools\\Claude.EXE --model opus 'hi'" }), /0\.6 GB needed/);
+  assert.match((await f.host.openForBot("bot-1", { label: "c", command: "C:\\tools\\Claude.EXE --model opus 'hi'" })).warning, /0\.6 GB needed/);
   free = 0.2 * 1024 ** 3;
-  await assert.rejects(f.host.openForBot("bot-1", { label: "g", command: "grok -m g1 --effort high 'hi'" }), /0\.3 GB needed/);
-  await assert.rejects(f.host.openForBot("bot-1", { label: "e", command: "echo ok" }), /0\.3 GB needed/);
+  assert.match((await f.host.openForBot("bot-1", { label: "g", command: "grok -m g1 --effort high 'hi'" })).warning, /0\.3 GB needed/);
+  assert.match((await f.host.openForBot("bot-1", { label: "e", command: "echo ok" })).warning, /0\.3 GB needed/);
 });
 
-test("the gate reads a quoted engine path with spaces", async () => {
+test("the memory warning counts both starting panes with quoted engine paths", async () => {
   let owner;
   const f = fixture({ owner: () => owner, freeMemory: () => 0.35 * 1024 ** 3 });
   owner = f.owner;
-  await assert.rejects(f.host.openForBot("bot-1", { label: "c", command: "& \"C:\\Program Files\\Claude\\claude.exe\" --model opus 'hi'" }), /0\.6 GB needed/);
-  await assert.rejects(f.host.openForBot("bot-1", { label: "s", command: "'C:\\My Tools\\claude.cmd' --model opus 'hi'" }), /0\.6 GB needed/);
+  assert.match((await f.host.openForBot("bot-1", { label: "c", command: "& \"C:\\Program Files\\Claude\\claude.exe\" --model opus 'hi'" })).warning, /0\.6 GB needed/);
+  assert.match((await f.host.openForBot("bot-1", { label: "s", command: "'C:\\My Tools\\claude.cmd' --model opus 'hi'" })).warning, /1\.2 GB needed/);
 });
 
 test("a burst of claude panes with memory to spare opens every pane", async () => {
@@ -1763,38 +1813,13 @@ test("a bot opens a 17th, a 100th and a 129th pane while memory is free", async 
   for (let i = 100; i < 129; i += 1) assert.ok((await f.host.openForBot("bot-1", { label: `w${i}` })).sessionId);
 });
 
-test("an 8 GB PC stops at the same pane as before: memory runs out first", async () => {
+test("a burst of panes warns once per launch when memory is low", async () => {
   let owner;
-  const GB = 1024 ** 3;
-  // 8 GB PC with 5 GB free; each claude worker takes about 0.4 GB and has loaded before the next opens.
-  let clock = 0;
-  const f = fixture({ owner: () => owner, now: () => (clock += 60_000), freeMemory: () => 5 * GB - f.children.length * 0.4 * GB });
+  const f = fixture({ owner: () => owner, now: () => 42, freeMemory: () => 6 * 1024 ** 3 });
   owner = f.owner;
-  const claude = (i) => f.host.openForBot("bot-1", { label: `w${i}`, command: "claude --model opus 'hi'" });
-  for (let i = 0; i < 12; i += 1) await claude(i);
-  await assert.rejects(claude(12), /Not enough free memory for another terminal \(0\.2 GB free, 0\.6 GB needed\)\. Open: bot-1 12\. Close a finished pane with terminal_close or open it on another PC with host\./);
-  assert.equal(f.children.length, 12);
-});
-
-test("a burst of 40 claude panes against a lagging 6 GB reading opens only the panes that fit", async () => {
-  let owner;
-  const GB = 1024 ** 3;
-  let clock = 1_000_000;
-  let free = 6 * GB;
-  const f = fixture({ owner: () => owner, now: () => clock, freeMemory: () => free });
-  owner = f.owner;
-  const claude = (i) => f.host.openForBot("bot-1", { label: `w${i}`, command: "claude --model opus 'hi'" });
-  const results = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => claude(i)));
-  assert.deepEqual(results.map((result) => result.status), [...Array(10).fill("fulfilled"), ...Array(30).fill("rejected")]);
-  for (const result of results.slice(10)) assert.match(result.reason.message, /^Not enough free memory for another terminal \(6\.0 GB free, 6\.4 GB needed\)\.(?: Open: bot-1 \d+\.)? Close a finished pane with terminal_close or open it on another PC with host\.$/);
-  assert.equal(f.children.length, 10);
-  clock += 59_999;
-  await assert.rejects(claude(40), /6\.0 GB free, 6\.4 GB needed/);
-  clock += 1;
-  free = 0.5 * GB;
-  await assert.rejects(claude(41), /\(0\.5 GB free, 0\.6 GB needed\)\. Open: bot-1 10\. Close a finished pane/);
-  free = 0.6 * GB;
-  assert.ok((await claude(42)).sessionId);
+  const panes = await Promise.all(Array.from({ length: 40 }, () => f.host.openForBot("bot-1", { label: "w", command: "claude" })));
+  assert.equal(panes.filter(pane => pane.warning).length, 30);
+  for (const pane of panes.slice(10)) assert.match(pane.warning, /^Low memory \(6\.0 GB free, [\d.]+ GB needed\)\.$/);
 });
 
 test("a pane closed or exited while still loading gives its share back", async () => {
@@ -1803,7 +1828,9 @@ test("a pane closed or exited while still loading gives its share back", async (
   owner = f.owner;
   const claude = () => f.host.openForBot("bot-1", { label: "w", command: "claude --model opus 'hi'" });
   const first = await claude();
-  await assert.rejects(claude(), /\(0\.7 GB free, 1\.2 GB needed\)/);
+  const second = await claude();
+  assert.match(second.warning, /1\.2 GB needed/);
+  await f.host.closeForBot("bot-1", second.sessionId);
   await f.host.closeForBot("bot-1", first.sessionId);
   assert.ok((await claude()).sessionId);
   f.children.at(-1).exit({ exitCode: 0 });
@@ -1819,7 +1846,9 @@ test("a shell pane still loading adds its own smaller share, and a failed open a
   await f.host.openForBot("bot-2", { label: "s2" });
   await assert.rejects(f.host.openForBot("bot-1", { label: "gone", command: "claude", cwd: path.join(os.tmpdir(), "wink-missing-folder") }), /Terminal folder is unavailable/);
   free = 0.7 * 1024 ** 3;
-  await assert.rejects(f.host.openForBot("bot-1", { label: "c", command: "claude --model opus 'hi'" }), /\(0\.7 GB free, 0\.8 GB needed\)/);
+  const pane = await f.host.openForBot("bot-1", { label: "c", command: "claude" });
+  assert.match(pane.warning, /0\.8 GB needed/);
+  await f.host.closeForBot("bot-1", pane.sessionId);
   free = 0.8 * 1024 ** 3;
   assert.ok((await f.host.openForBot("bot-1", { label: "c", command: "claude --model opus 'hi'" })).sessionId);
 });
@@ -5718,14 +5747,14 @@ describe("remote panes", () => {
     const f = remoteFixture(t);
     await f.host.openForBot("bot-1", { host: "work", command: "claude" });
     const low = remoteFixture(t, { freeMemory: () => 300 * 1024 ** 2 });
-    await assert.rejects(low.host.openForBot("bot-1", { command: "claude" }), /Not enough free memory for another terminal/);
+    assert.match((await low.host.openForBot("bot-1", { command: "claude" })).warning, /Low memory/);
     await low.host.openForBot("bot-1", { host: "work", command: "claude" });
   });
 
-  test("gates a host on its free memory plus the panes still starting there", async (t) => {
+  test("warns a host about its free memory plus the panes still starting there", async (t) => {
     const f = remoteFixture(t, { free: 2.6 * GB });
     await f.host.openForBot("bot-1", { host: "work", command: "claude" });
-    await assert.rejects(f.host.openForBot("bot-2", { host: "work", command: "claude" }), /Not enough free memory on work \(2\.6 GB free, 2\.7 GB needed\)/);
+    assert.match((await f.host.openForBot("bot-2", { host: "work", command: "claude" })).warning, /Low memory on work/);
     await f.advance(60_000);
     await f.host.openForBot("bot-2", { host: "work", command: "claude" });
   });
@@ -5737,10 +5766,21 @@ describe("remote panes", () => {
     assert.ok((await f.host.openForBot("bot-1", { host: "far", command: "claude" })).sessionId);
   });
 
+  test("opens a registered Codex job on the selected PC without exposing its grant", async (t) => {
+    const f = remoteFixture(t, { commandEcho: false });
+    const pane = await f.host.openForBot("bot-1", { host: "work", command: "codex 'Read the card'", helperRun: "a".repeat(36) });
+    assert.equal(f.host.readBot("bot-1").panes.find(row => row.sessionId === pane.sessionId).host, "work");
+    const child = f.children[0];
+    assert.ok(!child.writes[0].includes(child.options.env.ORBIT_MSG_AUTH));
+    const script = Buffer.from(child.writes[0].match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
+    assert.match(script, /codex\.exe/);
+    assert.match(script, /Send-HelperReceipt 'exit'/);
+  });
+
   test("rejects unknown hosts and other launches before spawning a pane", async (t) => {
     const f = remoteFixture(t);
     await assert.rejects(f.host.openForBot("bot-1", { host: "dad", command: "claude" }), /Unknown terminal host: dad/);
-    await assert.rejects(f.host.openForBot("bot-1", { host: "work", command: "codex" }), /one-line claude command/);
+    await assert.rejects(f.host.openForBot("bot-1", { host: "work", command: "codex test; echo bad" }), /single worker command/);
     await assert.rejects(f.host.openForBot("bot-1", { host: "work" }), /one-line claude command/);
     await assert.rejects(f.host.openForBot("bot-1", { host: 7, command: "claude" }), /Invalid terminal host/);
     assert.equal(f.children.length, 0);

@@ -140,6 +140,8 @@ function focusOnBackground(doc: Document, signal: AbortSignal) {
 // only in memory, and measuring different rows changes the absolute scrollTop.
 function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
   const key = "wink:position:" + screen;
+  // Only the message has a role. A separate footer can repeat its ID.
+  const rowSelector = "[data-message-role][data-message-id]";
   const view = doc.defaultView!;
   function save() {
     const list = messageList(doc);
@@ -148,7 +150,7 @@ function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
       if (list.scrollHeight - list.clientHeight - list.scrollTop <= 1) return sessionStorage.removeItem(key);
       const top = list.getBoundingClientRect().top;
       let anchor: { id: string; offset: number } | undefined;
-      for (const row of list.querySelectorAll<HTMLElement>("[data-message-id]")) {
+      for (const row of list.querySelectorAll<HTMLElement>(rowSelector)) {
         const rect = row.getBoundingClientRect();
         const offset = rect.top - top;
         if (rect.bottom > top && (!anchor || offset < anchor.offset)) anchor = { id: row.dataset.messageId!, offset };
@@ -173,7 +175,7 @@ function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
 
   let observer = new MutationObserver(check);
   const watch = () => observer.observe(doc.documentElement, {
-    subtree: true, childList: true, attributeFilter: ["inert", "data-message-id"],
+    subtree: true, childList: true, attributeFilter: ["inert", "data-message-id", "data-message-role"],
   });
   let timeline: ReturnType<typeof screenTimeline> | undefined;
   let frame = 0;
@@ -184,7 +186,7 @@ function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
   }
   function check() {
     const list = messageList(doc);
-    if (doc.documentElement.inert || !list?.querySelector("[data-message-id]")) return;
+    if (doc.documentElement.inert || !list?.querySelector(rowSelector)) return;
     observer.disconnect();
     // Let the page finish positioning its initial rows before navigating.
     frame = requestAnimationFrame(() => {
@@ -193,7 +195,7 @@ function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
   }
   function seek(list: HTMLElement) {
     if (doc.documentElement.inert || !list.isConnected) return watch();
-    const selector = `[data-message-id="${CSS.escape(anchor.id)}"]`;
+    const selector = `[data-message-role][data-message-id="${CSS.escape(anchor.id)}"]`;
     const thread = decodeURIComponent(doc.location.pathname.split("/").at(-1)!);
     timeline = screenTimeline(list, thread);
     if (!list.querySelector(selector)) timeline.jump(timeline.messageId(anchor.id));
@@ -222,11 +224,11 @@ function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
       frame = requestAnimationFrame(align);
     }
     observer = new MutationObserver(align);
-    observer.observe(list, { subtree: true, childList: true, attributeFilter: ["data-message-id"] });
+    observer.observe(list, { subtree: true, childList: true, attributeFilter: ["data-message-id", "data-message-role"] });
     align();
   }
   signal.addEventListener("abort", stop, { once: true });
-  for (const event of ["pointerdown", "wheel", "keydown"]) doc.addEventListener(event, stop, { capture: true, signal });
+  for (const event of ["pointerdown", "wheel", "keydown", "wink:jump"]) doc.addEventListener(event, stop, { capture: true, signal });
   watch();
   check();
 }
@@ -272,11 +274,11 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
       el.setAttribute("aria-hidden", "true");
       return;
     }
+    if (el.closest("[data-assistant-citation-source], [data-user-message-body], pre")) return;
     if (el.tagName === "A") {
       const href = el.getAttribute("href");
       if (href && /(^|\.)t3\.codes$/i.test(URL.parse(href, doc.location.href)?.hostname ?? "")) el.removeAttribute("href");
     }
-    if (el.closest("[data-assistant-citation-source], [data-user-message-body], pre")) return;
     if (el.matches('svg[aria-label="T3"]')) el.removeAttribute("aria-label");
     if (!name) return;
     for (const attr of ["title", "aria-label"]) {

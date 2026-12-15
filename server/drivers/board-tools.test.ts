@@ -13,9 +13,9 @@ describe("board tools", () => {
     expect(JSON.parse(catalog.find({ query: "board" }).text).tools.map((tool: { name: string }) => tool.name)).toEqual(["board_search", "board_post"]);
   });
 
-  it("tell bots the Forum is not for what only the user can unblock", () => {
+  it("describes the stuck category and keeps credentials out of posts", () => {
     const post = BOARD_TOOLS.find((tool) => tool.name === "board_post");
-    expect(FORUM_STUCK_RULE).toContain("request_credential");
+    expect(FORUM_STUCK_RULE).toContain("passwords and keys");
     expect(post?.description).toContain(FORUM_STUCK_RULE);
   });
 });

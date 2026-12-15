@@ -62,18 +62,18 @@
     background: transparent;
   }
 
-  /* dense: hover actions overlay the line's end instead of a strip under it */
-  [data-orbit-message-body]:not([data-strip]) {
+  /* The embedded chat needs the strip under the text to keep links clickable. */
+  :where([data-log-time]) [data-orbit-message-body]:not([data-strip]) {
     padding-bottom: 0.25rem;
   }
 
   /* the hover clock under a line; the gutter already prints it */
-  [data-orbit-message] > button,
-  [data-orbit-message] > div > button.tabular-nums {
+  [data-log-time] [data-orbit-message] > button,
+  [data-log-time] [data-orbit-message] > div > button.tabular-nums {
     display: none;
   }
 
-  [data-orbit-message-body] > [data-message-hover-actions] {
+  :where([data-log-time]) [data-orbit-message-body] > [data-message-hover-actions] {
     top: 0;
     right: 0;
     bottom: auto;

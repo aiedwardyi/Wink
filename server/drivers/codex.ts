@@ -20,6 +20,8 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput } from "../auto-approve.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
+import { isWslCommand, wslProbeAllowed } from "../wsl-gate.ts";
+import { checkCliVersion } from "./cli-version.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
 import { startTurnTrace, traceHelperCall, traceRuntimeEvent } from "../turn-timing.ts";
@@ -35,7 +37,7 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { newEventId, newId } from "../contracts.ts";
 import type { JsonValue } from "../schema.ts";
 import {
   awaitDyingAppServers,
@@ -363,6 +365,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     };
     let models = STATIC_CODEX_MODELS;
     const refreshModels = async () => {
+      if (isWslCommand(config.cli) && !wslProbeAllowed()) return;
       try {
         const resolved = await readCodexModelCatalog(childEnv(), fetch, config.cli, {
           account: input.account,
@@ -1340,12 +1343,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   }));
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
     const env = childEnv();
-    const version = await new Promise<string | null>((resolve) => {
-      execCli(config.cli, ["--version"], { timeout: 8000, env, ...launchPolicy }, (err, stdout) =>
-        resolve(err ? null : stdout.trim()),
-      );
-    });
-    if (!version) return cliNotFound(config.cli);
+    const { version, failure } = await checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, opts?.rescan);
+    if (failure) return failure;
     observeAstraIdentity();
     observeVersion(version);
     const force = opts?.rescan || opts?.refresh;

@@ -13,6 +13,7 @@ import { createBotChatRoutes } from "../server/bot-chat-routes.ts";
 import { createInternalRoutes } from "../server/internal-routes.ts";
 import { createRoomLanes } from "../server/room-lane.ts";
 import { turnRegistry } from "../server/turn-registry.ts";
+import { rootForStart } from "../server/comms-root.ts";
 import { canDeleteWhileWorking, canSwitchWhileWorking } from "../shared/working-thread.ts";
 
 const bot = { id: "bot", threadId: "chat", autoApprove: true };
@@ -34,17 +35,23 @@ it("exposes a preparing writer to switch and delete without taking the read-only
   expect(writer(bot.id)).toBeUndefined();
 });
 
-it("uses the registered peer depth to stop a second hop", async () => {
+it("lets a registered peer request another turn but never queues a busy reader", async () => {
   const askBotAndWait = vi.fn();
-  const routes = createInternalRoutes({ MAX_COMMS_DEPTH: 1, askBotAndWait, readOnlyTurn: () => false });
-  turnRegistry.start("peer", { botId: bot.id, threadId: bot.threadId, depth: 1, owner: "peer" });
+  const bots = [bot, { id: "sender", name: "Sender", busy: true }];
+  const routes = createInternalRoutes({
+    store: { bots, bot: id => bots.find(row => row.id === id) },
+    connectorThread: (id, thread) => id === bot.id && thread === bot.threadId,
+    askBotAndWait, readOnlyTurn: () => false,
+  });
+  const rootId = rootForStart(bot.threadId, { kind: "human", messageKey: "question" });
+  turnRegistry.start("peer", { botId: bot.id, threadId: bot.threadId, depth: 1, owner: "peer", rootId });
   try {
     const req = Readable.from([Buffer.from(JSON.stringify({
-      fromBotId: bot.id, fromThreadId: bot.threadId, toBotId: "sender", message: "Follow up",
+      fromBotId: bot.id, fromThreadId: bot.threadId, toBotId: "sender", message: "Follow up", reader: true,
     }))]);
     const res = { writeHead: vi.fn(), end: vi.fn() };
     await routes.askBot(req, res);
-    expect(res.end.mock.calls[0][0]).toContain("limited to one hop");
+    expect(JSON.parse(res.end.mock.calls[0][0])).toEqual({ busy: true });
     expect(askBotAndWait).not.toHaveBeenCalled();
   } finally { turnRegistry.settle("peer"); }
 });
@@ -54,19 +61,26 @@ async function toolsFixture() {
   let shared = false;
   const integrations = vi.fn(() => ({ agents: echo, terminal: shared ? echo : null }));
   const tools = await openTools(integrations);
-  const socket = key => {
+  const socket = (key, input = "hello") => {
     const client = createConnection(tools.mcpServers[key].transport.args[2]);
-    client.write(JSON.stringify(["native", key]) + "\nhello");
+    client.write(JSON.stringify(["native", key]) + "\n" + input);
     return client;
   };
   tools.bind("native", bot.id, bot.threadId, 0);
   return { tools, socket, integrations, share: enabled => { shared = enabled; } };
 }
 
-it("revokes an open terminal tool when sharing turns off and refuses new connections", async () => {
+it("revokes a shared terminal and lists no terminal tools while sharing is off", async () => {
   const { tools, socket, share } = await toolsFixture();
+  async function expectEmpty() {
+    const client = socket("terminal", JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" }) + "\n");
+    try {
+      const [reply] = await once(client, "data");
+      expect(JSON.parse(reply.toString())).toMatchObject({ id: 7, result: { tools: [] } });
+    } finally { client.destroy(); }
+  }
   try {
-    await once(socket("terminal"), "close");
+    await expectEmpty();
     share(true);
     const live = socket("terminal");
     await once(live, "data");
@@ -74,7 +88,7 @@ it("revokes an open terminal tool when sharing turns off and refuses new connect
     const closed = once(live, "close");
     tools.refresh(bot.id);
     await closed;
-    await once(socket("terminal"), "close");
+    await expectEmpty();
   } finally { tools.close(); }
 });
 

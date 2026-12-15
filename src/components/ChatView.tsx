@@ -33,7 +33,7 @@ import {
   type InstanceInfo,
   type Message,
 } from "@/state/store";
-import { CodexAstraUpdateNotice, EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
+import { CodexAstraUpdateNotice, EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { LinkedText } from "./LinkedText";
@@ -129,7 +129,7 @@ import { usageAccount } from "@/lib/accounts";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { providerDestination } from "../../shared/local-models";
-import { hasEngineAccess } from "../../shared/model-selection";
+import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { ChatReturn } from "./ChatReturn";
@@ -139,7 +139,8 @@ import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
 import { parsePaneNote } from "../../shared/pane-note";
 import { noteTitle } from "@/lib/pane-note";
-import { listedRuns, shownWorkers, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { activeWorker, finishedWorker, paneActivities, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
+import { listedRuns, shownWorkers, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
@@ -244,7 +245,7 @@ export function ErrorRow({
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
   const action = setupErrorAction(setupInstance, signIn);
-  if (setupInstance && (bound || !needsCli(setupInstance))) {
+  if (setupInstance && (bound || !engineOffline(setupInstance))) {
     return (
       <div className="flex max-w-[min(42rem,100%)] justify-start" title={message}>
         {bound ? <AccountSignInCard instance={setupInstance} onRetry={onRetry} />
@@ -412,20 +413,13 @@ const lastLabels = new Map<string, Map<string, string>>();
 const rememberLabels = (botId: string, panes: { sessionId: string; label?: string | null }[]) =>
   lastLabels.set(botId, new Map(panes.flatMap((p) => (p.label ? [[p.sessionId, p.label] as const] : []))));
 
-/** Each pane's last screen change as the host's stall watcher saw it. */
-const lastChanged = new Map<string, Map<string, number>>();
-
-const rememberChanges = (botId: string, panes: { sessionId: string; changedAt?: number }[]) =>
-  lastChanged.set(botId, new Map(panes.flatMap((p) => (p.changedAt ? [[p.sessionId, p.changedAt] as const] : []))));
-
-// No event says a pane moved on, so a run waiting on an alert is read again on this beat.
-const SCREEN_READ_MS = 15_000;
+const lastActivities = new Map<string, Map<string, WorkerActivity>>();
 
 /** Drops every cached live set. Tests only. */
 export function clearLivePaneCache() {
   lastLive.clear();
   lastLabels.clear();
-  lastChanged.clear();
+  lastActivities.clear();
 }
 
 /** Bot-spawned pane ids still open, null until the bridge or the host first answers. A device read also refreshes this bot's badge. Exported for tests. */
@@ -438,7 +432,11 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
   if (paneKey !== keyed.current && paneKey !== wrote.current) keyed.current = paneKey;
   const readKey = keyed.current;
   const livePanes = live?.botId === botId ? live.ids : lastLive.get(botId) ?? null;
-  const watch = waitingOnScreen(runs, livePanes, lastChanged.get(botId));
+  const watch = runs.some(run => {
+    if (!run.sessionId || !livePanes?.has(run.sessionId) || finishedWorker(run.state)) return false;
+    const activity = lastActivities.get(botId)?.get(run.sessionId);
+    return activity ? !activity.unavailable : run.state === "starting";
+  });
   useEffect(() => {
     const bridge = window.ogb?.terminal;
     if (!bridge || !enabled) return;
@@ -452,13 +450,13 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
     const read = () => void Promise.resolve().then(() => bridge.readBot?.(botId, { panesOnly: true })).then((snapshot) => {
       if (!alive || !snapshot?.panes) return;
       rememberLabels(botId, snapshot.panes);
-      rememberChanges(botId, snapshot.panes);
+      lastActivities.set(botId, paneActivities(snapshot.panes));
       const ids = new Set(snapshot.panes.filter((p) => !p.main && !p.exited && !closed.has(p.sessionId)).map((p) => p.sessionId));
       for (const id of opened) if (!closed.has(id)) ids.add(id);
       save(ids);
     }).catch(() => {});
     read();
-    const poll = watch ? setInterval(read, SCREEN_READ_MS) : undefined;
+    const poll = watch ? setInterval(read, WORKER_READ_MS) : undefined;
     const offOpened = bridge.onOpened?.((event) => {
       if (event.botId !== botId) return;
       opened.add(event.id);
@@ -487,7 +485,6 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
   useEffect(() => {
     if (window.ogb || !enabled) return;
     let alive = true;
-    let latest = 0;
     let delay = 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pending = phoneRead.current;
@@ -497,7 +494,6 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
     };
     const read = () => {
       if (document.visibilityState === "hidden") return;
-      const call = ++latest;
       clearTimeout(timer);
       const run = () => {
         if (!alive || document.visibilityState === "hidden") return;
@@ -509,10 +505,10 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
         };
         api(`/api/bots/${encodeURIComponent(botId)}/terminal?panes=1`).then(
           (body) => {
-            if (!alive || call !== latest) return;
-            if (!Array.isArray(body?.panes)) { retry(); return; }
+            if (!alive) return;
+            if (!Array.isArray(body?.panes)) { if (!pending.next) retry(); return; }
             rememberLabels(botId, body.panes);
-            rememberChanges(botId, body.panes);
+            lastActivities.set(botId, paneActivities(body.panes));
             const open = body.panes.filter((p: { main?: boolean; exited?: boolean }) => !p.main && !p.exited);
             const labels = open.map((p: { label?: string | null }) => p.label ?? "");
             wrote.current = paneLabelsKey(labels);
@@ -521,7 +517,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
             delay = 1000;
           },
           (cause) => {
-            if (!alive || call !== latest) return;
+            if (!alive || pending.next) return;
             if (/unknown terminal/i.test(cause instanceof Error ? cause.message : "")) { wrote.current = paneLabelsKey([]); dispatch?.({ type: "setBotTerminalPanes", botId, labels: [] }); save(new Set()); delay = 1000; }
             else retry();
           },
@@ -535,7 +531,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
       run();
     };
     read();
-    const poll = watch ? setInterval(read, SCREEN_READ_MS) : undefined;
+    const poll = watch ? setInterval(read, WORKER_READ_MS) : undefined;
     const onVisible = () => {
       if (document.visibilityState === "visible") read();
     };
@@ -667,6 +663,14 @@ export function ChatAgenticMode({ bot }: { bot: Bot }) {
   ) : null;
 }
 
+function signInSelection(bot: Bot, instances: InstanceInfo[], offline?: boolean) {
+  const selection = offline && bot.pendingModelSelection ? bot.pendingModelSelection : bot.modelSelection;
+  const engine = selection.instanceId === "claudeAgent" ? "claude" : selection.instanceId;
+  const account = usageAccount(instances, engine);
+  const planRequired = account && !providerDestination(account.driverKind, selection.model, account.models)?.kind && needsPaidPlan(account.snapshot);
+  return { account, planRequired, selection };
+}
+
 export function ChatSignIn({ bot, offline, retry }: { bot: Bot; offline?: boolean; retry?: () => void }) {
   const { t } = useI18n();
   const { state, refreshInstances } = useStore();
@@ -677,12 +681,13 @@ export function ChatSignIn({ bot, offline, retry }: { bot: Bot; offline?: boolea
     !defaultModelSelection(state.instances);
   const connectEngine = needsConnection ? firstLaunchConnectInstances(state.instances).find((row) =>
     (!row.accountOf || row.accountOf === row.instanceId) && row.snapshot.state === "available") : undefined;
-  const signInEngine = usageAccount(state.instances, connectEngine?.instanceId ?? bot.modelSelection.instanceId);
+  const { account, planRequired, selection } = signInSelection(bot, state.instances, offline);
+  const signInEngine = connectEngine ? usageAccount(state.instances, connectEngine.instanceId) : account;
   const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
     signInEngine.snapshot.state === "available" &&
     !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
-  const showSignIn = !offline && signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
-    (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
+  const showSignIn = planRequired || (!offline && signInEngine && !providerDestination(signInEngine.driverKind, selection.model, signInEngine.models)?.kind &&
+    (needsConnection || unverified || signInEngine.snapshot.authenticated === false));
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
@@ -693,7 +698,8 @@ export function ChatSignIn({ bot, offline, retry }: { bot: Bot; offline?: boolea
   return (
     <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
       {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-        ? <GeminiKeyCard onSaved={keyRefusedRow ? retry : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+        ? <GeminiKeyCard onSaved={keyRefusedRow ? retry : undefined} /> : <SignInCard instance={signInEngine}
+          title={planRequired ? t("engines.claudePaidPlan") : undefined} help={planRequired ? "" : t("chat.signInHelp", { name: bot.name })} />}</div>}
     </DockCard>
   );
 }
@@ -1096,6 +1102,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
+  const { planRequired } = signInSelection(bot, state.instances, offline);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
@@ -1159,8 +1166,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
-  const workers = useMemo(() => shownWorkers(runs, livePanes, lastChanged.get(bot.id)), [runs, livePanes, bot.id]);
-  const paneMap = listedRuns(workers, livePanes).some((shown) => shown.state === "working" || shown.state === "waiting") ? "live" : "idle";
+  const workers = useMemo(() => shownWorkers(runs, livePanes, lastActivities.get(bot.id)), [runs, livePanes, bot.id]);
+  const paneMap = listedRuns(workers, livePanes).some(({ state }) => activeWorker(state)) ? "live" : "idle";
   const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
   const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
   const paneWorkerTab = paneWorkers(paneSource);
@@ -1184,7 +1191,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       if (idle !== undefined) window.cancelIdleCallback(idle);
     };
   }, [bot.threadId, bot.busy, preview, hidden, paneMap, paneWorkerTab]);
-  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(messages, [...(bot.workerPermissions ?? []), ...jump.messages]), livePanes, lastChanged.get(bot.id)) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.workerPermissions]);
+  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(messages, [...(bot.workerPermissions ?? []), ...jump.messages]), livePanes, lastActivities.get(bot.id)) : workers, [messages, jump.messages, livePanes, workers, bot.id, bot.workerPermissions]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
@@ -2072,7 +2079,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <Composer
           key={bot.threadId}
           bot={bot}
-          needsConnection={offline}
+          needsConnection={planRequired ? "inactive_subscription" : offline}
           composerRef={composerInputRef}
           onSend={() => {
             jumpToLatest();

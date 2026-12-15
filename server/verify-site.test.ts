@@ -286,12 +286,12 @@ describe("verify_site caller", () => {
     expect(store.activePath(other.threadId).some((m) => m.verify)).toBe(false);
   });
 
-  it("refuses an unknown bearer, a call with no turn, and a peer turn", async () => {
+  it("refuses an unknown bearer or ended turn and accepts peer input", async () => {
     expect((await tool({ entry: "site" }, { auth: "Bearer nope" })).status).toBe(403);
     turnRegistry.settle("turn-1");
     expect((await tool({ entry: "site" })).status).toBe(409);
     turnRegistry.start("turn-2", { botId, threadId, owner: "peer", depth: 1 });
-    expect((await tool({ entry: "site" })).status).toBe(403);
+    expect((await tool({ entry: "" })).status).toBe(400);
     expect(bridge!.starts).toEqual([]);
   });
 });

@@ -111,6 +111,7 @@ export interface JoinedView {
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */
   waiting?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }

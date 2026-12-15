@@ -9,9 +9,7 @@ export const ASK_VERDICT_MS = 3 * 24 * 60 * 60 * 1000;
 export const ASK_LIMITS = { ask: 80, ref: 80, kept: 40 } as const;
 export const MAX_STATUS_ASKS_BYTES = 128 * 1024;
 export const ASKS_LIST = "[Wink asks list";
-
-export const TASK_ASKS_PROMPT =
-  "Add each ask the user makes to update_task_state asks in the same turn, counting a yes to something you proposed; open means not started yet. Close it as done or declined as soon as it settles; never drop one. Keep three lists for asks and work only: the plan is the to-do for now, asks marked building are the sprint, and the asks list holds every open ask; never start a separate list file, and keep your other records. Build any summary, status or release from the asks list, not from memory. Never leave work waiting for the user's review without showing it to them. Wink lists every open ask in a fresh session and on a status question, otherwise the asks the user's words name and, on a message the user typed, the newest asks marked building or waiting on them, and merges a repeat into the ask it matches. Park an ask with until when it waits on a date. An ask with no ref, or waiting on the user, and no change in 3 days needs your verdict: build it (helper or time), park it or close it yourself, and ask the user about at most 3 at a time.";
+export const TASK_STATE_GUIDANCE = "Use update_task_state for progress, pending requests and blockers.";
 
 /** a sha-256 of an ask's full words */
 export const askKeySchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -33,6 +31,8 @@ export const taskAskSchema = z.object({
   shown: z.number().int().nonnegative().optional(),
   /** Wink filed it from a turn's words: the full words' identity, so a repeat matches past the clip; unchecked while open */
   key: askKeySchema.optional(),
+  /** Full words of a clipped update, independent of the unchecked filing key. */
+  matchKey: askKeySchema.optional(),
   at: z.number().int().nonnegative(),
   changedAt: z.number().int().nonnegative(),
 }).strict();
@@ -46,9 +46,18 @@ export interface SavedAsks { asks: TaskAsk[]; lastAskId: number }
 export const lastAskIdOf = (book: AskBook | undefined): number =>
   Math.max(book?.lastAskId ?? 0, ...(book?.asks ?? []).map((ask) => Number(ask.id.slice(1))));
 
+// Only the parser can carry a full-title key through clipping. Ignore string fields on raw updates.
+const parsedKey = Symbol("parsed ask key");
+
+export function clippedAskTitle(full: string, ask: string) {
+  const matchKey = askKeyOf(full);
+  return { ask, matchKey, [parsedKey]: matchKey };
+}
+
 export interface TaskAskUpdate {
   id?: string;
   ask?: string;
+  [parsedKey]?: string;
   status: (typeof ASK_UPDATE_STATUSES)[number];
   ref?: string;
   /** parked only: the date it comes back */
@@ -89,6 +98,20 @@ export function trimClosed(asks: TaskAsk[]): TaskAsk[] {
   return trimmed;
 }
 
+const clippedTitle = /…[?？]?$/;
+const currentKey = (ask: TaskAsk) => ask.matchKey ?? ask.key ?? (clippedTitle.test(ask.ask) ? undefined : askKeyOf(ask.ask));
+
+function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
+  const title = words(text);
+  let key = matchKey;
+  return asks.find((ask) => {
+    if (!isOpenAsk(ask)) return false;
+    if (matchKey && ask.kind) return false;
+    if (matchKey || ask.matchKey || clippedTitle.test(ask.ask)) return currentKey(ask) === (key ??= askKeyOf(text));
+    return words(ask.ask) === title;
+  });
+}
+
 /** No id adds an ask unless an open one matches its words, an id updates it; closing keeps it, and only the oldest closed asks fall off past the cap, into trimmed as this update left them. */
 export function mergeTaskAsks(
   book: AskBook | undefined,
@@ -101,10 +124,13 @@ export function mergeTaskAsks(
   let last = lastAskIdOf(book);
   for (const update of updates) {
     const id = update.id?.trim().toUpperCase();
-    const text = update.ask?.trim() ?? "";
+    const full = update.ask?.trim() ?? "";
+    const text = full.length > ASK_LIMITS.ask ? clip(full, ASK_LIMITS.ask) : full;
+    const matchKey = update[parsedKey] ?? (full !== text ? askKeyOf(full) : undefined);
+    const identity = matchKey ?? (clippedTitle.test(text) ? askKeyOf(text) : undefined);
     const target = id
       ? asks.find((ask) => ask.id === id)
-      : text ? asks.find((ask) => isOpenAsk(ask) && words(ask.ask) === words(text)) : undefined;
+      : text ? matchingAsk(asks, text, matchKey) : undefined;
     if (id && !target) {
       return { error: `Unknown ask id ${id}. Open asks: ${asks.filter(isOpenAsk).map((ask) => ask.id).join(", ") || "none"}.` };
     }
@@ -113,7 +139,12 @@ export function mergeTaskAsks(
     if (parked && !(until > now)) return { error: "A parked ask needs until, the future date it comes back, like 2026-12-01." };
     const status = update.status === "parked" ? "open" : update.status;
     if (target) {
-      if (id && text) target.ask = text;
+      if (id && text && (matchKey || text !== target.ask)) {
+        target.ask = text;
+        if (target.key) target.key = identity ?? askKeyOf(text);
+        if (identity) target.matchKey = identity;
+        else delete target.matchKey;
+      }
       target.status = status;
       if (parked) target.until = until;
       else delete target.until;
@@ -125,7 +156,7 @@ export function mergeTaskAsks(
     }
     if (!text) return { error: "A new ask needs ask, the user's words in brief; send id to update one." };
     last += 1;
-    asks.push({ id: `A${last}`, ask: text, status, ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
+    asks.push({ id: `A${last}`, ask: text, status, ...(identity ? { matchKey: identity } : {}), ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
     added.push(`A${last}`);
   }
   const trimmed = trimClosed(asks);
@@ -154,7 +185,7 @@ export function addQuestionAsk(book: AskBook | undefined, question: string, choi
 
 // an exact repeat of the same kind over the full words before the clip: case, spacing, apostrophe style and closing
 // punctuation aside, so "the icon and layout" is new work beside a done "the icon", and a path keeps its case: src/Header.ts is not src/header.ts
-const keyOf = (text: string) => createHash("sha256").update(text.replace(/[‘’]/g, "'").replace(/[\s.!?]+$/, "").trim().split(/\s+/)
+const askKeyOf = (text: string) => createHash("sha256").update(text.replace(/[‘’]/g, "'").replace(/[\s.!?]+$/, "").trim().split(/\s+/)
   .map((word) => /[\\/]|[\p{L}\p{N}_-]\.[\p{L}\p{N}]/u.test(word) ? word : word.toLowerCase()).join(" ")).digest("hex");
 
 /** Files what a turn may have left open, unchecked, each with its own id: a promise as kind promise with any running line as its ref, never its status, and the user's question as their ask. It only adds: a filed ask, open, done or declined, takes nothing but an exact repeat of its full words. Null when nothing changes. */
@@ -166,14 +197,15 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   // keyed by kind as well, so each item is one lookup rather than a pass over every filed ask
   const filedKey = (promise: boolean, key: string) => `${promise ? "promise" : "ask"} ${key}`;
   const keys = new Set(asks.flatMap((filed) => {
-    const key = filed.key ?? (/…\??$/.test(filed.ask) ? undefined : keyOf(filed.ask));
-    return key === undefined || isQuestion(filed) ? [] : [filedKey(isPromise(filed), key)];
+    if (isQuestion(filed)) return [];
+    const key = currentKey(filed);
+    return key ? [filedKey(isPromise(filed), key)] : [];
   }));
   for (const item of left) {
     // a long question keeps its "?" so a later turn still reads it as one
     const mark = item.promise ? undefined : QUESTION_MARK.exec(item.ask.trim())?.[0];
     const ask = mark ? `${clip(item.ask.trim().slice(0, -1), ASK_LIMITS.ask - 1)}${mark}` : clip(item.ask, ASK_LIMITS.ask);
-    const key = keyOf(item.ask);
+    const key = askKeyOf(item.ask);
     if (!ask || keys.has(filedKey(Boolean(item.promise), key))) continue;
     lastAskId += 1;
     // shown 0: no turn showed it yet, so the next one does, resumed or not
@@ -262,19 +294,20 @@ export function shownVerdicts(asks: readonly TaskAsk[] | undefined, sent: string
 }
 
 /** Every open ask, then each parked one with the day it comes back. Empty when none is open. */
-export function asksBlock(asks: readonly TaskAsk[] | undefined, now: number, statusTurn = false): string {
-  return listBlock(asks ?? [], now, statusTurn, false).text;
+export function asksBlock(asks: readonly TaskAsk[] | undefined, now: number, statusTurn = false, durable = false): string {
+  return listBlock(asks ?? [], now, statusTurn, false, durable).text;
 }
 
 /** The list, or with verdictOnly just the asks needing a verdict; off a status turn only the MAX_LISTED_WAITING least recently shown waiting ones say so. shown holds the rows it carries. */
-function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, verdictOnly: boolean) {
+function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, verdictOnly: boolean, durable = false) {
   const open = asks.filter(isOpenAsk);
   if (!open.length) return { text: "", shown: open };
   const parked = open.filter((ask) => isParked(ask, now)).length;
   const due = open.filter((ask) => needsVerdict(ask, now));
   if (verdictOnly && !due.length) return { text: "", shown: due };
   const asked = statusTurn ? due : verdictRows(due);
-  const { shown, line } = listed(verdictOnly ? asked : asks, now, new Set(asked));
+  const list = listed(verdictOnly ? asked : asks, now, new Set(asked));
+  const shown = durable ? [...list.ordered, ...list.parked] : list.shown;
   const them = due.length === 1 ? "it" : "them";
   const flagged = due.length ? `, ${due.length} need${due.length === 1 ? "s" : ""} a verdict: no ref and no change in 3+ days${due.some((ask) => ask.status === "waiting-for-user") ? ", or waiting on the user that long, so check whether the user already did their part, then" : ", so"} build, park or close ${them} yourself, and ask the user about at most 3 at a time` : "";
   const waiting = open.length - shown.length;
@@ -284,7 +317,7 @@ function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, v
   const check = shown.some(unchecked) ? ` An unchecked row may be done or running already: ${CHECK}` : "";
   const text = [
     `${ASKS_LIST} - ${open.length - parked} open${flagged}.${rotated}${statusTurn ? " Build any summary or status from this list." : ""}${questions}${promises}${check}]`,
-    ...rows(shown, line, statusTurn),
+    ...rows(shown, list.line, statusTurn || durable),
   ].join("\n");
   return { text, shown };
 }

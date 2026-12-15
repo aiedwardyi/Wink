@@ -128,7 +128,7 @@ function page() {
   return { frame, navigation, input, key, click };
 }
 
-it.each(["reload", "error screen"])("restores the same row and offset for this bot only after a %s", async reason => {
+it.each(["reload", "error screen", "separate footer"])("restores the same row and offset for this bot only after a %s", async reason => {
   const open = (bot: string, origin: number) => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     const doc = frame.contentDocument!;
@@ -139,9 +139,17 @@ it.each(["reload", "error screen"])("restores the same row and offset for this b
     list.className = "messages-timeline-scroll";
     Object.defineProperties(list, { clientHeight: { value: 100 }, scrollHeight: { value: 900 } });
     list.scrollTop = 300;
-    const row = list.appendChild(doc.createElement("div"));
-    row.dataset.messageId = "saved-match";
-    row.getBoundingClientRect = () => DOMRect.fromRect({ y: origin - list.scrollTop, height: 50 });
+    const add = (id: string, top: number, height: number, role?: string) => {
+      const row = list.appendChild(doc.createElement("div"));
+      row.dataset.messageId = id;
+      if (role) row.dataset.messageRole = role;
+      row.getBoundingClientRect = () => DOMRect.fromRect({ y: top - list.scrollTop, height });
+    };
+    if (reason === "separate footer") {
+      add("saved-reply", origin - 200, 180, "assistant");
+      add("saved-reply", origin, 24);
+      add("saved-match", origin + 24, 50, "user");
+    } else add("saved-match", origin, 50, "user");
     doc.body.append(list);
     return list;
   };

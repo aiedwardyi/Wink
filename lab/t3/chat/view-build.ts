@@ -71,11 +71,9 @@ export const trialView: Plugin = {
         'import { showSteer } from "/lab/t3/chat/view.tsx";\nimport { CornerUpRight } from "lucide-react";\n' + source;
     }
     if (id.endsWith("/src/components/PendingApproval.tsx")) {
-      source = replaceOnce(source, "const dispatch = useStoreDispatch();", "$&\nconst { sending } = useActivity(threadId);");
+      source = replaceOnce(source, "const [sending, setSending] = useState(false);",
+        "const [waiting, setSending] = useState(false);\nconst activity = useActivity(threadId);\nconst sending = waiting || activity.sending === pending.requestId;");
       source = replaceOnce(source, 'message: behavior === "deny" ? "Denied by the user." : undefined,', "");
-      for (const key of ["allow", "deny"]) {
-        source = replaceOnce(source, 'key="' + key + '"', "$& disabled={sending === pending.requestId}");
-      }
       return 'import { useActivity } from "/lab/t3/chat/activity.ts";\n' + source;
     }
   },

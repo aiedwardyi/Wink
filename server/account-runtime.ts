@@ -41,9 +41,6 @@ export function createAccountRuntime(deps: {
       if (!activeOnly && deps.accounts.defaultFor(deps.accounts.get(id)?.of ?? id) === id) return "Main";
       if ([...starting].some((hold) => hold.id === id && hold.generation === (deps.accounts.get(id)?.generation ?? 0))) return "starting turn";
       if (deps.providers.inUse(id)) return "provider reload hold";
-      const busy = deps.registry.accountBusyReason(id);
-      if (busy) return busy;
-      if (deps.usage.busy(id)) return "usage read";
       for (const bot of deps.store.bots) {
         const selected = bots.references(bot, id);
         const captured = deps.providers.current(bot.activeThreadId ?? bot.threadId);
@@ -57,8 +54,12 @@ export function createAccountRuntime(deps: {
           if (adapter?.hasBackgroundWork?.(task.threadId)) return `task ${task.threadId} background work`;
         }
       }
+      // Sign-out can ignore a second short job after waiting for the first.
+      const busy = deps.registry.accountBusyReason(id);
+      if (busy) return busy;
       const panes = activeOnly ? 0 : await livePaneCount(deps.terminal(), id);
-      return panes > 0 && `${panes} live pane${panes === 1 ? "" : "s"}`;
+      if (panes > 0) return `${panes} live pane${panes === 1 ? "" : "s"}`;
+      return deps.usage.busy(id) && "usage read";
     },
     invalidate: (id) => {
       deps.registry.invalidateAccount(id);

@@ -84,6 +84,22 @@ afterEach(() => {
 });
 
 describe("nextOccurrence", () => {
+  it("keeps a one-minute interval on its original cadence across late ticks and restarts", async () => {
+    const h = harness(1_000_000);
+    const input = { name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } } as const;
+    for (const minutes of [0, -1, 1.5]) {
+      expect(() => h.manager.create({ ...input, schedule: { type: "interval", minutes } })).toThrow();
+    }
+    const routine = h.manager.create(input);
+    expect(routine.nextRunAt).toBe(1_060_000);
+    h.setNow(1_135_000);
+    const restored = new RoutineManager(h.options);
+    await restored.tick();
+    expect(restored.listRuns().map(run => run.scheduledFor)).toEqual([1_120_000]);
+    expect(restored.listRoutines()[0]?.nextRunAt).toBe(1_180_000);
+    expect(nextOccurrence({ type: "interval", minutes: 120 }, 0)).toBe(7_200_000);
+  });
+
   it("finds the next selected weekday in local wall-clock time", () => {
     const monday = new Date(2026, 7, 17, 10, 0, 0).getTime();
     const next = nextOccurrence({ type: "daily", time: "09:30", weekdays: [1, 3] }, monday)!;

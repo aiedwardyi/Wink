@@ -262,6 +262,52 @@ async function joinedTeam(name = "Mina") {
 }
 
 describe("teammate and the real door", () => {
+  it("recovers a joined helper after the relay loses the reservation reply", async () => {
+    const { callTool } = await import("../drivers/terminal-proxy.ts");
+    const { setMyRoomBotTurn } = await import("./joined.ts");
+    const { rememberHelperOrigin, helperOrigin } = await import("./helper-origin.ts");
+    const { c, roomId } = await joinedTeam();
+    const added = await c.addBot(roomId, "desk", "Helper", "white");
+    if (!added.ok) throw new Error(added.error);
+    const id = added.value.id;
+    await vi.waitFor(() => expect(c.room(roomId)?.state?.teamBots).toContainEqual(expect.objectContaining({ id })));
+    setMyRoomBotTurn(roomId, id, "shared", 1);
+    const config = { platform: "win32" as const, sharedRoom: true, requestId: "first", botId: "desk", host: "http://bridge", token: "test", harness: "http://fixture", commsToken: "scoped" };
+    const opens: string[] = [];
+    let lost: string | undefined;
+    const fetcher: typeof fetch = async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/helper-jobs")) {
+        const result = await c.helperPost("desk", "shared", { ...body, pc: "Home" });
+        if (result && "run" in result) {
+          rememberHelperOrigin(result.run, "desk", "shared");
+          if (!lost) {
+            lost = result.run;
+            return new Response(null, { status: 503 });
+          }
+        }
+        return Response.json(result ?? {});
+      }
+      if (String(url).endsWith("/open")) {
+        opens.push(body.helperRun);
+        return Response.json({ sessionId: "pane", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const launch = () => callTool("terminal_spawn", fetcher, config, { label: "review", command: "claude review" });
+    expect((await launch()).isError).toBe(true);
+    expect(lost).toBeTruthy();
+    expect(opens).toEqual([]);
+    expect((await launch()).content[0].text).toContain("Opened pane");
+    expect((await launch()).content[0].text).toContain("No new launch");
+    expect(opens).toEqual([lost]);
+    const origin = helperOrigin(lost!, "desk", "pane")!;
+    for (const event of ["start", "exit"]) {
+      expect(await c.helperPost("desk", origin.thread, { run: lost, pane: origin.pane, event, code: 1 })).toEqual({ ok: true });
+    }
+    await vi.waitFor(() => expect(c.helperRows("desk", "shared")?.[0]?.state).toBe("failed"));
+  });
+
   function ownerCode(roomId: string) {
     const { id, secret } = invites.ownerRoomCode(roomId, device);
     return `wkr1:${HOST}:${id}.${secret}`;
@@ -1159,6 +1205,15 @@ describe("bots in two homes hand work to each other", () => {
     home.c.stop();
   });
 
+  it("tells a teammate's PC which requests a host bot's answer took along, as a field on its line", async () => {
+    const home = await homes(() => "Booked.", () => "Done.");
+    setPersonWorks(home.roomId, roomPeople(home.roomId)[0]!.id, true);
+    const { entry } = hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando book Mapo");
+    await until(() => joinedEntries(home.roomId, 100).some((line) => line.text === "Booked."));
+    expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Booked.", requestIds: [entry.id] });
+    home.c.stop();
+  });
+
   it("tells a teammate's PC who stopped an ask, as a field beside today's words", async () => {
     const home = await homes(() => "", () => "Done.");
     hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando deploy");
@@ -1211,6 +1266,7 @@ describe("bots in two homes hand work to each other", () => {
       },
       connectorThread: () => ({}),
       botOutputRoots: () => [folder],
+      readOnlyTurn: () => false,
       captureRoomPicture: (_bot: BotRecord, thread: string) => home.turns.capturePicture(thread),
     } as unknown as Parameters<typeof createInternalRoutes>[0]);
     const res = { writeHead: vi.fn(), end: vi.fn() };
@@ -1330,7 +1386,7 @@ describe("bots in two homes hand work to each other", () => {
       "스타줌: Done: Sat 7:30 at Mapo. @Edward @JJ",
     ]);
     expect(joinedLog()).toEqual(log());
-    expect(prompts[0]).toContain('"Rando" ("Edward"\'s bot) asked you: @\u200B스타줌 Edward is free Sat after 6');
+    expect(prompts[0]).toContain('"Rando" ("Edward"\'s bot) asked you: "@\u200B스타줌 Edward is free Sat after 6');
   });
 
   it("answers the host's @ on the teammate's PC, and runs a teammate's two asks in a row", async () => {

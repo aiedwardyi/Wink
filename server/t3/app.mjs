@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { json, readBody } from "../http-helpers.ts";
 import { turnIndex } from "../turn-index.ts";
+import { isWakeNote } from "../pane-wake.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { createChat } from "./chat.mjs";
 import { createEngine } from "./engine.mjs";
@@ -129,7 +130,7 @@ export function createApp(options, services = { openTools, startHost }) {
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
     const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current, sending, page,
-      omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), rights: starts.rights,
+      omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), rights: starts.rights, screenJoined: starts.joined,
       emit(frame, page, runId) {
         if ((frame.kind === "bot" && !frame.bot.busy) ||
             (frame.event?.type === "turn.completed" && !frame.retrying && !chat.snapshot().bots[0].busy)) idle(bot);
@@ -264,6 +265,7 @@ export function createApp(options, services = { openTools, startHost }) {
       if (thread && action === "/turns") return json(res, 200, turns(current));
     }
     if (!match) throw new Refusal(404, "Unknown chat route");
+    const nativeRun = stopping && starts.nativeRun();
     const body = await readBody(req, 512000);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Refusal(400, "Expected JSON");
     const legacy = !url.pathname.startsWith("/api/t3/");
@@ -289,6 +291,10 @@ export function createApp(options, services = { openTools, startHost }) {
       if (!thread) {
         if (method === "PATCH" && !action) return chat.patch(body);
         if (method === "POST" && action === "/interrupt") {
+          if (legacy && !headers["x-trial-message"] && nativeRun) {
+            if (body.threadId !== undefined && body.threadId !== threadId) throw new Refusal(409, "Wrong thread");
+            return { stopped: await starts.interrupt(chat, nativeRun), returned: [] };
+          }
           const target = headers["x-trial-message"] ?? (legacy && chat.snapshot().bots[0].trialMessage);
           return chat.stop(target, body, false, page);
         }
@@ -330,6 +336,11 @@ export function createApp(options, services = { openTools, startHost }) {
   }
   function launch(threadId, row) {
     if (closing) return;
+    // A screen send does not carry pending notes in its prompt.
+    if (options.record && isWakeNote(row)) {
+      const bot = options.lookup(threadId, true);
+      if (bot) options.record.store.holdPaneNotes(bot.id, threadId, [row.id]);
+    }
     void chats.get(threadId)?.then(({ chat }) => chat.launch(row)).catch(() => {});
   }
   function reply(threadId, id, from, text) {

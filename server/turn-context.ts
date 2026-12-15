@@ -1,10 +1,13 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-/** Only typed turns can consume user-only notices and recall. */
+/** Only typed turns can consume user-only notices. */
 export function turnStartedByUser(opts?: { automationSource?: string; commsDepth?: number; cardContinuation?: boolean }): boolean {
   return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
 }
-
+/** Auto can recall context on its own turns, never on behalf of a peer or guest. */
+export function autoOwnerTurn(bot: { autoApprove?: boolean }, opts?: { commsDepth?: number; guest?: unknown; readOnly?: boolean; webReader?: boolean }): boolean {
+  return !!bot.autoApprove && !opts?.commsDepth && !opts?.guest && !opts?.readOnly && !opts?.webReader;
+}
 
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
@@ -733,7 +736,7 @@ function formatTaskRecordFields(
   const valueBudget = Math.max(24, Math.floor((limit - header.length - fields.length) / Math.max(1, fields.length)) - 16);
   return redactSecretsInText([
     header,
-    ...fields.map(([label, value]) => `${label}: ${compactValue(value, valueBudget)}`),
+    ...fields.map(([label, value]) => `${label}: ${label === "Plan" ? value : compactValue(value, valueBudget)}`),
   ].join("\n"));
 }
 
@@ -759,7 +762,7 @@ export function taskRecordBlock(
   options?: TaskRecordBlockOptions,
 ): string {
   const fields = taskRecordFields(record, maxCharacters, options);
-  const asks = asksBlock(record.asks, options?.now ?? Date.now(), options?.allAsks);
+  const asks = asksBlock(record.asks, options?.now ?? Date.now(), options?.allAsks, true);
   return asks ? `${fields}\n${asks}` : fields;
 }
 

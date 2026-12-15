@@ -6,7 +6,7 @@ import { reactionSystemGuidance, reactionToolGuidance } from "../../shared/react
 import { peerAgentsSystemPrompt } from "../chief-of-staff.ts";
 import { CREDENTIAL_PROMPT } from "../wink-guide.ts";
 import { renderSkillInstructions, selectBundledSkills } from "../skill-library.ts";
-import { TASK_ASKS_PROMPT } from "../task-asks.ts";
+import { TASK_STATE_GUIDANCE } from "../task-asks.ts";
 import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { createMemoryPass } from "../memory-pass.ts";
 import { captureReplyPictures } from "../reply-pictures.ts";
@@ -48,7 +48,7 @@ function fixture() {
     projectFolderPrompt: () => " folder hint", projectNotesPrompt: () => " notes hint", aboutYouPrompt: () => " about hint",
     ensureWorkspace: () => folder, memorySystemPrompt: () => " memory hint", memoryNotesEnabled: () => true, cfg: {},
     keepGoing: { rules: () => " agentic hint" }, detailedRepliesEnabled, CREDENTIAL_PROMPT,
-    ROUTINE_GUIDANCE: "routine hint", TASK_STATE_GUIDANCE: TASK_ASKS_PROMPT, SHOW_IMAGE_GUIDANCE: "picture hint",
+    ROUTINE_GUIDANCE: "routine hint", TASK_STATE_GUIDANCE, SHOW_IMAGE_GUIDANCE: "picture hint",
     ALWAYS_REPLY_INSTRUCTIONS: " short reply", DETAILED_REPLY_INSTRUCTIONS: " long reply", DEFAULT_RULES: " default rules",
     setImmediate: (fn: () => void) => fn(),
   };
@@ -80,7 +80,7 @@ it("puts the classic guidance in order with one task rule and the project skill 
   writeFileSync(join(dir, "skills.json"), JSON.stringify({ "sample-skill": { description: "Test", enabled: true } }));
   const prompt = bindings().context(bot);
   const parts = [reactionSystemGuidance(true), "folder hint", "notes hint", CREDENTIAL_PROMPT,
-    "routine hint", "call wake_me", TASK_ASKS_PROMPT, reactionToolGuidance(), "picture hint",
+    "routine hint", "call wake_me", TASK_STATE_GUIDANCE, reactionToolGuidance(), "picture hint",
     "short reply", "default rules", "What you can do here", "terminals; other bots and tasks", "agentic hint", "about hint", "memory hint",
     "Imported skills", "sample-skill", "<harness_playbook>"];
   let index = -1;
@@ -88,7 +88,7 @@ it("puts the classic guidance in order with one task rule and the project skill 
     index = prompt.indexOf(part, index + 1);
     expect(index, part).toBeGreaterThanOrEqual(0);
   }
-  expect(prompt.split(TASK_ASKS_PROMPT)).toHaveLength(2);
+  expect(prompt.split(TASK_STATE_GUIDANCE)).toHaveLength(2);
   expect(prompt).not.toMatch(/reports hint|report_issue|에디에게 보내|Eddie|send a report/i);
   expect(prompt).toBe(bindings({ teamReports: { prompt: () => "" } }).context(bot));
   expect(prompt).toContain(JSON.stringify(join(workspaceDir(bot.id), "skills")));
@@ -118,14 +118,18 @@ it("reads Longer Replies again for the next message", () => {
 
 it("follows the bot's visible team, terminal, approval and Agentic Mode", () => {
   const { bindings, bot, store } = fixture();
+  bot.section = bot.id;
   const peer = store.createBot({ name: "Robin" }, { seedMessages: false });
+  peer.section = bot.id;
   const { context } = bindings();
   bot.autoApprove = true;
-  expect(context(bot)).toContain(peerAgentsSystemPrompt());
+  expect(context(bot)).toContain(peerAgentsSystemPrompt(false, true));
   expect(context(bot)).toContain("without asking");
   bot.chiefOfStaff = true;
   expect(context(bot)).toContain(peer.name);
   peer.hidden = true;
+  bot.chiefOfStaff = false;
+  expect(context(bot)).toContain("create_bot");
   bot.autoApprove = false;
   bot.shareTerminalWithChat = false;
   const text = bindings({ keepGoing: { rules: () => "" } }).context(bot);
@@ -134,13 +138,13 @@ it("follows the bot's visible team, terminal, approval and Agentic Mode", () => 
   expect(text).not.toMatch(/Robin|<harness_playbook>|agentic hint/);
 });
 
-it("answers another bot without messaging its team again", () => {
+it("keeps teammate tools available on a delegated turn without exposing the owner roster", () => {
   const { bindings, bot, store } = fixture();
   bot.chiefOfStaff = true;
   store.createBot({ name: "Robin" }, { seedMessages: false });
   const text = bindings({ turnRegistry: { current: () => ({ depth: 1 }) } }).context(bot);
-  expect(text).toContain("This turn answers another bot's request, so you can't message bots from it. Your reply goes back as the answer.");
-  expect(text).not.toMatch(/Robin|ask_bot|delegate_bot|list_bots/);
+  expect(text).toContain(peerAgentsSystemPrompt());
+  expect(text).not.toMatch(/Robin|can't message bots/);
 });
 
 it("allows owner memory edits and keeps read-only turns read-only", () => {

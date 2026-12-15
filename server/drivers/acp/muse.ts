@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
-import { augmentedPath, resolveCliSpawn } from "../../env-path.ts";
-import { wslProbeAllowed } from "../../wsl-gate.ts";
+import { augmentedPath, resolveCliSpawn, splitCliString } from "../../env-path.ts";
+import { isWslCommand, wslProbeAllowed } from "../../wsl-gate.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 
@@ -75,7 +75,7 @@ export function museSignInCommand(_platform: NodeJS.Platform = process.platform)
 /** win32 fallback for a bare CLI when the native launcher is unavailable. An
  * already-wrapped CLI yields null (nothing to fall back to). */
 export function museWslFallbackCli(cli: string): string | null {
-  return /^\s*wsl(\.exe)?(\s|$)/i.test(cli) ? null : `wsl ${cli.trim()}`;
+  return isWslCommand(cli) ? null : `wsl ${cli.trim()}`;
 }
 
 /** The WSL-side bare name this resolver understands. Only exactly `muse`,
@@ -83,7 +83,8 @@ export function museWslFallbackCli(cli: string): string | null {
  * user's explicit spelling and is probed as-is, never reinterpreted. */
 function wslMuseName(cli: string): string | null {
   if (/^muse$/i.test(cli.trim())) return "muse";
-  return /^\s*wsl(\.exe)?\s+muse\s*$/i.test(cli) ? "muse" : null;
+  const [, target, ...args] = splitCliString(cli);
+  return isWslCommand(cli) && target?.toLowerCase() === "muse" && args.length === 0 ? "muse" : null;
 }
 
 /** Resolve `muse` inside WSL to an absolute Linux path (`wsl /abs/path`).

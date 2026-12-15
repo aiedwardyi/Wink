@@ -138,6 +138,11 @@ beforeAll(async () => {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: "unauthorized" }));
     }
+    if (req.method === "POST" && req.url === "/api/internal/helper-jobs") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ helpers: [{ id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120 }] }));
+      return;
+    }
     if (req.method === "GET" && req.url?.startsWith("/api/internal/agents")) {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(
@@ -335,6 +340,10 @@ beforeAll(async () => {
       req.on("end", () => {
         lastRoutineRequestBody = JSON.parse(data);
         res.writeHead(201, { "content-type": "application/json" });
+        if (lastRoutineRequestBody.routine?.name === "Immediate") {
+          res.end(JSON.stringify({ applied: true, resultId: "routine-new" }));
+          return;
+        }
         res.end(JSON.stringify({ requestId: "routine-request-1", summary: "Weekdays at 09:00 (Asia/Kolkata)" }));
       });
       return;
@@ -850,7 +859,7 @@ describe("agents-proxy MCP surface", () => {
     expect(JSON.stringify(create.inputSchema)).not.toMatch(/"oneOf"|"anyOf"|"allOf"|"const"/);
     expect(schedule.type).toBe("object");
     expect(schedule.required).toEqual(["type"]);
-    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily"]);
+    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "interval"]);
     expect(schedule.properties.weekdays.items.enum).toEqual([
       "monday",
       "tuesday",
@@ -860,7 +869,13 @@ describe("agents-proxy MCP surface", () => {
       "saturday",
       "sunday",
     ]);
-    expect(create.description).toContain("does NOT enable");
+    expect(create.description).toContain("Auto applies immediately");
+  });
+
+  it("checks a group job without terminal access or a new tool grant", async () => {
+    const res = await callTool("list_bots", { jobId: "two" });
+    expect(JSON.parse(res.result.content[0].text)).toEqual([{ id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120 }]);
+    expect(lastAuth).toBe(`Bearer ${TOKEN}`);
   });
 
   it("list_bots renders the roster and authenticates with the shared token", async () => {
@@ -914,11 +929,11 @@ describe("agents-proxy MCP surface", () => {
     expect(res.result.isError).toBeFalsy();
   });
 
-  it("surfaces the harness's depth refusal as a tool error", async () => {
-    askResponse = { error: "message chains are limited to one hop" };
+  it("surfaces the harness's loop refusal as a tool error", async () => {
+    askResponse = { error: "turn budget exhausted" };
     const res = await callTool("ask_bot", { bot_id: "bot-helper", message: "ping" });
     expect(res.result.isError).toBe(true);
-    expect(res.result.content[0].text).toContain("one hop");
+    expect(res.result.content[0].text).toContain("budget exhausted");
   });
 
   it.each([
@@ -950,10 +965,10 @@ describe("agents-proxy MCP surface", () => {
   });
 
   it("returns queue refusal guidance to the agent as a tool error", async () => {
-    delegateResponse = { error: "message chains are limited to one hop" };
+    delegateResponse = { error: "turn budget exhausted" };
     const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this" });
     expect(res.result.isError).toBe(true);
-    expect(res.result.content[0].text).toContain("limited to one hop");
+    expect(res.result.content[0].text).toContain("budget exhausted");
   });
 
   it("lets a Chief create a bounded specialist through the harness", async () => {
@@ -1258,7 +1273,15 @@ describe("agents-proxy MCP surface", () => {
     expect(missing.result.isError).toBe(true);
   });
 
-  it("proposes a weekly routine through a confirmation-only request", async () => {
+  it("reports an applied routine without telling the bot to wait", async () => {
+    const res = await callTool("propose_routine", {
+      name: "Immediate", instructions: "Check", schedule: { type: "interval", minutes: 5 },
+    });
+    expect(res.result.content[0].text).toContain("routine-new");
+    expect(res.result.content[0].text).not.toMatch(/wait|confirm/i);
+  });
+
+  it("reports the confirmation card when a routine needs approval", async () => {
     lastRoutineRequestBody = null;
     const res = await callTool("propose_routine", {
       name: "Morning brief",
@@ -1352,16 +1375,22 @@ describe("agents-proxy MCP surface", () => {
     expect(lastRoutineRequestBody.routine.schedule).toEqual({ type: "weekly", time: "09:00", weekdays: ["monday"] });
   });
 
+  it("accepts interval schedules in minutes or hours", async () => {
+    await callTool("propose_routine", { name: "Check", instructions: "Check.", schedule: { type: "interval", minutes: 1 } });
+    expect(lastRoutineRequestBody.routine.schedule).toEqual({ type: "interval", minutes: 1 });
+    await callTool("propose_routine_action", { routine_id: "routine-1", action: "update", changes: { schedule: { type: "interval", hours: 2 } } });
+    expect(lastRoutineRequestBody.changes.schedule).toEqual({ type: "interval", minutes: 120 });
+  });
+
   it("answers unsupported schedules with instructions, before calling the harness", async () => {
     lastRoutineRequestBody = null;
     const interval = await callTool("propose_routine", {
       name: "Interval",
       instructions: "x.",
-      schedule: { type: "interval", minutes: 30 },
+      schedule: { type: "interval", minutes: 0 },
     });
     expect(interval.result.isError).toBe(true);
-    expect(interval.result.content[0].text).toContain("sub-day intervals");
-    expect(interval.result.content[0].text).toContain('"type":"daily"');
+    expect(interval.result.content[0].text).toContain("positive whole");
 
     const noDays = await callTool("propose_routine", {
       name: "NoDays",
@@ -1460,17 +1489,9 @@ describe("agents-proxy identity gate", () => {
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(DEFAULT_TOOL_NAMES);
   });
 
-  it.each([1, 2])("lists only safe peer tools at depth %s", async (depth) => {
-    const { list } = await probeWithIdentity({ OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: String(depth), OMB_TEAM_REPORTS: "1" });
-    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      "check_delegation", "list_bots", "list_routines", "update_task_state", "wait_delegation",
-    ]);
-  });
-
-  it.each(["ask_bot", "delegate_bot", "create_bot", "create_channel", "ask_user", "react", "show_image", "generate_image", "call_api", "request_credential", "propose_routine", "propose_routine_action", "wake_me", "set_keep_going", "report_issue", "post_to_group"])("refuses %s from a peer turn before calling the harness", async (name) => {
-    const { call } = await probeWithIdentity({ OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: "1", OMB_TEAM_REPORTS: "1" }, name);
-    expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toContain("unavailable in peer turns");
+  it.each([1, 2])("lists the same tools at peer depth %s", async (depth) => {
+    const { list } = await probeWithIdentity({ OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: String(depth) });
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(DEFAULT_TOOL_NAMES);
   });
 
   it.each([
@@ -1583,12 +1604,10 @@ describe("agents-proxy catalog", () => {
     expect(gateway.call.result.isError).toBe(true);
   });
 
-  it.each([1, 2])("offers no catalog at depth %s, where no folded tool is allowed", async (depth) => {
+  it.each([1, 2])("offers the catalog at peer depth %s", async (depth) => {
     const { list, call } = await probeWithIdentity(identity(depth), "find_wink_tool", { query: "routine bot image api credential" });
-    expect(names(list).sort()).toEqual(["check_delegation", "list_bots", "update_task_state", "wait_delegation", "list_routines"].sort());
-    expect(JSON.parse(call.result.content[0].text).tools).toEqual([]);
-    const refused = await probeWithIdentity(identity(depth), "call_wink_tool", { name: "create_bot", arguments: { name: "X", role: "Y", instructions: "Z" } });
-    expect(refused.call.result.isError).toBe(true);
+    expect(names(list)).toContain("call_wink_tool");
+    expect(JSON.parse(call.result.content[0].text).tools.length).toBeGreaterThan(0);
   });
 
   it("keeps missing grants, unknown names and recursive calls closed", async () => {
@@ -1666,18 +1685,9 @@ describe("agents-proxy verify_site", () => {
     expect(names(list).sort()).toEqual(expected.sort());
   });
 
-  it.each<Record<string, string>>([{ OMB_TEAM_REPORTS: "0", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1" }])("keeps the five peer tools and never lists verify_site at depth > 0 (%o)", async (flags) => {
-    const { list, call } = await probe(identity(1, flags), "verify_site", { entry: "site" });
-    expect(names(list).sort()).toEqual(["check_delegation", "list_bots", "list_routines", "update_task_state", "wait_delegation"]);
-    expect(call.result?.isError ?? call.error).toBeTruthy();
-  });
-
-  it("refuses a direct peer call before calling the harness", async () => {
-    lastVerify = null;
-    const { call } = await probe(identity(1, { OMB_LIVE_VERIFY: "1" }), "verify_site", { entry: "site" });
-    expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toContain("unavailable in peer turns");
-    expect(lastVerify).toBeNull();
+  it("offers verification on peer turns when enabled", async () => {
+    const { list } = await probe(identity(1, { OMB_LIVE_VERIFY: "1" }), "verify_site", { entry: "site" });
+    expect(names(list)).toContain("verify_site");
   });
 
   it.each([
@@ -1725,12 +1735,9 @@ describe("web_read in the agents proxy", () => {
     expect(tool(catalog, "find_wink_tool").description).toContain("web_read");
   });
 
-  it("is not offered on peer turns, so a borrowed reader cannot borrow again", async () => {
-    webReadBodies = [];
-    const { list, call } = await probeWithIdentity(identity(1), "web_read", { url: "https://example.com/" });
-    expect(names(list)).not.toContain("web_read");
-    expect(call.result?.isError ?? call.error).toBeTruthy();
-    expect(webReadBodies).toEqual([]);
+  it("offers web_read to peers", async () => {
+    const { list } = await probeWithIdentity(identity(1), "web_read", { url: "https://example.com/" });
+    expect(names(list)).toContain("web_read");
   });
 
   it("reads on a turn another person started, but never borrows the host's other bots", async () => {

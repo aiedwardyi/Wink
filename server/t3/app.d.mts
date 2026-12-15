@@ -16,6 +16,7 @@ export function createApp(options: {
   root: string;
   record?: ChatRecord;
   writers?: Map<string, string>;
+  retainAccount?: (id: string) => () => void;
   occupied?: (id: string, threadId: string) => boolean;
   busyRejection?: (reason: string) => Error;
   media?: { save: (meta: { name: string; mimeType: string; sizeBytes: number }, bytes: Buffer) => string;

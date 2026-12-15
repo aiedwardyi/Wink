@@ -3,7 +3,7 @@ import { Check, Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 import { pickerColumn, pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerCell, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
-import { chipEffortLabel, chipEffortShortLabel, modelFamilyAccent } from "@/lib/model-chip";
+import { chipEffortLabel, chipEffortShortLabel, engineBadgeText, modelFamilyAccent } from "@/lib/model-chip";
 import { dialPrice, dialScore, dialTier } from "@/lib/model-dial";
 import { effortHeat } from "@/lib/effort-heat";
 import { pickerPrice } from "@/lib/model-index";
@@ -20,7 +20,7 @@ import {
   QUICK_MAX_SPARK_STAGGER_MS, QUICK_MAX_SWEEP_MS, QUICK_OPEN_MS, QUICK_OUT_EASE, QUICK_POP_MS,
   QUICK_SPRING, QUICK_THUMB_MS,
 } from "@/lib/motion-character";
-import { EngineSetup, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, engineBadge, engineChecking, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { PickerStyleButton } from "./PickerStyleStrip";
 import { shortcutCode } from "@/lib/shortcuts";
@@ -231,7 +231,7 @@ export function QuickModelPicker({
   onCloseStyle: () => void;
   onClose: (returnFocus?: "trigger" | "composer" | "none") => void;
   onCommit: (next: ModelSelection) => void;
-  refreshInstances: () => Promise<void>;
+  refreshInstances: (mode?: "passive") => Promise<void>;
   selection: ModelSelection;
 }) {
   const { t } = useI18n();
@@ -288,7 +288,7 @@ export function QuickModelPicker({
   const activeAccent = modelFamilyAccent(selectedRow?.instance.driverKind);
   const viewedAccent = modelFamilyAccent(viewedRow?.instance.driverKind);
 
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => !engineChecking(row.instance) && (engineOffline(row.instance) || needsSignIn(row.instance));
 
   const hovered = hoverIdx !== null ? viewedRow?.cells[hoverIdx] : undefined;
   const preview = viewedRow && hovered ? nextSelectionForCell(viewedRow, hovered, selection, selectedRow) : selection;
@@ -321,7 +321,7 @@ export function QuickModelPicker({
     if (closing) return;
     cardRef.current?.focus({ preventScroll: true });
     // After the entrance, so its first frames are not shared with the refresh.
-    const timer = window.setTimeout(() => void refreshInstances(), QUICK_OPEN_MS);
+    const timer = window.setTimeout(() => void refreshInstances("passive"), QUICK_OPEN_MS);
     const update = () => setSpot(placeQuickPopover(triggerRef.current));
     window.addEventListener("resize", update);
     return () => {
@@ -548,7 +548,7 @@ export function QuickModelPicker({
                 aria-selected={viewed}
                 data-locked={isLocked || undefined}
                 className="quick-lab-btn"
-                title={isLocked ? `${row.label} - ${t("model.signInRequired")}` : row.label}
+                title={isLocked ? `${row.label} - ${engineBadgeText(row.instance.snapshot, engineBadge(row.instance), t)}` : row.label}
                 onClick={() => { setViewedLabId(row.instance.instanceId); setHoverIdx(null); }}
               >
                 <ProviderBrandMark driverKind={row.instance.driverKind} size={13} />
@@ -624,7 +624,8 @@ export function QuickModelPicker({
             })}
           </div>
         )}
-        {viewedBlocked && viewedRow && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
+        {viewedBlocked && viewedRow && engineBadge(viewedRow.instance) === "unavailable" && <div role="status" title={viewedRow.instance.snapshot.reason} className="quick-setup-wrap">{t("engines.unavailable")}</div>}
+        {viewedBlocked && viewedRow && (needsCli(viewedRow.instance) || needsSignIn(viewedRow.instance)) && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
       </div>
 
       <div

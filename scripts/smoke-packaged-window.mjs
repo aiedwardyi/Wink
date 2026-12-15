@@ -230,6 +230,25 @@ async function exercise(client, restart) {
   }
 }
 
+// The app's own output is out of sight here. Show what was on screen and in its log before the folder goes.
+async function explain(client) {
+  const frames = await client?.evaluate(() => ({
+    window: document.body?.innerText.replace(/\s+/g, " ").slice(0, 600),
+    chats: Array.from(document.querySelectorAll("iframe[data-t3-screen]"), frame => {
+      const page = frame.contentDocument;
+      return { bot: frame.dataset.t3Screen, hidden: frame.inert, address: page?.location.pathname.slice(0, 60),
+        state: page?.readyState, text: page?.body?.innerText.replace(/\s+/g, " ").slice(0, 300),
+        waiting: page?.defaultView?.performance.getEntriesByType("resource").length };
+    }),
+  })).catch(error => error.message);
+  console.error("What the window showed: " + JSON.stringify(frames ?? "no window", null, 1));
+  for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || entry.name !== "server.log") continue;
+    const lines = fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8").trim().split("\n");
+    console.error("The end of its log:\n" + lines.slice(-80).join("\n"));
+  }
+}
+
 async function launch(restart) {
   const file = path.join(root, "sessionData", "DevToolsActivePort");
   if (fs.existsSync(file)) fs.unlinkSync(file);
@@ -254,6 +273,10 @@ async function launch(restart) {
   try {
     await Promise.race([run(), done.then(() => { throw new Error("Wink closed early"); }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Wink stopped responding")), 95000); })]);
+  } catch (error) {
+    await Promise.race([explain(client), new Promise(resolve => setTimeout(resolve, 10000))])
+      .catch(failed => console.error("The app's state could not be read: " + failed.message));
+    throw error;
   } finally {
     clearTimeout(timer);
     const stop = setTimeout(() => proc.kill(), 20000);

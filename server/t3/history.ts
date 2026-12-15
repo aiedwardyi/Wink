@@ -15,6 +15,19 @@ import { chatFolder } from "./record-file.ts";
 export { chatFolder };
 type Frame = { kind: string; message?: Row; event?: { type: string; streamKind?: string; delta?: string } };
 
+// The screen folds reports into the launch row. Keep their original rows on the reply's branch.
+function linkWorkerNotes({ store, threadId }: Destination, row: Row) {
+  const head = store.activeLeaf(threadId);
+  if (!head || head === row.parentId || head === row.id) return;
+  for (const note of store.activePathBack(threadId)) {
+    if (note.kind !== "note" || !note.workerSessionId) return;
+    if (note.parentId === row.parentId) {
+      row.parentId = head;
+      return;
+    }
+  }
+}
+
 export async function recoverChatRecords(root: string, record: ChatRecord) {
   if (!existsSync(join(root, "chats"))) return;
   for (const bot of record.store.bots) {
@@ -72,9 +85,14 @@ function createHistory(root: string, destination?: Destination) {
     return row && JSON.parse(String(row.body));
   }
   function react(row: Row, emoji: string, by: string) {
-    const reactions = toggledReactions(row.reactions, emoji, by);
-    record({ kind: "message.patch", message: { ...row, reactions } });
-    row.reactions = reactions;
+    copy?.drain();
+    const current = destination ? destination.store.row(destination.threadId, row.id) : row;
+    if (!current) return false;
+    const shown = (destination?.clientMessage ?? redactBotAuthored)(current);
+    const reactions = toggledReactions(current.reactions, emoji, by);
+    record({ kind: "message.patch", message: { ...shown, reactions } });
+    Object.assign(row, shown, { reactions });
+    return true;
   }
   const read = (key: string) => JSON.parse(String(get.get(key)?.body ?? "null"));
   function rows(): Row[] {
@@ -84,6 +102,7 @@ function createHistory(root: string, destination?: Destination) {
     const { event, kind } = frame;
     if (frame.message && ["message", "message.patch", "message.deleted"].includes(kind)) {
       copy?.drain();
+      if (destination && kind === "message") linkWorkerNotes(destination, frame.message);
       if (copy && kind === "message" && frame.message.role === "user") {
         // A legacy queue can have recorded this line already. Its attachment,
         // timestamp and receipt belong in the native snapshot as well.

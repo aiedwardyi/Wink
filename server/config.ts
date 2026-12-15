@@ -84,7 +84,7 @@ const featureConfigSchema = z.object({
   memoryNotes: z.boolean().optional(),
   /** Experimental dial view of the model picker. Off unless explicitly enabled. */
   modelDial: z.boolean().optional(),
-  /** One solved Forum fix before a typed turn. Off unless explicitly enabled. */
+  /** One solved Forum fix before a typed or Auto turn. Off unless explicitly enabled. */
   forumRecall: z.boolean().optional(),
 });
 const instanceConfigSchema = z.object({

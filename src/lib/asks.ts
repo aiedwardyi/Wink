@@ -15,10 +15,12 @@ const Ask = z.object({
   status: z.string().transform((status) => status.replace(/_/g, "-")).pipe(z.enum(ASK_STATUSES)),
   ref: z.string().optional(),
   kind: z.string().optional(),
-}).transform(({ text, ask, at, when, status, ref, kind }) => {
+  matchKey: z.string().optional(),
+}).transform(({ text, ask, at, when, status, ref, kind, matchKey }) => {
   const out: Ask = { text: (text ?? ask ?? "").trim(), at: at ?? when ?? NaN, status };
   if (ref) out.ref = ref;
   if (kind === "question") out.question = true;
+  if (matchKey) out.matchKey = matchKey;
   return out;
 }).refine((ask) => ask.text !== "" && Number.isFinite(ask.at));
 
@@ -29,6 +31,8 @@ export interface Ask {
   ref?: string;
   /** the bot's own question the user skipped, not something they asked for */
   question?: true;
+  /** the full words' identity of a clipped ask: two asks of one update can share a time and clipped text */
+  matchKey?: string;
 }
 
 const CLOSED: ReadonlySet<AskStatus> = new Set(["done", "declined"]);

@@ -1,7 +1,7 @@
 import { sectionPeers } from "../../shared/chat-mentions.ts";
 import { savedKeysPrompt } from "../../shared/credential-request.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../../shared/reactions.ts";
-import { ANSWERING_BOT, chiefOfStaffSystemPrompt, peerAgentsSystemPrompt } from "../chief-of-staff.ts";
+import { chiefOfStaffSystemPrompt, peerAgentsSystemPrompt } from "../chief-of-staff.ts";
 import type { AppConfig } from "../config.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { slimStaticText } from "../drivers/tool-catalog.ts";
@@ -36,9 +36,10 @@ interface Guidance {
 
 export function chatGuidance(input: Guidance): string {
   const { bot, bots, threadId, integrations, peer } = input;
-  const team = peer ? ANSWERING_BOT : !sectionPeers(bots, bot).length ? ""
-    : bot.chiefOfStaff ? chiefOfStaffSystemPrompt(bot.id, bots, true, openMausStatusSystemPrompt())
-    : peerAgentsSystemPrompt();
+  const canCreate = bot.autoApprove && !input.excluded.has(threadId);
+  const team = !peer && !canCreate && !sectionPeers(bots, bot).length ? ""
+    : !peer && bot.chiefOfStaff ? chiefOfStaffSystemPrompt(bot.id, bots, true, openMausStatusSystemPrompt())
+    : peerAgentsSystemPrompt(false, canCreate);
   return " " + reactionSystemGuidance(wakesOnThumbsDown(bot, threadId, input.excluded)) +
     input.project +
     (team ? " " + team : "") +

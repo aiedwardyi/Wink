@@ -153,3 +153,26 @@ test("the page's picture request is answered here, and browsing, search, diffs a
     assert.equal(replies.at(-1).exit._tag, "Failure", tag);
   }
 });
+
+for (const source of ["file", "attachment", "saved picture"]) {
+  test(`adding a ${source} link retires expired links even without uploads`, async t => {
+    const cwd = await mkdtemp(join(tmpdir(), "chat-links-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeFile(join(cwd, "note.txt"), "hello");
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const files = screenFiles({ t3ThreadId: "native", current: () => ({ cwd }),
+      media: { picture: () => ({ bytes: PNG, mime: "image/png" }) } });
+    const picture = name => files.project({ _tag: "media-file", threadId: "native", path: "/api/attachments/" + name });
+    const old = await picture("old.png");
+    now = old.expiresAt;
+    files.remember([{ threadId: "native", attachments: [{ id: "wink-new-png" }] }]);
+    const current = source === "file" ? await files.project({ _tag: "workspace-file", threadId: "native", path: "note.txt" })
+      : source === "attachment" ? await picture("current.png") : files.saved({ _tag: "attachment", attachmentId: "wink-new-png" });
+    // Turning the clock back distinguishes a removed entry from one denied only by age.
+    now--;
+    const read = link => files.serve({ method: "GET" }, capture().res, link.relativeUrl);
+    await assert.rejects(read(old), /File unavailable/);
+    await read(current);
+  });
+}

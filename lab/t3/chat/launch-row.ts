@@ -69,8 +69,8 @@ export const launchRows = {
       ["const { workerAt, open, toggle } = useWorkerRows", "const workerAt = useWorkerRows"],
       ["const live = livePanes && worker.run.sessionId", `const own = !worker.run.botId || worker.run.botId === bot.id;
               return <WorkerRow {...worker} livePanes={own ? livePanes : null} onOpenTerminalPane={onOpenTerminalPane} />;`, "\n            }\n            default:"],
-      ["onOpenTerminal, onOpenTerminalPane }: { bot: Bot;", "onOpenTerminal, onOpenTerminalPane, onOpenWorkerLaunch = onOpenTerminalPane }: { bot: Bot;"],
-      ["onOpenTerminalPane?: (sessionId: string) => void }) {", "onOpenTerminalPane?: (sessionId: string) => void; onOpenWorkerLaunch?: (sessionId: string) => void }) {"],
+      ["onOpenTerminalPane, needsConnection: offline", "onOpenTerminalPane, onOpenWorkerLaunch = onOpenTerminalPane, needsConnection: offline"],
+      ["needsConnection?: boolean }) {", "onOpenWorkerLaunch?: (sessionId: string) => void; needsConnection?: boolean }) {"],
       // The isolated host has no terminal endpoint.
       ["const livePanes = useLivePanes(bot.id, !preview &&", "const { livePanes, confirmed } = useLivePanes(bot.id, !!onOpenWorkerLaunch && !preview && !hidden &&"],
       [`onOpenTerminalPane={onOpenTerminalPane}

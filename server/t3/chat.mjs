@@ -9,7 +9,7 @@ import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { chatFolder, history } from "./history.ts";
 import { createWorkers } from "./workers.mjs";
-import { mergeHistory, remoteContext } from "./record.ts";
+import { mergeHistory, remoteContext, withEarlierPlans } from "./record.ts";
 import { installedPlaybookInstructions } from "../installed-playbooks.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { promptWithReply } from "../replies.ts";
@@ -19,8 +19,9 @@ import { sameModelSelection } from "../../shared/model-selection.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
 import { botSelection, nativeFrame, nativeMessageId, nativeTurns } from "./screen-turns.mjs";
 import { screenHistory } from "./screen-history.mjs";
+import { readMentionPicks } from "../../shared/chat-mentions.ts";
 import { plainMentions } from "./screen-composer.mjs";
-import { personMessage, providerNotes } from "./pickup.mjs";
+import { mayRecall, personMessage, providerNotes } from "./pickup.mjs";
 import { reason } from "./reason.mjs";
 
 export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, mentions, skills, tasks, sending, pin, emit, screenSent, screenJoined, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights, media, page }) {
@@ -31,7 +32,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
   let connection, chat, screen, request, taskFolder, serviceTurn;
   const pageRows = new WeakMap();
   function save(row, run) { pageRows.set(row, run.id); chat.worker(row); }
-  const native = nativeTurns(store, save, (run, event, error) => {
+  const native = nativeTurns(store, save, (run, event, error, firstInput, exitedHost) => {
     const bot = lookup(threadId, true);
     if (!bot) return;
     const { instanceId } = run.modelSelection;
@@ -43,14 +44,17 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         tool: { name: "error: " + redactSecretsInText(error), ok: false, ...(usageLimit && { usageLimit }) } }, run);
     }
     if (event.type === "turn.completed") {
-      frame.inputId = nativeMessageId({ threadId: run.threadId, messageId: run.userMessageId });
-      getHost()?.ended?.(threadId, event.ok);
+      frame.inputId = nativeMessageId({ threadId: run.threadId, messageId: firstInput });
+      (exitedHost ?? getHost())?.ended?.(threadId, event.ok, frame.inputId);
       tasks?.landed(threadId, frame.inputId, event.ok);
     }
     emit(frame);
     if (event.type === "turn.completed") settle();
-  }, { botId, threadId }, page);
-  const workers = createWorkers(botId, threadId, row => chat.worker(row), native.observe, () => getHost()?.providers ?? []);
+  }, { botId, threadId }, page, messageId => getHost()?.cancelled?.(threadId, messageId));
+  const workers = createWorkers(botId, threadId, row => chat.worker(row), (frames, projection) => {
+    native.observe(frames, projection);
+    chat.refreshQueue();
+  }, () => getHost()?.providers ?? []);
   const current = () => {
     const found = lookup(threadId, true);
     if (!found || found.id !== botId) throw new Refusal(409, "Chat changed");
@@ -61,7 +65,8 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     const thread = chat.snapshot().bots[0];
     return native.busy() ? { ...thread, busy: true } : thread;
   }
-  const runtime = projectRuntime({ root, folder, store, current, host: getHost, engine, bind, workers, rights, snapshot });
+  const runtime = projectRuntime({ root, folder, store, current, host: getHost, engine, bind, workers, rights, snapshot, exited: native.exited,
+    verifyWake: () => sending?.getStore()?.source?.verifyWake?.() });
   let deferred;
   function settle() {
     if (snapshot().busy) return;
@@ -105,14 +110,15 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       loadMemory: () => [],
       async prepareProvider(persona, text, replyToId, internal, send = request) {
         const source = send?.source ?? {};
-        if (send?.id && !send.steer && personMessage(source)) {
+        if (send?.id && !send.steer && mayRecall(current(), source)) {
           const ready = tasks?.notes?.memoryLookup.ready(botId);
           if (ready) await ready;
         }
         const bot = current();
+        const rows = chat.snapshot().bots[0].messages;
         const transfer = runtime.context();
-        let history = transfer || remoteContext(chat.snapshot().bots[0].messages, store.local);
-        const tagged = !internal && personMessage(source) ? mentions?.(bot, text) : "";
+        let history = transfer || remoteContext(rows, store.local);
+        const tagged = !internal && personMessage(source) ? send?.tagged ?? mentions?.(bot, text) : "";
         const playbook = (skills?.(text) ?? "") + installedPlaybookInstructions(text, bot.playbooks);
         const previous = () => {
           if (transfer && runtime.context() !== transfer) history = "";
@@ -135,10 +141,15 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           return block + providerNotes(tasks.notes, bot, source, message, { driver, instanceId, model, session, fresh, history }) + note;
         } : undefined;
         if (host.prepareTurn) return host.prepareTurn(bot, text, replyToId, internal, transfer ? previous : previous(), task, {
-          freshContext: send?.freshContext,
+          // A queued message can be promoted between preparation and pickup.
+          get turnKey() {
+            const target = send?.steerRun ?? native.promotedRun(send?.messageId);
+            return (target && native.ownerInput(target)) || ((target || send?.steer) && serviceTurn) || send?.id;
+          },
+          pageMessageId: send?.messageId, freshContext: send?.freshContext,
           accepted: transfer ? () => runtime.transferred(transfer) : undefined,
         });
-        const instructions = persona + context(bot) + previous() + (task?.() ?? "");
+        const instructions = persona + context(bot) + withEarlierPlans(rows, previous()) + (task?.() ?? "");
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
         return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
@@ -160,7 +171,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     chat = await openChat(openRuntime, root, (frame, page) => {
       if (frame.event?.type === "turn.started") serviceTurn ??= frame.event.turnId;
       if (frame.event?.type === "turn.completed" && !frame.retrying) {
-        getHost()?.ended?.(threadId, frame.event.ok);
+        getHost()?.ended?.(threadId, frame.event.ok, serviceTurn);
         tasks?.landed(threadId, serviceTurn, frame.event.ok);
         serviceTurn = undefined;
       }
@@ -180,7 +191,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       const runId = pageRows.get(frame.message);
       store.record(frame);
       emit(frame, page, runId);
-    }, { ...chatOptions, protectOutput: true, takeHistory: true });
+    }, { ...chatOptions, protectOutput: true, takeHistory: true, queueHeld: native.queueHeld, resumed: runtime.resumed });
     // A pane can report before its chat reopens after a restart.
     if (source) {
       const saved = new Set(chat.snapshot().bots[0].messages.map(row => row.id));
@@ -259,13 +270,22 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           if (runtime.closed) await screen.reconnect();
           const host = getHost();
           await ensureCatalog(host);
-          const steer = native.steerSelection(payload);
+          const target = native.steerTarget(payload);
+          const steer = target?.modelSelection;
           payload.modelSelection = steer ?? botSelection(host, preferences.selection());
           if (!message) return;
-          payload.text = plainMentions(payload.text);
+          const { text, picks } = readMentionPicks(plainMentions(payload.text));
+          payload.text = text;
           // Another computer may have added to this chat since the page opened.
           await beforeSend().catch(error => console.warn("Chat history update failed", error.name));
           await runtime.refreshRights(payload.modelSelection.instanceId);
+          // Reject stale chips before recording a send. Never fall back to a namesake.
+          const tagged = picks.length ? mentions?.(current(), text, picks) : undefined;
+          if (picks.length && !tagged) {
+            throw new Refusal(409, headers?.["accept-language"]?.startsWith("ko")
+              ? "선택한 봇을 더 이상 사용할 수 없어요. 봇을 다시 선택해 주세요."
+              : "A selected bot is no longer available. Pick a bot again.");
+          }
           // The embedded composer bypasses the host's send action. Reconnects and edits
           // reuse the message id recorded by track(), including a queued steer.
           const firstSend = payload.type === "message.dispatch" && payload.messageId && !store.isNative(payload.messageId);
@@ -281,7 +301,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           }
           const { instructions } = host.prepareTurn ? {}
             : await persona({ botId, threadId, ownerId: "owner", actorId: "owner", text: payload.text });
-          payload.text = (await options.prepareProvider(instructions, payload.text, undefined, false, { id, messageId, steer, freshContext: payload.freshContext })).text;
+          payload.text = (await options.prepareProvider(instructions, payload.text, undefined, false, { id, messageId, steer, steerRun: target?.id, tagged, freshContext: payload.freshContext })).text;
           return { replay };
         } };
         refreshRights().catch(error => console.warn("Chat model update failed", reason(error)));
@@ -290,7 +310,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
         if (!message) return null;
-        store.react(message, emoji, by);
+        if (!store.react(message, emoji, by)) return null;
         emit({ kind: "message.patch", threadId, message });
         return message;
       },

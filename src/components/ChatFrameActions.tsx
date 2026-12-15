@@ -35,19 +35,27 @@ function extractRowText(row: HTMLElement, savedMsg: Message | undefined, user: b
 }
 
 // A second copy can arrive while the page shows its confirmation in place of the button.
-export function copyMessage(row: HTMLElement, text: string) {
+export async function copyMessage(row: HTMLElement, text: string): Promise<boolean | "delegated"> {
   const button = action(row, 'button:has(.lucide-copy), button[aria-label="Copy message"]');
   const page = row.ownerDocument.defaultView;
-  if (button && !button.disabled && page?.navigator.clipboard) {
-    page.focus();
-    button.click();
-  } else if (navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(text).catch(() => copyWithExecCommand(text));
-  } else copyWithExecCommand(text);
+  try {
+    if (button && !button.disabled && page?.navigator.clipboard) {
+      page.focus();
+      button.click();
+      return "delegated";
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // The clipboard can be denied even when a write method is available.
+  }
+  return copyWithExecCommand(text);
 }
 
-function copyWithExecCommand(text: string): void {
-  if (!document.execCommand) return;
+function copyWithExecCommand(text: string) {
+  if (!document.execCommand) return false;
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.setAttribute("readonly", "");
@@ -55,14 +63,28 @@ function copyWithExecCommand(text: string): void {
   document.body.append(textarea);
   try {
     textarea.select();
-    document.execCommand("copy");
+    return document.execCommand("copy");
+  } catch {
+    return false;
   } finally {
     textarea.remove();
   }
 }
 
-export const replyButton = (row: HTMLElement) =>
-  action(row, 'button:has(.lucide-reply), button[aria-label="Reply to this response"]');
+// A virtual footer may be replaced between rendering the strip and pressing it.
+function nativeAction(row: HTMLElement, selector: string) {
+  const id = row.dataset.messageId;
+  const button = action(row, selector);
+  if (!button || button.disabled) return;
+  return () => {
+    if (!row.isConnected || row.dataset.messageId !== id) return;
+    const live = action(row, selector);
+    if (live?.isConnected && !live.disabled) live.click();
+  };
+}
+
+export const replyAction = (row: HTMLElement) =>
+  nativeAction(row, 'button:has(.lucide-reply), button[aria-label="Reply to this response"]');
 
 export function rowMessage(row: HTMLElement, screenThreadId: string, messages: Map<string, Message>) {
   const key = row.dataset.messageId!;
@@ -95,7 +117,7 @@ export function ChatFrameActions({ doc, bot, screenThreadId, messages }: Props) 
     // occupy the space already reserved by the bubble and move as a single unit.
     function prepare() {
       if (current && (!current.row.isConnected || current.row.dataset.messageId !== current.id ||
-        current.row.firstElementChild !== current.body || coarse.matches)) clear();
+        current.row.querySelector(":scope > div:first-of-type") !== current.body || coarse.matches)) clear();
       for (const body of stops) {
         if (body.isConnected && !coarse.matches) continue;
         body.removeAttribute("tabindex");
@@ -114,6 +136,7 @@ export function ChatFrameActions({ doc, bot, screenThreadId, messages }: Props) 
     function show(event: Event) {
       if (!view || coarse.matches || doc.documentElement.inert || !(event.target instanceof view.Element)) return;
       if (event instanceof view.PointerEvent && event.pointerType === "touch") return;
+      if (event.type === "pointerover" && current?.body.querySelector("[data-message-hover-actions]")?.contains(doc.activeElement)) return;
       const row = event.target.closest<HTMLElement>(ROW);
       if (!row || current?.row === row || current?.body.querySelector('[data-reaction-bar] [aria-expanded="true"]')) return;
       const body = row.querySelector<HTMLElement>(":scope > div:first-of-type");
@@ -123,11 +146,30 @@ export function ChatFrameActions({ doc, bot, screenThreadId, messages }: Props) 
     }
     prepare();
     const observer = new MutationObserver(changes => {
-      if (changes.some(change => change.type === "attributes" ||
+      if (changes.some(change => change.attributeName === "data-message-id" ||
           [...change.addedNodes, ...change.removedNodes].some(node => node instanceof view.Element &&
             (node.matches(ROW) || node.querySelector(ROW) || node.parentElement?.matches(ROW))))) prepare();
+
+      const target = current;
+      if (!target) return;
+      const relevant = changes.some(change => {
+        const parent = change.target;
+        if (!(parent instanceof view.Element) || parent.closest("[data-message-hover-actions]")) return false;
+        const part = parent.closest<HTMLElement>("[data-message-id]");
+        if (change.type === "attributes") {
+          return part?.dataset.messageId === target.id || change.oldValue === target.id;
+        }
+        return [...change.addedNodes, ...change.removedNodes].some(node => {
+          if (!(node instanceof view.Element) || node.matches("[data-message-hover-actions]")) return false;
+          if (part?.dataset.messageId === target.id && (node.matches("button") || node.querySelector("button"))) return true;
+          const footer = '[data-timeline-row-kind="assistant-meta"]';
+          return (node.matches(footer) && node.getAttribute("data-message-id") === target.id) ||
+            [...node.querySelectorAll<HTMLElement>(footer)].some(el => el.dataset.messageId === target.id);
+        });
+      });
+      if (relevant) setTarget({ ...target });
     });
-    observer.observe(doc.body, { subtree: true, childList: true, attributeFilter: ["data-message-id"] });
+    observer.observe(doc.body, { subtree: true, childList: true, attributeFilter: ["data-message-id", "disabled", "aria-label"], attributeOldValue: true });
     coarse.addEventListener("change", prepare);
     doc.addEventListener("pointerover", show);
     doc.addEventListener("focusin", show);
@@ -151,7 +193,7 @@ export function ChatFrameActions({ doc, bot, screenThreadId, messages }: Props) 
   const { message, copyText, stored, user } = result;
   const edit = user && !bot.busy && message.kind === "text" && copyText.trim() && !message.placeholder &&
     action(row, 'button:has(.lucide-pencil), button[aria-label="Edit from here"]');
-  const reply = !user && replyButton(row);
+  const reply = user ? undefined : replyAction(row);
   const copy = action(row, 'button:has(.lucide-copy), button[aria-label="Copy message"]');
   if (!user && !stored && !reply && !copy) return null;
   const time = body.querySelector("p.tabular-nums, span.tabular-nums");
@@ -159,8 +201,9 @@ export function ChatFrameActions({ doc, bot, screenThreadId, messages }: Props) 
     <MessageActions threadId={bot.threadId} message={message} text={copyText} user={user}
       reactions={!user && stored && message.kind === "text"}
       onCopy={() => copyMessage(row, copyText)}
+      nativeCopied={copy?.disabled && !!copy.querySelector(".lucide-check")}
       onEdit={edit && !edit.disabled ? () => edit.click() : undefined}
-      onReply={reply && !reply.disabled ? () => reply.click() : undefined} />
+      onReply={reply} />
     {message.at ? <TimestampLabel at={message.at} /> : time && <span data-message-clock>{time.textContent}</span>}
   </>, body, id);
 }

@@ -16,8 +16,9 @@ import { planPaneDelivery } from "../pane-delivery.ts";
 import { routineTriggerIsUnattended, type RoutineManager, type RoutineRun } from "../routines.ts";
 import { asksNudge, isStatusTurn } from "../task-asks.ts";
 import type { TaskResumePacket } from "../task-state.ts";
+import { isRecoveringPacket } from "../task-recovery-flush.ts";
 import { recordTaskInstruction, seedTaskResumePacket } from "../task-state-fold.ts";
-import { taskRecordBlock, turnStartedByUser } from "../turn-context.ts";
+import { autoOwnerTurn, taskRecordBlock, turnStartedByUser } from "../turn-context.ts";
 import { turnRegistry } from "../turn-registry.ts";
 
 type Chat = { id: string; threadId: string };
@@ -86,9 +87,12 @@ export function chatLifecycle(deps: Services) {
   // Pick up the current record only when the engine takes this message. An edit or
   // cancellation in the queue must never replace the running turn's instruction.
   function taskInput({ id, threadId }: Chat, source: StartTurnOptions, message: Instruction & { text: string }, fresh: boolean) {
+    source.verifyWake?.();
     const excluded = deps.notOwnerChats();
     const typed = turnStartedByUser(source) && !source.peerSender && !source.unattended && !source.guest && !source.groupReply;
-    deps.grantSearch?.(id, threadId, ownerSearchOpen(store.bot(id)!, threadId, excluded, typed, !!(source.readOnly || source.webReader)), message.id);
+    const bot = store.bot(id)!;
+    const auto = !source.peerSender && !source.groupReply && autoOwnerTurn(bot, source);
+    deps.grantSearch?.(id, threadId, ownerSearchOpen(bot, threadId, excluded, typed, !!(source.readOnly || source.webReader), auto), message.id);
     if (source.guest || source.groupReply) return;
     const prior = deps.taskPacketForWrite(threadId);
     const staged = stageTaskInstruction(prior, id, threadId, message.text, message,
@@ -102,7 +106,7 @@ export function chatLifecycle(deps: Services) {
     const now = Date.now();
     const sent = [
       ...closes.notes(fresh),
-      fresh && record && taskRecordBlock(record, undefined, { now, allAsks: isStatusTurn(message.text) }),
+      fresh && record && taskRecordBlock(record, undefined, { now, recovering: isRecoveringPacket(prior), allAsks: isStatusTurn(message.text) }),
       asksNudge(fresh ? undefined : record?.asks, now, message.text, elsewhere, turnStartedByUser(source)),
     ].filter(Boolean).join("\n\n");
     deps.closing(threadId, message.id, closes.ids);
@@ -114,6 +118,7 @@ export function chatLifecycle(deps: Services) {
     const task = store.taskByThread(id, threadId);
     if (!bot || !task) throw Object.assign(new Error("Chat unavailable"), { status: 404 });
     if (bot.busy && bot.activeThreadId !== threadId) throw deps.busyRejection("Working in another chat");
+    source.verifyWake?.();
     if (!source.limitWaitId && (source.keepGoingWake || source.paneNoteWake) && limitWaits.held(id)) {
       throw deps.busyRejection("Waiting for usage reset");
     }

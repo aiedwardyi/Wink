@@ -10,6 +10,25 @@ const HOSTS = {
   dad: { ssh: "dad", root: "D:/wink-remote", account: "me@example.com", enabled: false },
 };
 const WORK = remoteHost("work", HOSTS);
+
+test("a registered Home Codex pane probes its own login and reports the native process exit", async () => {
+  const { ssh, calls } = probeSsh({ free: 8 * GB, account: WORK.account });
+  const remote = createRemoteHosts({ hosts: () => HOSTS, ssh });
+  const request = { name: "work", command: "codex -c 'notify=old' 'Read it''s card'", cwd: "D:/project", run: "a".repeat(36), slot: remoteSlot("work", [], 0) };
+  const script = bootstrap(await remote.open(request));
+  assert.match(calls[0].script, /CODEX_HOME/);
+  assert.doesNotMatch(calls[0].script, /claude auth/);
+  assert.match(script, /D:\\project/);
+  assert.match(script, /D:\/wink-remote\/bin\/orbit-msg.ps1/);
+  assert.doesNotMatch(script, /notify=old/);
+  assert.ok(script.indexOf("::Start($info)") < script.indexOf("Send-HelperReceipt 'start'"));
+  assert.match(script, /WaitForExit[\s\S]*ExitCode[\s\S]*Send-HelperReceipt 'exit'/);
+  for (const command of ["codex hi; echo bad", "codex hi\nwhoami", "codex \"$(echo bad)\"", "claude hi | more"]) {
+    await assert.rejects(remote.open({ ...request, command }), /single worker|literal arguments/);
+  }
+  const wrong = createRemoteHosts({ hosts: () => HOSTS, ssh: probeSsh({ free: 8 * GB, account: "wrong" }).ssh });
+  await assert.rejects(wrong.open(request), /codex .*another account/);
+});
 const GRANT = `0123abcd.${"A".repeat(43)}`;
 const bootstrap = (line) => Buffer.from(line.match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
 
@@ -143,14 +162,16 @@ test("open gives the probe and push 12 s together", async () => {
   assert.deepEqual(timeouts, [12_000, 7_000]);
 });
 
-test("open refuses another account, a host short of memory, or a bad folder", async () => {
+test("open warns on low memory and refuses another account or a bad folder", async () => {
   const wrong = probeSsh({ free: 8 * GB, hash: "", account: "dad@example.com" });
   await assert.rejects(createRemoteHosts({ hosts: async () => HOSTS, ssh: wrong.ssh }).open({ name: "work", command: "claude", slot: { port: 40123, starting: 0 } }), /claude on work is signed in to another account/);
   assert.equal(wrong.calls.length, 1);
 
   const low = probeSsh({ free: 2.6 * GB, hash: "", account: "me@example.com" });
   const remote = createRemoteHosts({ hosts: async () => HOSTS, ssh: low.ssh });
-  await assert.rejects(remote.open({ name: "work", command: "claude", slot: { port: 40123, starting: 1 } }), /Not enough free memory on work \(2\.6 GB free, 2\.7 GB needed\)/);
+  const warnings = [];
+  await remote.open({ name: "work", command: "claude", slot: { port: 40123, starting: 1 }, warn: message => warnings.push(message) });
+  assert.match(warnings[0], /Low memory on work \(2\.6 GB free, 2\.7 GB needed\)/);
   await remote.open({ name: "work", command: "claude", slot: { port: 40123, starting: 0 } });
 
   const none = probeSsh({ free: 8 * GB, hash: "", account: "me@example.com" });
@@ -159,6 +180,6 @@ test("open refuses another account, a host short of memory, or a bad folder", as
   for (const cwd of ["wt\\x", "D:\\a\r\nb", "\\\\server\\share"]) {
     await assert.rejects(strict.open({ name: "work", command: "claude", cwd, slot: { port: 40123, starting: 0 } }), /Invalid terminal folder on work/);
   }
-  await assert.rejects(strict.open({ name: "work", command: "codex", slot: { port: 40123, starting: 0 } }), /one-line claude command/);
+  await assert.rejects(strict.open({ name: "work", command: "codex; echo bad", slot: { port: 40123, starting: 0 } }), /one-line claude command/);
   assert.equal(none.calls.length, 0);
 });

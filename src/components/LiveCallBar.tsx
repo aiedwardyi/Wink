@@ -161,6 +161,8 @@ const SameBotSession = lazyView(() => import("./SameBotSession").then((m) => ({ 
 
 // The box controls live in the composer, which remounts on a task switch; the call must not.
 const lives = new Map<string, Live>();
+// A press overrides mute for this session, not the one that takes over.
+const temporarilyUnmuted = new WeakSet<object>();
 const watchers = new Set<() => void>();
 
 export function publish(botId: string, live: Live | undefined) {
@@ -211,7 +213,7 @@ export function useAnswerSwitch(active: ActiveCall, call: { idle(): boolean }, a
   useEffect(() => {
     picked.current ||= want !== placed;
     if (moved.current || !picked.current || want === (active.answer ?? "gemini") || !call.idle()) return;
-    if (!switchAnswer(active, want, { audio, muted: snap.muted })) return;
+    if (!switchAnswer(active, want, { audio, muted: snap.muted || temporarilyUnmuted.has(call) })) return;
     moved.current = true;
     audio.handOver();
   }, [active, audio, call, placed, snap, want]);
@@ -412,16 +414,27 @@ function Bar({ bot, live }: { bot: Bot; live: Live }) {
   useEffect(() => {
     const { call } = live;
     let held = false, muted = false;
+    let source: Window | null = null;
     const press = (event: KeyboardEvent) => {
       if (held || event.defaultPrevented || !isPushToTalkPress(event) || call.state().status !== "listening") return;
       event.preventDefault();
       held = true;
       muted = call.state().muted;
-      if (muted) call.mute(false);
+      // Forwarded key events target the iframe. Its window, not the host,
+      // gets blur if another app takes focus while the editor is active.
+      source = event.target instanceof HTMLIFrameElement ? event.target.contentWindow : null;
+      source?.addEventListener("blur", finish);
+      if (muted) {
+        temporarilyUnmuted.add(call);
+        call.mute(false);
+      }
     };
     const finish = () => {
       if (!held) return;
       held = false;
+      source?.removeEventListener("blur", finish);
+      source = null;
+      temporarilyUnmuted.delete(call);
       if (call.state().muted) return;
       // Both voices close the current audio stream on mute. Leave hands-free
       // listening enabled if that was how the call started the hold.

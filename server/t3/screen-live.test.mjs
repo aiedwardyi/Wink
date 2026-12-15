@@ -15,6 +15,7 @@ import { rig, StatusLog } from "../phone-relay/testing/harness.ts";
 import { isRelayRequest } from "../phone-relay/via.ts";
 import { savedPage } from "./history.ts";
 import { createWorkerTurns } from "../worker-turn.ts";
+import { chatLifecycle } from "./lifecycle.ts";
 
 async function clients(t, app) {
   const r = await rig();
@@ -312,6 +313,122 @@ test("a QR-paired phone can answer and stop until removed", async t => {
   phone.revoke();
   assert.equal((await phone(path)).status, 403);
   assert.equal((await phone(contract.url + "send", {})).status, 403);
+});
+
+async function workingChat(t, text) {
+  const activity = [], ends = [], starts = [];
+  const waiting = Promise.withResolvers();
+  const { request } = chatLifecycle({
+    store: { bot: () => client.bots[0], setActivity(...args) { activity.push(args); waiting.resolve(); } }, notify() {},
+  });
+  const client = await openFixture(t, { services: {
+    started: (_bot, _id, _source, event) => starts.push(event.turnId),
+    request,
+    settled: (_bot, _id, ok) => ends.push(ok),
+  } });
+  const device = await clients(t, client.app);
+  const local = device("desktop");
+  const { url, threadId } = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  await client.follow("one");
+  const channel = await connect(local, { url, threadId });
+  t.after(channel.close);
+  assert.equal((await typed(channel, threadId, text)).exit._tag, "Success");
+  await client.until(() => starts.length, "screen turn");
+  return { client, device, channel, activity, starts, ends, waiting: waiting.promise };
+}
+
+for (const owner of ["phone", "desktop"]) test(owner + " can stop a turn typed in the chat", async t => {
+  const { client, device, channel, ends } = await workingChat(t, "hold");
+  await channel.event(event => event.payload?.type === "assistant_message");
+  const stop = await device(owner)("/api/bots/one/interrupt", {});
+  assert.equal(stop.status, 200, stop.text);
+  await client.until(() => ends.length, "interruption");
+  assert.deepEqual(ends, [false]);
+  assert.equal((await client.trace()).filter(row => row.method === "turn/interrupt").length, 1);
+  assert.equal(client.app.writer("one"), undefined);
+});
+
+test("a screen approval waits on the user and keeps Stop bound to its run", { timeout: 90000 }, async t => {
+  const { client, channel, activity, starts, ends, waiting } = await workingChat(t, "Check approval.");
+  await channel.event(event => event.payload?.type === "approval_request");
+  await waiting;
+  assert.deepEqual(activity, [["one", "waiting-on-you", "thread-one"]]);
+  assert.equal(client.app.writer("one"), "thread-one");
+  assert.equal(await client.app.interrupt("thread-one", "stale"), false);
+  assert.equal(await client.app.interrupt("thread-one", starts[0]), true);
+  await client.until(() => ends.length, "stopped approval");
+  assert.deepEqual(activity.at(-1), ["one", "working", "thread-one"]);
+});
+
+test("Stop leaves a waiting phone message idle until the person resumes it", { timeout: 90000 }, async t => {
+  const client = await openFixture(t);
+  const device = await clients(t, client.app);
+  const local = device("desktop"), phone = device("phone", "token");
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const { threadId } = contract;
+  await client.follow("one");
+  const channel = await connect(local, contract);
+  try {
+    assert.equal((await typed(channel, threadId, "hold")).exit._tag, "Success");
+    await channel.event(e => e.type === "run.updated" && e.payload.status === "running");
+    const sent = await phone("/api/bots/one/messages", { text: "from phone", sendId: "phone-message" });
+    assert.equal(JSON.parse(sent.text).queued, true, sent.text);
+    const stopped = await local("/api/bots/one/interrupt", { threadId: "thread-one" });
+    assert.equal(JSON.parse(stopped.text).stopped, true, stopped.text);
+    await channel.event(e => e.payload?.status === "interrupted");
+    await channel.event(e => e.payload?.status === "queued" && e.payload.queueHeld);
+    // The page can hear about the hold a moment before the bot's own state follows.
+    await client.idle("one");
+    const state = JSON.parse((await phone("/api/t3/bots?botId=one")).text);
+    assert.equal(state.bots[0].busy, false);
+    assert.equal(state.bots[0].activity, "idle");
+    assert.equal(client.app.writer("one"), undefined);
+    assert.deepEqual(state.queued["thread-one"].map(row => row.text), ["from phone"]);
+    assert.equal((await client.starts()).some(r => r.text === "from phone"), false);
+    const resumed = await channel.rpc("orchestration.dispatchCommand", { type: "queue.resume", commandId: randomUUID(), threadId });
+    assert.equal(resumed.exit._tag, "Success", JSON.stringify(resumed));
+    await channel.answer("reply from phone");
+    await client.idle("one");
+    assert.equal((await client.starts()).filter(r => r.text === "from phone").length, 1);
+    assert.equal(client.app.writer("one"), undefined);
+  } finally { channel.close(); }
+});
+
+test("engine exit ends a background page reply and the next message resumes once", { timeout: 90000 }, async t => {
+  const ended = [], writers = new Map();
+  const client = await openFixture(t, { services: { writers,
+    settled: (_bot, _id, ok) => ended.push(ok),
+  } });
+  const local = (await clients(t, client.app))("desktop");
+  const path = "/api/t3/screen?botId=one";
+  const contract = JSON.parse((await local(path)).text);
+  const { threadId } = contract;
+  await client.follow("one");
+  const channel = await connect(local, contract);
+  try {
+    assert.equal((await typed(channel, threadId, "hold")).exit._tag, "Success");
+    await channel.event(e => e.type === "run.updated" && e.payload.status === "running");
+    const wait = await typed(channel, threadId, "later", { dispatchMode: { type: "queue_after_active" } });
+    assert.equal(wait.exit._tag, "Success");
+    await channel.event(e => e.payload?.status === "queued");
+  } finally { channel.close(); }
+  assert.equal(writers.get("one"), "thread-one");
+  const [engine] = client.engines;
+  engine.kill();
+  await once(engine, "close");
+  assert.deepEqual(ended, [false]);
+  assert.equal(writers.size, 0);
+  assert.equal((await client.bot("one")).busy, false);
+  const reopened = await connect(local, JSON.parse((await local(path)).text));
+  try {
+    const resume = await reopened.rpc("orchestration.dispatchCommand", { type: "queue.resume", threadId, commandId: randomUUID() });
+    assert.equal(resume.exit._tag, "Success", JSON.stringify(resume));
+    await reopened.answer("reply later");
+    await client.idle("one");
+    assert.deepEqual(ended, [false, true]);
+    assert.equal((await client.starts()).filter(row => row.text === "later").length, 1);
+    assert.equal(writers.size, 0);
+  } finally { reopened.close(); }
 });
 
 test("a bot can start helpers while it answers a message typed in the chat", { timeout: 90000 }, async t => {

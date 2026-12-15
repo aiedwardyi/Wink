@@ -101,13 +101,6 @@ describe("lane hand-off", () => {
     expect(LANE_HANDOFF_LINE.length).toBeLessThan(135);
     expect(LANE_HANDOFF_LINE).not.toMatch(/1:1|read-only|lane|file|worker/i);
   });
-
-  it("speaks of helpers, never workers, in the always-reply rules", () => {
-    const constants = section("const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =", "const CORPUS_SEARCH_INSTRUCTIONS =");
-    const rules = runInNewContext(`${constants}ALWAYS_REPLY_INSTRUCTIONS`) as string;
-    expect(rules).not.toMatch(/worker/i);
-    expect(rules).toContain("(you, a helper, CI, the user)");
-  });
 });
 
 function fakeBot(id: string, busy: boolean): BotRecord {

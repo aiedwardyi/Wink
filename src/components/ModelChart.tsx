@@ -3,12 +3,12 @@ import { Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, withPickerEffort, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
 import { dialPrice, dialRunCost, dialScore, dialSource, dialShift, dialStep, dialTier } from "@/lib/model-dial";
-import { modelEffortLabel } from "@/lib/model-chip";
+import { engineBadgeText, modelEffortLabel } from "@/lib/model-chip";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { useI18n } from "@/lib/i18n";
 import { ProviderMark } from "./ProviderIcons";
-import { engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { engineBadge, engineChecking, engineOffline, needsSignIn } from "./EngineSetup";
 import type { ModelDialHandle } from "./ModelDial";
 import { shortcutKeys } from "@/lib/shortcuts";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
@@ -155,7 +155,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
   const lab = rows.findIndex((row) => row.instance === line?.row.instance);
   const nowSelection = withPickerEffort(rows.find((row) => row.instance.instanceId === current.instanceId)?.instance, current);
   const now = locate(lines, nowSelection);
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => !engineChecking(row.instance) && (engineOffline(row.instance) || needsSignIn(row.instance));
   const pickable = canCommit(draft);
   const lastIn = useRef(new Map<string, string>());
   if (line) lastIn.current.set(line.row.instance.instanceId, line.key);
@@ -296,7 +296,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
                 className="chart-lab"
                 data-chart-lab={row.instance.instanceId}
                 data-locked={locked(row) || undefined}
-                aria-label={locked(row) ? `${row.label}, ${t("model.signInRequired")}` : undefined}
+                aria-label={locked(row) ? `${row.label}, ${engineBadgeText(row.instance.snapshot, engineBadge(row.instance), t)}` : undefined}
                 onClick={() => goLab(j)}
               >
                 <span className="chart-mk"><ProviderMark driverKind={row.instance.driverKind} size={28} /></span>
@@ -316,7 +316,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
                 <button key={item.key} type="button" role="radio" aria-checked={item === line} tabIndex={item === line ? 0 : -1} className="chart-mrow" data-model-cell={item.key} onClick={() => go(item)}>
                   <span>{item.name}{item.tag && <small>{item.tag}</small>}{item.offList && <small>{t("model.offList")}</small>}</span>
                   {locked(item.row)
-                    ? <Lock size={12} className="chart-tier" aria-label={t("model.signInRequired")} />
+                    ? <Lock size={12} className="chart-tier" aria-label={engineBadgeText(item.row.instance.snapshot, engineBadge(item.row.instance), t)} />
                     : tier > 0 && <span className="chart-tier" aria-hidden><b>{"$".repeat(tier)}</b>{"$".repeat(4 - tier)}</span>}
                 </button>
               );
