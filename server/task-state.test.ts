@@ -35,7 +35,7 @@ import {
   type TaskResumePacket,
 } from "./task-state.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
-import { mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { fileLeftovers, mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 const packet = (overrides: Partial<TaskResumePacket> = {}): TaskResumePacket => ({
   v: 1,
@@ -98,6 +98,17 @@ describe("task resume packets", () => {
     expect(raw).not.toContain("abcdefgh12345678");
     expect(raw).not.toContain("abcdefghijklmnop");
     expect(raw).toContain("redacted");
+  });
+
+  it("recognizes a completed question after its saved title was redacted", () => {
+    const question = { ask: "Could you rotate token=abcdefgh12345678?" };
+    const filed = fileLeftovers(undefined, [question], 100)!;
+    writeTaskResumePacket(packet(filed), { dir });
+    const saved = readTaskResumePacket("thread-1", { dir })!;
+    expect(saved.asks![0].ask).toContain("redacted");
+    const done = mergeTaskAsks(saved, [{ id: "A1", status: "done" }], 300);
+    if ("error" in done) throw new Error(done.error);
+    expect(fileLeftovers(done, [question], 400)).toBeNull();
   });
 
   it("keeps the newest bounded entries and never writes more than 16 KiB", () => {

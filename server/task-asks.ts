@@ -101,7 +101,7 @@ export function trimClosed(asks: TaskAsk[]): TaskAsk[] {
 }
 
 const clippedTitle = /…[?？]?$/;
-const currentKey = (ask: TaskAsk) => ask.matchKey ?? (clippedTitle.test(ask.ask) ? ask.key : askKeyOf(ask.ask));
+const currentKey = (ask: TaskAsk) => ask.matchKey ?? ask.key ?? (clippedTitle.test(ask.ask) ? undefined : askKeyOf(ask.ask));
 
 function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
   const title = words(text);

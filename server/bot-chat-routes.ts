@@ -143,7 +143,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     answerRequest,
     closeOpenApprovals,
     requestBehavior,
-    taskPacketForWrite,
+    taskPacketForWrite = (threadId: string) => store.taskPacket(threadId),
     persistTaskPacket,
     paneNoteTurnThreads,
     bumpTurnEpoch,
