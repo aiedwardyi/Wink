@@ -28,6 +28,7 @@ export function createApp(options: {
   owns: (botId: string, source?: StartTurnOptions) => boolean;
   writer: (botId: string) => string | undefined;
   refresh: (botId: string) => void;
+  refreshRights: (botId: string) => void;
   card: (threadId: string, row: Message) => Promise<void>;
   assertLegacy: (botId: string, source?: StartTurnOptions) => void;
   start: (botId: string, text: string, source?: StartTurnOptions) => Promise<StartedTurn>;

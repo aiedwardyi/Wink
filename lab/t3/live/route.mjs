@@ -87,7 +87,8 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
   const { threadId, projectId, t3ThreadId } = scope;
   const { thread } = await tools.call("t3_thread_read", { threadId: t3ThreadId, limit: 1 });
   if (thread?.threadId !== t3ThreadId || thread.projectId !== projectId ||
-      !(thread.runtimeMode === "approval-required" || (live.rights && thread.runtimeMode === "auto")) ||
+      !(thread.runtimeMode === "approval-required" ||
+        (live.rights && ["auto-accept-edits", "auto", "full-access"].includes(thread.runtimeMode))) ||
       thread.archived !== false || thread.readOnly !== undefined || typeof thread.createdAt !== "string" ||
       !Number.isFinite(Date.parse(thread.createdAt)) || !(thread.latestRunId === null || validId(thread.latestRunId))) {
     throw new Error("Unexpected T3 resume target");

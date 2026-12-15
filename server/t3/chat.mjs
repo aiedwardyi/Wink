@@ -94,6 +94,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close,
+      refreshRights: () => runtime.refreshRights(threadId),
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
         if (!message) return null;

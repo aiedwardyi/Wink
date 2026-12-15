@@ -156,6 +156,7 @@ lines.on("line", line => {
   const text = requestText(raw);
   const effort = method === "turn/start" ? params.effort ?? "medium" : undefined;
   trace({ method, model: params.model, threadId, turnId: params.turnId ?? params.expectedTurnId,
+    sandboxPolicy: params.sandboxPolicy, approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
     inputHash: hash(raw), contextual: raw === undefined ? undefined : text !== raw,
     requestHash: hash(text), effort, requestedEffort: params.effort });
   switch (method) {

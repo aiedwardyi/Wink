@@ -9517,6 +9517,7 @@ if (t3) store.onChange(change => {
   if ((change.type === "message" || change.type === "message.patch") && postedCard(change.message)) {
     void t3.card(change.threadId, clientMessage(change.message)).catch(error => console.warn("Chat card unavailable", error.name));
   }
+  if (change.type === "bot") t3.refreshRights(change.botId);
   if (change.type === "bot.deleted" || (change.type === "bot" && store.bot(change.botId)?.shareTerminalWithChat === false)) {
     t3.refresh(change.botId);
   }

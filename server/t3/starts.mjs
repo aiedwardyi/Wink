@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 
+const autoModes = ["full-access", "auto", "auto-accept-edits"];
+
 // The source belongs to the accepted message, not to whichever turn is running
 // when a queued prompt arrives. Never accept a turn source from the HTTP body.
 export function threadStarts(bot, options, stream) {
@@ -9,16 +11,13 @@ export function threadStarts(bot, options, stream) {
   let active, currentModel;
   const requests = new Set();
 
-  function rights(id, current, modes) {
-    const source = pending.get(id)?.source ?? {};
+  function rights(_id, current, modes) {
     // T3 can pick up a queued run before its first projection reaches Wink.
-    // A shared provider must never gain authority while a peer still holds it.
-    const sources = [source, active?.source, ...Array.from(pending.values(), item => item.source)];
+    const sources = [active?.source, ...Array.from(pending.values(), item => item.source)];
     const depth = Math.max(...sources.map(item => item?.commsDepth ?? 0));
-    const restricted = depth || sources.some(item => item?.unattended || item?.automationSource ||
-      item?.guest || item?.readOnly || item?.webReader || item?.cardContinuation || item?.peerSender);
-    const auto = current.autoApprove === true && !restricted && (!modes || modes.includes("auto"));
-    return { depth, runtimeMode: auto ? "auto" : "approval-required" };
+    const auto = current.autoApprove === true && !sources.some(item => item?.readOnly || item?.webReader);
+    const mode = auto && autoModes.find(candidate => !modes || modes.includes(candidate));
+    return { depth, runtimeMode: mode || "approval-required" };
   }
 
   function checkPeer() {

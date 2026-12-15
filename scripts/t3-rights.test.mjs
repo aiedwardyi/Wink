@@ -119,19 +119,39 @@ it("stops a peer request with no owner listener, including when the last page cl
   }
 });
 
-it("keeps a pending peer restricted when another owner line queues behind it", async () => {
+it("keeps a pending peer's hop depth without reducing Auto access", async () => {
   const { submit, starts } = session();
   await submit({ commsDepth: 1 });
-  expect(starts.rights("next", bot)).toEqual({ depth: 1, runtimeMode: "approval-required" });
+  expect(starts.rights("next", bot)).toEqual({ depth: 1, runtimeMode: "full-access" });
 });
 
-it.each([["auto", undefined, "auto"], ["ask", { commsDepth: 1 }, "approval-required"],
-  ["unattended", { unattended: true }, "approval-required"]])("chooses a native mode for %s", async (_, source, mode) => {
+it.each([["owner", undefined], ["routine", { automationSource: "routine" }], ["wake", { unattended: true }],
+  ["helper", { cardContinuation: true }], ["peer", { commsDepth: 1, peerSender: { name: "Helper" } }],
+  ["working teammate", { guest: true }]])("uses the highest advertised mode for %s", async (_, source) => {
   const { starts, submit } = session();
   await submit(source);
-  expect(starts.rights("turn", bot).runtimeMode).toBe(mode);
+  const modes = ["full-access", "auto", "auto-accept-edits", "approval-required"];
+  expect(starts.rights("turn", bot).runtimeMode).toBe("full-access");
+  for (const [index, mode] of modes.entries()) {
+    expect(starts.rights("turn", bot, modes.slice(index).reverse()).runtimeMode).toBe(mode);
+  }
+});
+
+it.each([["limited teammate", { guest: true, readOnly: true }], ["borrowed web reader", { webReader: true }]])(
+  "limits the entire queue until the %s leaves", async (_, source) => {
+    const { starts, submit, emit } = session();
+    await submit(source);
+    expect(starts.rights("next", bot).runtimeMode).toBe("approval-required");
+    emit("turn.started");
+    expect(starts.rights("next", bot).runtimeMode).toBe("approval-required");
+    emit("turn.completed");
+    expect(starts.rights("next", bot).runtimeMode).toBe("full-access");
+  });
+
+it("reads the saved Ask setting at dispatch even for a queued Auto message", async () => {
+  const { starts, submit } = session();
+  await submit({ unattended: true });
   expect(starts.rights("turn", { ...bot, autoApprove: false }).runtimeMode).toBe("approval-required");
-  expect(starts.rights("turn", bot, ["approval-required"]).runtimeMode).toBe("approval-required");
 });
 
 it("broadcasts decisions to owner pages and retains the original native requester for replay", async () => {

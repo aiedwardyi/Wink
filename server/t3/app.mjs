@@ -260,5 +260,10 @@ export function createApp(options) {
       .catch(error => console.warn("Could not show peer reply", error.name));
   }
   return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close, writer,
-    card, refresh: id => tools?.refresh(id) };
+    card, refresh: id => tools?.refresh(id),
+    refreshRights(id) {
+      if (closing) return;
+      void chats.get(writer(id))?.then(({ chat }) => chat.refreshRights())
+        .catch(error => console.warn("Chat access update failed", error.name));
+    } };
 }
