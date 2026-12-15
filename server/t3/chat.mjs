@@ -1,26 +1,25 @@
-import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { openT3 } from "../../lab/t3/runtime.mjs";
 import { bindLive } from "../../lab/t3/live/bind.mjs";
 import { selectModel } from "../../lab/t3/live/models.mjs";
 import { createConnection } from "../../lab/t3/chat/connect.ts";
 import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
-import { history } from "./history.ts";
+import { chatFolder, history } from "./history.ts";
 import { promptWithReply } from "../replies.ts";
 
 export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
   const { instances } = host;
   const { id: botId, threadId, cwd } = bot;
-  const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
+  const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });
   const store = history(folder);
   const binding = bindLive({ root: folder, dataDir: root, instances: host.providers });
   let runtime, connection, chat;
   const current = () => {
-    const found = lookup(botId);
-    if (!found || found.threadId !== threadId || found.cwd !== cwd) throw new Refusal(409, "Chat changed");
+    const found = lookup(threadId, true);
+    if (!found || found.id !== botId || found.cwd !== cwd) throw new Refusal(409, "Chat changed");
     return found;
   };
   function selection() {
@@ -53,11 +52,13 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       loadBot: scope => ({ ...current(), ownerId: scope.ownerId }),
       loadMembership: scope => ({ ...scope, allowed: current().threadId === scope.threadId }),
       loadMemory: () => [],
-      prepareProvider(persona, text, replyToId) {
+      prepareProvider(persona, text, replyToId, internal) {
         const bot = current();
         pin(bot);
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
-        return host.prepare(persona + context(bot) + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
+        const instructions = persona + context(bot);
+        if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
+        return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
       history: store.recover(copiedHistory && (() => copiedHistory(threadId))),
       command: (payload, scope) => runtime.approve(payload, scope),

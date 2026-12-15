@@ -39,7 +39,7 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
 const bot = { id: "bot", name: "Atlas", threadId: "thread", cwd: homedir(), modelSelection: { instanceId: "codex", model: "sample" } };
 function open(activity = () => {}) {
   return createApp({ root: homedir(), restoreAccounts() {}, lookup: (id, thread) => id === (thread ? bot.threadId : bot.id) ? bot : undefined,
-    activity, started() {}, settled() {}, context: () => "", pin() {} });
+    started(chat) { activity(chat, "working"); }, settled(chat) { activity(chat, "idle"); }, context: () => "", pin() {} });
 }
 
 let app;

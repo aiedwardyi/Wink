@@ -5,6 +5,8 @@ import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { createChat } from "./chat.mjs";
 import { startHost } from "./host.mjs";
 import { openTools } from "./tools.mjs";
+import { phoneMessage, threadStarts } from "./starts.mjs";
+import { savedPage } from "./history.ts";
 
 function channel() {
   const listeners = new Map();
@@ -18,13 +20,13 @@ function channel() {
       res.write("id: " + cursor() + "\ndata: " + JSON.stringify({ ...frame, seq: sequence }) + "\n\n");
     }
   }
-  function events(res, page, chat) {
+  function events(res, page, chat, starts) {
     if (res.destroyed) return;
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
     listeners.set(res, page);
     const write = frame => res.write("data: " + JSON.stringify(frame) + "\n\n");
     write({ kind: "hello", resumed: false, cursor: cursor(), now: Date.now() });
-    chat.replay(write, page);
+    chat.replay(write, starts.requester(page));
     const timer = setInterval(() => write({ kind: "ping", now: Date.now() }), 10000);
     res.once("close", () => { clearInterval(timer); listeners.delete(res); });
   }
@@ -53,40 +55,18 @@ export function createApp(options) {
   function server() {
     return host ??= boot().catch(error => { host = undefined; throw error; });
   }
-  async function open(bot) {
+  async function open(bot, existing) {
     const stream = channel();
-    const questions = new Map();
-    let active;
-    let activity = "idle";
-    function emit(frame, page) {
-      const event = frame.event;
-      if (frame.kind === "bot" && frame.bot.activity !== activity) {
-        activity = frame.bot.activity;
-        options.activity(bot, activity);
-      }
-      if (event?.type === "turn.started") {
-        active = { id: event.turnId, registryId: randomUUID(), answer: "" };
-        options.started(bot, active.registryId, questions.get(active.id)?.root);
-      }
-      if (frame.kind === "queue.cancelled") {
-        for (const { sendId } of frame.sends) {
-          questions.get(sendId)?.resolve({ replied: false, text: "The queued question was cancelled." });
-        }
-      }
-      if (active && frame.kind === "message" && frame.message.role === "bot" &&
-          frame.message.kind === "text" && !frame.message.from) active.answer = frame.message.text;
-      if (active && event?.type === "turn.completed" && event.turnId === active.id) {
-        const answer = event.ok && active.answer;
-        questions.get(active.id)?.resolve({ replied: Boolean(answer), text: answer || "The bot did not reply." });
-        options.settled(bot, active.registryId, event.ok);
-        active = undefined;
-      }
-      stream.emit(frame, page);
-    }
-    const chat = await createChat({ ...options, bot, host: await server(), tools, emit });
+    const starts = threadStarts(bot, options, stream);
+    // A legacy queue drain appends the user row before calling startTurn.
+    // Importing that row on first open would make the send look like a duplicate.
+    const copiedHistory = existing && options.copiedHistory
+      ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
+      : options.copiedHistory;
+    const chat = await createChat({ ...options, copiedHistory, bot, host: await server(), tools, emit: starts.emit });
     let commands = Promise.resolve();
     return {
-      chat, stream, questions,
+      chat, stream, starts,
       run(job) {
         const result = commands.then(job);
         commands = result.catch(() => {});
@@ -94,21 +74,27 @@ export function createApp(options) {
       },
       async close() {
         stream.close();
-        for (const question of questions.values()) question.resolve({ replied: false, text: "Chat closed" });
         await commands;
+        starts.close();
         await chat.close();
       },
     };
   }
-  function getChat(bot) {
+  function getChat(bot, existing) {
     const { threadId } = bot;
-    if (!chats.has(threadId)) chats.set(threadId, open(bot).catch(error => { chats.delete(threadId); throw error; }));
+    if (!chats.has(threadId)) chats.set(threadId, open(bot, existing).catch(error => { chats.delete(threadId); throw error; }));
     return chats.get(threadId);
   }
   function messageLookup(method, url) {
-    if (method !== "GET" || !url.searchParams.has("around") || url.searchParams.get("limit") !== "1") return false;
-    const match = /^\/api\/threads\/([\w-]+)\/messages$/.exec(url.pathname);
-    return Boolean(match && options.lookup(match[1], true));
+    const match = /^\/api\/threads\/([\w-]+)\/(messages|respond)$/.exec(url.pathname);
+    return Boolean(match && method === (match[2] === "messages" ? "GET" : "POST") && options.lookup(match[1], true));
+  }
+  async function page(threadId, limit) {
+    const session = await chats.get(threadId);
+    if (!session) return savedPage(options.root, threadId, limit);
+    const { messages, activeLeafId } = session.chat.snapshot().bots[0];
+    const start = Math.max(0, messages.length - (limit ?? messages.length));
+    return { messages: messages.slice(start), hasMore: start > 0, activeLeafId };
   }
   async function react(threadId, messageId, emoji, by) {
     const bot = options.lookup(threadId, true);
@@ -117,19 +103,43 @@ export function createApp(options) {
     const { chat, run } = await getChat(bot);
     return run(() => closing || options.lookup(bot.id)?.threadId !== threadId ? null : chat.react(messageId, emoji, by));
   }
-  async function ask(botId, text, root) {
-    const bot = options.lookup(botId);
+  function target(botId, source = {}) {
+    if (source.groupReply || source.guest || source.runOn === "cloud" ||
+        (source.peerComm && options.hosted?.(source.peerComm.groupId))) return;
+    const bot = source.threadId ? options.lookup(source.threadId, true) : options.lookup(botId);
+    if (bot?.id === botId) return bot;
+  }
+  function owns(botId, source) {
+    return Boolean(target(botId, source));
+  }
+  function assertLegacy(botId, source) {
+    if (owns(botId, source)) throw new Error("The legacy engine cannot start in this chat");
+  }
+  async function dispatch(bot, body, { source, resolve, page, phone }) {
+    if (source?.webReader || source?.readOnly) throw new Refusal(403, "This chat cannot run a read-only turn");
+    const { chat, starts, run } = await getChat(bot, source?.userMessage);
+    return run(() => {
+      if (closing || target(bot.id, source)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
+      if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
+      return starts.send(chat, body, page, source, resolve);
+    });
+  }
+  async function start(botId, text, source = {}, resolve) {
+    const bot = target(botId, source);
     if (closing || !bot) throw new Refusal(409, "Chat unavailable");
-    const { chat, questions, run } = await getChat(bot);
-    const sendId = randomUUID();
+    const sendId = source.sendId ?? source.userMessage?.sendId ?? source.userMessage?.id ?? randomUUID();
+    const body = { threadId: bot.threadId, sendId, text, replyToId: source.replyTo?.id ?? source.userMessage?.replyToId };
+    return dispatch(bot, body, { source, resolve });
+  }
+  async function ask(botId, text, root, source = {}) {
     const result = Promise.withResolvers();
-    questions.set(sendId, { root: root ?? null, resolve: result.resolve });
-    try {
-      await run(() => chat.send({ threadId: bot.threadId, sendId, text, deliver: "after" }, "peer"));
-      return await result.promise;
-    } finally {
-      questions.delete(sendId);
-    }
+    await start(botId, text, { ...source, commsDepth: source.commsDepth || 1, commsRoot: root ?? null }, result.resolve);
+    return result.promise;
+  }
+  async function interrupt(threadId, turnId) {
+    const session = await chats.get(threadId);
+    if (!session) return false;
+    return session.run(() => session.starts.interrupt(session.chat, turnId));
   }
   async function route(req, res, url) {
     const { method, headers } = req;
@@ -145,37 +155,50 @@ export function createApp(options) {
     const bot = id && options.lookup(id, thread);
     if (!bot) throw new Refusal(404, "Chat not found");
     const { threadId } = bot;
-    const { chat, stream, run } = await getChat(bot);
-    if (closing || options.lookup(bot.id)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
+    const { chat, stream, run, starts } = await getChat(bot);
+    if (closing || options.lookup(id, thread)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
     const action = match?.[3] ?? "";
     if (method === "GET") {
-      if (path === "events") return stream.events(res, page, chat);
+      if (path === "events") return stream.events(res, page, chat, starts);
       const state = chat.snapshot(page);
       const current = state.bots[0];
       if (path === "bots") {
         query.delete("botId");
         return json(res, 200, { ...state, bots: [chat.pager.botPage(current, query.size ? query : undefined)], cursor: stream.cursor() });
       }
-      if (thread && action === "/messages") return json(res, 200, chat.pager.messages(current.messages, query));
+      if (thread && action === "/messages") {
+        const result = chat.pager.messages(current.messages, query);
+        if (options.clientMessage) result.messages = result.messages.map(options.clientMessage);
+        return json(res, 200, result);
+      }
       if (thread && action === "/drafts") return json(res, 200, await chat.recover(page));
       if (thread && action === "/turns") return json(res, 200, turns(current));
     }
     if (!match) throw new Refusal(404, "Unknown chat route");
     const body = await readBody(req, 512000);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Refusal(400, "Expected JSON");
+    const legacy = !url.pathname.startsWith("/api/t3/");
+    if (!thread && method === "POST" && action === "/messages") {
+      const input = legacy ? phoneMessage(body, threadId) : body;
+      const receipt = await dispatch(bot, input, { page, phone: legacy && !headers["x-trial-page"] });
+      options.sent?.(req, threadId);
+      return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
+    }
     const result = await run(async () => {
-      if (closing || options.lookup(bot.id)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
+      if (closing || options.lookup(id, thread)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
       if (method === "POST" && action === "/respond") {
         const { requestId, behavior, message } = body;
         if (!requestId || typeof requestId !== "string" || !["allow", "deny", "answer"].includes(behavior) ||
             (message !== undefined && typeof message !== "string")) throw new Refusal(400, "Invalid decision");
-        return chat.respond(page, { requestId, behavior, message });
+        return chat.respond(starts.requester(page), { requestId, behavior, message });
       }
       if (thread && method === "POST" && action === "/drafts/ack" && Array.isArray(body.ids)) return chat.acknowledge(page, body.ids);
       if (!thread) {
         if (method === "PATCH" && !action) return chat.patch(body);
-        if (method === "POST" && action === "/messages") return chat.send(body, page);
-        if (method === "POST" && action === "/interrupt") return chat.stop(headers["x-trial-message"], body, false, page);
+        if (method === "POST" && action === "/interrupt") {
+          const target = headers["x-trial-message"] ?? (legacy && chat.snapshot().bots[0].trialMessage);
+          return chat.stop(target, body, false, page);
+        }
         const edit = /^\/messages\/([\w.-]+)\/edit$/.exec(action);
         if (method === "POST" && edit) return chat.retry(edit[1], body, page);
         const cancel = /^\/queue\/([\w.-]+)$/.exec(action);
@@ -192,6 +215,7 @@ export function createApp(options) {
     } catch (error) {
       if (res.headersSent) return res.end();
       if (error instanceof Refusal) return json(res, error.status, { error: error.message });
+      if (error.status === 409) return json(res, 409, { error: error.message });
       if ([400, 413].includes(error.status)) return json(res, error.status, { error: "Invalid body" });
       console.warn("Wink chat failed", error.name);
       json(res, 502, { error: "Chat engine unavailable" });
@@ -207,7 +231,10 @@ export function createApp(options) {
     void chats.get(threadId)?.then(({ chat }) => chat.launch(row)).catch(() => {});
   }
   function reply(threadId, id, from, text) {
-    if (!closing) void chats.get(threadId)?.then(({ chat }) => chat.peerReply(id, from, text)).catch(() => {});
+    if (closing) return;
+    const bot = options.lookup(threadId, true);
+    if (bot) void getChat(bot, { id }).then(({ chat }) => chat.peerReply(id, from, text))
+      .catch(error => console.warn("Could not show peer reply", error.name));
   }
-  return { handle, ask, reply, launch, react, messageLookup, close };
+  return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close };
 }

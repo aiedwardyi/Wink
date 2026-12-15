@@ -76,12 +76,15 @@ export function threadProjection(threadId) {
       const rootNodeId = nodes.get(item.nodeId)?.rootNodeId ?? turns.get(item.providerTurnId)?.nodeId ?? item.nodeId;
       records.push({ ...item, rootNodeId });
     }
-    return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal) };
+    const turn = turns.get(attempt?.providerTurnId);
+    const usage = turn && turn.runAttemptId === attempt?.id && turn.nodeId === run.rootNodeId
+      ? turn.turnTokenUsage : undefined;
+    return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal), ...(usage && { usage }) };
   }
   return { update, read, through };
 }
 
-export function observe(state, { run, attempt, items }) {
+export function observe(state, { run, attempt, items, usage }) {
   if (state.finished || run.threadId !== state.threadId || run.id !== state.runId) return [];
   if (run.status === "queued" || run.status === "preparing") return [];
   if (attempt) {
@@ -131,6 +134,9 @@ export function observe(state, { run, attempt, items }) {
     events.push({ type: "error", text: error?.failure?.message ?? error?.title ?? "T3 run failed" });
   } else {
     events.push({ type: "interrupted", text: "" });
+  }
+  if (Number.isFinite(usage?.inputTokens) && Number.isFinite(usage.outputTokens)) {
+    events.at(-1).usage = { input: usage.inputTokens, output: usage.outputTokens, cachedInput: usage.cachedInputTokens };
   }
   state.finished = true;
   return events;

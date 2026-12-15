@@ -1,6 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Message } from "../store.ts";
 import type { claudeAccounts } from "./claude.ts";
+import type { StartTurnOptions } from "../index.ts";
+import type { StartedTurn } from "../send-receipt.ts";
+import type { chatLifecycle } from "./lifecycle.ts";
 
 type ChatBot = { id: string; threadId: string; name: string; cwd: string; modelSelection: object };
 
@@ -13,15 +16,21 @@ export function createApp(options: {
   context: (bot: ChatBot) => string;
   pin: (bot: ChatBot) => void;
   integrations: (botId: string, threadId: string) => { agents: object; terminal: object | null };
-  started: (bot: ChatBot, turnId: string, root?: string | null) => void;
-  activity: (bot: ChatBot, activity: "working" | "waiting-on-you" | "idle") => void;
-  settled: (bot: ChatBot, turnId: string, ok: boolean) => void;
-}): {
-  ask: (botId: string, text: string, root?: string | null) => Promise<{ text: string; replied: boolean }>;
+  sent: (req: IncomingMessage, threadId: string) => void;
+  publish: (frame: Record<string, unknown>) => void;
+  clientMessage: (message: Message) => Message;
+  hosted: (groupId: string) => boolean;
+} & ReturnType<typeof chatLifecycle>): {
+  owns: (botId: string, source?: StartTurnOptions) => boolean;
+  assertLegacy: (botId: string, source?: StartTurnOptions) => void;
+  start: (botId: string, text: string, source?: StartTurnOptions) => Promise<StartedTurn>;
+  interrupt: (threadId: string, turnId?: string) => Promise<boolean>;
+  ask: (botId: string, text: string, root?: string | null, source?: StartTurnOptions) => Promise<{ text: string; replied: boolean }>;
   reply: (threadId: string, id: string, from: { botId: string; name: string; color: string }, text: string) => void;
   launch: (threadId: string, row: object) => void;
   handle: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
   messageLookup: (method: string, url: URL) => boolean;
+  page: (threadId: string, limit?: number) => Promise<{ messages: Message[]; activeLeafId: string | null; hasMore: boolean } | undefined>;
   react: (threadId: string, messageId: string, emoji: string, by: string) => Promise<Message | null | undefined>;
   close: () => Promise<void>;
 };

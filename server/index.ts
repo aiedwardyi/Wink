@@ -2,6 +2,7 @@
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
 import { chatRuntime } from "./t3/platform.ts";
+import { chatLifecycle } from "./t3/lifecycle.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -249,7 +250,7 @@ import {
   waitingSends,
   type Hands,
 } from "./steer-queue.ts";
-import { startedTurn } from "./send-receipt.ts";
+import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { serverClockSample } from "./send-clock.ts";
 import { steersSend } from "./send-deliver.ts";
 import {
@@ -883,7 +884,10 @@ function askBotAndWait(
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
   if (t3 && peer && !peer.channel?.hosted) {
     if (peer.reservation) commit(peer.reservation);
-    const pending = t3.ask(targetBotId, message, peer.commsRoot).catch(() => ({ replied: false, text: "The bot could not start." }));
+    const pending = t3.ask(targetBotId, message, peer.commsRoot, {
+      commsDepth: depth + 1, unattended: isUnattended(fromBotId), webReader: peer.reader,
+      transcriptText: peer.transcriptText, ...peerAttribution(peer.sender, peer.channel),
+    }).catch(() => ({ replied: false, text: "The bot could not start." }));
     const taskId = peer.taskId;
     if (!taskId) return pending;
     return new Promise(resolve => {
@@ -897,7 +901,7 @@ function askBotAndWait(
         clearTimeout(timer);
         if (!adopted) return resolve(reply);
         finishDelegatedTurn(commsBus, { channelId: peer.channel?.id, toBotId: targetBotId, taskId,
-          sourceThreadId: peer.sourceThreadId, sourceBotId: peer.sender.id, ask: true, inline: true },
+          sourceThreadId: peer.sourceThreadId, sourceBotId: peer.sender.id, ask: true },
           reply.replied, reply.text, reply.text);
       });
     });
@@ -5429,9 +5433,10 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
     updateReceipt(taskId, { state: "running", status: "running" });
     if (t3 && !channel?.hosted) {
       if (reservation) commit(reservation);
-      void t3.ask(toBotId, text, root).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
-        // T3 publishes the reply in the source chat. Do not wake a second Wink turn.
-        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask, inline: true },
+      void t3.ask(toBotId, text, root, { commsDepth, unattended: isUnattended(sourceBotId), transcriptText,
+        ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
+      }).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
+        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask },
           reply.replied, reply.text, reply.text);
       });
       return Promise.resolve();
@@ -5761,7 +5766,7 @@ async function finalScreenFrame(botId: string): Promise<Frame | null> {
 }
 
 // ── turn dispatch (upstream ProviderCommandReactor, miniature) ──────────
-type StartTurnOptions = {
+export type StartTurnOptions = {
   limitWaitId?: string;
   commsDepth?: number;
   commsRoot?: string | null;
@@ -5992,7 +5997,17 @@ const taskResumes = new TaskResumeScheduler({
 // Reservations whose dispatch is in flight; the dispatch settles them, not startTurn.
 const dispatchingReservations = new Set<Reservation>();
 
-async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
+async function startTurn(botId: string, text: string, opts?: StartTurnOptions): Promise<StartedTurn> {
+  if (t3?.owns(botId, opts)) {
+    try {
+      const started = await t3.start(botId, text, opts);
+      if (opts?.reservation) commit(opts.reservation);
+      return started;
+    } catch (error) {
+      if (opts?.reservation) release(opts.reservation);
+      throw error;
+    }
+  }
   if (!tryClaimTurnStart(botId, opts?.threadId ?? store.bot(botId)?.threadId)) {
     if (opts?.reservation) release(opts.reservation);
     throw busyRejection("the bot is already working - interrupt it first");
@@ -6053,6 +6068,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
 }
 
 async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOptions) {
+  t3?.assertLegacy(botId, opts);
   const trace = currentTurnTrace();
   const epoch = currentTurnEpoch(botId);
   // Sends queued before this claim belong to drain, not to this turn's folds.
@@ -7563,6 +7579,10 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
 startupTiming.mark("boot.routines");
 /** Shared by the calendar, Stop and the scheduler. A preparing turn has no session yet. */
 async function interruptRoutineTurn(botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) {
+  if (t3?.owns(botId, { threadId, runOn })) {
+    await t3.interrupt(threadId, turnId);
+    return;
+  }
   const bot = store.bot(botId);
   if (!bot || (turnStartClaims.get(botId) ?? bot.activeThreadId) !== threadId) return;
   if (turnId && runningTurnIdByThread.get(threadId) !== turnId) return;
@@ -9440,17 +9460,21 @@ applyBrandLeadBot({
   applyProfile: botRoutes.applyProfile,
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
-const t3 = chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
+const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
+  chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
   root: DATA_DIR,
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
   copiedHistory: (threadId) => store.activePath(threadId).map(clientMessage),
   lookup(id, byThread) {
-    const bot = byThread ? store.bots.find(row => row.threadId === id) : store.bot(id);
-    if (!bot || !ownerChats(bot, notOwnerChats()).includes(bot.threadId)) return;
-    const pinned = store.taskByThread(bot.id, bot.threadId)?.cwd;
+    const bot = byThread ? store.botByThread(id) : store.bot(id);
+    if (!bot) return;
+    const threadId = byThread ? id : bot.threadId;
+    if (!ownerChats(bot, roomTaskThreads()).includes(threadId) || store.groupByThread(threadId) ||
+        routines?.listRuns().some(run => run.threadId === threadId && run.runOn === "cloud")) return;
+    const pinned = store.taskByThread(bot.id, threadId)?.cwd;
     const cwd = (pinned === undefined ? bot.cwd ?? bot.lastProjectCwd : pinned) ?? ensureWorkspace(bot.id);
-    return { ...bot, cwd };
+    return { ...bot, threadId, cwd };
   },
   context({ id, cwd }) {
     const bot = store.bot(id)!;
@@ -9458,22 +9482,29 @@ const t3 = chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/ap
       aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
   },
   pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
-  activity: ({ id, threadId }, activity) => store.setActivity(id, activity, threadId),
   integrations: (id, threadId) => ({
-    agents: agentsIntegration(id, threadId, 0, true),
-    terminal: terminalIntegration(id),
+    agents: agentsIntegration(id, threadId, 0, !notOwnerChats().has(threadId)),
+    terminal: store.bot(id)?.shareTerminalWithChat === false ? null : terminalIntegration(id),
   }),
-  started({ id, threadId }, turnId, root) {
-    const peer = root !== undefined;
-    turnRegistry.start(turnId, { botId: id, threadId, owner: peer ? "peer" : "user", depth: peer ? 1 : 0,
-      rootId: peer ? root : rootForStart(threadId, { kind: "human", messageKey: turnId }) });
-  },
-  settled({ id, threadId }, turnId, ok) {
-    turnRegistry.settle(turnId);
-    if (ok) drainDelegations(commsBus, approvalBus, threadId, runDelegatedTurn, id);
-    else discardDelegations(commsBus, threadId, id, turnId);
-    drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
-  },
+  sent: (req, threadId) => usageStats.sent(threadId, req.headers["user-agent"], isLoopbackHost(req.headers.host)),
+  hosted: groupId => Boolean(store.group(groupId)?.hosted),
+  clientMessage,
+  publish: frame => broadcast(frame.message ? { ...frame, message: clientMessage(frame.message as Message) } : frame),
+  ...chatLifecycle({
+    store, routines, limitWaits, keepGoing, usageBoard, markUnattended, clearUnattended, resumePaneWakes,
+    busyRejection, routineSourceThread, notify, statsTurns, usageStats,
+    accountGeneration: id => registry.get(id)?.account?.generation ?? 0,
+    drain({ id, threadId }, turnId, ok) {
+      if (ok) drainDelegations(commsBus, approvalBus, threadId, runDelegatedTurn, id);
+      else discardDelegations(commsBus, threadId, id, turnId);
+      drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
+      drainQueuedSends();
+      paneWake.settled();
+      drainConnectorResumes();
+      drainSecretResumes();
+      setTimeout(() => void routines?.tick(), 0);
+    },
+  }),
 }) : undefined;
 if (t3) store.onChange(change => {
   if (change.type === "message" && change.message.comm?.peer === "reply" && change.message.text && !change.imported) {
@@ -9634,7 +9665,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 401, { error: "unauthorized" });
     }
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
-        /^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path))) {
+        (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
+          t3.owns(path.split("/")[3]!)))) {
       return await t3.handle(req, res, url);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;
@@ -9944,7 +9976,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (bot.threadId !== threadId && !store.switchTask(bot.id, threadId, false)) {
         return json(res, 404, { error: "The wake chat is no longer available" });
       }
-      const page = tail
+      const saved = await t3?.page(threadId, MESSAGE_PAGE_MAX);
+      const page = saved ? { ...saved, messages: saved.messages.map(slimMessage) } : tail
         ? { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore }
         : messagePage(threadId, MESSAGE_PAGE_MAX);
       const frame = { ...publicBotRecord(bot), ...page, ...(page.hasMore ? permissionSnapshot(threadId, store.activeLeaf(threadId)) : {}) };
@@ -10241,6 +10274,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const [bots, groups] = await Promise.all([
         Promise.all(store.bots.map(async (bot) => {
           const record = publicBotRecord(bot);
+          const saved = await t3?.page(bot.threadId, limit);
+          if (saved) return { ...record, ...saved, messages: saved.messages.map(slimMessage) };
           return { ...record, ...(await page(bot, record.activeLeafId)) };
         })),
         Promise.all(store.groups.map(async (g) => ({ ...publicGroupState(g), ...(await page(g)) }))),
