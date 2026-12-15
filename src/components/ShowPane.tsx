@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
+import { newChat } from "@/lib/chat-mode";
 import { useI18n } from "@/lib/i18n";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
@@ -27,7 +28,7 @@ import "./ShowPane.css";
 import "./PaneTray.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
-const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
+const CodePane = newChat ? lazy(() => import("./ChatRightPanel")) : lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
 
