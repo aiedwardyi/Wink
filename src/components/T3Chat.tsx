@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, CornerUpRight, ListPlus, Pencil, Play, Square, X } from "lucide-react";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
@@ -7,13 +7,21 @@ import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { shortcutLabel } from "@/lib/shortcuts";
 import { useI18n } from "@/lib/i18n";
+import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
+import { usePresence } from "@/lib/use-presence";
+import { useThreadMessage } from "@/lib/message-pages";
+import { findRowSelector } from "@/lib/chat-find";
 import { usageAccount } from "@/lib/accounts";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { workerRuns, workerAnchors, listedSessionId, shownWorkers } from "@/lib/worker-runs";
 import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { useT3Session, type T3Session } from "@/state/t3-session";
 import { SteerMarker, showSteer, useModelDividers } from "../../lab/t3/chat/view";
-import { ChatView, useLivePanes } from "./ChatView";
+import { ChatView, PinnedBanner, useLivePanes } from "./ChatView";
+import { MessageMenu, SelectionMenu, messageMenuProps, endSelectMode, type MessageMenuRequest } from "./MessageMenu";
+import { ReplyQuote } from "./ReplyQuote";
+import { ReactionChips } from "./Reactions";
+import { LinkedText } from "./LinkedText";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatPlanMeters } from "./ChatPlanMeters";
 import { UsageWaitCard } from "./UsageWaitCard";
@@ -52,7 +60,28 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const divider = useModelDividers(rows, engine, chat.picker.state.instances);
   const side = useSidebarSide();
   const scroll = useRef<HTMLDivElement>(null);
+  const selectReply = useReplyFocus(chat.selectReply, scroll);
+  useReplyTargetInView(scroll, chat.replyTo?.id);
+  const [menu, setMenu] = useState<MessageMenuRequest | null>(null);
+  const { value: shown, closing } = usePresence(menu);
+  const pin = (pinnedMessageId: string) => dispatch({ type: "updateBot", botId: bot.id, patch: { pinnedMessageId } });
+  useLayoutEffect(() => {
+    if (hidden) setMenu(null);
+    return endSelectMode;
+  }, [hidden]);
+  const byId = useMemo(() => new Map(thread?.messages.map(row => [row.id, row])), [thread?.messages]);
   const follow = useRef(true);
+  const jumpTarget = useRef<string | null>(null);
+  const jump = (id: string) => {
+    const row = scroll.current?.querySelector(findRowSelector(id));
+    if (row) {
+      follow.current = false;
+      row.scrollIntoView({ block: "center" });
+    } else if (thread?.hasMore && !chat.disabled) {
+      jumpTarget.current = id;
+      void chat.older(id);
+    }
+  };
   const [away, setAway] = useState(false);
   const anchor = useRef<{ height: number; top: number; first: string } | null>(null);
   const runs = useMemo(() => workerRuns(rows), [rows]);
@@ -71,11 +100,18 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
+    if (jumpTarget.current && byId.has(jumpTarget.current)) {
+      const id = jumpTarget.current;
+      jumpTarget.current = null;
+      follow.current = false;
+      el.querySelector(findRowSelector(id))?.scrollIntoView({ block: "center" });
+      return;
+    }
     if (anchor.current && rows[0]?.id !== anchor.current.first) {
       el.scrollTop = anchor.current.top + el.scrollHeight - anchor.current.height;
       anchor.current = null;
     } else if (follow.current) latest();
-  }, [rows, chat.partial, chat.queue, request, chat.activity, hidden]);
+  }, [rows, byId, chat.partial, chat.queue, request, chat.activity, hidden]);
   const earlier = () => {
     const el = scroll.current;
     if (!el || !rows.length) return;
@@ -95,6 +131,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
         <div className="flex-1" />
         <ShowPaneButton threadId={bot.threadId} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }} />
       </header>
+      {thread && <PinnedBanner bot={thread} pinnedId={bot.pinnedMessageId} messages={thread.messages} onJump={jump} onUnpin={() => pin("")} />}
       <div data-orbit-transcript ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
         onScroll={e => {
           const el = e.currentTarget;
@@ -120,12 +157,19 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
               </div>;
             }
             if (row.kind !== "text" || (!row.text && !row.stopped) || row.quick) return null;
+            const user = row.role === "user";
+            const menuProps = messageMenuProps(row.text ? { threadId: bot.threadId, message: row, copyText: row.text,
+              user: user && !row.from, canPin: !row.placeholder, pinned: row.id === bot.pinnedMessageId } : null, setMenu);
             return <div key={row.id} data-mid={row.id} className="min-w-0">
               {divider(row.id)}
-              <div className={`flex flex-col ${row.role === "user" ? "items-end" : "items-start"}`}>
+              <div {...menuProps} tabIndex={0} className={`flex flex-col outline-none focus-visible:outline-2 focus-visible:outline-accent ${user ? "items-end" : "items-start"}`}>
                 {row.steered && <SteerMarker />}
-                {row.role === "user" ? <div data-user-message-bubble className="max-w-[85%] whitespace-pre-wrap break-words">{row.text}</div>
-                  : row.text && <Answer text={row.text} bot={bot} />}
+                {user ? <div data-user-message-bubble data-orbit-message-content className="max-w-[85%] whitespace-pre-wrap break-words">
+                  {row.replyToId && <Quote bot={bot} id={row.replyToId} held={byId.get(row.replyToId)} jump={jump} />}
+                  <LinkedText text={row.text ?? ""} />
+                </div> : row.text && <Answer text={row.text} bot={bot} pictures={row.pictures} />}
+                {row.reactions?.length ? <ReactionChips threadId={bot.threadId} message={row} members={[bot]}
+                  corner={user ? "right" : "left"} className="static mt-1 mx-3 max-w-full translate-y-0" /> : null}
                 {row.stopped && <span className="mt-2 text-sm text-ink-secondary">Run interrupted · Stopped by user</span>}
               </div>
             </div>;
@@ -133,9 +177,17 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
           {chat.activity.tools.filter(row => row.tool?.ok === undefined && row.tool?.name !== "Helper").map(row =>
             <div key={row.id} className="text-sm text-ink-secondary">{row.tool?.summary || row.tool?.name}</div>)}
           {chat.partial && <Answer text={chat.partial} bot={bot} streaming />}
-          {chat.queue.map((row, i) => <Queued key={row.queueId} row={row} index={i} chat={chat} />)}
+          {chat.queue.map((row, i) => <Queued key={row.queueId} row={row} index={i} chat={chat}>
+            {row.replyToId && <Quote bot={bot} id={row.replyToId} held={byId.get(row.replyToId)} jump={jump} />}
+          </Queued>)}
         </div>
       </div>
+      {shown?.kind === "message" ? (
+        <MessageMenu key={`${shown.x},${shown.y}`} {...shown} closing={closing} onClose={() => setMenu(null)}
+          onReply={selectReply} onPin={row => pin(row.id === bot.pinnedMessageId ? "" : row.id)}
+          onReact={emoji => dispatch({ type: "toggleReaction", threadId: bot.threadId,
+            messageId: shown.target.message.id, message: shown.target.message, emoji })} />
+      ) : shown ? <SelectionMenu key={`${shown.x},${shown.y}`} {...shown} closing={closing} onClose={() => setMenu(null)} /> : null}
       <div className={`${CHAT_COLUMN_CLASS} relative w-full pb-5 max-md:pb-3`}>
         <div className="px-5 max-md:px-3">
           {away && <button onClick={latest} title="Scroll to bottom" className="absolute bottom-full left-1/2 mb-2 rounded-full bg-control p-2"><ArrowDown size={16} /></button>}
@@ -160,10 +212,15 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   </MediaViewerProvider>;
 }
 
-function Answer({ text, bot, streaming = false }: { text: string; bot: Bot; streaming?: boolean }) {
+function Quote({ bot, id, held, jump }: { bot: Bot; id: string; held?: Message; jump: (id: string) => void }) {
+  const quoted = useThreadMessage(bot.threadId, id, held);
+  return quoted && <div className="mb-2"><ReplyQuote message={quoted} fallbackName={bot.name} compact onJump={() => jump(id)} /></div>;
+}
+
+function Answer({ text, bot, pictures, streaming = false }: { text: string; bot: Bot; pictures?: Message["pictures"]; streaming?: boolean }) {
   return <div data-orbit-message="bot" className="w-full min-w-0">
     <div data-orbit-message-content className="w-fit max-w-full rounded-2xl bg-card px-4 py-2.5 text-ink [overflow-wrap:anywhere]">
-      <ChatMarkdown text={text} threadId={bot.threadId} baseDir={bot.cwd} streaming={streaming} reply />
+      <ChatMarkdown text={text} threadId={bot.threadId} baseDir={bot.cwd} savedPictures={pictures} streaming={streaming} reply />
     </div>
   </div>;
 }
@@ -201,10 +258,16 @@ function Input({ chat, bot, focus, latest }: { chat: T3Session; bot: Bot; focus:
   };
   const label = stop ? "Stop generation" : !bot.busy ? "Submit message" : steer ? "Steer message" : "Queue message";
   return <div data-chat-composer-main-surface data-orbit-composer-frame className="flex flex-col gap-3 p-3">
+    {chat.replyTo && <ReplyQuote message={chat.replyTo} fallbackName={bot.name} onClear={chat.clearReply} />}
     <textarea {...ime.events} data-orbit-composer data-testid="composer-editor" rows={2} autoFocus={focus && !matchMedia("(pointer: coarse)").matches}
       aria-label="Message" placeholder="Ask anything" value={chat.draft} onChange={e => chat.write(e.target.value)}
       className="max-h-48 w-full resize-none bg-transparent px-1 text-sm leading-6 outline-none [field-sizing:content] max-md:text-base"
       onKeyDown={e => {
+        if (e.key === "Escape" && chat.replyTo && !ime.read().composing && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+          e.preventDefault();
+          chat.clearReply();
+          return;
+        }
         const intent = composerEnterIntent(e, { ...ime.read(), touch: matchMedia("(pointer: coarse)").matches });
         if (intent === "send" || intent === "send-after") { e.preventDefault(); if (!e.repeat) void submit(intent === "send-after"); }
       }} />
@@ -220,12 +283,12 @@ function Input({ chat, bot, focus, latest }: { chat: T3Session; bot: Bot; focus:
   </div>;
 }
 
-function Queued({ row, index, chat }: { row: T3Session["queue"][number]; index: number; chat: T3Session }) {
+function Queued({ row, index, chat, children }: { row: T3Session["queue"][number]; index: number; chat: T3Session; children: ReactNode }) {
   const [edit, setEdit] = useState(false);
   const [text, setText] = useState(row.text);
   return <div className="flex flex-col items-end gap-1 text-ink-secondary" role="group" aria-label={`Queued message ${index + 1} of ${chat.queue.length}`}>
     {edit ? <textarea className="w-full rounded-xl bg-control p-3 text-ink" value={text} onChange={e => setText(e.target.value)} /> :
-      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[17px] border border-dashed border-ink-secondary/50 px-3 py-2 text-[13px]">{row.text}</div>}
+      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[17px] border border-dashed border-ink-secondary/50 px-3 py-2 text-[13px]">{children}{row.text}</div>}
     <div className="flex items-center gap-2 text-xs">
       {edit ? <button disabled={chat.disabled || !text.trim()} onClick={() => chat.changeQueue(row.queueId, "edit", text)}>Update queued message</button> : <>
         {showSteer(chat.bot) && <button className="flex items-center gap-1" disabled={chat.disabled} onClick={() => chat.changeQueue(row.queueId, "promote")}><ArrowUp size={14} /> Send now {index === 0 && <kbd className="rounded bg-control px-1 max-md:hidden">{shortcutLabel("queue")}</kbd>}</button>}

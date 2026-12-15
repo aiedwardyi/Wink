@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
+import { toggledReactions } from "../shared/reactions.ts";
 import type { BotHooks } from "./bot-hooks.ts";
 import { TrashList } from "./bot-trash.ts";
 import { indexMailRow, rebuildMailIndex } from "./mail-index.ts";
@@ -1374,10 +1375,7 @@ export class Store {
   toggleReaction(threadId: string, messageId: string, emoji: string, by: string): Message | null {
     const existing = this.messagesFor(threadId).find((m) => m.id === messageId);
     if (!existing) return null;
-    const reactions = existing.reactions ?? [];
-    const at = reactions.findIndex((r) => r.emoji === emoji && r.by === by);
-    const next = at >= 0 ? reactions.filter((_, i) => i !== at) : [...reactions, { emoji, by }];
-    return this.patchMessage(threadId, messageId, { reactions: next.length ? next : undefined });
+    return this.patchMessage(threadId, messageId, { reactions: toggledReactions(existing.reactions, emoji, by) });
   }
 
   private thread(threadId: string): ThreadState {

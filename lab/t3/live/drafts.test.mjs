@@ -47,6 +47,16 @@ test("a lost Stop response leaves the offline sender's draft for reload", t => {
   assert.deepEqual(restarted.recover(owner), []);
 });
 
+test("a quoted draft keeps its target after a restart", t => {
+  const open = setup(t);
+  const chat = open();
+  chat.register(owner, { ...first, replyToId: "answer" });
+  chat.confirmCancelled(owner, [receipt]);
+  chat.close();
+  const [draft] = open().recover(owner);
+  assert.deepEqual(draft, { ...receipt, id: draft.id, text: first.text, replyToId: "answer" });
+});
+
 test("only exact owner, thread, run and send matches can restore or consume a draft", t => {
   const chat = setup(t)();
   chat.confirmCancelled(owner, [receipt]);

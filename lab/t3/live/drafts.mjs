@@ -70,12 +70,12 @@ export function createDrafts({ root, parent = scratch }) {
       }
     }
 
-    function register(scope, { sendId, runId, text, delivery }) {
+    function register(scope, { sendId, runId, text, replyToId, delivery }) {
       const key = [...owner(scope), id(sendId), id(runId)];
       if (typeof text !== "string" || !text.trim() || !["queued", "delivered"].includes(delivery)) {
         throw new Error("Invalid queued draft");
       }
-      const body = JSON.stringify(text);
+      const body = JSON.stringify(replyToId ? { text, replyToId: id(replyToId) } : text);
       const digest = createHash("sha256").update(body).digest("hex");
       write(() => {
         // Keep the identity after pickup or acknowledgment so late queue receipts cannot revive it.
@@ -100,8 +100,10 @@ export function createDrafts({ root, parent = scratch }) {
     }
 
     function recover(scope) {
-      return ready.all(...owner(scope)).map(({ id, sendId, runId, body }) =>
-        ({ id, sendId, runId, text: JSON.parse(body) }));
+      return ready.all(...owner(scope)).map(({ id, sendId, runId, body }) => {
+        const draft = JSON.parse(body);
+        return { id, sendId, runId, ...(typeof draft === "string" ? { text: draft } : draft) };
+      });
     }
 
     function acknowledge(scope, ids) {

@@ -8,6 +8,7 @@ export type Send = {
   threadId: string;
   messageId: string;
   text: string;
+  replyToId?: string;
   engine: string;
   model: string;
   effort?: ModelSelection["effort"];
@@ -335,7 +336,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   }
 
   function queuedRow({ row }: Attempt) {
-    return { threadId, queueId: row.id, sendId: row.id, text: row.text, at: row.at, waited: row.waited };
+    return { threadId, queueId: row.id, sendId: row.id, text: row.text, at: row.at, waited: row.waited,
+      ...(row.replyToId && { replyToId: row.replyToId }) };
   }
 
   function removeQueued(turn: Attempt) {
@@ -346,17 +348,22 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   }
 
   async function dispatch(body: Body, requester?: string, fork?: Message) {
-    only(body, ["threadId", "sendId", "text", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale"]);
+    only(body, ["threadId", "sendId", "text", "replyToId", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale"]);
     const { sendId, text, deliver } = body;
     if (body.threadId !== threadId || !validId(sendId) || typeof text !== "string" || !text.trim()
       || (deliver !== undefined && deliver !== "after")) throw new Refusal(400, "Unsupported send");
-    const key = JSON.stringify([text, deliver, live?.connection && requester]);
+    const replyToId = fork?.replyToId ?? body.replyToId;
+    if (replyToId !== undefined && !validId(replyToId)) throw new Refusal(400, "replyToId must be a message id");
+    const key = JSON.stringify([text, replyToId, deliver, live?.connection && requester]);
     const previous = receipts.get(sendId);
     if (previous) {
       if (previous.key !== key) throw new Refusal(409, "Message ID already used");
       return previous.body;
     }
     if (messages.some(row => row.id === sendId || row.sendId === sendId)) throw new Refusal(409, "Message ID already used");
+    if (replyToId && !messages.some(row => row.id === replyToId && row.kind === "text" && row.text?.trim())) {
+      throw new Refusal(404, "the message being replied to is no longer available");
+    }
     const target = selection(selected, profiles);
     const profile = profiles.find(item => item.instanceId === target.instanceId)!;
     const current = currentTurn();
@@ -376,6 +383,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const early = pending?.events ?? [];
     unacknowledged.set(sendId, { signature, events: early });
     const receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
+      ...(replyToId && { replyToId }),
       engine: target.instanceId, model: target.model,
       ...(target.effort !== undefined && { effort: target.effort }) }, requester);
     if (!receipt || typeof receipt.runId !== "string" || !receipt.runId
@@ -385,6 +393,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const row: Attempt["row"] = {
       trialSelection: target,
       id: sendId, sendId, text, role: "user", kind: "text", at: Date.now(),
+      ...(replyToId && { replyToId }),
       parentId: fork?.parentId, waited: deliver === "after" || undefined,
     };
     const { delivery, runId } = receipt;

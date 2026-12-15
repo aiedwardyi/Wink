@@ -37,7 +37,7 @@ export type ConnectionOptions = {
   route?: (input: Send) => string;
   usageLimit?: (engine: string, message: string) => RunEvent["usageLimit"];
   identity?: { botId: string; threadId: string };
-  prepareProvider?: (instructions: string, text: string) => Promise<{ text: string }>;
+  prepareProvider?: (instructions: string, text: string, replyToId?: string) => Promise<{ text: string }>;
   root: string;
   draftParent?: string;
   instances: ReturnType<typeof catalog>;
@@ -144,7 +144,8 @@ export function createConnection(options: ConnectionOptions) {
         return { status };
       },
       async recover(page) {
-        return { drafts: drafts.recover(owner(page)).map(({ id, sendId, text }) => ({ id, sendId, text })) };
+        return { drafts: drafts.recover(owner(page)).map(({ id, sendId, text, replyToId }) =>
+          ({ id, sendId, text, ...(replyToId && { replyToId }) })) };
       },
       async acknowledge(page, ids) {
         if (!ids.every(id)) throw new Refusal(400, "Invalid draft ID");
@@ -177,7 +178,7 @@ export function createConnection(options: ConnectionOptions) {
       const prepared = await context({ ...access, groupId: undefined, text: input.text });
       owner(send.page);
       send.prepared = true;
-      if (options.prepareProvider) return options.prepareProvider(prepared.instructions, prepared.text);
+      if (options.prepareProvider) return options.prepareProvider(prepared.instructions, prepared.text, send.input.replyToId);
       return { text: contextMessage(prepared) };
     }
 
@@ -243,7 +244,7 @@ export function createConnection(options: ConnectionOptions) {
         if (receipt.delivery === "queued") {
           const { messageId: sendId, text } = input;
           drafts.register({ sessionId, clientId, threadId },
-            { sendId, text, runId: draftKey(receipt.runId), delivery: "queued" });
+            { sendId, text, replyToId: input.replyToId, runId: draftKey(receipt.runId), delivery: "queued" });
           queued.set(sendId, { page: page!, clientId, runId: receipt.runId, text });
         }
         return receipt;

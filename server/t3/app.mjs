@@ -100,6 +100,18 @@ export function createApp(options) {
     if (!chats.has(threadId)) chats.set(threadId, open(bot).catch(error => { chats.delete(threadId); throw error; }));
     return chats.get(threadId);
   }
+  function messageLookup(method, url) {
+    if (method !== "GET" || !url.searchParams.has("around") || url.searchParams.get("limit") !== "1") return false;
+    const match = /^\/api\/threads\/([\w-]+)\/messages$/.exec(url.pathname);
+    return Boolean(match && options.lookup(match[1], true));
+  }
+  async function react(threadId, messageId, emoji, by) {
+    const bot = options.lookup(threadId, true);
+    if (!bot) return;
+    if (closing) return null;
+    const { chat, run } = await getChat(bot);
+    return run(() => closing || options.lookup(bot.id)?.threadId !== threadId ? null : chat.react(messageId, emoji, by));
+  }
   async function ask(botId, text, root) {
     const bot = options.lookup(botId);
     if (closing || !bot) throw new Refusal(409, "Chat unavailable");
@@ -192,5 +204,5 @@ export function createApp(options) {
   function reply(threadId, id, from, text) {
     if (!closing) void chats.get(threadId)?.then(({ chat }) => chat.peerReply(id, from, text)).catch(() => {});
   }
-  return { handle, ask, reply, launch, close };
+  return { handle, ask, reply, launch, react, messageLookup, close };
 }

@@ -39,6 +39,7 @@ type ThreadRouteDeps = {
   resolveAndSendRoutine: (res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string }) => boolean;
   approvalBus: ApprovalBus;
   reacted?: (threadId: string, message: Message, emoji: string, by: string) => void;
+  previewReaction?: (threadId: string, messageId: string, emoji: string, by: string) => Promise<Message | null | undefined>;
 };
 
 export function createThreadRoutes(deps: ThreadRouteDeps) {
@@ -256,9 +257,10 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       const emoji = String(body.emoji ?? "").slice(0, 8);
       if (!emoji) return json(res, 400, { error: "emoji required" });
       const by = typeof body.by === "string" ? body.by : "user";
-      const patched = store.toggleReaction(m[1], m[2], emoji, by);
+      const preview = await deps.previewReaction?.(m[1], m[2], emoji, by);
+      const patched = preview === undefined ? store.toggleReaction(m[1], m[2], emoji, by) : preview;
       if (!patched) return json(res, 404, { error: "no such message" });
-      deps.reacted?.(m[1], patched, emoji, by);
+      if (preview === undefined) deps.reacted?.(m[1], patched, emoji, by);
       return json(res, 200, { message: clientMessage(patched) });
     },
     respond: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
