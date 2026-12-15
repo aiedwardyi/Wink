@@ -2,7 +2,7 @@
 // nebula is a still plate; each frame adds the streaks, which pour out of the
 // star the ship flies at, so a still costs nothing and a frame stays
 // cheap. Moves while Wink works, glides to a still on reply.
-import type { SceneApi, SceneModule } from "./scene-host";
+import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
 import tallUrl from "./plates/warp-tall.webp";
 import wideUrl from "./plates/warp-wide.webp";
 
@@ -239,7 +239,7 @@ function create(api: SceneApi) {
     gl.uniform1f(U.uT, clock);
     gl.uniform1f(U.uFlow, flow);
     // The scene calms under the transcript so timestamps and actions stay readable over it.
-    const col = main?.querySelector("[data-orbit-transcript] > div");
+    const col = sceneColumn(main);
     const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
     gl.uniform1f(U.uLaneX, lane.cx);
     gl.uniform1f(U.uLaneW, lane.w / 2 + 40);

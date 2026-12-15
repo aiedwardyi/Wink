@@ -2,7 +2,7 @@
 // uniforms. Send drops a ripple from the chat box, the reply a smaller one
 // from its bubble, the newest bubble keeps rippling while the bot works, and
 // at night the ripple lights plankton.
-import type { SceneApi, SceneModule } from "./scene-host";
+import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
 
 const SPEED = 260;
 const RIPPLE_LIFE = 4.6;
@@ -145,7 +145,7 @@ function create(api: SceneApi) {
     gl.uniform2f(U.uBuf, canvas.width, canvas.height);
     gl.uniform1f(U.uT, flowT);
     gl.uniform1f(U.uNight, p.night);
-    const col = main?.querySelector("[data-orbit-transcript] > div");
+    const col = sceneColumn(main);
     const lane = col ? api.rectIn(col) : { cx: width / 2, w: 960 };
     gl.uniform1f(U.uLaneX, lane.cx);
     gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
@@ -182,7 +182,7 @@ function create(api: SceneApi) {
   const drop = () => {
     const box = main?.querySelector("[data-orbit-transcript]");
     const view = box ? api.rectIn(box) : { x: 0, y: 0, w: width, h: height };
-    const col = main?.querySelector("[data-orbit-transcript] > div");
+    const col = sceneColumn(main);
     const bubbles = main?.querySelectorAll(BUBBLES);
     const b = bubbles?.length ? api.rectIn(bubbles[bubbles.length - 1]) : null;
     const top = b ? Math.max(b.y, view.y) : 0;

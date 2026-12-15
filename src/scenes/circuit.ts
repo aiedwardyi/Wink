@@ -1,6 +1,6 @@
 // Circuit: thin, faint traces across the whole board, lit traces round the walls and the composer, and pulses
 // racing along them while working. Every pixel is computed, so a still costs nothing and a frame stays cheap.
-import type { SceneApi, SceneModule } from "./scene-host";
+import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 const PERIOD = 600;
@@ -198,7 +198,7 @@ function create(api: SceneApi) {
     gl.uniform1f(U.uT, clock);
     gl.uniform1f(U.uFlow, flow);
     // The board dims under the transcript so timestamps and actions stay readable over it.
-    const col = main?.querySelector("[data-orbit-transcript] > div");
+    const col = sceneColumn(main);
     const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
     gl.uniform1f(U.uLaneX, lane.cx);
     gl.uniform1f(U.uLaneW, lane.w / 2 + 40);

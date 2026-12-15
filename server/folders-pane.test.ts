@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { CopyManifest } from "../shared/folders-pane.ts";
 import { DATA_DIR } from "./config.ts";
 import { createFoldersPane, pathNames } from "./folders-pane.ts";
+import { removeTestData } from "./testing/test-home.ts";
 
 const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
@@ -90,7 +91,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((done) => server.close(() => done())));
 
 beforeEach(() => {
-  for (const path of [join(home, "cases"), outside, downloads, join(DATA_DIR, "folders")]) rmSync(path, { recursive: true, force: true });
+  for (const path of [join(home, "cases"), outside, downloads, join(DATA_DIR, "folders")]) removeTestData(path);
   Object.assign(disk, { otherDrive: false, badCopy: false, badUpload: false, reads: [] });
   folder = root;
   put("3_증빙서류/입금 내역/거래 명세서.pdf");
@@ -264,7 +265,7 @@ describe("folders pane rename", () => {
     expect((await get("list")).body.pin).toBe("5_작업/받은 자료");
     expect(await post("move", { from: "5_작업/받은 자료", to: "3_증빙서류" })).toMatchObject({ status: 200 });
     expect((await get("list")).body.pin).toBe("3_증빙서류/받은 자료");
-    rmSync(join(root, "3_증빙서류", "받은 자료"), { recursive: true });
+    removeTestData(join(root, "3_증빙서류", "받은 자료"));
     expect((await get("list")).body.pin).toBeNull();
   });
 
@@ -319,7 +320,7 @@ describe("folders pane recycle bin", () => {
     expect(await post("restore", { id: taken.body.id })).toMatchObject({ status: 409, ...errors("exists") });
     expect(read("사건 총람.xlsx")).toBe("new");
     const gone = await post("delete", { path: "3_증빙서류/입금 내역/거래 명세서.pdf" });
-    rmSync(join(root, "3_증빙서류"), { recursive: true });
+    removeTestData(join(root, "3_증빙서류"));
     expect((await get("bin")).body.items.find((item) => item.id === gone.body.id)).toMatchObject({ gone: true });
     expect(await post("restore", { id: gone.body.id })).toMatchObject({ status: 409, ...errors("gone") });
     expect((await get("bin")).body.items).toHaveLength(2);

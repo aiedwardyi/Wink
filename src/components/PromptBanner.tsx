@@ -36,8 +36,8 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
   useLayoutEffect(() => {
     const clip = clipRef.current;
     const svg = svgRef.current;
-    // The sibling is in the DOM before React attaches its ref.
-    const transcript = clip?.parentElement?.querySelector<HTMLElement>(":scope > [data-orbit-transcript]");
+    // A framed chat gives the banner its own layer the size of the transcript.
+    const transcript = clip?.parentElement?.querySelector<HTMLElement>(":scope > [data-orbit-transcript]") ?? clip?.parentElement;
     if (!transcript || !clip || !svg) return;
 
     const fit = () => {
