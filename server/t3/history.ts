@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
-type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null;
+type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null; from?: object;
   at: number; card?: { requestId?: string; dismissed?: boolean; answered?: string } };
 type Frame = { kind: string; message?: Row; event?: { type: string; delta?: string } };
 
@@ -25,7 +25,7 @@ export function history(root: string) {
       db.exec("BEGIN IMMEDIATE");
       try {
         save.run(message.id, JSON.stringify(message));
-        if (frame.kind === "message") {
+        if (frame.kind === "message" && !message.from) {
           if (message.role === "user") {
             if (read("partial") === null) put.run("partial", '""');
           } else if (message.kind === "text" || message.kind === "activity") put.run("partial", "null");

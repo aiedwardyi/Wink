@@ -37,6 +37,11 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const thread = chat.bot;
   const rows = thread ? visibleMessages(thread) : empty;
   const engine = chat.picker.state.instances.find(item => item.instanceId === thread?.modelSelection.instanceId);
+  const selection = thread?.pendingModelSelection ?? thread?.modelSelection;
+  const instance = chat.picker.state.instances.find(item => item.instanceId === selection?.instanceId);
+  useLayoutEffect(() => {
+    if (selection && instance) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection, instance });
+  }, [bot.threadId, selection, instance, dispatch]);
   const divider = useModelDividers(rows, engine, chat.picker.state.instances);
   const side = useSidebarSide();
   const scroll = useRef<HTMLDivElement>(null);

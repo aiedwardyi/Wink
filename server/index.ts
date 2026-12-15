@@ -232,7 +232,7 @@ import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, disca
 import { hasPeerWatch, watchPeerTurn, peerInputJoined, takePeerReplyStamp } from "./peer-takeover.ts";
 import { drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies, stripStrayUserTags } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
-import { waitForPeerReply, type AskReply } from "./ask-bot.ts";
+import { ASK_BOT_TIMEOUT_MS, askTimeoutText, waitForPeerReply, type AskReply } from "./ask-bot.ts";
 import {
   clearSendRunning,
   continueQueuedDrainIfIdle,
@@ -879,7 +879,24 @@ function askBotAndWait(
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
   if (t3 && peer && !peer.channel?.hosted) {
     if (peer.reservation) commit(peer.reservation);
-    return t3.ask(targetBotId, message, peer.commsRoot).catch(() => ({ replied: false, text: "The bot could not start." }));
+    const pending = t3.ask(targetBotId, message, peer.commsRoot).catch(() => ({ replied: false, text: "The bot could not start." }));
+    const taskId = peer.taskId;
+    if (!taskId) return pending;
+    return new Promise(resolve => {
+      let adopted = false;
+      const timer = setTimeout(() => {
+        adopted = true;
+        updateReceipt(taskId, { state: "running", status: "running" });
+        resolve({ replied: false, taskId, text: askTimeoutText(target.name, taskId) });
+      }, ASK_BOT_TIMEOUT_MS);
+      void pending.then(reply => {
+        clearTimeout(timer);
+        if (!adopted) return resolve(reply);
+        finishDelegatedTurn(commsBus, { channelId: peer.channel?.id, toBotId: targetBotId, taskId,
+          sourceThreadId: peer.sourceThreadId, sourceBotId: peer.sender.id, ask: true, inline: true },
+          reply.replied, reply.text, reply.text);
+      });
+    });
   }
   const threadId = target.threadId;
   if (peer) peerTurnSource.set(threadId, peer.sourceThreadId);
@@ -5408,7 +5425,8 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
     if (t3 && !channel?.hosted) {
       if (reservation) commit(reservation);
       void t3.ask(toBotId, text, root).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
-        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask },
+        // T3 publishes the reply in the source chat. Do not wake a second Wink turn.
+        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask, inline: true },
           reply.replied, reply.text, reply.text);
       });
       return Promise.resolve();
@@ -9451,7 +9469,8 @@ const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createAp
 }) : undefined;
 if (t3) store.onChange(change => {
   if (change.type === "message" && change.message.comm?.peer === "reply" && change.message.text && !change.imported) {
-    t3.reply(change.threadId, change.message.id, change.message.comm.withName, change.message.text);
+    const { withBotId, withName, withColor } = change.message.comm;
+    t3.reply(change.threadId, change.message.id, { botId: withBotId, name: withName, color: withColor }, change.message.text);
   }
   if (change.type === "message" && change.message.kind === "launch" && !change.imported) {
     t3.launch(change.threadId, change.message);

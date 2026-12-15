@@ -25,7 +25,7 @@ main[data-wink-inner] [data-chat-composer-main-surface]:focus-within {
 main[data-wink-inner] textarea[data-orbit-composer] {
   min-height: 48px;
 }
-body:has(main[data-wink-inner]) :is(.quick-card, .picker-style-host .picker-style-strip) {
+.quick-card[data-native-catalog], .picker-style-host[data-native-catalog] .picker-style-strip {
   position-anchor: --wink-composer;
   position-area: top span-all;
   top: auto !important;
@@ -33,4 +33,15 @@ body:has(main[data-wink-inner]) :is(.quick-card, .picker-style-host .picker-styl
   max-height: min(480px, 100% - 16px) !important;
   transform-origin: right bottom;
   overflow-y: auto;
+}
+.quick-card[data-native-catalog] .quick-lab-btn {
+  gap: 3px;
+  padding-inline: 2px;
+}
+@media (max-width: 400px) {
+  .quick-card[data-native-catalog] .quick-lab-btn {
+    flex-direction: column;
+    height: 42px;
+    gap: 2px;
+  }
 }

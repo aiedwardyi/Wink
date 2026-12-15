@@ -11,6 +11,10 @@ type Frame = { kind: string; bot?: Bot; threadId?: string; message?: Message;
   event?: RuntimeEvent; sends?: Queue; seq?: number };
 type Draft = { id?: string; sendId: string; text: string };
 
+// ACP is a shared transport. Give the picker its provider mark without
+// changing the instanceId or model slug sent back to the runtime.
+const pickerBrands = new Map([["gemini", "geminiAgent"], ["grokAgent", "grokAgent"], ["muse", "museAgent"]]);
+
 function call(path: string, data?: object, method = data ? "POST" : "GET", target?: string, signal?: AbortSignal) {
   const page = clientId();
   return request("/api/t3/" + path, { method, signal, body: data && JSON.stringify(data),
@@ -32,6 +36,8 @@ export function useT3Session(id: string, threadId: string) {
   const [error, setError] = useState("");
   const [online, setOnline] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [picking, setPicking] = useState<Bot["modelSelection"]>();
+  const modelSave = useRef<Promise<boolean> | undefined>(undefined);
   const { view, feed } = useActivityFeed();
   const busy = useRef(false);
   const thread = useRef("");
@@ -70,7 +76,8 @@ export function useT3Session(id: string, threadId: string) {
     try {
       const { instances }: { instances: InstanceInfo[] } = await call("instances");
       setInstances(instances.map(instance => ({
-        ...instance, models: { ...instance.models, nativeCatalog: true },
+        ...instance, driverKind: pickerBrands.get(instance.instanceId) ?? instance.driverKind,
+        models: { ...instance.models, nativeCatalog: true },
       })));
     } catch (e) { report(e); }
   }, []);
@@ -92,7 +99,7 @@ export function useT3Session(id: string, threadId: string) {
         setBot(prev => prev && { ...prev, ...bot, messages: prev.messages });
       } else if ((kind === "message" || kind === "message.patch") && message) {
         if (message.role === "user") drop([message.sendId ?? message.id]);
-        if (kind === "message" && message.role === "bot" && message.kind === "text") setPartial("");
+        // Peer replies also arrive as bot text. Only turn.completed ends the stream.
         setBot(prev => prev && { ...prev, messages: update(prev.messages, message),
           activeLeafId: kind === "message" ? message.id : prev.activeLeafId });
       } else if (kind === "queue.cancelled") {
@@ -170,8 +177,15 @@ export function useT3Session(id: string, threadId: string) {
   const submit = (after: boolean) => run(async () => {
     const text = current.current.text;
     if (!text.trim()) return;
-    await send(text, after);
-    if (current.current.text === text) write("");
+    write("");
+    let accepted = false;
+    try {
+      if (modelSave.current && !await modelSave.current) return;
+      await send(text, after);
+      accepted = true;
+    } finally {
+      if (!accepted) write([text, current.current.text].filter(Boolean).join("\n\n"));
+    }
   });
   const stop = () => run(async () => {
     if (!bot?.trialMessage) return;
@@ -189,10 +203,28 @@ export function useT3Session(id: string, threadId: string) {
     catch (e) { write([text, current.current.text].filter(Boolean).join("\n\n")); throw e; }
   });
   const dispatch = (action: Action) => {
-    if (action.type !== "setModel" || action.botId !== id) return;
-    void run(async () => {
-      const result = await call(base, { modelSelection: action.selection }, "PATCH");
-      action.onApplied?.(result.bot);
+    if (action.type !== "setModel" || action.botId !== id || !online) return;
+    // Quick saves on every click. Preserve pick order even when the previous
+    // PATCH is still in flight and let Enter wait for the selected model.
+    setPicking(action.selection);
+    const previous = modelSave.current;
+    const save = (async () => {
+      if (previous) await previous;
+      try {
+        const result = await call(base, { modelSelection: action.selection }, "PATCH");
+        action.onApplied?.(result.bot);
+        return true;
+      } catch (e) {
+        report(e);
+        action.onFailure?.();
+        return false;
+      }
+    })();
+    modelSave.current = save;
+    void save.then(() => {
+      if (modelSave.current !== save) return;
+      modelSave.current = undefined;
+      setPicking(undefined);
     });
   };
   const retry = (message: Message) => run(async () => {
@@ -208,7 +240,8 @@ export function useT3Session(id: string, threadId: string) {
     setBot(prev => !prev || prev.messages[0]?.id !== before ? prev :
       { ...prev, messages: [...page.messages, ...prev.messages], hasMore: page.hasMore });
   });
-  return { bot, queue, partial, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
+  const shown = bot && picking ? { ...bot, pendingModelSelection: picking } : bot;
+  return { bot: shown, queue, partial, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
     draft: current.current.text, write, submit, stop, changeQueue, retry, respond, older,
     picker: { state: { instances, selectedId: id }, dispatch, refreshInstances } };
 }
