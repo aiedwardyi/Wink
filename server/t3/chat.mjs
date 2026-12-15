@@ -9,9 +9,10 @@ import { chatFolder, history } from "./history.ts";
 import { createWorkers } from "./workers.mjs";
 import { mergeHistory, remoteContext } from "./record.ts";
 import { promptWithReply } from "../replies.ts";
+import { postedCard } from "../../shared/chat-cards.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
 
-export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported }) {
+export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights }) {
   const { id: botId, threadId } = bot;
   const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });
@@ -24,7 +25,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     return found;
   };
   const preferences = chatPreferences(() => getHost()?.instances ?? [], current, store, pick);
-  const runtime = projectRuntime({ root, folder, store, current, host: getHost, engine, bind, workers, snapshot: () => chat.snapshot().bots[0] });
+  const runtime = projectRuntime({ root, folder, store, current, host: getHost, engine, bind, workers, rights, snapshot: () => chat.snapshot().bots[0] });
   async function close() {
     try {
       if (chat) {
@@ -82,12 +83,14 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     if (source) {
       const saved = new Set(chat.snapshot().bots[0].messages.map(row => row.id));
       for (const row of source) {
-        if (!saved.has(row.id) && (row.kind === "launch" || (row.kind === "note" && row.workerSessionId))) chat.launch(row);
+        if (postedCard(row)) chat.card(row);
+        else if (!saved.has(row.id) && (row.kind === "launch" || (row.kind === "note" && row.workerSessionId))) chat.launch(row);
       }
     }
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close, waitForProject: runtime.waitForProject,
+      refreshRights: runtime.refreshRights,
       refreshChoice() {
         const { messages: _, ...bot } = chat.snapshot().bots[0];
         emit({ kind: "bot", bot: decorate(bot) });

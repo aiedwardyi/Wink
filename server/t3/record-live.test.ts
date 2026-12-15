@@ -66,6 +66,7 @@ function fixture(folder = () => DATA_DIR) {
     restoreAccounts: async () => {}, context: () => "", pin() {}, lookup: () => ({ ...bot, cwd: folder() }),
     started() {}, settled() {}, request() {}, prepare() { return undefined; },
     claudeAccounts: vi.fn(), codexAccounts: vi.fn(), pick: vi.fn(),
+    answerCard: vi.fn(), respondCard: vi.fn(),
     integrations: vi.fn(), sent() {}, hosted: () => false, clientMessage: m => m,
     publish: frame => frames.push(structuredClone(frame)),
   }, services);

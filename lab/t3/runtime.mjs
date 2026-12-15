@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { bindConsent } from "./live/bind-consent.mjs";
+import { bindConsent, dispatch as dispatchCommand } from "./live/bind-consent.mjs";
 import { activeSnapshot, prepareMessage, receipt, restore, sameSelection, scopeFor, select,
   validateLive, validId } from "./live/route.mjs";
 import { stopForChat, withCommands } from "./runtime/control.mjs";
@@ -270,6 +270,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       clientRequestId = attempt.key = reserved.key;
     }
     ready();
+    const rights = live?.rights?.(messageId, engine);
+    const runtimeMode = rights?.runtimeMode ?? "approval-required";
     if (!thread.id) {
       const id = await launch(thread.key, modelSelection);
       const route = claim(thread, id);
@@ -279,6 +281,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
         const restored = await restore(live.resume, route, { call }, streams, () => publish(thread), live);
         if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
         thread.projection = restored.projection;
+        thread.runtimeMode = restored.runtimeMode;
+        thread.modeChange = restored.modeChange;
       } else {
         thread.projection = await streams.watch(id, () => publish(thread));
       }
@@ -286,14 +290,17 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       thread.id = id;
       thread.selection = modelSelection;
     }
-    live?.onThread?.(thread.scope, thread.projection);
+    if (rights) await setMode(thread, runtimeMode);
+    live?.onThread?.(thread.scope, thread.projection, rights);
     ready();
     live?.beforeSend?.();
     attempt.sending = true;
     const matching = sameSelection(thread.selection, modelSelection);
     // Until the engine confirms a switch, its model is unknown and the next message has to name its own.
     if (!matching) thread.selection = undefined;
-    const sent = matching ? await call("t3_thread_send", { threadId: thread.id, message, mode, clientRequestId })
+    const sent = runtimeMode !== "approval-required"
+      ? await ownerMessage(thread, clientRequestId, message, mode, modelSelection, runtimeMode)
+      : matching ? await call("t3_thread_send", { threadId: thread.id, message, mode, clientRequestId })
       : await sendWithModel(server, thread, { key: clientRequestId, text: message, mode, modelSelection },
         async () => link?.ready());
     if (!validId(sent.messageId) || sent.threadId !== thread.id) throw new Error("Unexpected T3 send result");
@@ -304,13 +311,57 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const previous = thread.runs.get(runId);
     // Keep Stop available immediately, but bind approval authority only after the receipt is durable.
     const state = { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
-      attemptId: previous?.attemptId, ordinal: previous?.ordinal, instanceId: engine };
+      attemptId: previous?.attemptId, ordinal: previous?.ordinal, instanceId: engine, runtimeMode };
     thread.runs.set(runId, state);
     if (live) await live.receipts.accept(threadId, messageId, clientRequestId, result,
       { ...thread.scope, t3MessageId: sent.messageId });
     ready();
     state.requesterId = requesterId;
     return result;
+  }
+
+  async function setMode(thread, runtimeMode) {
+    if (thread.runtimeMode === runtimeMode) return;
+    thread.runtimeMode = undefined;
+    thread.modeChange.expected = runtimeMode;
+    try {
+      const sequence = await server.control(socket => dispatchCommand(socket, {
+        type: "thread.runtime-mode.set", commandId: randomUUID(), threadId: thread.id, runtimeMode,
+      }, () => !closing && !exited));
+      await thread.projection.through(sequence);
+      if (thread.modeChange.expected) throw new Error("Unexpected T3 mode");
+      thread.runtimeMode = runtimeMode;
+      for (const state of thread.runs.values()) {
+        if (state.delivery === "queued" && !state.attemptId) state.runtimeMode = runtimeMode;
+      }
+    } finally {
+      delete thread.modeChange.expected;
+    }
+  }
+
+  // T3 starts queued messages itself, using the thread mode at pickup.
+  function refreshRights(threadId) {
+    const thread = threads.get(threadId);
+    if (!thread || !live?.rights) return;
+    const result = thread.pending.then(async () => {
+      const next = [...thread.runs.values()].find(state => state.delivery === "queued" && !state.attemptId);
+      if (next) await setMode(thread, live.rights(next.winkId, next.instanceId).runtimeMode);
+    });
+    thread.pending = result.catch(failed);
+    return result;
+  }
+
+  // Auto uses the native client command. The MCP caller stays at approval-required.
+  async function ownerMessage(thread, id, text, mode, modelSelection, runtimeMode) {
+    const messageId = "wink:" + id;
+    const sequence = await server.control(socket => dispatchCommand(socket, {
+      type: "message.dispatch", threadId: thread.id, commandId: id, messageId, text,
+      createdBy: "user", creationSource: "web", attachments: [], modelSelection,
+      ...(mode === "queue" ? { dispatchMode: { type: "queue_after_active" } } :
+        { dispatchMode: { type: "start_immediately" }, deliveryIntent: "steer" }),
+    }, () => !closing && !exited && thread.runtimeMode === runtimeMode));
+    await thread.projection.through(sequence);
+    return thread.projection.deliveryFor(messageId);
   }
 
   async function send(request, requesterId = undefined) {
@@ -411,7 +462,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     // With a link, the socket closing already reports an exited engine.
     if (!link) server.closed.then(() => failed(new Error("T3 server exited")));
     await (link ? link.ready() : connect());
-    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume, branch }),
+    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.rights && { refreshRights }), ...(live?.resume && { resume, branch }),
       ...(directConsent && { respond }), ...(chatConsent && { approve }) };
     if (!server.access) return runtime;
     if (browser !== true) throw new Error("Unexpected T3 browser access");

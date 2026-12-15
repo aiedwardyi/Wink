@@ -37,9 +37,9 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
 }));
 
 const bot = { id: "bot", name: "Atlas", threadId: "thread", cwd: testHome(), modelSelection: { instanceId: "codex", model: "sample" } };
-function open(activity = () => {}) {
+function open(activity = () => {}, services = {}) {
   return createApp({ root: testHome(), restoreAccounts() {}, lookup: (id, thread) => id === (thread ? bot.threadId : bot.id) ? bot : undefined,
-    started(chat) { activity(chat, "working"); }, settled(chat) { activity(chat, "idle"); }, context: () => "", pin() {} });
+    started(chat) { activity(chat, "working"); }, settled(chat) { activity(chat, "idle"); }, context: () => "", pin() {}, ...services });
 }
 
 let app;
@@ -53,11 +53,41 @@ async function request(path, body) {
     const routes = createThreadRoutes({ dataDir: testHome(), store: { toggleReaction: () => null },
       clientMessage: row => row, previewReaction: app.react });
     await routes.reaction(req, res, match);
-  } else await app.handle(req, res, new URL(path, "http://localhost"));
+  } else await app.handle(req, res, new URL(path, "http://localhost"), true);
   return res;
 }
 const send = (sendId, replyToId) => request("/api/t3/bots/bot/messages", { threadId: "thread", sendId, text: "Please explain", replyToId });
 const messages = async () => (await request("/api/t3/bots?botId=bot")).body.bots[0].messages;
+
+it("reopens posted cards, catches up a closed-page decision and routes a phone response once", async () => {
+  const service = [
+    { kind: "options", card: { askUser: true, options: ["yes"] } },
+    { kind: "screen", image: "layout.png" },
+    { kind: "secret", secret: { label: "Test key" } },
+    { kind: "connector", connector: { label: "Test app" } },
+    { kind: "options", card: { requestId: "schedule", routineRequest: { operation: { action: "delete", id: "sample" } } } },
+    { kind: "options", card: { requestId: "peer", tool: "ask_bot" } },
+  ].map((item, i) => ({ ...item, role: "bot", id: "card" + i, at: 100 + i }));
+  app = open();
+  await send("start");
+  for (const card of service) await app.card("thread", card);
+  await app.close();
+  service[3].connector.status = "connected";
+  const respondCard = vi.fn((_res, threadId, requestId, behavior) => {
+    const row = service.find(item => item.card?.requestId === requestId);
+    if (row.card.answered) throw Object.assign(new Error("Approval unavailable"), { status: 409 });
+    row.card.answered = behavior;
+    void app.card(threadId, row);
+    return { ok: true };
+  });
+  app = open(undefined, { copiedHistory: () => service, respondCard });
+  expect((await messages()).slice(-6)).toMatchObject(service);
+  const decide = path => request(path, { requestId: "peer", behavior: "allow" });
+  expect((await decide("/api/threads/thread/respond")).status).toBe(200);
+  expect((await messages()).at(-1).card.answered).toBe("allow");
+  expect((await decide("/api/t3/bots/bot/respond")).status).toBe(409);
+  expect((await messages()).filter(item => item.card?.requestId === "peer")).toHaveLength(1);
+});
 
 it("reports a busy bot to the shared list until the turn settles", async () => {
   const states = [];
@@ -85,7 +115,7 @@ it("toggles a new Preview reply by its own id through the regular endpoint and k
   const stream = Object.assign(new EventEmitter(), {
     writeHead() {}, write: data => frames.push(JSON.parse(data.split("data: ")[1])), end() { this.emit("close"); },
   });
-  await app.handle({ method: "GET", headers: {} }, stream, new URL("http://localhost/api/t3/events?botId=bot"));
+  await app.handle({ method: "GET", headers: {} }, stream, new URL("http://localhost/api/t3/events?botId=bot"), true);
   expect((await request(path, mark)).status).toBe(200);
   expect(frames.at(-1)).toMatchObject({ kind: "message.patch", threadId: "thread", message: { id: answer.id, reactions: [mark] } });
   await app.close();

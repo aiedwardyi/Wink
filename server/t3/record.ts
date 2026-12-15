@@ -2,6 +2,7 @@ import { type DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToServer } from "node:timers/promises";
 
 import * as messages from "../message-db.ts";
+import { serviceRequest } from "../../shared/chat-cards.ts";
 import { redactBotAuthored, type Message, type Store } from "../store.ts";
 
 export type ChatRecord = {
@@ -56,7 +57,7 @@ export async function mergeHistory(chat: OpenChat, rows: Message[], threadId: st
 export function transcriptRow(message: Message) {
   const row = redactBotAuthored(message);
   // A copied request has no live native owner.
-  return row.card?.requestId && !row.card.answered ? { ...row, card: { ...row.card, dismissed: true } } : row;
+  return row.card?.requestId && !serviceRequest(row.card) && !row.card.answered ? { ...row, card: { ...row.card, dismissed: true } } : row;
 }
 
 const pageSize = 128;

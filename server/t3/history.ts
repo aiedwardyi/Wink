@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { setImmediate as yieldToServer } from "node:timers/promises";
 import { toggledReactions } from "../../shared/reactions.ts";
+import { serviceRequest } from "../../shared/chat-cards.ts";
 
 import type { ModelSelection } from "../contracts.ts";
 import { redactBotAuthored, type Message as Row } from "../store.ts";
@@ -147,7 +148,7 @@ function createHistory(root: string, destination?: Destination) {
     if (partial !== null) {
       const messages = rows();
       for (const row of messages) {
-        if (row.card?.requestId && !row.card.answered && !row.card.dismissed) {
+        if (row.card?.requestId && !serviceRequest(row.card) && !row.card.answered && !row.card.dismissed) {
           row.card.dismissed = true;
           save.run(row.id, JSON.stringify(row));
         }

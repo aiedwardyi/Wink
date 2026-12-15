@@ -206,9 +206,9 @@ export function useT3Session(id: string, threadId: string, engines: InstanceInfo
     finally { busy.current = false; setSaving(false); setSendingSince(undefined); }
   }
 
-  async function send(text: string, after: boolean, replyToId?: string) {
+  async function send(text: string, after: boolean, replyToId?: string, answer?: { cardId: string; answered: string }) {
     if (!bot?.busy) setSendingSince(Date.now());
-    const body = await call(base + "/messages", { threadId: thread.current, text, replyToId, sendId: crypto.randomUUID(), deliver: after ? "after" : undefined });
+    const body = await call(base + "/messages", { threadId: thread.current, text, replyToId, ...answer, sendId: crypto.randomUUID(), deliver: after ? "after" : undefined });
     if (body.queued && !delivered.current.has(body.queueId)) {
       setQueue(rows => [...rows.filter(row => row.queueId !== body.queueId), { queueId: body.queueId, sendId: body.queueId, text, replyToId }]);
     }
@@ -305,6 +305,7 @@ export function useT3Session(id: string, threadId: string, engines: InstanceInfo
   const shown = bot && picking ? { ...bot, pendingModelSelection: picking } : bot;
   return { bot: shown, queue, partial, reasoning, sendingSince, ...reply, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
     draft: current.current.text, write, submit, stop, changeQueue, retry, respond, older,
+    answerCard: (cardId: string, answered: string, text: string) => run(() => send(text, false, undefined, { cardId, answered })),
     picker: { state: { instances, selectedId: id }, dispatch, refreshInstances } };
 }
 export type T3Session = ReturnType<typeof useT3Session>;

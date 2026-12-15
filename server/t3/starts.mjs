@@ -1,14 +1,42 @@
 import { randomUUID } from "node:crypto";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 
+const autoModes = ["full-access", "auto", "auto-accept-edits"];
+
 // The source belongs to the accepted message, not to whichever turn is running
 // when a queued prompt arrives. Never accept a turn source from the HTTP body.
 export function threadStarts(bot, options, stream) {
   const pending = new Map();
+  const dispatchModes = new Map();
   const internal = randomUUID();
   let active, currentModel;
+  const requests = new Set();
+
+  function rights(id, current, modes) {
+    // T3 can pick up a queued run before its first projection reaches Wink.
+    const sources = [active?.source, ...Array.from(pending.values(), item => item.source)];
+    const depth = Math.max(...sources.map(item => item?.commsDepth ?? 0));
+    const auto = current.autoApprove === true && !sources.some(item => item?.readOnly || item?.webReader);
+    const mode = auto && autoModes.find(candidate => !modes || modes.includes(candidate));
+    const runtimeMode = mode || "approval-required";
+    dispatchModes.set(id, runtimeMode);
+    return { depth, runtimeMode };
+  }
+
+  function checkPeer() {
+    if (!active?.source.commsDepth || !requests.size || stream.connected()) return;
+    const id = active.original;
+    queueMicrotask(() => {
+      if (active?.original !== id || !requests.size || stream.connected() || active.unanswered) return;
+      active.unanswered = true;
+      active.resolve?.({ replied: false, text: "Approval unavailable" });
+      active.resolve = undefined;
+      options.unanswered?.(bot.threadId, id);
+    });
+  }
 
   function cancel(id, reason) {
+    dispatchModes.delete(id);
     const item = pending.get(id);
     if (!item) return;
     pending.delete(id);
@@ -18,6 +46,7 @@ export function threadStarts(bot, options, stream) {
 
   function emit(frame, page) {
     const event = frame.event;
+    const decision = event?.type === "request.opened" || event?.type === "request.resolved";
     if (frame.kind === "bot") currentModel = frame.bot.modelSelection;
     if (event?.type === "turn.started") {
       if (active?.retrying) {
@@ -28,7 +57,8 @@ export function threadStarts(bot, options, stream) {
         pending.delete(event.turnId);
         active = { id: event.turnId, original: event.turnId, registryId: randomUUID(), source: item?.source ?? {},
           resolve: item?.resolve, internal: !!item };
-        options.started(bot, active.registryId, active.source, event, currentModel);
+        options.started(bot, active.registryId, active.source, event, currentModel, dispatchModes.get(event.turnId));
+        dispatchModes.delete(event.turnId);
         item?.accepted?.(active.registryId);
       }
     }
@@ -40,19 +70,24 @@ export function threadStarts(bot, options, stream) {
       if (frame.message.kind === "activity" && frame.message.tool?.ok === false) active.error = frame.message;
     }
     if (active && event?.turnId === active.id) {
+      if (event.type === "turn.completed") requests.clear();
       if (frame.retrying) active.retrying = true;
       else if (event.type === "turn.completed") {
         const answer = event.ok && active.answer?.text;
         active.resolve?.({ replied: Boolean(answer), text: answer || "The bot did not reply." });
         options.settled(bot, active.registryId, event.ok, active.source, active.answer, { ...event, turnId: active.original }, active.error);
         active = undefined;
-      } else if (event.type === "request.opened" || event.type === "request.resolved") {
+      } else if (decision) {
+        active.requester = page;
+        if (event.type === "request.opened") requests.add(event.requestId);
+        else requests.delete(event.requestId);
+        checkPeer();
         options.request?.(bot, { ...event, turnId: active.original }, active.source);
       }
     }
-    stream.emit(frame, page === internal ? undefined : page);
+    stream.emit(frame, decision || page === internal ? undefined : page);
     if (frame.kind === "message" || frame.kind === "message.patch" ||
-        (frame.kind === "runtime" && (!page || page === "local" || page === internal))) {
+        (frame.kind === "runtime" && (decision || !page || page === "local" || page === internal))) {
       options.publish?.(frame);
     }
   }
@@ -62,7 +97,15 @@ export function threadStarts(bot, options, stream) {
     const selection = chat.snapshot().bots[0];
     const model = selection.pendingModelSelection ?? selection.modelSelection;
     const input = options.prepare?.(bot, source ?? {}, model, body.text);
-    if (!source) return chat.send(active?.internal ? { ...body, deliver: "after" } : body, page);
+    if (!source) {
+      let receipt;
+      try {
+        receipt = await chat.send(active?.internal ? { ...body, deliver: "after" } : body, page);
+        return receipt;
+      } finally {
+        if (!receipt?.queued) dispatchModes.delete(sendId);
+      }
+    }
     if (pending.has(sendId) || active?.id === sendId) throw new Refusal(409, "Message already running");
     const visible = source.userMessage?.text ?? source.transcriptText ?? body.text;
     const display = { hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
@@ -73,14 +116,15 @@ export function threadStarts(bot, options, stream) {
       if (receipt.cancelled) cancel(sendId, "The queued turn was cancelled.");
       return source.cardContinuation ? { threadId: bot.threadId } : receipt;
     } catch (error) {
+      dispatchModes.delete(sendId);
       pending.delete(sendId);
       throw error;
     }
   }
 
   return {
-    emit, send,
-    requester: page => active?.internal ? internal : page,
+    emit, send, rights, checkPeer,
+    requester: page => active?.requester ?? (active?.internal ? internal : page),
     async interrupt(chat, turnId) {
       if (!active || (turnId && active.original !== turnId)) return false;
       const id = chat.snapshot().bots[0].trialMessage;
@@ -96,6 +140,6 @@ export function threadStarts(bot, options, stream) {
 }
 
 export function phoneMessage(body, threadId) {
-  const { text, sendId = randomUUID(), replyToId, deliver, actedAt, sendSeq, sentAfterId, locale } = body;
-  return { threadId: body.threadId ?? threadId, text, sendId, replyToId, deliver, actedAt, sendSeq, sentAfterId, locale };
+  const { text, sendId = randomUUID(), replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered } = body;
+  return { threadId: body.threadId ?? threadId, text, sendId, replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered };
 }

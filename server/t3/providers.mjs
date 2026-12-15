@@ -98,6 +98,7 @@ export function providerSettings(base, save, claude, codex) {
       snapshot = await hostCatalog(server, read);
       const accounts = groups();
       api.providers = snapshot.native;
+      api.modes = new Map(snapshot.providers.map(p => [p.instanceId, p.supportedRuntimeModes]));
       api.instances = picker(accounts);
       api.display = [...api.instances];
       for (const engine of Object.keys(accounts)) {

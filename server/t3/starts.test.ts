@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "./app.mjs";
+import type { Message } from "../store.ts";
 
 // The lab uses the browser tsconfig. Load its actual queue without importing
 // browser-only declarations into the Node server project.
@@ -37,14 +38,14 @@ vi.mock("./chat.mjs", () => ({
   },
 }));
 
-function setup() {
+function setup(extra = {}) {
   const started = vi.fn(), settled = vi.fn();
   const app = createApp({
     lookup: (key: string, byThread: boolean) => {
       if (byThread ? !["home", "other"].includes(key) : key !== "a") return;
       return { id: "a", threadId: byThread ? key : "home", name: "A" };
     },
-    restoreAccounts: async () => {}, started, settled,
+    restoreAccounts: async () => {}, started, settled, ...extra,
   } as any);
   return { app, started, settled };
 }
@@ -114,6 +115,50 @@ it("does not turn a read-only borrowed reader into an ordinary tool user", async
   expect(sent).toHaveLength(0);
 });
 
+it("declines a borrowed reader even while another prompt is running", async () => {
+  const { app } = setup();
+  await app.start("a", "working");
+  await expect(app.ask("a", "read", null, { webReader: true })).rejects.toThrow(/read.only/i);
+  expect(sent).toHaveLength(1);
+  finish(sent[0]);
+  expect(rows().map(row => row.text)).not.toContain("read");
+  await app.close();
+});
+
+it("reserves one writer across private tasks through Stop and releases on settlement", async () => {
+  const { app } = setup();
+  try {
+    await app.start("a", "first", { threadId: "other" });
+    await expect(app.start("a", "second")).rejects.toThrow(/working/i);
+    expect(app.writer("a")).toBe("other");
+    const stop = app.interrupt("other");
+    expect(app.writer("a")).toBe("other");
+    expect(await stop).toBe(true);
+    expect(app.writer("a")).toBeUndefined();
+  } finally { await app.close(); }
+});
+
+it("shows and updates a posted card once without moving the conversation leaf", async () => {
+  const { app } = setup();
+  try {
+    await app.start("a", "hello");
+    const message = { id: "card", at: 1, kind: "options", role: "bot",
+      card: { askUser: true, title: "Choose", subtitle: "Which size?", options: ["yes"] } } satisfies Message;
+    await app.card("home", message);
+    finish(sent[0]);
+    await app.card("home", { ...message, card: { ...message.card, answered: "yes" } });
+    expect(rows()).toMatchObject([{}, { id: "card", card: { answered: "yes" } }, { text: "visible answer", parentId: "card" }]);
+  } finally { await app.close(); }
+});
+
+it("refuses a private start when the room is already claiming the writer", async () => {
+  const { app } = setup({ occupied: () => true });
+  try {
+    await expect(app.start("a", "private")).rejects.toThrow(/working/i);
+    expect(sent).toHaveLength(0);
+  } finally { await app.close(); }
+});
+
 it("keeps a peer's authority and waiter through a provider retry and displays the sender", async () => {
   const { app, started, settled } = setup();
   const result = app.ask("a", "private peer envelope", "root", {
@@ -148,7 +193,7 @@ it("attributes a queued wake only on pickup and keeps the old chat's history sep
 
 it("accepts a phone POST without generated ids and ignores attempts to set internal authority", async () => {
   const { app, started } = setup();
-  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost")));
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), true));
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   try {
@@ -159,6 +204,27 @@ it("accepts a phone POST without generated ids and ignores attempts to set inter
     expect(started.mock.calls[0][2]?.commsDepth).toBeFalsy();
     finish(sent[0]);
     expect(rows().map(m => m.text)).toEqual(["phone", "visible answer"]);
+  } finally {
+    http.close();
+    await app.close();
+  }
+});
+
+it("rejects guest decisions before looking up native or service requests", async () => {
+  const respondCard = vi.fn();
+  const { app } = setup({ respondCard });
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), false));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  try {
+    // SAFETY: the loopback TCP server emitted listening above and remains open until finally.
+    const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port;
+    for (const path of ["/api/t3/bots/a/respond", "/api/bots/a/respond", "/api/threads/home/respond"]) {
+      const response = await fetch(base + path, { method: "POST", body: JSON.stringify({ requestId: "r", behavior: "allow" }) });
+      expect(response.status).toBe(403);
+    }
+    expect(respondCard).not.toHaveBeenCalled();
+    expect(sessions.size).toBe(0);
   } finally {
     http.close();
     await app.close();

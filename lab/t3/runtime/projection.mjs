@@ -105,7 +105,14 @@ export function threadProjection(threadId) {
     const delivery = { turn_start: "started", steer: "steered" }[item?.inputIntent] ?? "queued";
     return run && { runId: run.id, delivery };
   }
-  return { update, read, through, sent, watchWorkers, run: id => runs.get(id) };
+  function deliveryFor(messageId) {
+    const input = [...items.values()].find(item => item.type === "user_message" && item.messageId === messageId);
+    const run = runs.get(input?.runId) ?? [...runs.values()].find(row => row.userMessageId === messageId);
+    if (!run || run.threadId !== threadId) throw new Error("Missing T3 delivery");
+    const delivery = run.status === "queued" ? "queued" : run.userMessageId !== messageId ? "steered" : "started";
+    return { threadId, runId: run.id, messageId, delivery };
+  }
+  return { update, read, through, sent, deliveryFor, watchWorkers, run: id => runs.get(id) };
 }
 
 export function observe(state, { run, attempt, items, usage }) {

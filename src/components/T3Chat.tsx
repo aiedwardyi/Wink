@@ -40,6 +40,8 @@ import { DeviceTag } from "./DeviceSwitcher";
 import { SignInCard } from "./SignInCard";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { useComposerIme } from "./Composer";
+import { postedCard } from "../../shared/chat-cards";
+import { T3PostedCard } from "./T3PostedCard";
 import "./T3Chat.css";
 
 type Props = ComponentProps<typeof ChatView>;
@@ -182,6 +184,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
         <div role="log" className={`${CHAT_COLUMN_CLASS} flex w-full flex-col gap-6 px-5 py-6 max-md:px-3`}>
           {thread?.hasMore && <button className="self-center text-sm text-ink-secondary hover:text-ink" disabled={chat.disabled} onClick={earlier}>Show earlier messages</button>}
           {rows.map(row => {
+            if (postedCard(row)) return <T3PostedCard key={row.id} bot={bot} message={row} rows={rows} chat={chat} />;
             const worker = launches.get(row.id);
             if (worker) {
               const session = (!worker.run.botId || worker.run.botId === bot.id) && listedSessionId(worker.run, panes);

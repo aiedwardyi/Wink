@@ -21,7 +21,7 @@ function handoff(messages) {
   return lines.length ? "\n\nEarlier conversation in another folder, for reference only. Use the current folder.\n" + JSON.stringify(lines) : "";
 }
 
-export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, snapshot }) {
+export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot }) {
   let runtime, binding, cwd, hooks, transfer, verify, settled, owner;
   const retained = new Map();
   function releaseAccounts() {
@@ -48,8 +48,8 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     await close();
     cwd = bot.cwd;
     const { threadId } = bot;
-    function attachThread(scope, projection) {
-      bind(scope.t3ThreadId, bot.id, threadId);
+    function attachThread(scope, projection, policy) {
+      bind(scope.t3ThreadId, bot.id, threadId, policy?.depth);
       workers.attach(projection, scope);
     }
     const saved = store.binding();
@@ -68,6 +68,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     use(name);
     const live = {
       ...hooks.live, ...binding, provider: {}, title: bot.name,
+      rights: rights && ((id, engine) => rights(id, current(), host().modes?.get(engine))),
       onProject(projectId) {
         // Older and copied profiles may only have the native project id.
         const previous = binding.resume.registry.lookup(threadId);
@@ -142,6 +143,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       if (runtime && current().cwd !== cwd && snapshot().busy) return (settled ??= Promise.withResolvers()).promise;
     },
     idle, context() { verify(); return transfer; },
+    refreshRights: () => runtime?.refreshRights?.(current().threadId),
     approve: (...args) => runtime.approve(...args),
     open(options) {
       hooks = options;

@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { chatLifecycle } from "./lifecycle.ts";
+import { createWorkerTurns } from "../worker-turn.ts";
+import { createWorkerLaunch } from "../worker-launch.ts";
+import { createFixtureHome } from "../testing/test-home.ts";
 import { turnRegistry } from "../turn-registry.ts";
 import { rootForStart } from "../comms-root.ts";
 
@@ -11,8 +14,9 @@ const complete = { ...start, type: "turn.completed", ok: true, usage: { input: 1
 const reply = { role: "bot", kind: "text", id: "answer", at: 1, text: "Done" } as const;
 
 function services() {
-  const bot = { ...chat, name: "Bot", notifications: true, activeThreadId: chat.threadId };
+  const bot = { ...chat, name: "Bot", autoApprove: true, notifications: true, activeThreadId: chat.threadId };
   const deps = {
+    workerTurns: createWorkerTurns(),
     store: { bot: () => bot, taskByThread: () => ({}), setActivity: vi.fn(), patchBot: vi.fn(),
       groupByThread: () => undefined, addTaskUsage: vi.fn() },
     routines: { checkCancelled: vi.fn(() => false), handleRuntimeEvent: vi.fn(), requestWaiting: vi.fn() },
@@ -31,6 +35,25 @@ it("credits the provider that accepted the message even when the model uses an e
   hooks.started(chat, "routed", {}, { ...start, providerInstanceId: "acct_second" }, model);
   expect(usageBoard.turnStarted).toHaveBeenCalledWith({ turnId: "routed", botId: "bot", accountId: "acct_second", generation: 1 });
   hooks.settled(chat, "routed", true, {}, reply, complete);
+});
+
+it.each(["full-access", "approval-required"])("carries the native %s mode to a helper until settlement", async mode => {
+  const { hooks, workerTurns, store } = services();
+  const home = createFixtureHome("t3-worker-");
+  const launch = createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
+    bases: () => ({ codex: { driver: "codex", environment: { CODEX_HOME: home } } }),
+    available: () => true, usage: async () => ({}) });
+  const source = { commsDepth: 1, unattended: true };
+  const input = { botId: chat.id, command: "codex task", environment: { CODEX_HOME: home } };
+  hooks.started(chat, "registry", source, start, model, mode);
+  try {
+    const args = mode === "full-access" ? ["approval_policy='never'", "sandbox_mode='danger-full-access'"]
+      : ["approval_policy='on-request'", "sandbox_mode='read-only'"];
+    await expect(launch(input)).resolves.toMatchObject({ args: expect.arrayContaining(args) });
+    store.bot().autoApprove = false;
+    if (mode === "full-access") await expect(launch(input)).rejects.toThrow(/permissions changed/);
+  } finally { hooks.settled(chat, "registry", true, source, reply, complete); }
+  expect(workerTurns.resolveWorkerTurn(chat.id)).toBeUndefined();
 });
 
 it("settles one unattended wake, its hidden prompt, notification, unread and actual usage", () => {

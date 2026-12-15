@@ -227,11 +227,13 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
         title: "Your bot has a question", subtitle: event.summary as string, options: event.choices as string[], requestId,
       } };
       questions.set(requestId, row);
+      if (options.identity) publish(frame, page);
       return append(row);
     }
     const row = event?.type === "request.resolved" && questions.get(requestId);
     if (!row) return publish(frame, page);
     questions.delete(requestId);
+    if (options.identity) publish(frame, page);
     row.card = { ...row.card!, answered: event.behavior as string, dismissed: event.source !== "user" };
     publish({ kind: "message.patch", threadId, message: row });
     live?.onMessages?.(structuredClone(messages));
@@ -567,6 +569,17 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       if (!closed && text && !messages.some(row => row.id === id)) {
         append({ id, from, role: "bot", kind: "text", text: "@" + from.name + "\n\n" + text, at: Date.now() });
       }
+    },
+    card(row: Message) {
+      if (closed) return;
+      const index = messages.findIndex(item => item.id === row.id);
+      if (index < 0) return append({ ...row, parentId: undefined });
+      const prior = messages[index]!;
+      if (prior.kind !== row.kind) return;
+      const message = { ...row, parentId: prior.parentId };
+      messages[index] = message;
+      publish({ kind: "message.patch", threadId, message });
+      live?.onMessages?.(structuredClone(messages));
     },
     launch(row: Message) {
       if (closed || row.role !== "bot" || !row.text || messages.some(item => item.id === row.id)) return;
