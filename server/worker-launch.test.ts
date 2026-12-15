@@ -51,6 +51,19 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
+it("holds a new engine command sent to a reused shell while its installer runs", async () => {
+  let updating = true;
+  const prepare = workers!.createWorkerLaunch({
+    enabled: () => false, bases: () => ({}), available: () => true, resolveWorkerTurn: () => undefined, usage: vi.fn(),
+    pendingUpdate: kind => updating && kind === "grokAgent" ? new Promise<void>(() => {}) : undefined,
+  });
+  const send = (command: string) => prepare({ botId: "bot", command, environment: {}, mode: "send" });
+  await expect(send("grok\r")).rejects.toThrow("updating");
+  await expect(send("claude\r")).resolves.toBeNull();
+  updating = false;
+  await expect(send("grok\r")).resolves.toBeNull();
+});
+
 it("holds a launch of an updating engine instead of waiting past the desktop's request", async () => {
   let updating: Promise<void> | undefined = new Promise<void>(() => {});
   const prepare = workers!.createWorkerLaunch({

@@ -2093,8 +2093,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (session.exitCode !== null) throw new Error("Terminal has exited");
       if (input.text.includes("\x03")) throw new Error("Ctrl+C is not allowed in a confirmed terminal send");
       // Only a bot's own send is held to terminal_spawn; a person types here as at the host.
-      if (!person && workerLaunch && !session.worker && (!session.workerAccount || session.workerFinished)
-        && (workerAccountsEnabled || /\bcodex\b/i.test(session.commandInput + input.text))) {
+      if (!person && workerLaunch && !session.worker && !session.shellExecuting && (!session.workerAccount || session.workerFinished)
+        && (workerAccountsEnabled || /\b(?:codex|claude|grok|muse|agy)\b/i.test(session.commandInput + input.text))) {
         return Promise.resolve(workerLaunch({ botId, command: `${session.commandInput}${input.text}`.replace(/\x1b\[(?:200|201)~/g, ""), environment: terminalEnvironment(env), mode: "send" }))
           .then(() => botWrite(session, input.text)).then(() => snapshot(session));
       }

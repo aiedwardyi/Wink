@@ -367,8 +367,8 @@ export function createWorkerLaunch(options: {
     }
     const driver = input.resume ? ENGINES.get(input.resume.engine)?.driver : requested?.kind === "managed" && requested.driver;
     // An update outlasts the desktop's launch request, so ask for the spawn again instead of waiting.
-    if (driver && input.mode !== "send" && deps.pendingUpdate?.(driver)) {
-      if (input.resume) throw new Error(ENGINE_UPDATING);
+    if (driver && deps.pendingUpdate?.(driver)) {
+      if (input.resume || input.mode === "send") throw new Error(ENGINE_UPDATING);
       return { kind: "hold" as const, hold: ENGINE_UPDATING };
     }
     if (!input.resume && requested?.kind === "managed" && requested.driver === "codex") {

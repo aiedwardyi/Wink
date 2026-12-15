@@ -77,16 +77,24 @@ export class ProviderUpdates {
   }
 
   // Helpers can be selected before installation and run without a warm child.
-  guardHelpers(instance: Pick<ProviderInstance, "driverKind" | "generateText" | "reviewPermission">) {
+  guardHelpers(instance: Pick<ProviderInstance, "driverKind"> &
+    Partial<Pick<ProviderInstance, "generateText" | "reviewPermission" | "snapshot" | "refreshModels">>) {
     const generate = instance.generateText;
     const review = instance.reviewPermission;
+    const snapshot = instance.snapshot;
+    const refresh = instance.refreshModels;
     if (generate) instance.generateText = (prompt, opts) =>
       this.startHelper(instance.driverKind, opts?.signal, () => generate.call(instance, prompt, opts));
     if (review) instance.reviewPermission = (prompt, signal) =>
       this.startHelper(instance.driverKind, signal, () => review.call(instance, prompt, signal));
+    if (snapshot) instance.snapshot = opts =>
+      this.startHelper(instance.driverKind, undefined, () => snapshot.call(instance, opts));
+    if (refresh) Object.assign(instance, {
+      refreshModels: () => this.startHelper(instance.driverKind, undefined, () => refresh.call(instance)),
+    });
   }
 
-  private async startHelper(kind: string, signal: AbortSignal | undefined, launch: () => Promise<string>) {
+  private async startHelper<T>(kind: string, signal: AbortSignal | undefined, launch: () => Promise<T>) {
     for (let update = this.pending(kind); update; update = this.pending(kind)) await update;
     signal?.throwIfAborted();
     return launch();

@@ -84,6 +84,26 @@ it("gates background notes by engine through verification, including helpers sel
   expect(write).toHaveBeenCalledWith("record", { signal: controller.signal });
 });
 
+it("defers model refresh and health probes for the updating engine through verification", async () => {
+  const f = fixture();
+  const snapshot = vi.fn(async () => ({ state: "available" as const }));
+  const refreshModels = vi.fn(async () => {});
+  const engine = { driverKind: "codex", snapshot, refreshModels };
+  f.service.guardHelpers(engine);
+  let verify!: (value: string) => void;
+  f.probe.mockResolvedValueOnce("0.9.0").mockImplementationOnce(() => new Promise(resolve => { verify = resolve; }));
+  const update = f.service.check(row, true);
+  await vi.waitFor(() => expect(f.probe).toHaveBeenCalledTimes(2));
+  const health = engine.snapshot();
+  const models = engine.refreshModels();
+  expect.soft(snapshot).not.toHaveBeenCalled();
+  expect.soft(refreshModels).not.toHaveBeenCalled();
+  verify("0.10.0");
+  await Promise.all([update, health, models]);
+  expect(snapshot).toHaveBeenCalledOnce();
+  expect(refreshModels).toHaveBeenCalledOnce();
+});
+
 it("reads the full installed Muse build from its CLI banner", () => {
   expect(providerVersion("Muse Code 1.4.28 (1.4.28-R10562.1)")).toBe("1.4.28-R10562.1");
 });
