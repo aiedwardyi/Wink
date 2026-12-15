@@ -30,11 +30,13 @@ html, html body, html.dark body {
   display: none !important;
 }
 
-/* Wink supplies the start screen as soon as this timeline confirms it is empty. */
+/* Wink supplies the start screen as soon as this timeline confirms it is empty.
+   Its own sign-in card says what an engine needs, so the page's status card would only cover it. */
 [data-workspace-area="conversation"] [data-slot="empty"]:has([data-slot="empty-title"]),
 [data-chat-provider-model-picker],
 [data-chat-provider-unavailable]:not(:disabled),
 [data-testid="timeline-minimap"],
+.chat-banner-lane > .max-w-\[calc\(100\%-2rem\)\],
 [data-resting-block="mode"],
 [data-resting-controls-overflow],
 button:has(> .lucide-git-fork),

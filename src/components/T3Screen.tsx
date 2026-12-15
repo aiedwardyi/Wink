@@ -186,7 +186,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [shown]);
 
   // The saved chat still sends through the same engine, so a page that cannot open never leaves an empty chat.
-  if (screen === null || failed) return active && <div className="col-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
+  if (screen === null || failed) return active && <div className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
     {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
     <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!failed} /></div>
   </div>;

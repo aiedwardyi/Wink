@@ -1314,6 +1314,18 @@ it.skipIf(!PLAYWRIGHT)("keeps the silk outside the scroll area and gives status 
   } finally { await browser.close(); }
 });
 
+it.skipIf(!PLAYWRIGHT)("leaves an engine's status to Wink's sign-in card and still shows a chat error", async () => {
+  const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<style>${readFileSync("src/components/T3Screen.css", "utf8")}</style><div class="chat-banner-lane">
+      <div class="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3"><div role="alert">Engine status</div></div>
+      <div class="pointer-events-auto mx-auto w-fit max-w-[min(48rem,calc(100%-2rem))] pt-3"><div role="alert">Chat error</div></div></div>`);
+    expect(await page.evaluate(() => document.body.innerText.trim())).toBe("Chat error");
+  } finally { await browser.close(); }
+});
+
 it.skipIf(!PLAYWRIGHT)("shows no bubble for a wake, and every bubble with words or a picture", async () => {
   const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
   const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
@@ -1509,6 +1521,8 @@ it.each(["engine", "page"])("shows the saved chat and its message box when the %
     expect(host.querySelector("iframe")).toBeNull();
     expect(host.textContent).toContain("Saved answer");
     expect(host.querySelector("textarea")).toBeTruthy();
+    // Pages kept open behind this chat fill the third row and would push it below them.
+    expect(host.querySelector("textarea")!.closest(".row-span-3")?.classList.contains("row-start-1")).toBe(true);
     if (failure === "page") expect(host.querySelector("[role=alert] button")?.textContent).toBe("Reload");
   } finally {
     await act(async () => root.unmount());
