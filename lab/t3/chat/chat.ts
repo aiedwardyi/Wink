@@ -481,6 +481,18 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
 
   return {
     stop, patch, retry, replay, profiles,
+    peerReply(id: string, name: string, text: string) {
+      if (!closed && text && !messages.some(row => row.id === id)) {
+        append({ id, role: "bot", kind: "text", text: "@" + name + "\n\n" + text, at: Date.now() });
+      }
+    },
+    launch(row: Message) {
+      if (closed || row.kind !== "launch" || row.role !== "bot" || !row.text) return;
+      const session = /^Session: (.+)$/m.exec(row.text)?.[1];
+      if (!session || messages.some(item => item.kind === "launch" &&
+          /^Session: (.+)$/m.exec(item.text ?? "")?.[1] === session)) return;
+      append({ id: row.id, role: "bot", kind: "launch", at: row.at, text: row.text });
+    },
     send(body: Body, requester?: string) { return dispatch(body, requester); },
     get profile() { return profiles.find(item => item.instanceId === selected.instanceId)!; },
     snapshot(page?: string) {

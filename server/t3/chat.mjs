@@ -9,7 +9,7 @@ import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { history } from "./history.ts";
 
-export async function createChat({ root, host, bot, lookup, context, emit }) {
+export async function createChat({ root, host, bot, lookup, context, pin, emit, tools }) {
   const { instances } = host;
   const { id: botId, threadId, cwd } = bot;
   const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
@@ -51,13 +51,17 @@ export async function createChat({ root, host, bot, lookup, context, emit }) {
       loadBot: scope => ({ ...current(), ownerId: scope.ownerId }),
       loadMembership: scope => ({ ...scope, allowed: current().threadId === scope.threadId }),
       loadMemory: () => [],
-      prepareProvider: (persona, text) => host.prepare(persona + context(current()) +
-        "\n\n[Now reply to the user's latest message:]\n", text),
+      prepareProvider(persona, text) {
+        const bot = current();
+        pin(bot);
+        return host.prepare(persona + context(bot) + "\n\n[Now reply to the user's latest message:]\n", text);
+      },
       history: store.recover(),
       command: (payload, scope) => runtime.approve(payload, scope),
       async openRuntime({ live, ...options }) {
         runtime = await openT3({ ...options, live: {
           ...live, ...binding, provider: {}, title: bot.name,
+          onThread: scope => tools.bind(scope.t3ThreadId, botId, threadId),
           startServer: async () => ({ ...host, cwd, access: undefined, close: async () => {} }),
         } });
         try {
@@ -70,15 +74,16 @@ export async function createChat({ root, host, bot, lookup, context, emit }) {
       },
     });
     const { chatOptions, openRuntime } = connection;
+    const profile = () => {
+      const { name, title, description, color } = lookup(botId) ?? bot;
+      return { name, title, description, color };
+    };
     chat = await openChat(openRuntime, root, (frame, page) => {
+      if (frame.kind === "bot") Object.assign(frame.bot, profile());
       store.record(frame);
       emit(frame, page);
     }, chatOptions);
     const pager = createPager();
-    const profile = () => {
-      const { name, title, description, color } = current();
-      return { name, title, description, color };
-    };
     return {
       ...chat, ...chatOptions.handlers, pager, close,
       patch(body) {

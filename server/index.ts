@@ -877,6 +877,10 @@ function askBotAndWait(
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
+  if (t3 && peer && !peer.channel?.hosted) {
+    if (peer.reservation) commit(peer.reservation);
+    return t3.ask(targetBotId, message, peer.commsRoot).catch(() => ({ replied: false, text: "The bot could not start." }));
+  }
   const threadId = target.threadId;
   if (peer) peerTurnSource.set(threadId, peer.sourceThreadId);
   const collected = peer ? peerReplies.start(threadId) : undefined;
@@ -5401,6 +5405,14 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
     const targetThreadId = store.bot(toBotId)?.threadId;
     const ask = findDelegationReceipt(taskId)?.kind === "ask" ? true : undefined;
     updateReceipt(taskId, { state: "running", status: "running" });
+    if (t3 && !channel?.hosted) {
+      if (reservation) commit(reservation);
+      void t3.ask(toBotId, text, root).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
+        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask },
+          reply.replied, reply.text, reply.text);
+      });
+      return Promise.resolve();
+    }
     if (targetThreadId) watchDelegatedTurn(targetThreadId, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask, reply: peerReplies.start(targetThreadId) });
     let failureReported = false;
     const reportStartFailure = (error: unknown) => {
@@ -9410,7 +9422,7 @@ const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createAp
     const bot = byThread ? store.bots.find(row => row.threadId === id) : store.bot(id);
     if (!bot || !ownerChats(bot, notOwnerChats()).includes(bot.threadId)) return;
     const pinned = store.taskByThread(bot.id, bot.threadId)?.cwd;
-    const cwd = (pinned === undefined ? bot.cwd : pinned) ?? ensureWorkspace(bot.id);
+    const cwd = (pinned === undefined ? bot.cwd ?? bot.lastProjectCwd : pinned) ?? ensureWorkspace(bot.id);
     return { ...bot, cwd };
   },
   context({ id, cwd }) {
@@ -9418,7 +9430,31 @@ const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createAp
     return projectFolderPrompt(cwd, ensureWorkspace(id)) + projectNotesPrompt(bot.projectNotes) +
       aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
   },
+  pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
+  integrations: (id, threadId) => ({
+    agents: agentsIntegration(id, threadId, 0, true),
+    terminal: terminalIntegration(id),
+  }),
+  started({ id, threadId }, turnId, root) {
+    const peer = root !== undefined;
+    turnRegistry.start(turnId, { botId: id, threadId, owner: peer ? "peer" : "user", depth: peer ? 1 : 0,
+      rootId: peer ? root : rootForStart(threadId, { kind: "human", messageKey: turnId }) });
+  },
+  settled({ id, threadId }, turnId, ok) {
+    turnRegistry.settle(turnId);
+    if (ok) drainDelegations(commsBus, approvalBus, threadId, runDelegatedTurn, id);
+    else discardDelegations(commsBus, threadId, id, turnId);
+    drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
+  },
 }) : undefined;
+if (t3) store.onChange(change => {
+  if (change.type === "message" && change.message.comm?.peer === "reply" && change.message.text && !change.imported) {
+    t3.reply(change.threadId, change.message.id, change.message.comm.withName, change.message.text);
+  }
+  if (change.type === "message" && change.message.kind === "launch" && !change.imported) {
+    t3.launch(change.threadId, change.message);
+  }
+});
 const botChatRoutes = createBotChatRoutes({
   continuations: bus,
   liveDivertedThread,
@@ -11282,7 +11318,8 @@ hostShutdown = () => {
   memorySleep.dispose();
   accountRuntime.dispose();
   // a close saved just before quitting still reaches the bot's done log
-  void Promise.allSettled([flushDoneLogAfter(registry.disposeAll()), t3?.close()]).finally(() => {
+  const flushed = flushDoneLogAfter(registry.disposeAll());
+  void (t3 ? Promise.allSettled([flushed, t3.close()]) : flushed).finally(() => {
     store.flushSaves();
     process.exit(0);
   });

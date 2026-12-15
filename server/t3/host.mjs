@@ -11,7 +11,7 @@ import { catalog } from "../../lab/t3/live/models.mjs";
 const enabled = ["codex", "claudeAgent", "muse"];
 const disabled = ["fx", "opencode", "kiro", "pi", "acpRegistry", "cursor", "antigravity"];
 
-export async function startHost(root, observe) {
+export async function startHost(root, mcpServers = {}) {
   const binary = existsSync(executable) ? executable : resolve(import.meta.dirname,
     "../../../t3-join-1214/.omb-scratch", name, "t3.exe");
   await verify(binary, "52c0821f746e3711fad704f3f0233b7600aca0fa8d1f8018661f9c34bec682e8");
@@ -29,7 +29,7 @@ export async function startHost(root, observe) {
       config: { source: "local", commandPath, commandArgs } };
   }
   await writeFile(join(home, "userdata/settings.json"), JSON.stringify({
-    providerInstances, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
+    providerInstances, mcpServers, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
     defaultRuntimeMode: "approval-required", backgroundCompactionEnabled: true,
   }));
   const port = await freePort();
@@ -56,7 +56,6 @@ export async function startHost(root, observe) {
   try {
     const instances = await hostCatalog(server, snapshot => {
       const providers = snapshot.providers.filter(p => p.enabled);
-      observe?.(providers);
       if (!providers.length || providers.some(p => p.auth?.status === "unknown" &&
           /checking|not been checked/i.test(p.message))) return {};
       return { instances: catalog({ ...snapshot, providers }) };
