@@ -14,6 +14,7 @@ import { indexMailRow, rebuildMailIndex } from "./mail-index.ts";
 import type { UsageWaitView } from "./limit-wait-store.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import { DATA_DIR } from "./config.ts";
+import { savedChatAt } from "./t3/record-file.ts";
 import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
@@ -1110,6 +1111,33 @@ export class Store {
   private persistThread(threadId: string, mutations: SyncMutation[], write: () => void): void {
     if (this.syncWrite) this.syncWrite(threadId, mutations, write);
     else write();
+  }
+
+  /** A native transcript is already live. Only the durable store and sync writers need this copy. */
+  recordChat(threadId: string, rows: Message[], head: string | null | undefined, commit: (db: ReturnType<typeof mdb.messageDatabase>) => void) {
+    const bot = this.botByThread(threadId);
+    const task = bot && this.taskByThread(bot.id, threadId);
+    if (!bot || !task || this.groupByThread(threadId)) throw new Error("Chat no longer available");
+    const current = bot.threadId === threadId;
+    if (task.resumeSeed || task.lastInstanceId || task.providerSessionBoundId || Object.keys(task.resumeCursors).length ||
+      (current && Object.keys(bot.resumeCursors).length)) {
+      task.resumeCursors = {};
+      delete task.resumeSeed;
+      delete task.lastInstanceId;
+      delete task.providerSessionBoundId;
+      if (current) bot.resumeCursors = {};
+      // A downgrade must never be able to resume a cursor older than the new head.
+      this.saveBots();
+    }
+    const mutations: SyncMutation[] = rows.map(value => ({ kind: "row", value }));
+    if (head !== undefined) mutations.push({ kind: "head", value: head });
+    this.beforeWrite(threadId);
+    this.persistThread(threadId, mutations, () => mdb.withMessageTransaction(db => {
+      mdb.applySyncedRows(threadId, rows, head, db);
+      commit(db);
+    }));
+    this.threads.delete(threadId);
+    this.foundOnDisk.delete(threadId);
   }
 
   private persistTask(task: TaskRecord | GroupTaskRecord): void {
@@ -2488,7 +2516,7 @@ export class Store {
     const { threadId } = task;
     const newest = (list: Message[], floor: number) => list.reduce((max, m) => Math.max(max, m.at), floor);
     const current = bot.threadId;
-    const empty = this.messagesFor(current).length === 0;
+    const empty = this.messagesFor(current).length === 0 && savedChatAt(DATA_DIR, current) === null;
     const followed = follow && !bot.busy && current !== threadId
       && (empty || newest(messages, -Infinity) > newest(this.messagesFor(current), this.activeTask(botId)?.createdAt ?? 0));
     const t = this.thread(threadId);
@@ -2629,14 +2657,14 @@ export class Store {
     let newest: { threadId: string; at: number } | null = null;
     for (const task of bot.tasks) {
       if (skip.has(task.threadId)) continue;
-      const at = mdb.lastMessageAt(task.threadId);
+      const at = mdb.lastMessageAt(task.threadId) ?? savedChatAt(DATA_DIR, task.threadId);
       if (at !== null && (!newest || at > newest.at)) newest = { threadId: task.threadId, at };
     }
     if (!newest || newest.threadId === current) return false;
     const task = this.taskByThread(botId, newest.threadId)!;
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
-    if (!skip.has(current) && mdb.lastMessageAt(current) === null) {
+    if (!skip.has(current) && mdb.lastMessageAt(current) === null && savedChatAt(DATA_DIR, current) === null) {
       bot.tasks = bot.tasks.filter((candidate) => candidate.threadId !== current);
       this.deleteThreadRecord(current);
     }

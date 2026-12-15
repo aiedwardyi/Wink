@@ -7,14 +7,15 @@ import { createConnection } from "../../lab/t3/chat/connect.ts";
 import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { chatFolder, history } from "./history.ts";
+import { mergeHistory, remoteContext } from "./record.ts";
 import { promptWithReply } from "../replies.ts";
 
-export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
+export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory, record, omit, imported }) {
   const { instances } = host;
   const { id: botId, threadId, cwd } = bot;
   const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });
-  const store = history(folder);
+  const store = history(folder, record && { ...record, threadId, omit });
   const binding = bindLive({ root: folder, dataDir: root, instances: host.providers });
   let runtime, connection, chat;
   const current = () => {
@@ -56,14 +57,14 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
         const bot = current();
         pin(bot);
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
-        const instructions = persona + context(bot);
+        const instructions = persona + context(bot) + remoteContext(chat.snapshot().bots[0].messages, store.local);
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
         return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
-      history: store.recover(copiedHistory && (() => copiedHistory(threadId))),
+      history: await store.recover(copiedHistory && (() => copiedHistory(threadId))),
       command: (payload, scope) => runtime.approve(payload, scope),
       async openRuntime({ live, ...options }) {
-        runtime = await openT3({ ...options, live: {
+      runtime = await (host.openT3 ?? openT3)({ ...options, live: {
           ...live, ...binding, provider: {}, title: bot.name,
           onThread: scope => tools.bind(scope.t3ThreadId, botId, threadId),
           startServer: async () => ({ ...host, cwd, access: undefined, close: async () => {} }),
@@ -86,10 +87,18 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       if (frame.kind === "bot") Object.assign(frame.bot, profile());
       store.record(frame);
       emit(frame, page);
-    }, chatOptions);
+    }, { ...chatOptions, protectOutput: true, takeHistory: true });
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close,
+      async beforeSend(exclude) {
+        await record?.pull?.(threadId);
+        await record?.settle?.(threadId);
+        if (store.refresh && !chat.snapshot().bots[0].busy) {
+          const rows = await store.refresh(exclude);
+          if (rows) await mergeHistory(chat, rows, threadId, imported);
+        }
+      },
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
         if (!message) return null;
