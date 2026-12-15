@@ -99,7 +99,9 @@ export function chatLifecycle(deps: Services) {
       c: source.call ? "voice" : typed ? undefined : "system",
       surface: source.automationSource ? "routine" : "chat", model: model.model, effort: model.effort, startedAt: now,
     });
-    usageBoard.turnStarted({ turnId, botId: id, accountId: model.instanceId, generation: deps.accountGeneration(model.instanceId) });
+    const provider = event.providerInstanceId ?? model.instanceId;
+    const accountId = provider === "claudeAgent" ? "claude" : provider;
+    usageBoard.turnStarted({ turnId, botId: id, accountId, generation: deps.accountGeneration(accountId) });
     usageStats.runtime(event);
   }
 

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { toggledReactions } from "../../shared/reactions.ts";
+import type { ModelSelection } from "../contracts.ts";
 
 type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null; from?: object;
   replyToId?: string; reactions?: { emoji: string; by: string }[];
@@ -106,5 +107,7 @@ export function history(root: string) {
     return rows();
   }
   return { record, recover, message, react, selection: () => read("selection"),
-    select: (choice: object) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
+    binding: () => read("binding"), bind: (value: { name?: string; cwd: string }) => put.run("binding", JSON.stringify(value)),
+    meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),
+    select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
 }

@@ -17,7 +17,7 @@ export type Send = {
   effort?: ModelSelection["effort"];
   mode: "queue" | "steer";
 };
-export type Receipt = { runId: string; delivery: "started" | "queued" | "steered" | "restarted" };
+export type Receipt = { runId: string; delivery: "started" | "queued" | "steered" | "restarted"; providerInstanceId?: string };
 export type RunEvent = {
   usage?: { input: number; output: number; cachedInput?: number };
   threadId: string;
@@ -68,6 +68,7 @@ type Attempt = {
   attemptId?: string;
   ordinal?: number;
   provider: string;
+  providerInstanceId?: string;
   turnId: string;
   row: Message & { trialSelection: ModelSelection; trialContinuesStream?: true };
   ids: Set<string>;
@@ -96,7 +97,7 @@ export function offered(profile: InstanceInfo, model: string, effort: unknown, o
   return isEffortOffered(profile.driverKind, model, effort, profile.capabilities?.effortLevels);
 }
 
-function selection(value: unknown, profiles: InstanceInfo[]): ModelSelection {
+function selection(value: unknown, profiles: readonly InstanceInfo[]): ModelSelection {
   if (!value || typeof value !== "object") throw new Refusal(400, "Missing model");
   const input = value as Body;
   only(input, ["instanceId", "model", "mode", "effort"]);
@@ -117,7 +118,7 @@ function frameFor(threadId: string, turn: Attempt, event: { type: "turn.started"
   | { type: "content.delta"; streamKind: "assistant_text"; delta: string }) {
   return { kind: "runtime", event: {
     eventId: randomUUID(), provider: turn.provider, threadId, turnId: turn.turnId,
-    providerInstanceId: turn.row.trialSelection.instanceId,
+    providerInstanceId: turn.providerInstanceId ?? turn.row.trialSelection.instanceId,
     createdAt: new Date(event.type === "turn.started" ? turn.startedAt : Date.now()).toISOString(), ...event,
   } satisfies RuntimeEvent };
 }
@@ -132,6 +133,7 @@ export type ChatOptions = {
   engine?: "codex" | "acp";
   onDelta?: (event: RunEvent, partial: string) => void;
   live?: {
+    preferences?: { instances: () => readonly InstanceInfo[]; selection: () => ModelSelection; pick: (value: ModelSelection) => void };
     instances: InstanceInfo[];
     selection: ModelSelection;
     history?: Message[];
@@ -149,13 +151,16 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   const runtimeFrame = frameFor.bind(null, threadId);
   const { engine = "codex", onDelta, live } = options;
   if (engine !== "codex" && engine !== "acp") throw new Refusal(400, "Unsupported trial engine");
-  if (live !== undefined && (!Array.isArray(live?.instances) || !live.instances.length ||
+  if (live !== undefined && (!Array.isArray(live?.instances) || (!live.preferences && !live.instances.length) ||
       new Set(live.instances.map(item => item.instanceId)).size !== live.instances.length)) {
     throw new Refusal(400, "Invalid live instances");
   }
   const profiles = live ? live.instances : [engine === "acp" ? acp : instance];
-  let selected = live ? selection(live.selection, profiles)
-    : { instanceId: engine, model: profiles[0].models.default };
+  const preferences = live?.preferences;
+  let selected = preferences?.selection() ?? (live ? selection(live.selection, profiles)
+    : { instanceId: engine, model: profiles[0].models.default });
+  const choice = () => preferences?.selection() ?? selected;
+  const available = () => preferences?.instances() ?? profiles;
   let active: Attempt | undefined;
   let stopping: RunEvent[] | undefined;
   let closed = false;
@@ -173,8 +178,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
 
   function bot(): Bot & { trialMessage: string | null } {
     const current = currentTurn();
-    const modelSelection = current?.row.trialSelection ?? selected;
-    const pendingModelSelection = sameModelSelection(modelSelection, selected) ? null : selected;
+    const next = choice();
+    const modelSelection = current?.row.trialSelection ?? next;
+    const pendingModelSelection = sameModelSelection(modelSelection, next) ? null : next;
     return {
       id: botId, threadId, name: "Wink", title: "", description: "", notifications: false,
       color: "blue", unread: false, readAt, busy: Boolean(current),
@@ -182,6 +188,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       workingThreadId: current ? threadId : null,
       turnStartedAt: active?.startedAt,
       modelSelection, pendingModelSelection, trialMessage: current?.row.id ?? null,
+      trialAccountId: current?.providerInstanceId ?? null,
       messages, activeLeafId: messages.at(-1)?.id ?? null,
     };
   }
@@ -377,8 +384,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (replyToId && !messages.some(row => row.id === replyToId && row.kind === "text" && row.text?.trim())) {
       throw new Refusal(404, "the message being replied to is no longer available");
     }
-    const target = selection(selected, profiles);
-    const profile = profiles.find(item => item.instanceId === target.instanceId)!;
+    const catalog = available();
+    const target = selection(choice(), catalog);
+    const profile = catalog.find(item => item.instanceId === target.instanceId)!;
     const current = currentTurn();
     const mode = current && !deliver ? "steer" : "queue";
     if (live?.connection && mode === "steer" && current?.requester !== requester) {
@@ -418,6 +426,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     };
     const { delivery, runId } = receipt;
     const turn: Attempt = { startedAt, runId, requester, hidden: display?.hidden, turnId: sendId, provider: profile.driverKind,
+      providerInstanceId: receipt.providerInstanceId,
       row, ids: new Set([sendId]), partial: "", waiting: false };
     const accepted = { key, body: delivery === "queued"
       ? { queued: true, threadId, queueId: sendId, actedAt: row.at }
@@ -447,10 +456,10 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     only(body, ["text", "expectedSelection"]);
     const expected = body.expectedSelection;
     if (active || queued.size || !latest || latest.id !== id || body.text !== latest.text
-      || (expected !== undefined && (!expected || !sameModelSelection(selected, expected as ModelSelection)))) {
+      || (expected !== undefined && (!expected || !sameModelSelection(choice(), expected as ModelSelection)))) {
       throw new Refusal(409, "The chat has changed");
     }
-    if (expected !== undefined) selection(expected, profiles);
+    if (expected !== undefined) selection(expected, available());
     return dispatch({ threadId, sendId: randomUUID(), text: latest.text }, requester, latest);
   }
 
@@ -504,7 +513,8 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       readAt = Math.max(readAt, body.readAt);
     } else {
       only(body, ["modelSelection", "holdForSwitch"]);
-      selected = selection(body.modelSelection, profiles);
+      selected = selection(body.modelSelection, available());
+      preferences?.pick(selected);
       announce();
     }
     return { bot: bot() };

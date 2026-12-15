@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { InstanceInfo, Message, ModelSelection } from "../../../src/state/store-types.ts";
+import type { Message, ModelSelection } from "../../../src/state/store-types.ts";
 import { connectActivities } from "../live/connect-activities.mjs";
 import { contextMessage, createContext } from "../live/context.mjs";
 import { createDrafts } from "../live/drafts.mjs";
@@ -34,6 +34,7 @@ type Hooks = {
 type Helper = (row: Readonly<Record<string, unknown>>, scope: Readonly<Activity>) => unknown;
 type Dependency<T> = (scope: Readonly<Access>) => T | Promise<T>;
 export type ConnectionOptions = {
+  preferences?: { instances: () => ReturnType<typeof catalog>; selection: () => ModelSelection; pick: (value: ModelSelection) => void };
   route?: (input: Send) => string;
   usageLimit?: (engine: string, message: string) => RunEvent["usageLimit"];
   identity?: { botId: string; threadId: string };
@@ -79,7 +80,7 @@ export function createConnection(options: ConnectionOptions) {
       ![clientIdForPage, loadBot, loadMemory, loadMembership, command, options.openRuntime].every(fn => typeof fn === "function")) {
     throw new TypeError("Invalid chat dependencies");
   }
-  const selection = selectModel(instances, options.selection);
+  const selection = options.preferences ? options.selection : selectModel(instances, options.selection);
   const access = Object.freeze({ botId, threadId, ownerId, actorId });
   const context = createContext({ loadBot, loadMemory, loadMembership });
   const pages = new Map<string, string>();
@@ -124,10 +125,15 @@ export function createConnection(options: ConnectionOptions) {
     queued.delete(sendId);
   }
 
+  const picker = (rows: ReturnType<typeof catalog>) => rows.flatMap(row => row ? [{
+    ...row, models: { ...row.models, options: [...row.models.options] },
+  }] : []);
+  const preferences = options.preferences;
   const chatOptions: BridgeOptions = {
     identity: options.identity,
     live: {
-      instances: structuredClone(instances) as InstanceInfo[], selection,
+      instances: picker(instances), selection,
+      preferences: preferences && { ...preferences, instances: () => picker(preferences.instances()) },
       history: options.history, onMessages: options.onMessages,
       connection: { finish: activities.finish, replay: activities.replay, pickedUp },
     },
@@ -236,8 +242,9 @@ export function createConnection(options: ConnectionOptions) {
       const send: Runtime["send"] = async (input, page) => {
         const { clientId } = owner(page);
         if (input.threadId !== threadId) throw new Refusal(403, "Unexpected thread");
-        selectModel(instances, { instanceId: input.engine, model: input.model, effort: input.effort });
-        const provider = instances.find(row => row?.instanceId === input.engine)!.driverKind;
+        const catalog = options.preferences?.instances() ?? instances;
+        selectModel(catalog, { instanceId: input.engine, model: input.model, effort: input.effort });
+        const provider = catalog.find(row => row?.instanceId === input.engine)!.driverKind;
         if (options.route) input = { ...input, engine: options.route(input) };
         sends.set(input.messageId, { page: page!, input, prepared: false, provider });
         const receipt = await host.send(input, page);
@@ -247,7 +254,7 @@ export function createConnection(options: ConnectionOptions) {
             { sendId, text, replyToId: input.replyToId, runId: draftKey(receipt.runId), delivery: "queued" });
           queued.set(sendId, { page: page!, clientId, runId: receipt.runId, text, internal: input.internal });
         }
-        return receipt;
+        return options.route ? { ...receipt, providerInstanceId: input.engine } : receipt;
       };
       const stop: Runtime["stop"] = async (target, page) => {
         owner(page);

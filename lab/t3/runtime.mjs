@@ -131,6 +131,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     }
     if (!validId(project?.id) || (projectId && project.id !== projectId)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
+    live?.onProject?.(projectId);
     const feed = streams = await subscribe(server, link ? link.dropped : failed);
     try {
       for (const thread of threads.values()) if (thread.id) await rejoin(thread);
@@ -143,6 +144,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   async function rejoin(thread) {
     const restored = await restore(live.resume, thread.scope, { call }, streams, () => publish(thread), live, true);
     Object.assign(thread, restored);
+    await live.resume.onResume?.(thread.projection, thread.scope);
     if (hasQueued(thread)) thread.selection = undefined;
     for (const runId of thread.ended) {
       // The chat already shows this reply as ended, so nothing may keep it running or make the next one wait.
@@ -286,6 +288,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     }
     live?.onThread?.(thread.scope, thread.projection);
     ready();
+    live?.beforeSend?.();
     attempt.sending = true;
     const matching = sameSelection(thread.selection, modelSelection);
     // Until the engine confirms a switch, its model is unknown and the next message has to name its own.

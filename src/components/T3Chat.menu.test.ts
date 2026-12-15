@@ -2,11 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Bot, Message } from "@/state/store";
+import type { Bot, InstanceInfo, Message } from "@/state/store";
 import T3Chat from "./T3Chat";
 
 const dispatch = vi.fn();
-const instances: never[] = [];
+let instances: InstanceInfo[] = [];
 // oxlint-disable-next-line anti-slop/no-module-mocking -- exercise the real Preview session with an isolated outer store.
 vi.mock("@/state/store", async original => ({
   ...await original<object>(), useStore: () => ({ state: { terminalPanes: {}, instances }, dispatch }), useStoreDispatch: () => dispatch,
@@ -30,7 +30,7 @@ async function mount(messages = bot.messages, status = {}, queue: { queueId: str
   });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
     if (path.endsWith("/messages")) return send(JSON.parse(String(init.body))) ?? Response.json({});
-    return Response.json(path.includes("/bots?") ? { bots: [{ ...bot, messages, ...status }], queued: { thread: queue }, cursor: "test:0" } : { instances: [], drafts: [] });
+    return Response.json(path.includes("/bots?") ? { bots: [{ ...bot, messages, ...status }], queued: { thread: queue }, cursor: "test:0" } : { instances, drafts: [] });
   });
   const host = document.createElement("div");
   document.body.append(host);
@@ -40,6 +40,7 @@ async function mount(messages = bot.messages, status = {}, queue: { queueId: str
 }
 
 afterEach(async () => {
+  instances = [];
   await act(async () => root.unmount());
   document.body.replaceChildren();
   sessionStorage.clear();
@@ -57,6 +58,23 @@ async function open(selector: string) {
 }
 
 const presence = () => document.querySelector("[data-turn-mascot].turn-mascot-in");
+
+it("keeps the transcript open while sign-in refreshes the picker and a removed pin asks for a choice", async () => {
+  const codex: InstanceInfo = { instanceId: "codex", driverKind: "codex", displayName: "Codex",
+    models: { default: "", options: [] }, snapshot: { state: "unavailable", authenticated: false } };
+  instances = [codex];
+  await mount();
+  expect(document.body.textContent).toContain("The report is ready.");
+  expect(document.body.textContent).toContain("Sign in to Codex");
+  const transcript = document.querySelector("[data-orbit-transcript]");
+  instances = [{ ...codex, snapshot: { state: "available", authenticated: true },
+    models: { default: "sample", options: [{ id: "sample", label: "Sample" }] } }];
+  await act(async () => root.render(createElement(T3Chat, { bot })));
+  expect(document.body.textContent).not.toContain("Sign in to Codex");
+  expect(document.querySelector("[data-orbit-transcript]")).toBe(transcript);
+  await act(async () => frame({ kind: "bot", bot: { ...bot, modelSelection: { instanceId: "codex", model: "gone" } } }));
+  expect(document.body.textContent).toContain("This model isn't available");
+});
 
 it("keeps a single model picker in the header before the pane button and out of the composer", async () => {
   await mount();

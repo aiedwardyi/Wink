@@ -103,8 +103,9 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
     throw new Error("Unexpected resumed T3 selection");
   }
   const [effort] = Object.values(options(selection));
-  const expected = await select(live, { instanceId: selection.instanceId, model: selection.model, effort });
-  if (!sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
+  const pick = { instanceId: selection.instanceId, model: selection.model, effort };
+  const expected = live.resume.canSelect?.(pick.instanceId, pick.model, effort) === false ? undefined : await select(live, pick);
+  if (expected && !sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
   const validate = mapping => {
     if (mapping?.threadId !== threadId || mapping.projectId !== projectId || mapping.t3ThreadId !== t3ThreadId) {
       throw new Error("Unexpected T3 resume mapping");

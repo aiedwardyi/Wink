@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Message } from "../store.ts";
-import type { claudeAccounts } from "./claude.ts";
+import type { claudeAccounts, codexAccounts } from "./claude.ts";
+import type { ModelSelection } from "../contracts.ts";
 import type { StartTurnOptions } from "../index.ts";
 import type { StartedTurn } from "../send-receipt.ts";
 import type { chatLifecycle } from "./lifecycle.ts";
@@ -11,6 +12,8 @@ export function createApp(options: {
   root: string;
   restoreAccounts: () => Promise<unknown>;
   claudeAccounts: () => ReturnType<typeof claudeAccounts>;
+  codexAccounts: () => ReturnType<typeof codexAccounts>;
+  pick: (id: string, selection: ModelSelection) => void;
   copiedHistory?: (threadId: string) => Message[];
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;
   context: (bot: ChatBot) => string;

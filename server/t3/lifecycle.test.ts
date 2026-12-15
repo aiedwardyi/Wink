@@ -26,6 +26,13 @@ function services() {
   return { ...deps, hooks: chatLifecycle(deps as unknown as Parameters<typeof chatLifecycle>[0]) };
 }
 
+it("credits the provider that accepted the message even when the model uses an engine alias", () => {
+  const { hooks, usageBoard } = services();
+  hooks.started(chat, "routed", {}, { ...start, providerInstanceId: "acct_second" }, model);
+  expect(usageBoard.turnStarted).toHaveBeenCalledWith({ turnId: "routed", botId: "bot", accountId: "acct_second", generation: 1 });
+  hooks.settled(chat, "routed", true, {}, reply, complete);
+});
+
 it("settles one unattended wake, its hidden prompt, notification, unread and actual usage", () => {
   const { hooks, routines, markUnattended, clearUnattended, store, notify, drain } = services();
   const source = { cardContinuation: true, automationSource: "schedule", rootStart: { kind: "scheduled", fireKey: "run" } } as const;

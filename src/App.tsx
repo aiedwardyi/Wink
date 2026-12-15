@@ -348,7 +348,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
+  const noEngines = state.connected && !(newChat && bot) && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
 
   const nativeViewOverlayOpen =
     drawerOpen ||

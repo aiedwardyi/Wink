@@ -340,6 +340,7 @@ export interface TaskUsage {
 export interface Bot {
   workerHistory?: Message[];
   trialMessage?: string | null;
+  trialAccountId?: string | null;
   turnStartedAt?: number;
   id: string;
   threadId: string;

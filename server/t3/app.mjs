@@ -52,8 +52,23 @@ export function createApp(options) {
     await options.restoreAccounts();
     // Running chats stay bound to these tools while the engine restarts.
     tools ??= await openTools(options.integrations);
-    return startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts);
+    return startHost(options.root, tools.mcpServers, options.claudeAccounts, options.codexAccounts, contexts);
   });
+  async function server() {
+    const current = engine.current();
+    const running = await engine.get();
+    if (current === running) {
+      try {
+        await running.refresh?.();
+      } catch (error) {
+        // The catalog uses the same expiring browser pass as the event feed.
+        if (!running.renew || engine.current() !== running) throw error;
+        Object.assign(running, await running.renew());
+        await running.refresh();
+      }
+    }
+    return running;
+  }
   async function open(bot, existing) {
     const stream = channel();
     const starts = threadStarts(bot, options, stream);
@@ -62,7 +77,8 @@ export function createApp(options) {
     const copiedHistory = existing && options.copiedHistory
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
-    const chat = await createChat({ ...options, copiedHistory, bot, host: await engine.get(), engine: engine.get, tools, emit: starts.emit });
+    const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current,
+      bind: (...args) => tools.bind(...args), emit: starts.emit });
     let commands = Promise.resolve();
     return {
       chat, stream, starts,
@@ -117,7 +133,10 @@ export function createApp(options) {
   async function dispatch(bot, body, { source, resolve, page, phone }) {
     if (source?.webReader || source?.readOnly) throw new Refusal(403, "This chat cannot run a read-only turn");
     const { chat, starts, run } = await getChat(bot, source?.userMessage);
-    return run(() => {
+    await chat.waitForProject?.();
+    if (closing) throw new Refusal(409, "Chat unavailable");
+    return run(async () => {
+      await server();
       if (closing || target(bot.id, source)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
       return starts.send(chat, body, page, source, resolve);
@@ -145,7 +164,13 @@ export function createApp(options) {
     const path = url.pathname.replace(/^\/api(?:\/t3)?\//, "");
     const query = new URLSearchParams(url.search);
     if (closing) throw new Refusal(503, "Closing");
-    if (path === "instances" && method === "GET") return json(res, 200, { instances: (await engine.get()).instances });
+    if (path === "instances" && method === "GET") {
+      const engine = await server();
+      const id = query.get("botId");
+      const bot = id && options.lookup(id);
+      if (bot) (await chats.get(bot.threadId))?.chat.refreshChoice();
+      return json(res, 200, { instances: engine.display ?? engine.instances });
+    }
     const match = /^(bots|threads)\/([\w.-]+)(\/.*)?$/.exec(path);
     const page = headers["x-trial-page"] ?? (path === "events" ? query.get("page") : null) ?? "local";
     if (typeof page !== "string" || !/^[\w.-]{1,128}$/.test(page)) throw new Refusal(400, "Invalid page");
@@ -184,6 +209,7 @@ export function createApp(options) {
       return json(res, 200, legacy ? { ...receipt, ok: true } : receipt);
     }
     const result = await run(async () => {
+      if (!thread && (method === "PATCH" && body.modelSelection || method === "POST" && action.endsWith("/edit"))) await server();
       if (closing || options.lookup(id, thread)?.threadId !== threadId) throw new Refusal(409, "Chat changed");
       if (method === "POST" && action === "/respond") {
         const { requestId, behavior, message } = body;
