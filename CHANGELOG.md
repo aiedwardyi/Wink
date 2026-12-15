@@ -2,6 +2,14 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.338] - 2026-12-15
+
+### Fixed
+- Chats open in the Windows and Mac app. They showed "Chat unavailable" for every model.
+- What you type goes to the chat on screen. Right after switching chats it could go to the one you just left, or Enter did nothing.
+- Switching to a chat puts the cursor in its message box.
+- A chat whose new page cannot open shows its saved messages and message box.
+
 ## [1.0.337] - 2026-12-15
 
 ### Fixed

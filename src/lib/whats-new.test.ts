@@ -88,6 +88,12 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.337", "1.0.335")).toBe("1.0.337");
     expect(unseenRelease("1.0.337", "1.0.337")).toBeNull();
   });
+
+  it("shows 1.0.338 once whether 1.0.337 was seen or skipped", () => {
+    expect(unseenRelease("1.0.338", "1.0.337")).toBe("1.0.338");
+    expect(unseenRelease("1.0.338", "1.0.335")).toBe("1.0.338");
+    expect(unseenRelease("1.0.338", "1.0.338")).toBeNull();
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {
@@ -150,6 +156,13 @@ describe("what's new tiles", () => {
     expect(WHATS_NEW["1.0.337"]).toEqual({
       ...WHATS_NEW["1.0.336"],
       title: { en: "New in Wink 1.0.337", ko: "Wink 1.0.337 새 기능" },
+    });
+  });
+
+  it("carries the 1.0.337 tiles into 1.0.338 with only the heading changed", () => {
+    expect(WHATS_NEW["1.0.338"]).toEqual({
+      ...WHATS_NEW["1.0.337"],
+      title: { en: "New in Wink 1.0.338", ko: "Wink 1.0.338 새 기능" },
     });
   });
 

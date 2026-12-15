@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { focusComposerOnActivation } from "@/lib/focus-composer";
 import { isArcadeSkin, useSkin } from "@/lib/skins";
 import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -116,8 +117,22 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
     return () => observer.disconnect();
   }, [doc]);
 
-  if (screen === null) return active && <div className="col-start-1 row-span-3 flex min-h-0 min-w-0">
-    <ChatView {...props} bot={bot} needsConnection />
+  // Both pages stay loaded, and a loading or hidden one takes the keyboard from the chat on screen unless it is inert.
+  const shown = active && ready;
+  useLayoutEffect(() => {
+    if (doc) doc.documentElement.inert = !shown;
+  }, [doc, shown]);
+
+  const placeCursor = useEffectEvent(() => {
+    if (active && !props.focusComposerBlocked) focusComposerOnActivation();
+  });
+  useEffect(() => {
+    if (ready) placeCursor();
+  }, [ready]);
+
+  // The saved chat still sends through the same engine, so a page that cannot open never leaves an empty chat.
+  if (screen === null || error) return active && <div className="col-start-1 row-span-3 flex min-h-0 min-w-0">
+    <ChatView {...props} bot={bot} needsConnection={!error} />
   </div>;
   return <>
     {active && <Header {...props} bot={bot} picker={picker} />}
@@ -126,19 +141,18 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
       dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, acknowledgeLocalAuto: true } });
       setConfirmAuto(false);
     }} />}
-    {active && !ready && !error && <div role="status" className="col-start-1 row-start-3 grid place-items-center text-ink-secondary">
+    {active && !ready && <div role="status" className="col-start-1 row-start-3 grid place-items-center text-ink-secondary">
       <Loader2 size={20} className="animate-spin" />
     </div>}
-    {error ? active && <div role="alert" className="p-4 text-sm text-ink-secondary">{error}</div> :
-      screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
-        sandbox="allow-scripts allow-same-origin allow-forms"
-        inert={!active} aria-hidden={!active}
-        className={`col-start-1 row-start-3 h-full w-full border-0 ${active && ready ? "" : "invisible"}`}
-        onLoad={event => {
-          const document = event.currentTarget.contentDocument;
-          if (document) setDoc(document);
-          else setError("Chat unavailable");
-        }} />}
+    {screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
+      sandbox="allow-scripts allow-same-origin allow-forms"
+      inert={!active} aria-hidden={!active}
+      className={`col-start-1 row-start-3 h-full w-full border-0 ${shown ? "" : "invisible"}`}
+      onLoad={event => {
+        const document = event.currentTarget.contentDocument;
+        if (document) setDoc(document);
+        else setError("Chat unavailable");
+      }} />}
   </>;
 }
 

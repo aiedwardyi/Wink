@@ -75,7 +75,14 @@ export function focusComposer(doc: Document = document, target?: HTMLTextAreaEle
     const composers = [...doc.querySelectorAll<HTMLTextAreaElement>("[data-orbit-composer]:not(:disabled), [data-team-room] textarea:not(:disabled)")];
     composer = composers.find((candidate) => candidate.getClientRects().length > 0) ?? composers[0];
   }
-  if (!composer) return false;
+  if (!composer) {
+    // The new chat's message box lives inside its own page. Only the chat on screen may take the cursor.
+    const box = target === undefined && doc.querySelector<HTMLIFrameElement>("iframe[data-t3-screen]:not([inert])")
+      ?.contentDocument?.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+    if (!box) return false;
+    box.focus({ preventScroll: true });
+    return true;
+  }
 
   const start = composer.selectionStart;
   const end = composer.selectionEnd;

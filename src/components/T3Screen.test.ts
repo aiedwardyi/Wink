@@ -138,6 +138,40 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
   }
 });
 
+it.each(["engine", "page"])("shows the saved chat and its message box when the %s cannot open", async failure => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", undefined);
+  const saved = { ...bot, messages: [{ id: "old", role: "bot", kind: "text", text: "Saved answer", at: 1 } as Message] };
+  function Chat() {
+    const { dispatch } = useStore();
+    useLayoutEffect(() => {
+      dispatch({ type: "hydrate", bots: [saved], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+    }, [dispatch]);
+    return createElement(BotChat, { bot: saved });
+  }
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (!path.startsWith("/api/t3/screen?")) return Response.json({});
+    return failure === "engine" ? Response.json({ error: "Chat engine unavailable" }, { status: 502 })
+      : Response.json({ url: "/api/t3/screen/one/native%3Aone/", threadId: "native:one" });
+  }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(StoreProvider, null, createElement(Chat))));
+    await act(async () => vi.dynamicImportSettled());
+    // The window shows a refusal page, which has none of the chat's own elements.
+    if (failure === "page") await act(async () => { host.querySelector("iframe")!.dispatchEvent(new Event("load")); });
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.textContent).toContain("Saved answer");
+    expect(host.querySelector("textarea")).toBeTruthy();
+    expect(host.textContent).not.toContain("unavailable");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 it("keeps links, new windows and client-side routing in the assigned thread", () => {
   const frame = document.createElement("iframe");
   document.body.append(frame);
