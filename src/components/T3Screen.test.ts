@@ -76,6 +76,41 @@ it("keeps links, new windows and client-side routing in the assigned thread", ()
   }
 });
 
+it("routes a new access pick to the bot setting only for an authorized thread and clears stale picks", async () => {
+  const target = { environmentId: "lab", threadId: "native" };
+  let authorized = true;
+  let runtimeMode: string | null = "full-access";
+  let change = () => {};
+  const store = {
+    getComposerDraft: () => ({ runtimeMode, prompt: "keep this" }),
+    setRuntimeMode: (_: typeof target, mode: string | null) => { runtimeMode = mode; change(); },
+  };
+  const modules = {
+    bw: { get: (atom: unknown) => atom, subscribe: () => () => {} },
+    Di: { configValueAtom: () => ({}) }, Ai: { sessionStateAtom: () => "session" }, Pi: () => authorized,
+    Fo: { getState: () => store, subscribe: (fn: () => void) => { change = fn; return () => {}; } },
+    KS: { threadShellAtom: () => ({ id: "native" }) },
+    XS: { setModelSelection: { label: "environment-data:commands:thread:set-model-selection" } },
+  };
+  const setAuto = vi.fn();
+  const off = await watchThread(target, document.location.href, () => {},
+    { document, load: async () => modules, setAuto });
+  try {
+    expect(runtimeMode).toBeNull();
+    expect(setAuto).not.toHaveBeenCalled();
+    store.setRuntimeMode(target, "full-access");
+    store.setRuntimeMode(target, "approval-required");
+    store.setRuntimeMode(target, "auto");
+    expect(setAuto.mock.calls).toEqual([[true], [false]]);
+    authorized = false;
+    store.setRuntimeMode(target, "full-access");
+    expect(setAuto).toHaveBeenCalledTimes(2);
+    expect(runtimeMode).toBeNull();
+  } finally {
+    off();
+  }
+});
+
 it("mirrors an explicit draft, applies a header pick to this thread, and follows later native changes", async () => {
   const target = { environmentId: "lab", threadId: "native" };
   const instanceId = "codex";

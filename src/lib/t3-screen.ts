@@ -47,7 +47,8 @@ export function themeScreen(doc: Document) {
   root.style.setProperty("--font-mono", source.getPropertyValue("--font-mono"));
 }
 
-export function mountScreen(doc: Document, threadId: string, publish: (picker?: ThreadPicker) => void) {
+export function mountScreen(doc: Document, threadId: string, publish: (picker?: ThreadPicker) => void,
+  setAuto: (auto: boolean) => void) {
   const root = doc.getElementById("root");
   const entry = doc.querySelector<HTMLScriptElement>('script[type="module"][src]');
   const [, environment, thread, extra] = doc.location.pathname.split("/");
@@ -69,5 +70,5 @@ export function mountScreen(doc: Document, threadId: string, publish: (picker?: 
   if (!importModule) throw new Error("Chat unavailable");
   const load = (file: string) => importModule(new URL(file + ".js", entry.src).href);
   const target = { environmentId: decodeURIComponent(environment), threadId };
-  return watchThread(target, doc.location.href, publish, { document: doc, load });
+  return watchThread(target, doc.location.href, publish, { document: doc, load, setAuto });
 }

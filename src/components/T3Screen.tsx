@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useState, type ComponentProps } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useState, type ComponentProps } from "react";
 import { useSkin } from "@/lib/skins";
 import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
 import { useStore, visibleMessages } from "@/state/store";
 import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
 import type { ChatView } from "./ChatView";
+import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { ModelPickerControl } from "./ModelPicker";
 import { T3ChatHeader, useChatWorkers } from "./T3ChatHeader";
 
@@ -26,6 +27,13 @@ export default function T3Screen(props: Props) {
 }
 
 function Thread({ bot, active, ...props }: Props & { active: boolean }) {
+  const { dispatch } = useStore();
+  const [confirmAuto, setConfirmAuto] = useState(false);
+  const setAuto = useEffectEvent((auto: boolean) => {
+    if (!active || auto === Boolean(bot.autoApprove)) return;
+    if (auto && bot.computer === "local") setConfirmAuto(true);
+    else dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: auto } });
+  });
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
   const [doc, setDoc] = useState<Document>();
   const [picker, setPicker] = useState<ThreadPicker>();
@@ -50,7 +58,7 @@ function Thread({ bot, active, ...props }: Props & { active: boolean }) {
       try {
         const disconnect = await mountScreen(document, threadId, value => {
           if (!closed) setPicker(value);
-        });
+        }, auto => { if (!closed) setAuto(auto); });
         if (closed) disconnect();
         else off = disconnect;
       } catch {
@@ -67,6 +75,10 @@ function Thread({ bot, active, ...props }: Props & { active: boolean }) {
 
   return <>
     {active && <Header {...props} bot={bot} picker={picker} />}
+    {active && <LocalComputerAutoWarning open={confirmAuto} onCancel={() => setConfirmAuto(false)} onConfirm={() => {
+      dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, acknowledgeLocalAuto: true } });
+      setConfirmAuto(false);
+    }} />}
     {error ? active && <div role="alert" className="p-4 text-sm text-ink-secondary">{error}</div> :
       screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
         sandbox="allow-scripts allow-same-origin allow-forms"

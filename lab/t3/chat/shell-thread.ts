@@ -62,7 +62,7 @@ export type ThreadPicker = {
 
 // These are the pinned 0.1.16 web client's own modules, already loaded by the thread route.
 const loadAsset = (file: string) => import(/* @vite-ignore */ "/assets/" + file + ".js");
-export type ThreadClient = { document: Document; load: typeof loadAsset };
+export type ThreadClient = { document: Document; load: typeof loadAsset; setAuto?: (auto: boolean) => void };
 export async function watchThread(target: Target, url: string, publish: (value?: ThreadPicker) => void,
   frame?: ThreadClient) {
   const load = frame?.load ?? loadAsset;
@@ -77,12 +77,16 @@ export async function watchThread(target: Target, url: string, publish: (value?:
   let closed = false;
   let cached: { config: Config; current: Selection; state: ReturnType<typeof pickerCatalog> } | undefined;
 
-  function read() {
+  function canOperate() {
     const active = frame ? frame.document.location?.href === url : window === top && location.href === url;
-    if (closed || !active || !hasScope(environmentId, "orchestration:operate")) return;
+    return !closed && active && hasScope(environmentId, "orchestration:operate") && registry.get(threadAtom)?.id === threadId;
+  }
+
+  function read() {
+    if (!canOperate()) return;
     const thread = registry.get(threadAtom);
     const config = registry.get(configAtom);
-    if (thread?.id !== threadId || !config) return;
+    if (!config) return;
     const draft = drafts.getState().getComposerDraft(target);
     const current = draft?.modelSelectionExplicit
       ? draft.modelSelectionByProvider[draft.activeProvider] : thread.modelSelection;
@@ -129,7 +133,18 @@ export async function watchThread(target: Target, url: string, publish: (value?:
   }
   // A reload can restore the thread and catalog before the session grant arrives.
   const off = [threadAtom, configAtom, sessionAtom].map(atom => registry.subscribe(atom, refresh, { immediate: true }));
-  off.push(drafts.subscribe(refresh));
+  // The menu writes a draft override for the next send. Leave the server's
+  // thread mode visible and never apply a restored draft as a new choice.
+  if (frame?.setAuto) drafts.getState().setRuntimeMode(target, null);
+  off.push(drafts.subscribe(() => {
+    const store = drafts.getState();
+    const mode = store.getComposerDraft(target)?.runtimeMode;
+    if (frame?.setAuto && mode != null) {
+      store.setRuntimeMode(target, null);
+      if (canOperate() && (mode === "full-access" || mode === "approval-required")) frame.setAuto(mode === "full-access");
+    }
+    void refresh();
+  }));
   return () => {
     closed = true;
     for (const disconnect of off) disconnect();

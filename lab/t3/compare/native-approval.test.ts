@@ -67,6 +67,18 @@ function observed(...values: object[]) {
   return guard;
 }
 
+test("switching an open Auto chat to Ask permits a fresh supervised request", () => {
+  const guard = observed(snapshot({ thread: { ...thread, runtimeMode: "full-access" },
+    runtimeRequests: [], turnItems: [], nodes: [] }));
+  assert.equal(guard.permits(answer()), false);
+  guard.observe(chunk(event(2, "thread.runtime-mode-updated", { runtimeMode: "approval-required" }),
+    event(3, "node.updated", node), event(4, "turn-item.updated", item), event(5, "runtime-request.updated", request)));
+  assert.equal(guard.permits(answer()), true);
+  const old = observed(snapshot(), event(2, "thread.runtime-mode-updated", { runtimeMode: "full-access" }),
+    event(3, "thread.runtime-mode-updated", { runtimeMode: "approval-required" }));
+  assert.equal(old.permits(answer()), false);
+});
+
 test("a native button responds once on the authenticated thread stream", () => {
   const scope = shellScope(threadId);
   scope.request({ _tag: "Request", id: "1", tag: "orchestration.subscribeThread", payload: { threadId } });

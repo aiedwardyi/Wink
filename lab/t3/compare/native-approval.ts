@@ -95,6 +95,7 @@ export function createNativeApproval(threadId: string) {
   let stream: string | number | undefined;
   let cursor = -1;
   let closed = !valid(threadId);
+  let supervised = false;
   const latest = new Map<string, { ordinal: number; id: string }>();
   const owners = { nodes: new Map<string, string>(), turnItems: new Map<string, string>() };
   const pending = new Map<string, string>();
@@ -112,14 +113,21 @@ export function createNativeApproval(threadId: string) {
     commands.clear();
   }
 
+  function setMode(mode: unknown) {
+    if (mode !== "approval-required" && mode !== "full-access") throw new Error("Invalid approval mode");
+    supervised = mode === "approval-required";
+    reconcile();
+  }
+
   function reconcile() {
     // The response names only the request. Never transfer it to a different owner.
     for (const [id, owner] of pending) {
-      if (approval(rows, threadId, id) === owner) continue;
+      if (supervised && approval(rows, threadId, id) === owner) continue;
       pending.delete(id);
       retired.add(id);
     }
     for (const id of rows.runtimeRequests.keys()) {
+      if (!supervised) retired.add(id);
       if (retired.has(id)) {
         rows.runtimeRequests.delete(id);
         rows.nodes.delete(id);
@@ -164,7 +172,7 @@ export function createNativeApproval(threadId: string) {
   function refresh(value: Row, id: string | number) {
     const data = value.projection;
     if (!record(data) || !record(data.thread) || data.thread.id !== threadId ||
-        data.thread.runtimeMode !== "approval-required" || data.thread.archivedAt != null ||
+        data.thread.archivedAt != null ||
         data.thread.deletedAt != null || !sequence(value.snapshotSequence) || value.snapshotSequence < cursor) {
       throw new Error("Invalid approval snapshot");
     }
@@ -184,7 +192,7 @@ export function createNativeApproval(threadId: string) {
         }
       }
     }
-    reconcile();
+    setMode(data.thread.runtimeMode);
   }
 
   function observe(frame: string | Buffer) {
@@ -206,8 +214,11 @@ export function createNativeApproval(threadId: string) {
         if (value.kind === "text-delta") continue;
         if (value.kind !== "event" || value.event.threadId !== threadId) return close();
         const { type, payload } = value.event;
-        if (type === "thread.deleted" || type === "thread.archived" || type === "thread.provider-switched" ||
-            type === "thread.runtime-mode-updated") return close();
+        if (type === "thread.deleted" || type === "thread.archived" || type === "thread.provider-switched") return close();
+        if (type === "thread.runtime-mode-updated") {
+          setMode(payload.runtimeMode);
+          continue;
+        }
         const table = updates.get(type);
         if (!table) continue;
         put(table, payload, false);

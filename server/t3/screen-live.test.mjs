@@ -108,8 +108,28 @@ async function connect(call, { url, threadId }) {
   await rpc("orchestration.subscribeShell", {});
   const snapshot = await rpc("orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
   assert.equal(snapshot.values[0].projection.thread.id, threadId);
-  return { rpc, close: () => stream.destroy(), answer: text => answers.includes(text) || receive(() => answers.includes(text)) };
+  return { rpc, thread: snapshot.values[0].projection.thread, receive,
+    close: () => stream.destroy(), answer: text => answers.includes(text) || receive(() => answers.includes(text)) };
 }
+
+test("an empty chat opens with Auto and follows a change to Ask without sending", { timeout: 90000 }, async t => {
+  const client = await openFixture(t);
+  const device = await clients(t, client.app);
+  client.bots[0].autoApprove = true;
+  const local = device("desktop");
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const channel = await connect(local, contract);
+  try {
+    assert.equal(channel.thread.runtimeMode, "full-access");
+    client.bots[0].autoApprove = false;
+    client.app.refreshRights("one");
+    const change = await channel.receive(packet => packet.values?.some(row => row.event?.type === "thread.runtime-mode-updated"));
+    assert.equal(change.values.find(row => row.event?.type === "thread.runtime-mode-updated").event.payload.runtimeMode, "approval-required");
+    assert.equal((await client.trace()).some(row => row.method === "turn/start"), false);
+  } finally {
+    channel.close();
+  }
+});
 
 test("one owner thread on desktop, phone and a second PC survives sleep and engine exit", { timeout: 120000 }, async t => {
   const client = await openFixture(t, { context: () => "\nProject note. Memory note." });
