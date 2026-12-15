@@ -8166,6 +8166,10 @@ async function runGroupMemberTurn(
     ? group.threadId === threadId
     : Boolean(group && store.groupTaskByThread(group.id, threadId));
   if (!group || !bot || !ownsThread || hostedTurnRefused(group, threadId, botId, authority)) return false;
+  // A busy lane hands back the settled ask, without dispatch authority. Keep it on every requeue.
+  if (typeof hands === "string") {
+    chainAsk = typeof chainAsk === "object" ? { ...chainAsk, askId: hands } : hands;
+  }
   const askId = authority ?? (typeof chainAsk === "string" ? chainAsk : chainAsk?.askId);
   // A lane's queued full turn continues the same request even when the lane already posted an answer.
   const entryId = cardContinuation && !hands ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
@@ -8535,14 +8539,15 @@ async function runClaimedGroupMemberTurn(
   const cwd = groupTurnCwd(workspace, () => store.pinGroupCwd(group.id, threadId), bot.cwd);
   // the owner's own lane keeps Claude's @file attach; a guest's words never get it
   const access: AccessTurn = { approval: bot.autoApprove && works ? "auto" : "ask", ...(lane || !works || guestReadOnly ? { readOnly: true } : {}), ...(lane && !guestAsked ? { ownerText: true } : {}) };
-  let asked: ChainAsk | undefined = requestId;
+  // Personal context follows who started the chain, independently of this bot's PC access.
+  let asked: ChainAsk | undefined = authority ?? chainAsk;
   const roomSystem =
     system +
     projectFolderPrompt(cwd, workspace) +
     (detailedRepliesEnabled(cfg) ? DETAILED_REPLY_INSTRUCTIONS : ALWAYS_REPLY_INSTRUCTIONS) +
     DEFAULT_RULES +
     // a teammate's ask, or a chain one started, answers the whole room: the owner's private facts stay out
-    (asked ? "" : aboutYouPrompt(bot.id)) +
+    ((typeof asked === "string" ? asked : asked?.askId) ? "" : aboutYouPrompt(bot.id)) +
     (workspace ? `\n${memorySystemPrompt(bot.id, lane, memoryNotesEnabled(cfg, bot)).trim()}` : "") +
     renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace), workspace }) +
     installedPlaybookInstructions(text, bot.playbooks) +
@@ -8670,8 +8675,8 @@ async function runClaimedGroupMemberTurn(
   if (outcome === "stalled" || outcome === "timed_out") return false;
   const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, chainAnswer ?? (typeof chainAsk === "string" ? askAnswer(chainAsk) : turnRootId), !works);
   const answerId = published ? store.messagesFor(threadId).slice(messagesAtStart).findLast((row) => row.from?.botId === bot.id && row.roomEntryId)?.roomEntryId : undefined;
-  if (answerId) asked = { askId: requestId, answerId };
-  else if (chainAsk) asked = chainAsk;
+  const previousAnswer = answerId ?? chainAnswer;
+  if (previousAnswer) asked = { askId: requestId, answerId: previousAnswer };
   if (outcome === "settled" && !group.dm) writeRoomEcho(store, store.bot(bot.id) ?? bot, group, threadId, messagesAtStart, userName, dispatchedInstructionId);
   if (outcome === "settled" && handedOff && !isCancelled?.()) {
     queueBusyRoomMember(groupId, threadId, bot, 0, new Set(), laneHandoffNote(group.name, handedOff.asker, handedOff.ask), undefined, dispatchedInstructionId, rootId, undefined, authority ?? true, asked);
