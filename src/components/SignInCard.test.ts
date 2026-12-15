@@ -163,7 +163,7 @@ it("keeps the open sign-in row beside the text and wraps it under only when the 
   // wraps (right-aligned) only when the text's own width plus the row no longer fit
   expect(card.className).toContain("[data-sign-in-open]");
   expect(card.className).toContain("flex-wrap");
-  expect(text.className).toContain("group-has-[[data-sign-in-open]]/card:basis-52");
+  expect(text.className).toContain("in-[[data-sign-in-card]:has([data-sign-in-open])]:basis-52");
   expect(slot.className).toContain("has-[[data-sign-in-open]]:ml-auto");
   expect(slot.className).toContain("has-[[data-sign-in-open]]:max-w-full");
   // never forced onto its own line: that would leave a gap beside the text on wide cards
@@ -182,9 +182,9 @@ it("says sign in with your browser under the title while the code row shows, not
     expect(row.textContent, locale).not.toContain(line);
     const [shown, swapped] = Array.from((card.children[1] as HTMLElement).querySelectorAll("p"));
     expect(shown!.textContent).toBe(help);
-    expect(shown!.className).toContain("group-has-[[data-sign-in-code]]/card:hidden");
+    expect(shown!.className).toContain("in-[[data-sign-in-card]:has([data-sign-in-code])]:hidden");
     expect(swapped!.textContent).toBe(line);
-    expect(swapped!.className).toContain("group-has-[[data-sign-in-code]]/card:block");
+    expect(swapped!.className).toContain("in-[[data-sign-in-card]:has([data-sign-in-code])]:block");
   }
   persistPreference("en");
 });

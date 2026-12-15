@@ -63,7 +63,7 @@ describe("ActivityStep in the Terminal skin", () => {
     message.tool!.detail = { input: "git status --short", output: ["M a.ts", "M b.ts", "?? c.ts"], more: 4 };
     const html = render("terminal", createElement(ActivityStep, { message }));
     expect(html).toContain(">Bash</span>(git status --short)");
-    expect(html).toContain("<div>M a.ts</div><div>M b.ts</div><div>?? c.ts</div><div>… +4 lines</div>");
+    expect(html).toContain("<div class=\"term-step-line\">M a.ts</div><div class=\"term-step-line\">M b.ts</div><div class=\"term-step-line\">?? c.ts</div><div class=\"term-step-line\">… +4 lines</div>");
     expect(html).not.toContain("Done");
     expect(html).not.toContain("ctrl+o");
     expect(html).toContain("<details");
@@ -75,8 +75,8 @@ describe("ActivityStep in the Terminal skin", () => {
     message.tool!.detail = { input: "src/a.ts", diff: ["-const a = 1;", "+const a = 2;"] };
     const html = render("terminal", createElement(ActivityStep, { message }));
     expect(html).toContain(">Update</span>(src/a.ts)");
-    expect(html).toContain("<div data-term-changes=\"true\">Updated src/a.ts with 1 addition and 1 removal</div>");
-    expect(html).toContain('<div data-term-row="remove">- const a = 1;</div><div data-term-row="add">+ const a = 2;</div>');
+    expect(html).toContain("<div data-term-changes=\"true\" class=\"term-step-line\">Updated src/a.ts with 1 addition and 1 removal</div>");
+    expect(html).toContain('<div data-term-row="remove" class="term-step-line">- const a = 1;</div><div data-term-row="add" class="term-step-line">+ const a = 2;</div>');
     expect(html).toContain("Update(src/a.ts), done, 1.2 seconds");
   });
 
@@ -85,7 +85,7 @@ describe("ActivityStep in the Terminal skin", () => {
     message.tool!.detail = { input: "src/a.ts", diff: ["+one", "+two", "-three"], more: 2 };
     const html = render("terminal", createElement(ActivityStep, { message }));
     expect(html).not.toContain("Updated");
-    expect(html).toContain("<div>… +2 lines</div>");
+    expect(html).toContain("<div class=\"term-step-line\">… +2 lines</div>");
   });
 
   it("draws a Write with its first lines", () => {
@@ -93,7 +93,7 @@ describe("ActivityStep in the Terminal skin", () => {
     message.tool!.detail = { input: "src/new.ts", output: ["File created successfully at: src/new.ts"] };
     const html = render("terminal", createElement(ActivityStep, { message }));
     expect(html).toContain(">Write</span>(src/new.ts)");
-    expect(html).toContain("<div>File created successfully at: src/new.ts</div>");
+    expect(html).toContain("<div class=\"term-step-line\">File created successfully at: src/new.ts</div>");
   });
 
   it("draws an error's first line instead of Failed", () => {
@@ -101,7 +101,7 @@ describe("ActivityStep in the Terminal skin", () => {
     message.tool!.detail = { input: "npm test", output: ["Exit code 1"], more: 12 };
     const html = render("terminal", createElement(ActivityStep, { message }));
     expect(html).toContain('data-term-step="failed"');
-    expect(html).toContain("<div>Exit code 1</div><div>… +12 lines</div>");
+    expect(html).toContain("<div class=\"term-step-line\">Exit code 1</div><div class=\"term-step-line\">… +12 lines</div>");
     expect(html).not.toContain("Failed");
   });
 
@@ -122,10 +122,10 @@ describe("ActivityStep in the Terminal skin", () => {
     applyLocale("ko");
     const bash = step("Bash", "ls", true, 300);
     bash.tool!.detail = { input: "ls", output: ["a"], more: 1 };
-    expect(renderToStaticMarkup(createElement(ActivityStep, { message: bash }))).toContain("<div>… +1줄</div>");
+    expect(renderToStaticMarkup(createElement(ActivityStep, { message: bash }))).toContain("<div class=\"term-step-line\">… +1줄</div>");
     const edit = step("Edit", "a.ts", true, 300);
     edit.tool!.detail = { input: "a.ts", diff: ["+x", "+y"] };
-    expect(renderToStaticMarkup(createElement(ActivityStep, { message: edit }))).toContain("<div data-term-changes=\"true\">a.ts 수정: 2줄 추가</div>");
+    expect(renderToStaticMarkup(createElement(ActivityStep, { message: edit }))).toContain("<div data-term-changes=\"true\" class=\"term-step-line\">a.ts 수정: 2줄 추가</div>");
   });
 
   it("keeps the Done line when the detail holds no output", () => {
@@ -150,7 +150,7 @@ describe("ActivityStep in the Terminal skin", () => {
     message.tool!.detail = { input: "git status", output: ["M src/a.ts"] };
     const html = render("terminal", createElement(ActivityStep, { message }));
     expect(html).toContain(">Bash</span>(git status)");
-    expect(html).toContain("<div>M src/a.ts</div>");
+    expect(html).toContain("<div class=\"term-step-line\">M src/a.ts</div>");
     expect(html).not.toContain("Done (1.4s)");
   });
 
