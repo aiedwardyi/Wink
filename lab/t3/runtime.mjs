@@ -126,8 +126,10 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const findProject = async () => (await tools.call("t3_project_list", {})).projects.find(entry => entry.workspaceRoot === server.cwd);
     let project = await findProject();
     if (!project && live && server.addProject) {
-      await server.addProject(server.cwd);
+      // The engine refuses a folder that another chat added in the meantime. That project is the one to use.
+      const refused = await server.addProject(server.cwd).then(() => undefined, error => error);
       project = await findProject();
+      if (!project && refused) throw refused;
     }
     if (!validId(project?.id) || (projectId && project.id !== projectId)) throw new Error("Missing isolated T3 project");
     projectId = project.id;

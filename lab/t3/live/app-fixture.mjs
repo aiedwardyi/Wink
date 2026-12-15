@@ -33,7 +33,12 @@ registerHooks({
       return { ...result, source };
     }
     if (url.endsWith("/lab/t3/runtime/host.mjs")) {
-      const source = result.source.toString().replace('"--ttl", "1h", ', "");
+      let source = result.source.toString().replace('"--ttl", "1h", ', "");
+      source = replaced(source, "const addProject = path => command(", `const addProject = async path => {
+        if (globalThis.winkTestFolderTaken) await addOnce(path);
+        return addOnce(path);
+      };
+      const addOnce = path => command(`);
       return { ...result, source: replaced(source, '"--json", ...args]',
         '...(process.env.WINK_TEST_TTL ? ["--ttl", process.env.WINK_TEST_TTL] : []), "--json", ...args]') };
     }
@@ -91,7 +96,7 @@ const restored = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP
   "GROK_HOME", "PATH", "WINK_TEST_SHIM", "WINK_TEST_TTL"];
 
 /** "catalog" starts the engine early, as the packaged app does, and holds the account check until it settles. */
-export async function openFixture(t, { ttl, catalog, context = () => "" } = {}) {
+export async function openFixture(t, { ttl, catalog, folderTaken, context = () => "" } = {}) {
   const root = await mkdtemp(join(scratch, "reconnect-"));
   t.diagnostic(root);
   const saved = Object.fromEntries(restored.map(key => [key, process.env[key]]));
@@ -153,6 +158,7 @@ export async function openFixture(t, { ttl, catalog, context = () => "" } = {}) 
   const bots = ["one", "two"].map(id => ({ id, name: "Atlas", threadId: "thread-" + id, cwd: work,
     modelSelection: { instanceId: "codex", model: "gpt-5.4" } }));
   globalThis.winkTestCatalog = catalog;
+  globalThis.winkTestFolderTaken = folderTaken;
   const app = createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
     claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context,
     integrations: () => ({ agents: null, terminal: null }),
@@ -197,6 +203,7 @@ export async function openFixture(t, { ttl, catalog, context = () => "" } = {}) 
     globalThis.WebSocket = Native;
     globalThis.fetch = fetch;
     delete globalThis.winkTestCatalog;
+    delete globalThis.winkTestFolderTaken;
     console.warn = warn;
     for (const key of restored) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   });

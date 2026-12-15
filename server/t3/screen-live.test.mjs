@@ -227,3 +227,10 @@ test("a chat still opens when the account check fails", { timeout: 90000 }, asyn
     assert.equal(status, 200, text + client.warnings.join("\n"));
   }
 });
+
+test("a chat opens when another chat adds the same folder first", { timeout: 90000 }, async t => {
+  const client = await openFixture(t, { folderTaken: true });
+  const local = (await clients(t, client.app))("desktop");
+  const { status } = await local("/api/t3/screen?botId=one");
+  assert.equal(status, 200, client.warnings.join("\n"));
+});
