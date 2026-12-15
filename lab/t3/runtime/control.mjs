@@ -30,19 +30,29 @@ export async function withCommands(socket, use) {
       fail();
     }
   };
-  async function command(threadId, runId, type) {
-    if (type !== "queued-run.cancel" && type !== "run.interrupt") throw new Error("Invalid Stop command");
+  async function dispatch(payload) {
     if (abort.aborted || socket.readyState !== WebSocket.OPEN) throw new Error("Trial control unavailable");
-    const id = randomUUID();
-    const payload = { type, commandId: id, threadId, runId, ...(type === "run.interrupt" && { holdQueue: true }) };
+    const { commandId: id, type } = payload;
     const result = Promise.withResolvers();
     socket.send(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", payload, headers: [] }));
     replies.set(id, { type, ...result });
     return result.promise;
   }
+  function command(threadId, runId, type) {
+    if (type !== "queued-run.cancel" && type !== "run.interrupt") throw new Error("Invalid Stop command");
+    return dispatch({ type, commandId: randomUUID(), threadId, runId, ...(type === "run.interrupt" && { holdQueue: true }) });
+  }
+  // Adapted from T3 Code v0.1.16, operations/commands.ts (../T3-LICENSE).
+  function branch(sourceThreadId, targetThreadId, runId, merge) {
+    return dispatch({
+      type: merge ? "thread.merge_back" : "thread.fork",
+      commandId: randomUUID(), createdBy: "user", creationSource: "web",
+      sourceThreadId, targetThreadId, sourcePoint: { type: "run", runId },
+    });
+  }
   try {
     await ready.promise;
-    return await use(command);
+    return await use(command, branch);
   } finally {
     abort.removeEventListener("abort", fail);
     socket.close();

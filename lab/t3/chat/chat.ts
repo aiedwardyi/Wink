@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { registerBranches, type Branch } from "./branches.ts";
 import { isEffortLevel, type RuntimeEvent } from "../../../server/contracts.ts";
 import { isEffortOffered } from "../../../shared/model-effort.ts";
 import { sameModelSelection } from "../../../shared/model-selection.ts";
@@ -31,6 +32,7 @@ export type RunEvent = {
   project?: (turnId: string, publish: Publish) => void;
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
+  branch?: Branch;
   send: (input: Send, requester?: string) => Promise<Receipt>;
   stop: (target: { threadId: string; runId: string; messageId: string; cancelOnly: boolean;
     pending: { runId: string; messageId: string }[] }, requester?: string) => Promise<void | string[]>;
@@ -505,6 +507,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     return { bot: bot() };
   }
 
+  const unregister = runtime.branch && registerBranches(root, bot, runtime.branch);
   return {
     stop, patch, retry, replay, profiles,
     worker(row: Message) {
@@ -556,6 +559,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     },
     async close() {
       closed = true;
+      unregister?.();
       await runtime.close();
     },
   };

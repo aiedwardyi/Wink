@@ -398,6 +398,7 @@ export interface GroupRecord {
  * task's session and quietly undo the whole thing. */
 export interface TaskRecord {
   threadId: ThreadId;
+  forkedFrom?: { threadId: string; messageId: string; mergedThrough?: string };
   mailUnread?: string[];
   title: string;
   createdAt: number;

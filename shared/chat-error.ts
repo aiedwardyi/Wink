@@ -1,11 +1,25 @@
+const branchErrors = {
+  "This conversation has changed.": "errors.branchChanged",
+  "Wait for the conversation to connect.": "errors.branchConnecting",
+  "Wait for this conversation to finish.": "errors.branchBusy",
+  "Conversation not found.": "errors.branchMissing",
+  "Invalid branch action.": "errors.branchAction",
+  "Choose a completed reply in this conversation.": "errors.branchReply",
+  "The source conversation is unavailable.": "errors.branchOriginal",
+  "Could not merge back. Check the source conversation for pending work.": "errors.branchMerge",
+  "Could not fork this reply. Choose a completed turn in the new chat.": "errors.branchFork",
+} as const;
+type BranchErrorKey = (typeof branchErrors)[keyof typeof branchErrors];
+
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
-  | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
+  | { kind: "known"; key: BranchErrorKey | "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
   | { kind: "unknown"; raw: string };
 
 export function classifyChatError(line: string): ChatError {
   const raw = line.replace(/^error:\s*/, "");
+  if (Object.hasOwn(branchErrors, raw)) return { kind: "known", key: branchErrors[raw as keyof typeof branchErrors] };
   const queued = /^queued (?:message|room turn) could not start\s*[-\u2014]\s*/.test(raw);
   const reason = raw.replace(/^queued (?:message|room turn) could not start\s*[-\u2014]\s*/, "");
   if (reason.includes("codex_byok_restricted_by_api_credit_promo") || reason === "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account.") return { kind: "known", key: "errors.codexPromo" };

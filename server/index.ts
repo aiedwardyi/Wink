@@ -3,6 +3,7 @@
 // folds one SSE event stream; every provider process runs here.
 import { chatRuntime } from "./t3/platform.ts";
 import { chatLifecycle } from "./t3/lifecycle.ts";
+import { chatBranch } from "./chat-branches.mjs";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9702,6 +9703,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
     }
+    const branch = t3 && method === "POST" && /^\/api\/bots\/([\w-]+)\/branches$/.exec(path);
+    if (branch) return await chatBranch(req, res, branch[1], DATA_DIR, store, notOwnerChats);
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
         (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
           t3.owns(path.split("/")[3]!)))) {

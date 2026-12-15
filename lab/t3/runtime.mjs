@@ -272,6 +272,27 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     return entry.promise;
   }
 
+  async function branch(threadId, messageId, parent) {
+    ready();
+    const thread = threads.get(threadId);
+    if (!thread?.scope || !live?.receipts.accepted) throw new Error("No source conversation");
+    const result = thread.pending.then(async () => {
+      ready();
+      if (thread.runs.size) throw new Error("Conversation busy");
+      const { projectId, t3ThreadId } = thread.scope;
+      if (parent && parent.projectId !== projectId) throw new Error("Wrong parent project");
+      const runs = live.receipts.accepted(thread.scope);
+      const point = [...runs.values()].find(row => row.winkId === messageId);
+      const run = point && thread.projection.read(point.runId)?.run;
+      if (!run || run.threadId !== t3ThreadId) throw new Error("Unknown fork point");
+      const target = parent?.t3ThreadId ?? randomUUID();
+      await server.control(socket => withCommands(socket, (_, send) => send(t3ThreadId, target, run.id, !!parent)));
+      return { projectId, t3ThreadId: target };
+    });
+    thread.pending = result.catch(() => {});
+    return result;
+  }
+
   async function respond(target, decision) {
     ready();
     const thread = threads.get(target?.threadId);
@@ -319,7 +340,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
     streams = await subscribe(server, failed);
-    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }),
+    const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume, branch }),
       ...(directConsent && { respond }), ...(chatConsent && { approve }) };
     if (!server.access) return runtime;
     if (browser !== true) throw new Error("Unexpected T3 browser access");
