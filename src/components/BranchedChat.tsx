@@ -86,13 +86,11 @@ function Conversation(props: Props) {
   </div>;
   return <ChatBranches.Provider value={{ controls, fork }}>
     <div className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {source && <div className="flex items-center gap-2 px-5 pt-2 text-[11px] text-ink-secondary max-md:px-14">
-        <span className="h-px flex-1 bg-hairline/70" />
+      {source && <div className="flex items-center justify-center px-5 pt-2 text-[11px] text-ink-secondary max-md:px-14">
         <button type="button" className="flex items-center gap-1.5 rounded-full px-2 py-1 hover:bg-control hover:text-ink"
           onClick={() => act({ action: "open", target: source.threadId })}>
           <GitFork size={13} />{t("chat.forkedFrom")}<ArrowUpLeft size={13} />
         </button>
-        <span className="h-px flex-1 bg-hairline/70" />
       </div>}
       <div className="min-h-0 flex-1">
         <T3Chat {...props} />
