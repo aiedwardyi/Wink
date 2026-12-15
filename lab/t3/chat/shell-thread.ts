@@ -33,7 +33,7 @@ export function pickerCatalog(config: Config, current: Selection) {
         ? value : undefined;
       return { ...option, defaultEffort };
     });
-  const instance: InstanceInfo = { ...profile, models: { ...profile.models, options } };
+  const instance: InstanceInfo = { ...profile, models: { ...profile.models, options, nativeCatalog: "thread" } };
   const selected = options.find(option => option.id === model);
   if (!selected) throw new Error("Unavailable thread model");
   const values = (current.options ?? []).filter(item => item.id === selected.effortOptionId);
@@ -61,8 +61,11 @@ export type ThreadPicker = {
 };
 
 // These are the pinned 0.1.16 web client's own modules, already loaded by the thread route.
-export async function watchThread(target: Target, url: string, publish: (value?: ThreadPicker) => void) {
-  const load = (file: string) => import(/* @vite-ignore */ "/assets/" + file + ".js");
+const loadAsset = (file: string) => import(/* @vite-ignore */ "/assets/" + file + ".js");
+export type ThreadClient = { document: Document; load: typeof loadAsset };
+export async function watchThread(target: Target, url: string, publish: (value?: ThreadPicker) => void,
+  frame?: ThreadClient) {
+  const load = frame?.load ?? loadAsset;
   const { bw: registry, Di: server, Fo: drafts, Ai: session, Pi: hasScope, wE: run } = await load("diffRendering-C4CKImKg");
   const { KS: shells, XS: commands } = await load("collapsible-W_gtMjcM");
   const { environmentId, threadId } = target;
@@ -75,7 +78,8 @@ export async function watchThread(target: Target, url: string, publish: (value?:
   let cached: { config: Config; current: Selection; state: ReturnType<typeof pickerCatalog> } | undefined;
 
   function read() {
-    if (closed || window !== top || location.href !== url || !hasScope(environmentId, "orchestration:operate")) return;
+    const active = frame ? frame.document.location?.href === url : window === top && location.href === url;
+    if (closed || !active || !hasScope(environmentId, "orchestration:operate")) return;
     const thread = registry.get(threadAtom);
     const config = registry.get(configAtom);
     if (thread?.id !== threadId || !config) return;

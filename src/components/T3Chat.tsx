@@ -3,8 +3,6 @@ import { ArrowDown, ArrowUp, CornerUpRight, ListPlus, Pencil, Play, Square, X } 
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { composerEnterIntent } from "@/lib/composer-enter";
-import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { shortcutLabel } from "@/lib/shortcuts";
 import { useI18n } from "@/lib/i18n";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
@@ -15,14 +13,12 @@ import { usageAccount } from "@/lib/accounts";
 import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { liveActivityLabel } from "@/lib/live-activity";
-import { stateForBot } from "@/lib/mascot";
 import { turnPhase, turnStageLabel } from "@/lib/turn-stage";
-import { workerAnchors, listedSessionId, shownWorkers } from "@/lib/worker-runs";
-import { chatWorkers } from "@/lib/t3-workers";
+import { workerAnchors, listedSessionId } from "@/lib/worker-runs";
 import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { useT3Session, type T3Session } from "@/state/t3-session";
 import { SteerMarker, showSteer, useModelDividers } from "../../lab/t3/chat/view";
-import { ChatView, PinnedBanner, useLivePanes } from "./ChatView";
+import { ChatView, PinnedBanner } from "./ChatView";
 import { ChatReturn } from "./ChatReturn";
 import { MessageMenu, SelectionMenu, messageMenuProps, endSelectMode, type MessageMenuRequest } from "./MessageMenu";
 import { ReplyQuote } from "./ReplyQuote";
@@ -35,8 +31,7 @@ import { ModelPickerControl } from "./ModelPicker";
 import { BotAvatar } from "./Avatar";
 import { DockedPresence, TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
 import { WorkerRow } from "./WorkerRows";
-import { ShowPaneButton } from "./ShowPaneButton";
-import { DeviceTag } from "./DeviceSwitcher";
+import { T3ChatHeader, useChatWorkers } from "./T3ChatHeader";
 import { SignInCard } from "./SignInCard";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { useComposerIme } from "./Composer";
@@ -64,7 +59,6 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const selection = thread?.pendingModelSelection ?? thread?.modelSelection;
   const skin = useSkin();
   const terminal = isTerminalSkin(skin);
-  const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const account = thread?.trialAccountId;
   const shownEngine = account ? state.instances.find(row => row.instanceId === (usageIds.get(account) ?? account))
     : selection && usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId);
@@ -77,7 +71,6 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
     if (selection && instance) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection, instance });
   }, [bot.threadId, selection, instance, dispatch]);
   const divider = useModelDividers(rows, engine, chat.picker.state.instances);
-  const side = useSidebarSide();
   const scroll = useRef<HTMLDivElement>(null);
   const selectReply = useReplyFocus(chat.selectReply, scroll);
   useReplyTargetInView(scroll, chat.replyTo?.id);
@@ -103,11 +96,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   };
   const [away, setAway] = useState(false);
   const anchor = useRef<{ height: number; top: number; first: string } | null>(null);
-  const runs = useMemo(() => chatWorkers(rows, thread?.workerHistory), [rows, thread?.workerHistory]);
-  const live = useLivePanes(bot.id, !!onOpenTerminalPane && !hidden && runs.some(run => run.sessionId),
-    state.terminalPanes[bot.id]?.join("\n") ?? "", runs.map(row => row.sessionId).join("\n"), dispatch, runs);
-  const panes = runs.length ? live : null;
-  const workers = useMemo(() => shownWorkers(runs, panes), [runs, panes]);
+  const { workers, panes } = useChatWorkers(bot.id, rows, thread?.workerHistory, !!onOpenTerminalPane && !hidden);
   const launches = useMemo(() => workerAnchors(workers, rows.filter(row => row.kind === "launch")), [workers, rows]);
   const question = rows.find(row => row.kind === "options" && row.card?.requestId && !row.card.answered && !row.card.dismissed);
   const request = chat.activity.requests[0] ?? question;
@@ -158,21 +147,10 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   };
   return <MediaViewerProvider threadId={bot.threadId} messages={rows}>
     <main data-wink-inner="" className="relative flex h-full min-w-0 flex-1 flex-col bg-app text-ink">
-      <header className={`@container/chathead flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 py-3 max-md:flex-nowrap max-md:py-1.5 ${side === "right" ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT}`}>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden rounded-lg px-1.5 py-1 md:min-w-13 max-md:flex-[0_1000_auto]">
-          <button data-orbit-chat-focus-fallback className="flex min-w-0 items-center gap-3 rounded-lg p-1.5 hover:bg-raised"
-            onClick={() => dispatch({ type: "toggleSettings", open: true })} title={t("chat.avatarTip")}>
-            <BotAvatar bot={bot} state={stateForBot({ ...bot, busy: waiting, messages: rows })} size={28}
-              motion={mascotMotion?.kind ?? "none"} motionKey={mascotMotion?.nonce ?? 0} />
-            <span className="truncate text-[15px] font-semibold">{bot.name}</span>
-          </button>
-          <DeviceTag />
-        </div>
-        <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 max-md:min-w-0 max-md:shrink max-md:flex-nowrap">
-          {thread && <ModelPickerControl bot={thread} dial store={chat.picker} className="max-md:min-w-0" />}
-          <ShowPaneButton threadId={bot.threadId} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }} />
-        </div>
-      </header>
+      <T3ChatHeader bot={{ ...bot, busy: waiting, messages: rows }}
+        workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }}>
+        {thread && <ModelPickerControl bot={thread} dial store={chat.picker} className="max-md:min-w-0" />}
+      </T3ChatHeader>
       <ChatReturn bot={bot} />
       {thread && <PinnedBanner bot={thread} pinnedId={bot.pinnedMessageId} messages={thread.messages} onJump={jump} onUnpin={() => pin("")} />}
       <div data-orbit-transcript ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"

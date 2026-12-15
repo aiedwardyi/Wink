@@ -519,7 +519,7 @@ export interface InstanceInfo {
     billing?: "metered" | "subscription";
   };
   models: Omit<ModelCatalog, "options"> & {
-    nativeCatalog?: boolean;
+    nativeCatalog?: boolean | "thread";
     options: Array<ModelCatalog["options"][number] & { effortLevels?: readonly EffortLevel[] }>;
   };
   capabilities?: {

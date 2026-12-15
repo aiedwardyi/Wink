@@ -1,0 +1,54 @@
+@import "../../lab/t3/inner/wink.css";
+
+html, html body, html.dark body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+#root[data-wink-inner] {
+  --background: inherit;
+  --foreground: inherit;
+  --primary: inherit;
+  --muted: inherit;
+  --muted-foreground: inherit;
+  --border: inherit;
+  --card: inherit;
+  --accent: inherit;
+  font-family: var(--font-sans);
+}
+
+[data-chat-provider-model-picker],
+[data-chat-provider-unavailable]:not(:disabled),
+[data-testid="timeline-minimap"],
+a[href^="/settings"],
+[data-slot="toast-portal"] .dropdown-glass:not([data-type]):has(button + [data-slot="toast-action"]) {
+  display: none !important;
+}
+
+.messages-timeline-scroll :is(hr, .border-b, .border-t) {
+  border-block-width: 0;
+}
+
+.messages-timeline-scroll .h-px:not([data-message-role="user"] .h-px) {
+  visibility: hidden;
+}
+
+[data-wink-inner] [data-user-message-bubble] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+  border-color: color-mix(in srgb, var(--primary) 25%, var(--background));
+}
+
+[data-wink-inner] [data-message-role="assistant"] [data-assistant-citation-source] {
+  background: var(--card);
+}
+
+[data-wink-inner] [data-chat-composer-main-surface] {
+  background: color-mix(in srgb, var(--foreground) 5%, var(--muted));
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--muted));
+}
+
+[data-wink-inner] [data-chat-composer-main-surface]:focus-within {
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--muted));
+}

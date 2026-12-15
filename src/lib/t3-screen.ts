@@ -1,0 +1,73 @@
+import { request } from "./api-request";
+import { watchThread, type ThreadClient, type ThreadPicker } from "../../lab/t3/chat/shell-thread";
+import styles from "../components/T3Screen.css?inline";
+
+export async function chatScreen(id: string, signal: AbortSignal) {
+  const { url, threadId }: { url: string; threadId: string } =
+    await request("/api/t3/screen?botId=" + encodeURIComponent(id), { signal });
+  if (!threadId || url !== "/api/t3/screen/" + encodeURIComponent(id) + "/" + encodeURIComponent(threadId) + "/") {
+    throw new Error("Chat unavailable");
+  }
+  return { url, threadId };
+}
+
+export function stayInThread(doc: Document) {
+  const url = doc.location.href;
+  const view: (Window & { navigation?: EventTarget }) | null = doc.defaultView;
+  view?.navigation?.addEventListener("navigate", (event: Event & { destination?: { url: string } }) => {
+    if (event.destination?.url !== url) event.preventDefault();
+  });
+  function blockLink(event: MouseEvent) {
+    const win = doc.defaultView;
+    if (!win || !event.composedPath().some(node => node instanceof win.Element && node.matches("a[href]"))) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  doc.addEventListener("click", blockLink, true);
+  doc.addEventListener("auxclick", blockLink, true);
+}
+
+const palette = {
+  background: "app", foreground: "ink", primary: "accent", "primary-foreground": "accent-ink",
+  card: "card", "card-foreground": "ink", popover: "raised", "popover-foreground": "ink",
+  muted: "panel", "muted-foreground": "ink-secondary", secondary: "control", "secondary-foreground": "ink",
+  accent: "raised-hover", "accent-foreground": "ink", border: "hairline", input: "hairline", ring: "focus",
+  error: "danger", "error-foreground": "danger", success: "success", warning: "warning",
+};
+
+export function themeScreen(doc: Document) {
+  const source = getComputedStyle(document.documentElement);
+  const root = doc.documentElement;
+  root.classList.toggle("dark", source.colorScheme === "dark");
+  root.style.colorScheme = source.colorScheme;
+  for (const [token, color] of Object.entries(palette)) {
+    root.style.setProperty("--" + token, source.getPropertyValue("--color-" + color));
+  }
+  root.style.setProperty("--font-sans", getComputedStyle(document.body).fontFamily);
+  root.style.setProperty("--font-mono", source.getPropertyValue("--font-mono"));
+}
+
+export function mountScreen(doc: Document, threadId: string, publish: (picker?: ThreadPicker) => void) {
+  const root = doc.getElementById("root");
+  const entry = doc.querySelector<HTMLScriptElement>('script[type="module"][src]');
+  const [, environment, thread, extra] = doc.location.pathname.split("/");
+  if (!root || !entry || !environment || extra !== undefined || decodeURIComponent(thread) !== threadId) {
+    throw new Error("Chat unavailable");
+  }
+  stayInThread(doc);
+  root.dataset.winkInner = "";
+  const sheet = doc.createElement("style");
+  sheet.textContent = styles;
+  doc.head.append(sheet);
+  document.fonts.forEach(font => doc.fonts.add(font));
+  // Import in the thread's window so we subscribe to its existing registry and draft store.
+  const script: HTMLScriptElement & { load?: ThreadClient["load"] } = doc.createElement("script");
+  script.textContent = "document.currentScript.load = path => import(path)";
+  doc.head.append(script);
+  script.remove();
+  const importModule = script.load;
+  if (!importModule) throw new Error("Chat unavailable");
+  const load = (file: string) => importModule(new URL(file + ".js", entry.src).href);
+  const target = { environmentId: decodeURIComponent(environment), threadId };
+  return watchThread(target, doc.location.href, publish, { document: doc, load });
+}
