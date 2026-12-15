@@ -698,3 +698,14 @@ it("reuses the worker history for pages on the same unchanged branch", () => {
   applySyncedRows(id, [close]);
   expect(page(close.id)).toBe(true);
 });
+
+it("finds an open request when sync delivers the missing message above it", () => {
+  const id = "late-parent";
+  const gap: Message = { id: "gap", role: "bot", kind: "text", at: 10, parentId: ask.id, text: "gap" };
+  const leaf: Message = { ...gap, id: "leaf", at: 11, parentId: gap.id, text: "leaf" };
+  replaceThread(id, [start, ask], ask.id);
+  applySyncedRows(id, [leaf]);
+  expect(workerPermissions(id, leaf.id)).toEqual([]);
+  applySyncedRows(id, [gap]);
+  expect(workerPermissions(id, leaf.id).map((row) => row.id)).toEqual([ask.id]);
+});

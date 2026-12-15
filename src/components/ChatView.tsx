@@ -1130,10 +1130,12 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const sceneSend = useRef<(() => void) | null>(null);
   const terminal = isTerminalSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
-  const showActivities = showToolCalls || isTerminalToolSkin(skin);
+  // Count rows the way MessagesList draws them, or a long run of tool steps counts as one.
+  const flatTools = isTerminalToolSkin(skin);
+  const showActivities = showToolCalls || flatTools;
   const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
-    terminal, workers: runs, renders: (message) => messageVisible(message, { showToolCalls, showActivities, transcript: list }),
-  }), [terminal, showToolCalls, showActivities]);
+    terminal: flatTools, workers: runs, renders: (message) => messageVisible(message, { showToolCalls, showActivities, transcript: list }),
+  }), [flatTools, showToolCalls, showActivities]);
   const liveWindow = useMemo(() => createWindow(messages, workers), [createWindow, messages, workers]);
   const earlier = useMemo(() => shown === messages ? liveWindow : createWindow(shown, rowWorkers), [shown, messages, liveWindow, createWindow, rowWorkers]);
   const renders = liveWindow.renders;
@@ -1156,9 +1158,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, renders), end: null, size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined });
   }
   if (!compactWindow && windowSize < TRANSCRIPT_WINDOW_SIZE) setTranscriptWindow((w) => ({ ...w, size: TRANSCRIPT_WINDOW_SIZE }));
-  const [windowTerminal, setWindowTerminal] = useState(terminal);
-  if (windowTerminal !== terminal) {
-    setWindowTerminal(terminal);
+  const [windowTerminal, setWindowTerminal] = useState(flatTools);
+  if (windowTerminal !== flatTools) {
+    setWindowTerminal(flatTools);
     setTranscriptWindow({
       key: transcriptKey,
       start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, earlier.renders),
