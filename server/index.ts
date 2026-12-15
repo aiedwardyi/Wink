@@ -8048,9 +8048,10 @@ async function runGroupMemberTurn(
     : Boolean(group && store.groupTaskByThread(group.id, threadId));
   if (!group || !bot || !ownsThread || hostedTurnRefused(group, threadId, botId, authority)) return false;
   const askId = authority ?? chainAsk;
-  const entryId = cardContinuation ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
+  // A lane's queued full turn continues the same request even when the lane already posted an answer.
+  const entryId = cardContinuation && !hands ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
   const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
-  if (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
+  if (!hands && group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
     if (authority) moveAsk(authority, "queued", "done");
     // a skipped turn may hold the drain's only wakeup for this bot
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, drainQueuedSends, botHasActiveTurn));

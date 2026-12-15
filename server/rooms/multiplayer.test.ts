@@ -801,6 +801,32 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(allowed(...Object.values(deps))).toBe(false);
   });
 
+  it("keeps the original request when a lane gives its answer to a queued full turn", async () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const lead = hostedSend(group, said(sora), "@Wink finish this").ask!;
+    answered(lead);
+    const prior = askAnswer(lead.id)!;
+    const claimed = vi.fn(async (..._args: unknown[]) => true);
+    const run = load("runGroupMemberTurn", {
+      store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, botHasActiveTurn: () => false, tryClaimTurnStart: () => true,
+      runClaimedGroupMemberTurn: claimed, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: { settled: vi.fn() },
+    });
+    expect(await run(group.id, group.threadId, wink, 0, new Set(), "Continue the request", undefined, () => false, undefined, undefined, null, undefined, lead.id, lead.id, prior)).toBe(true);
+    expect(claimed).toHaveBeenCalledOnce();
+    const [, root, follows] = claimed.mock.calls[0]!.slice(15) as [string, string, string];
+    expect.soft(root).toBe(lead.entryId);
+    expect(follows).toBe(prior);
+    const since = store.messagesFor(group.threadId).length;
+    botRow("@Relay finish up");
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, undefined, root, follows);
+    const answer = botEntries().at(-1)!;
+    expect.soft(answer).toMatchObject({ turnRootId: lead.entryId, requestIds: [prior] });
+    expect(hopWorks(askById(lead.id), answer.id)).toBe(true);
+    setPersonWorks(group.hosted.roomId, sora.id, false);
+    expect(hopWorks(askById(lead.id), answer.id)).toBe(false);
+  });
+
   it("holds a silent lane hand-off to its ask and every request that ask took along", () => {
     const room = group.hosted.roomId;
     setPersonWorks(room, sora.id, true);
