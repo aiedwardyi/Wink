@@ -77,6 +77,14 @@ describe("ui kit gate", () => {
     expect(uiKitHits(file, source)).toEqual([]);
   });
 
+  it("directs native selects to the shared field menu", () => {
+    const source = 'const fields = <><select aria-label="Model"><option>One</option></select><select /></>;';
+    const errors = checkUiKit([tsx], () => source, {});
+    expect(errors).toHaveLength(2);
+    for (const error of errors) expect(error).toContain("<AccountPicker field>");
+    expect(uiKitHits(tsx, 'const field = <AccountPicker field label="Model" />;')).toEqual([]);
+  });
+
   it("fails the gate for a new file and for one more in a listed file, naming the fix", () => {
     expect(checkUiKit([tsx], () => back, {})).toEqual([`${tsx}:1: hand-rolled back button; use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)`]);
     expect(checkUiKit([tsx], () => back, { back: { [tsx]: 1 } })).toEqual([]);

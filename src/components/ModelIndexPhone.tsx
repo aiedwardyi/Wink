@@ -8,6 +8,7 @@ import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
 import { alignLabel, BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
 import { ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
+import { AccountPicker } from "./UsageAccounts";
 
 export const PROVIDER_NAME = {
   anthropic: "Anthropic",
@@ -393,29 +394,27 @@ export function ChartDetails({
   return (
     <div data-mi-details className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-raised p-2.5" style={seriesStyle(model.provider)}>
       <div className="flex min-w-0 flex-[1_1_232px] items-center gap-2">
-        <div className="relative min-w-0 flex-1 rounded-md focus-within:outline-2 focus-within:outline-focus">
-          <div className="flex min-h-11 items-center gap-2">
-            <Avatar provider={model.provider} size={26} />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1 text-[14px] font-semibold leading-5 text-ink">
-                {model.label}
-                <ChevronDown size={15} className="shrink-0 text-ink-secondary" />
-              </div>
-              <div className="text-[12.5px] leading-5 text-ink-secondary">
-                {active === model.best && `#${model.rank}${effort ? " · " : ""}`}{effort}
-              </div>
-            </div>
-          </div>
-          <select
-            aria-label={t("model.choose")}
-            data-mi-model
-            className="absolute inset-0 h-full w-full cursor-pointer bg-panel text-ink opacity-0"
-            value={model.model}
-            onChange={(e) => onPick(rows.find((row) => row.model === e.currentTarget.value)!.dot)}
-          >
-            {rows.map((row) => <option key={row.model} value={row.model} className="bg-panel text-ink">{row.label}</option>)}
-          </select>
-        </div>
+        <AccountPicker
+          field
+          data-mi-model
+          label={t("model.choose")}
+          viewedId={model.model}
+          accounts={rows.map((row) => ({ id: row.model, name: row.label, icon: <Avatar provider={row.provider} size={20} /> }))}
+          select={(id) => onPick(rows.find((row) => row.model === id)!.dot)}
+          className="flex-1"
+          triggerClassName="min-h-11 justify-start gap-2 rounded-md bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-focus [@media(pointer:coarse)]:h-auto"
+        >
+          <Avatar provider={model.provider} size={26} />
+          <span className="min-w-0">
+            <span className="flex items-center gap-1 text-[14px] font-semibold leading-5 text-ink">
+              {model.label}
+              <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-ink-secondary" />
+            </span>
+            <span className="block text-[12.5px] leading-5 text-ink-secondary">
+              {active === model.best && `#${model.rank}${effort ? " · " : ""}`}{effort}
+            </span>
+          </span>
+        </AccountPicker>
         <div data-mi-callout={active.key} aria-live="polite" aria-atomic="true" className="shrink-0 text-right tabular-nums">
           <span className="sr-only">{model.label} {effort} </span>
           <div className="flex items-baseline justify-end gap-1.5">
