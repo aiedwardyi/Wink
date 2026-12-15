@@ -32,10 +32,32 @@ function inside(root, file) {
   return path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path);
 }
 
+// Regular Wink keeps firing the copied schedules, wakes and queued runs; the copy only lists them.
+function pauseRoutines(file) {
+  let paused = false;
+  if (Array.isArray(file?.routines)) {
+    const kept = file.routines.filter(routine => !routine?.wake);
+    paused = kept.length !== file.routines.length;
+    for (const routine of kept) {
+      if (!routine?.enabled && routine?.nextRunAt == null) continue;
+      Object.assign(routine, { enabled: false, nextRunAt: null });
+      paused = true;
+    }
+    file.routines = kept;
+  }
+  for (const run of Array.isArray(file?.runs) ? file.runs : []) {
+    if (run?.status !== "queued") continue;
+    Object.assign(run, { status: "cancelled", error: "Routines run in Wink, not Wink Preview", finishedAt: Date.now() });
+    paused = true;
+  }
+  return paused;
+}
+
 // Rebase saved working folders, not arbitrary text in notes or messages.
-// Never share the live sync destination or backup rotation with regular Wink.
+// Never share the live sync destination, backup rotation, phone relay or
+// routine schedule with regular Wink.
 async function isolateSettings(stage, source, target) {
-  for (const name of ["bots.json", "groups.json", "config.json", "accounts.json", "profile-sync.json", "backup.json"]) {
+  for (const name of ["bots.json", "groups.json", "config.json", "accounts.json", "profile-sync.json", "backup.json", "routines.json"]) {
     const file = join(stage, name);
     const text = await readFile(file, "utf8").catch(missing);
     if (!text && name !== "backup.json") continue;
@@ -53,7 +75,8 @@ async function isolateSettings(stage, source, target) {
     }
     if (name === "profile-sync.json" && settings?.folder) Object.assign(settings, { folder: null, syncChats: false });
     else if (name === "backup.json") settings = { ...settings, dir: join(dirname(target), "backups") };
-    else if (!changed) continue;
+    else if (name === "config.json" && settings?.phoneRelay?.enabled) settings.phoneRelay = { ...settings.phoneRelay, enabled: false };
+    else if (name === "routines.json" ? !pauseRoutines(settings) && !changed : !changed) continue;
     await writeFile(file, JSON.stringify(settings, null, 2));
   }
 }

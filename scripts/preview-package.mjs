@@ -28,6 +28,7 @@ export async function stageDesktop(stage, appId, productName) {
     // The hidden verification bootstrap resets the environment and the paths.
     ["let SERVER_PORT = 8799;", `
 process.env.WINK_T3 = "1";
+process.env.WINK_PREVIEW = "1";
 process.env.OMB_USER_DATA = app.getPath("userData");
 process.env.OMB_DATA_DIR = path.join(app.getPath("userData"), "data");
 process.env.T3CODE_HOME = path.join(process.env.OMB_DATA_DIR, "t3");

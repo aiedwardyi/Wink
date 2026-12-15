@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { isPreview } from "./preview-mode.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
 import { redactSecretsInText } from "./redact.ts";
@@ -178,6 +179,8 @@ export interface RoutineManagerOptions {
   onRunFailed?: (run: RoutineRun) => void;
   /** Rides the 10-second timer only, not the event-driven ticks. */
   onInterval?: () => void;
+  /** Wink Preview: regular Wink owns every schedule and queued run in this copied file. Defaults to WINK_PREVIEW. */
+  preview?: boolean;
 }
 
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
@@ -316,9 +319,11 @@ export class RoutineManager {
   private unloaded = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
+  private readonly preview: boolean;
 
   constructor(options: RoutineManagerOptions) {
     this.options = options;
+    this.preview = options.preview ?? isPreview();
     this.file = options.file ?? join(DATA_DIR, "routines.json");
     this.now = options.now ?? Date.now;
     try {
@@ -359,6 +364,7 @@ export class RoutineManager {
     }
     // A local process cannot still own these turns after a full restart.
     const recovered: RoutineRun[] = [];
+    const left: RoutineRun[] = [];
     for (const run of this.runs) {
       if (run.status === "running" || run.status === "waiting") {
         run.status = "failed";
@@ -366,10 +372,18 @@ export class RoutineManager {
         run.attention = undefined;
         run.finishedAt = this.now();
         recovered.push({ ...run });
+      } else if (this.preview && run.status === "queued") {
+        // Regular Wink starts it; Preview only keeps the record.
+        run.status = "cancelled";
+        run.error = "Routines run in Wink, not Wink Preview";
+        run.attention = undefined;
+        run.finishedAt = this.now();
+        left.push({ ...run });
       }
     }
-    if (recovered.length > 0) {
+    if (recovered.length > 0 || left.length > 0) {
       this.save();
+      for (const run of left) this.notifyRunChanged(run);
       for (const run of recovered) {
         this.notifyRunChanged(run);
         this.options.onRunFailed?.(run);
@@ -708,7 +722,8 @@ export class RoutineManager {
       const rangWakes = new Set<string>();
       const caughtUp: RoutineRun[] = [];
       for (const routine of this.routines) {
-        if (!routine.enabled || routine.nextRunAt == null || routine.nextRunAt > now) continue;
+        // Preview's routines are a copy of regular Wink's, which fires them. Run now still works here.
+        if (this.preview || !routine.enabled || routine.nextRunAt == null || routine.nextRunAt > now) continue;
         let scheduledFor: number | null = routine.nextRunAt;
         let catchUpAt: number | null = null;
         while (scheduledFor !== null && scheduledFor <= now) {

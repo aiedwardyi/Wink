@@ -421,6 +421,7 @@ import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerCha
 import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
+import { isPreview } from "./preview-mode.ts";
 import { effectiveModelDial } from "./model-dial-default.ts";
 import { readErrorReportConsent, TeamSnags } from "./team-snags.ts";
 import { chiefSnagIds, postChiefNote, startTeamSnagOwner } from "./team-snags-owner.ts";
@@ -586,6 +587,8 @@ const accountNames = createAccountNames(DATA_DIR);
 accountNames.sync(accounts.list());
 // Before registry.load: a prewarmed engine child would inherit the token.
 const googleEnv = takeGoogleEnv(process.env);
+// Wink Preview's profile is a copy of this PC's: nothing here may act as this PC outside the app.
+const PREVIEW = isPreview();
 const crashOrigin = process.env.WINK_CRASH_REPORTS?.trim() || null;
 const crashCount = crashCounter({ origin: crashOrigin, project: process.env.WINK_CRASH_PROJECT?.trim() || null, key: () => (crashOrigin ? cfg.customKeys?.[new URL(crashOrigin).host] : null) });
 let profileSyncSettings: ProfileSyncSettings = loadProfileSyncSettings(DATA_DIR);
@@ -2647,7 +2650,8 @@ const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
 const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
 
 function publishDeviceRecord(removing?: string): boolean {
-  const folder = profileSyncSettings.folder;
+  // Preview shares this PC's device id, so it never lists itself as a second copy of this PC.
+  const folder = PREVIEW ? null : profileSyncSettings.folder;
   if (!folder) return false;
   try {
     const now = Date.now();
@@ -8037,6 +8041,7 @@ const guestClient: GuestClient = new GuestClient({
   botTurn: (roomId, id) => myRoomBotTurns.turn(roomId, id),
   botChain: (roomId) => myRoomBotTurns.chain(roomId),
   alert: roomAlert,
+  readOnly: PREVIEW,
 });
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") void myRoomBotTurns.settled(event.threadId, event.ok);
@@ -11232,7 +11237,8 @@ setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
 const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => bot.busy), log: (line) => console.warn(line) });
-startTeamSnagOwner({
+// A claim moves a teammate's report to whichever install takes it first; regular Wink keeps them.
+if (!PREVIEW) startTeamSnagOwner({
   enrolledBase: () => phoneAccess.base(),
   baked: googleEnv.teamRelay,
   ownerHash: googleEnv.teamOwner,
@@ -11244,7 +11250,7 @@ startTeamSnagOwner({
   postedIds: () => chiefSnagIds(store),
   warn: (line) => console.warn(line),
 });
-startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => phoneAccess.base(), baked: googleEnv.teamRelay,
+if (!PREVIEW) startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => phoneAccess.base(), baked: googleEnv.teamRelay,
   owner: googleEnv.teamOwner, email: () => googleAccount.owner()?.email ?? null, tokens: googleAccount,
   ...reportOwnerPost(store, profileSyncSettings.deviceId, (botId, threadId) => paneWake.noteArrived(botId, threadId)), warn: (line) => console.warn(line) });
 // Wake timers die with the process; re-arm teachers whose stored notes are

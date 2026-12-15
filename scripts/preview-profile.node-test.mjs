@@ -61,6 +61,27 @@ test("large copies retain working data and redirect saved paths in the copy only
   assert.equal(await readFile(join(source, "bots.json"), "utf8"), bots);
 });
 
+test("the copy cannot run routines, phone access or the team relay as this PC", async t => {
+  const { home, source, desktop, data } = await fixture(t);
+  const daily = { id: "brief", name: "Brief", prompt: "Summarize", botId: "b1", runOn: "maus", enabled: true, schedule: { type: "daily", time: "09:00", weekdays: [1] }, durationMinutes: 30, nextRunAt: 1, createdAt: 1, updatedAt: 1 };
+  const wake = { ...daily, id: "wake", name: "Wake", wake: true, schedule: { type: "once", at: 5 }, nextRunAt: 5 };
+  const run = { id: "waiting", routineId: "brief", routineName: "Brief", botId: "b1", runOn: "maus", status: "queued", scheduledFor: 1 };
+  const routines = JSON.stringify({ routines: [daily, wake], runs: [run, { ...run, id: "done", status: "completed" }], wakeCardsFlagged: true });
+  const config = JSON.stringify({ phoneRelay: { base: "team.example", enabled: true }, profile: { name: "Owner" } });
+  await writeFile(join(source, "routines.json"), routines);
+  await writeFile(join(source, "config.json"), config);
+  await seedPreview(home, desktop);
+  const copied = JSON.parse(await readFile(join(data, "routines.json")));
+  assert.deepEqual(copied.routines.map(({ id, enabled, nextRunAt }) => [id, enabled, nextRunAt]), [["brief", false, null]]);
+  assert.deepEqual(copied.runs.map(({ id, status }) => [id, status]), [["waiting", "cancelled"], ["done", "completed"]]);
+  assert.equal(copied.wakeCardsFlagged, true);
+  const settings = JSON.parse(await readFile(join(data, "config.json")));
+  assert.deepEqual(settings.phoneRelay, { base: "team.example", enabled: false });
+  assert.equal(settings.profile.name, "Owner");
+  assert.equal(await readFile(join(source, "routines.json"), "utf8"), routines);
+  assert.equal(await readFile(join(source, "config.json"), "utf8"), config);
+});
+
 test("existing Preview data is never overlaid", async t => {
   const { home, desktop, data } = await fixture(t);
   await writeFile(join(data, "bots.json"), "[]");

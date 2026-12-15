@@ -98,6 +98,47 @@ describe("nextOccurrence", () => {
   });
 });
 
+describe("Wink Preview", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("never fires a schedule, but runs a Run now from Preview itself", async () => {
+    vi.stubEnv("WINK_PREVIEW", "1");
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Morning brief",
+      prompt: "Summarize what changed",
+      botId: "maus-1",
+      schedule: { type: "daily", time: "08:05", weekdays: [0, 1, 2, 3, 4, 5, 6] },
+    });
+    h.setNow(routine.nextRunAt! + 60_000);
+    h.manager.start();
+    await h.manager.tick();
+    h.manager.stop();
+    expect(h.started).toEqual([]);
+    expect(h.manager.listRuns()).toEqual([]);
+    expect(h.manager.runNow(routine.id)).toMatchObject({ status: "queued" });
+    await h.manager.tick();
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]!.prompt).toContain("Summarize what changed");
+  });
+
+  it("cancels a queued run copied from regular Wink instead of starting it", async () => {
+    const h = harness();
+    const routine = h.manager.create({ name: "Brief", prompt: "Go", botId: "maus-1", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() } });
+    h.setBot("busy");
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    expect(h.manager.listRuns()).toMatchObject([{ status: "queued" }]);
+    vi.stubEnv("WINK_PREVIEW", "1");
+    h.setBot("ready");
+    const preview = new RoutineManager(h.options);
+    await preview.tick();
+    expect(preview.listRuns()).toMatchObject([{ status: "cancelled" }]);
+    expect(h.started).toEqual([]);
+    expect(h.failed).toEqual([]);
+  });
+});
+
 describe("RoutineManager", () => {
   it("persists definitions separately from permanent run receipts", async () => {
     const h = harness();
