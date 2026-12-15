@@ -197,7 +197,6 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
   };
   const manage = (kind: Edit["kind"], row: Row) => {
     setMenu(null);
-    if (kind === "delete" && row.entry.dir) return;
     setEdit({ kind, path: row.path, dir: row.entry.dir });
   };
   const onKeys = (event: KeyboardEvent<HTMLElement>) => {
