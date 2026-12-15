@@ -10,10 +10,6 @@ main[data-wink-inner] [data-user-message-bubble] {
   border-color: color-mix(in srgb, var(--color-accent) 25%, var(--color-app));
   color: var(--color-ink);
 }
-main[data-wink-inner] [data-assistant-citation-source] {
-  background: var(--color-panel);
-  overflow-wrap: anywhere;
-}
 main[data-wink-inner] [data-chat-composer-main-surface] {
   background: color-mix(in srgb, var(--color-ink) 5%, var(--color-panel));
   border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-panel));

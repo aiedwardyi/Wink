@@ -138,9 +138,11 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
 }
 
 function Answer({ text, bot, streaming = false }: { text: string; bot: Bot; streaming?: boolean }) {
-  return <div data-message-role="assistant" className="min-w-0 max-w-full"><div data-assistant-citation-source>
-    <ChatMarkdown text={text} threadId={bot.threadId} baseDir={bot.cwd} streaming={streaming} reply />
-  </div></div>;
+  return <div data-orbit-message="bot" className="w-full min-w-0">
+    <div data-orbit-message-content className="w-fit max-w-full rounded-2xl bg-card px-4 py-2.5 text-ink [overflow-wrap:anywhere]">
+      <ChatMarkdown text={text} threadId={bot.threadId} baseDir={bot.cwd} streaming={streaming} reply />
+    </div>
+  </div>;
 }
 
 function Decision({ card, chat }: { card: NonNullable<Message["card"]>; chat: T3Session }) {
