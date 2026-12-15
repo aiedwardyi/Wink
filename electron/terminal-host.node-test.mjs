@@ -94,8 +94,56 @@ describe("captured worker account projections", () => {
     owner = f.owner;
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
+  });
+
+  test("never opens or types a worker the server holds for an engine update", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "hold", hold: "Held: updating" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    for (const command of ["grok", "codex"]) assert.deepEqual(await f.host.openForBot("bot-1", { label: command, command }), { hold: "Held: updating" });
+    assert.equal(f.children.length, 0);
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("an engine counts as in use while its pane is still opening, once for each open", async (t) => {
+    let owner;
+    const folders = [];
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }),
+      resolveCwd: () => new Promise((resolve, reject) => folders.push({ resolve, reject })) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const first = f.host.openForBot("bot-1", { label: "one", command: "grok" });
+    const second = f.host.openForBot("bot-1", { label: "two", command: "grok" });
+    while (folders.length < 2) await wait(5);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    folders[0].reject(new Error("no folder"));
+    await assert.rejects(first);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    folders[1].resolve(os.tmpdir());
+    await second;
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    f.children[0].exit({ exitCode: 0 });
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("a worker started in a pane whose last command finished counts as in use until it ends", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "reuse", command: "npm test" });
+    f.children[0].data(startedMark(pane, "npm test"));
+    f.children[0].data(finishedMark(pane));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    await f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text: "grok\r" });
+    f.children[0].data(startedMark(pane, "grok"));
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    f.children[0].data(finishedMark(pane, 2));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
   });
 
   test("uses captured worker accounts in both account-runs and Panes", async (t) => {

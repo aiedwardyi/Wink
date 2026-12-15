@@ -12,6 +12,8 @@ incorporated before the transition.
 
 Worker state precedence adapted from T3 Code v0.1.16
 apps/server/src/mcp/OrchestratorMcpService.ts
+Provider update flow adapted from T3 Code v0.1.16
+https://github.com/pingdotgg/t3code/tree/v0.1.16
 
 MIT License
 

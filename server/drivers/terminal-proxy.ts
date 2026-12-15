@@ -3,7 +3,6 @@
 import { existsSync } from "node:fs";
 import { desktopSupportDir } from "../data-dir.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";

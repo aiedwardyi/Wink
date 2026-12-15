@@ -176,7 +176,7 @@ import { createSpawnUsage } from "./spawn-usage.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
 import { createResumeAccount } from "./worker-resume.ts";
-import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./worker-panes.ts";
+import { enableWorkerAccounts, liveWorkerRuns, workerEngineInUse, workerLaunchResponse } from "./worker-panes.ts";
 import { ComputerControl } from "./computer-control.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
@@ -188,7 +188,7 @@ import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
 import { summaryInstance } from "./summary-instance.ts";
-import { resetPathCache } from "./env-path.ts";
+import { findCliCandidates, resetPathCache } from "./env-path.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import { watchAskHold } from "./ask-hold.ts";
 import { askTurnTexts, closedAskNotes, memberClosedAskNotes, watchSkippedQuestions } from "./ask-user.ts";
@@ -272,6 +272,7 @@ import {
 } from "./send-idempotency.ts";
 import { EventBus, INCOMPLETE_LOG_MESSAGE } from "./harness/bus.ts";
 import { ProviderReload } from "./harness/provider-reload.ts";
+import { ProviderUpdates, installProvider, latestRelease, probeProvider } from "./provider-updates.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, type ApprovalBus } from "./peer-approval.ts";
 import {
@@ -632,9 +633,43 @@ const threadSyncGate = createThreadSyncV2Gate(DATA_DIR);
 if (!existsSync(join(DATA_DIR, "profile-sync.json"))) {
   profileSyncSettings = saveProfileSyncSettings(DATA_DIR, profileSyncSettings);
 }
-const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { cacheDir: DATA_DIR });
 const preparedChat = process.env.OMB_PACKAGED === "1" && chatRuntime() && process.env.WINK_T3 !== "0"
   ? (await import("./t3/app.mjs")).prepareHost(DATA_DIR) : undefined;
+const providerUpdates = new ProviderUpdates({
+  nativeMuse: (cli) => process.platform !== "win32" || findCliCandidates(cli).length > 0,
+  latest: latestRelease, probe: probeProvider, install: installProvider,
+  hold: async (engine) => {
+    const release = warmPool.barrier({ engine }, "CLI update");
+    try {
+      // Closing children stay counted until their close promises settle. Other engines can stay warm.
+      const deadline = Date.now() + 5_000;
+      while (warmPool.stats().byEngine[engine]) {
+        if (Date.now() >= deadline) throw new Error("Engine still closing");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  },
+  busy: async (kind, cli) => {
+    // Added accounts share the executable. Include captured room turns, even
+    // when the bot's current model selection has since changed.
+    if (registry.instances().some((row) => row.driverKind === kind &&
+      (providerReload.inUse(row.instanceId) || registry.accountBusy(row.instanceId) || registry.signingOutNow(row.instanceId)))) return true;
+    if (store.bots.some((bot) => botHasActiveTurn(bot.id) && registry.get(bot.modelSelection.instanceId)?.driverKind === kind)) return true;
+    return workerEngineInUse(terminalBridgeAccess, cli);
+  },
+});
+const registry = new ProviderRegistry(BUILT_IN_DRIVERS.map(driver => ({
+  ...driver,
+  async create(input: Parameters<typeof driver.create>[0]) {
+    const instance = await driver.create(input);
+    providerUpdates.guardHelpers(instance);
+    return instance;
+  },
+})), { cacheDir: DATA_DIR });
 await startupTiming.track("registry", () => registry.load(instanceConfigs(cfg, accounts.snapshot), { deferAccountAuth: true }));
 const bundledSkills = loadBundledSkills();
 const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DATA_DIR, "skills")));
@@ -3768,11 +3803,18 @@ function settleSoon(pending: Promise<unknown>, ms: number): Promise<void> {
   ]);
 }
 
-function dispatchAdapterTurn<T>(threadId: string, send: () => Promise<T>): Promise<T> {
-  const prior = adapterTurnByThread.get(threadId);
-  const run = (prior ? settleSoon(prior, ADAPTER_TURN_HANDOFF_MS) : Promise.resolve()).then(send);
-  adapterTurnByThread.set(threadId, run);
-  return run;
+function adapterDispatcher(kind: string, ready?: () => void) {
+  return <T>(threadId: string, send: () => Promise<T>): Promise<T> => {
+    const prior = adapterTurnByThread.get(threadId);
+    const run = (prior ? settleSoon(prior, ADAPTER_TURN_HANDOFF_MS) : Promise.resolve()).then(async () => {
+      const update = providerUpdates.pending(kind);
+      if (update) await update;
+      ready?.();
+      return send();
+    });
+    adapterTurnByThread.set(threadId, run);
+    return run;
+  };
 }
 
 function tickTurnClock(): number {
@@ -3999,6 +4041,7 @@ function playbookSession(botId: string): string {
 }
 const workerLaunch = createWorkerLaunch({
   botAuto: id => store.bot(id)?.autoApprove === true,
+  pendingUpdate: (kind) => providerUpdates.pending(kind),
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
   enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
@@ -6961,6 +7004,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     let systemSeed: ReturnType<typeof systemSeeds.set> | undefined;
     let watch: ReturnType<typeof watchdog.watch> | undefined;
     let registration: ReturnType<typeof turnRegistry.prepare> | undefined;
+    const dispatchAdapterTurn = adapterDispatcher(instance.driverKind);
     const checkPreparation = () => {
       if (!ownsSend()) throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
     };
@@ -8697,14 +8741,17 @@ async function runClaimedGroupMemberTurn(
       else if (e.type === "request.opened") deadline.setWaitingOnHuman(true);
       else if (e.type === "request.resolved") deadline.setWaitingOnHuman(false);
     });
-    deadline.start();
-    unregisterStall = roomStallCompletions.register(threadId, () => finish("stalled"));
-    watchdog.watch(threadId, bot.id);
     // Rooms already inject Orbit's prepared context each turn and never
     // pass resumeCursor — they are Grok-flat. 1:1 CLI forever-chats go
     // through startClaimedTurn, which recycles the native session after
     // Orbit compaction or a pre-compact fat soak.
     keepRoomTurnInstruction = true;
+    const dispatchAdapterTurn = adapterDispatcher(instance.driverKind, () => {
+      if (done) throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
+      deadline.start();
+      unregisterStall = roomStallCompletions.register(threadId, () => finish("stalled"));
+      watchdog.watch(threadId, bot.id);
+    });
     turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop, rootId: rootForStart(threadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, threadId, text) });
     const accountNote = accountNotices.forTurn(bot.id);
     if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
@@ -9686,7 +9733,7 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
   integrations: (id, threadId, depth) => ({
     agents: agentsIntegration(id, threadId, depth, !notOwnerChats().has(threadId)),
-    terminal: !store.bot(id) || store.bot(id)?.shareTerminalWithChat === false ? null : terminalIntegration(id),
+    terminal: !store.bot(id) || store.bot(id)?.shareTerminalWithChat === false ? null : terminalIntegration(id, threadId),
   }),
   sent: (req, threadId) => usageStats.sent(threadId, req.headers["user-agent"], isLoopbackHost(req.headers.host)),
   hosted: groupId => Boolean(store.group(groupId)?.hosted),
@@ -11156,6 +11203,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }));
     }
 
+    const engineUpdate = /^\/api\/instances\/([^/]+)\/update$/.exec(path);
+    if (engineUpdate && (method === "GET" || method === "POST")) {
+      if (relay || !credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Update engines on this PC" });
+      const row = registry.describeSaved().find((entry) => entry.instanceId === engineUpdate[1]);
+      if (!row || !registry.get(row.instanceId)) return json(res, 404, { error: "Unknown engine" });
+      const update = await providerUpdates.check(row, method === "POST");
+      return json(res, 200, { update });
+    }
     const engineInstall = /^\/api\/instances\/([^/]+)\/install$/.exec(path);
     if (method === "GET" && engineInstall) {
       if (!isInstanceId(engineInstall[1])) return json(res, 400, { error: "Invalid instance id" });

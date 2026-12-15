@@ -193,7 +193,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
  * even when the failed row was retired while Connections was closed: the server keeps that result. */
 const pendingAdds = new Map<string, string>();
 
-export function AccountConnections({ accounts, reload }: { accounts: UsageAccount[]; reload: () => Promise<void> }) {
+export function AccountConnections({ accounts, reload, update }: { accounts: UsageAccount[]; reload: () => Promise<void>; update?: ReactNode }) {
   const { t } = useI18n();
   const { state } = useStore();
   const { board } = useUsageBoard();
@@ -290,7 +290,8 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
   return (
     <div data-engine-row={base} data-usage-engine="" data-usage-base={base} ref={drag.ref} onPointerDown={drag.onPointerDown} onKeyDown={drag.onKeyDown} className="min-w-0">
       <ConnectionRow mark={<ProviderBrandMark driverKind={accounts[0]!.driverKind} size={16} />}
-        label={<span className="min-w-0 truncate text-[14px] font-semibold text-ink">{accounts[0]!.displayName}</span>} actions={add || undefined} />
+        label={<><span className="min-w-0 truncate text-[14px] font-semibold text-ink">{accounts[0]!.displayName}</span>
+          {update}</>} actions={add || undefined} />
       <AccountGroup label={accounts[0]!.displayName} terminal={terminal}>
         {ordered(shown, drag.orders[base], (account) => account.instanceId).map((account) => {
           const drain = account.drain;

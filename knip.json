@@ -36,6 +36,7 @@
     "server/testing/golden-hook.ts",
     "server/testing/joined-room-hook.ts",
     "server/testing/main-sql-spy.ts",
+    "server/testing/provider-update-hook.ts",
     "server/testing/roomy-host.cjs",
     "server/testing/slow-version-cli.ts",
     "server/testing/spawn-log-hook.ts",
