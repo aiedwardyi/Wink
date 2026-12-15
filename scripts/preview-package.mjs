@@ -40,16 +40,19 @@ let SERVER_PORT = 38799;`],
     ["[8799, 18799, 28799]", "[38799, 48799, 58799]"],
     [/const BRAND = readBrandOverride\(.*\);/g, `const BRAND = { name: ${JSON.stringify(productName)}, iconPath: APP_ICON };`],
     ['app.getPath("home")', 'app.getPath("userData")'],
-    ["app.whenReady().then(async () => {", `app.whenReady().then(async () => {
-  try {
-    const { seedPreview } = await import("./preview-profile.mjs");
-    await seedPreview(process.env.USERPROFILE || os.homedir(), app.getPath("userData"));
-  } catch (error) {
-    slog("Preview profile copy failed: " + error.code);
+    // The cleanup worker creates worker-peak.json before app.whenReady().
+    // Copy after the single-instance lock but before any worker can start.
+    ['appendUpdateTrace(app, process, "lock won");', `appendUpdateTrace(app, process, "lock won");
+try {
+  const { seedPreview } = await import("./preview-profile.mjs");
+  await seedPreview(process.env.USERPROFILE || os.homedir(), app.getPath("userData"));
+} catch (error) {
+  console.error("Preview profile copy failed", error.code);
+  if (process.env.OMB_SMOKE_TEST !== "1") {
     dialog.showErrorBox("Wink Preview", "Could not copy your Wink data. Check disk space and folder permissions, then reopen Wink Preview.");
-    app.exit(1);
-    return;
-  }`],
+  }
+  process.exit(1);
+}`],
     ['app.isPackaged ? "Wink" : "Wink-dev"', JSON.stringify(productName)],
     ["if (app.isPackaged && !verifyProbe) app.setAsDefaultProtocolClient(PACKAGE_INSTALL_SCHEME);", ""],
     ["app.isPackaged ? updaterBridge : undefined", "undefined"],
