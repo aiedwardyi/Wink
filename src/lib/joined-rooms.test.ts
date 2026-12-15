@@ -68,7 +68,10 @@ describe("an open joined room", () => {
         replies[seq - 1](seq);
       });
       await vi.waitFor(() => expect(host.textContent).toBe(String(seq)));
-      expect(replies).toHaveLength(seq + 1);
     }
+    await act(async () => replies.at(-1)!(9));
+    await vi.waitFor(() => expect(host.textContent).toBe("9"));
+    await act(async () => replies[4](4));
+    expect(host.textContent).toBe("9");
   });
 });
