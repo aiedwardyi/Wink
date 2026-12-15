@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientId, request } from "@/lib/api-request";
 import { openLiveEvents } from "@/lib/live-events";
 import { restoreReplyDraft, useReplyDraft } from "@/lib/drafts";
@@ -15,7 +15,7 @@ const empty: Message[] = [];
 
 // ACP is a shared transport. Give the picker its provider mark without
 // changing the instanceId or model slug sent back to the runtime.
-const pickerBrands = new Map([["gemini", "geminiAgent"], ["grokAgent", "grokAgent"], ["muse", "museAgent"]]);
+const pickerBrands = new Map([["gemini", "antigravityAgent"], ["grokAgent", "grokAgent"], ["muse", "museAgent"]]);
 
 function call(path: string, data?: object, method = data ? "POST" : "GET", target?: string, signal?: AbortSignal) {
   const page = clientId();
@@ -30,13 +30,22 @@ function update(rows: Message[], message: Message, append: boolean) {
   return rows.with(index, message);
 }
 
-export function useT3Session(id: string, threadId: string) {
+export function useT3Session(id: string, threadId: string, engines: InstanceInfo[]) {
   const base = "bots/" + encodeURIComponent(id);
   const [bot, setBot] = useState<Bot>();
   const reply = useReplyDraft(threadId, `bot:${id}:${threadId}`, bot?.messages ?? empty);
-  const [instances, setInstances] = useState<InstanceInfo[]>([]);
+  const [catalog, setInstances] = useState<InstanceInfo[]>([]);
+  const instances = useMemo(() => catalog.map(instance => {
+    const engine = engines.find(row => row.driverKind === instance.driverKind && (!row.accountOf || row.accountOf === row.instanceId));
+    if (!engine) return instance;
+    const labels = new Map(engine.models.options.map(option => [option.id, option.label]));
+    const options = instance.models.options.map(option => ({ ...option, label: labels.get(option.id) ?? option.label }));
+    return { ...instance, models: { ...instance.models, options } };
+  }), [catalog, engines]);
   const [queue, setQueue] = useState<Queue>([]);
   const [partial, setPartial] = useState("");
+  const [reasoning, setReasoning] = useState(false);
+  const [sendingSince, setSendingSince] = useState<number>();
   const [error, setError] = useState("");
   const [online, setOnline] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -111,18 +120,27 @@ export function useT3Session(id: string, threadId: string) {
         drop((frame.sends ?? []).map(send => send.queueId));
       } else if (kind === "turn.dispatch") {
         turn = undefined;
+        setReasoning(false);
         feed.reset();
         setPartial("");
       } else if (kind === "runtime" && event?.threadId === thread.current) {
         if (event.type === "turn.started" || event.type === "turn.retrying") {
-          if (turn !== event.turnId) setPartial("");
+          if (turn !== event.turnId) {
+            setPartial("");
+            setReasoning(false);
+          }
           turn = event.turnId;
+          setBot(prev => prev && { ...prev, busy: true, turnStartedAt: prev.turnStartedAt ?? Date.parse(event.createdAt) });
           feed.start(event);
         } else if (turn && event.turnId === turn) {
           if (event.type === "content.delta" && event.streamKind === "assistant_text") setPartial(text => text + event.delta);
+          else if (event.type === "content.delta" && event.streamKind === "reasoning_text") setReasoning(true);
           else feed.observe(event);
           if (event.type === "turn.completed") {
             turn = undefined;
+            setReasoning(false);
+            setSendingSince(undefined);
+            setBot(prev => prev && { ...prev, busy: false, turnStartedAt: undefined });
             setPartial("");
           }
         }
@@ -141,6 +159,7 @@ export function useT3Session(id: string, threadId: string) {
           if (!bot) throw new Error("Chat unavailable");
           thread.current = bot.threadId;
           turn = undefined;
+          setReasoning(false);
           feed.reset();
           setPartial("");
           setBot(bot);
@@ -170,10 +189,11 @@ export function useT3Session(id: string, threadId: string) {
     setSaving(true);
     setError("");
     try { await action(); } catch (e) { report(e); }
-    finally { busy.current = false; setSaving(false); }
+    finally { busy.current = false; setSaving(false); setSendingSince(undefined); }
   }
 
   async function send(text: string, after: boolean, replyToId?: string) {
+    if (!bot?.busy) setSendingSince(Date.now());
     const body = await call(base + "/messages", { threadId: thread.current, text, replyToId, sendId: crypto.randomUUID(), deliver: after ? "after" : undefined });
     if (body.queued && !delivered.current.has(body.queueId)) {
       setQueue(rows => [...rows.filter(row => row.queueId !== body.queueId), { queueId: body.queueId, sendId: body.queueId, text, replyToId }]);
@@ -242,6 +262,7 @@ export function useT3Session(id: string, threadId: string) {
     });
   };
   const retry = (message: Message) => run(async () => {
+    setSendingSince(Date.now());
     await call(base + "/messages/" + encodeURIComponent(message.id) + "/edit", { text: message.text });
   });
   const respond = (requestId: string, behavior: "allow" | "deny" | "answer", message?: string) => run(async () => {
@@ -268,7 +289,7 @@ export function useT3Session(id: string, threadId: string) {
       { ...prev, messages: [...messages, ...prev.messages], hasMore });
   });
   const shown = bot && picking ? { ...bot, pendingModelSelection: picking } : bot;
-  return { bot: shown, queue, partial, ...reply, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
+  return { bot: shown, queue, partial, reasoning, sendingSince, ...reply, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
     draft: current.current.text, write, submit, stop, changeQueue, retry, respond, older,
     picker: { state: { instances, selectedId: id }, dispatch, refreshInstances } };
 }

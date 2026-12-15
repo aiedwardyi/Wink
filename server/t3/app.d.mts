@@ -14,6 +14,7 @@ export function createApp(options: {
   pin: (bot: ChatBot) => void;
   integrations: (botId: string, threadId: string) => { agents: object; terminal: object | null };
   started: (bot: ChatBot, turnId: string, root?: string | null) => void;
+  activity: (bot: ChatBot, activity: "working" | "waiting-on-you" | "idle") => void;
   settled: (bot: ChatBot, turnId: string, ok: boolean) => void;
 }): {
   ask: (botId: string, text: string, root?: string | null) => Promise<{ text: string; replied: boolean }>;

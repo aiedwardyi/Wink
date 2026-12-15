@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -9,6 +9,14 @@ import { packageChat } from "./prepare-chat.mjs";
 const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
 const pkg = JSON.parse(read("package.json"));
 const builder = parse(read("electron-builder.yml"));
+
+it("resolves the development launcher's local imports without starting the desktop", () => {
+  const entry = new URL("./dev.mjs", import.meta.url);
+  const imports = readFileSync(entry, "utf8").matchAll(/^import\s+(?:[^;]*?\s+from\s+)?["'](\.[^"']+)["']/gm);
+  const paths = Array.from(imports, match => match[1]);
+  expect(paths).toContain("../electron/local-api-auth.mjs");
+  expect(paths.filter(path => !existsSync(new URL(path, entry)))).toEqual([]);
+});
 
 it("enables only chat servers published in the pinned release's SHA256SUMS", () => {
   const sums = read("lab/t3/runtime/SHA256SUMS").split(/\r?\n/);

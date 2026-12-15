@@ -9458,6 +9458,7 @@ const t3 = chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/ap
       aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
   },
   pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
+  activity: ({ id, threadId }, activity) => store.setActivity(id, activity, threadId),
   integrations: (id, threadId) => ({
     agents: agentsIntegration(id, threadId, 0, true),
     terminal: terminalIntegration(id),

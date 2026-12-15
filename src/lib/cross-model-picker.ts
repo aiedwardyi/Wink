@@ -39,12 +39,6 @@ export function pickerInstances(instances: InstanceInfo[]): InstanceInfo[] {
 }
 
 export function pickerRows(instances: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
-  if (instances.length && instances.every(instance => instance.models.nativeCatalog)) {
-    return instances.map(instance => ({
-      instance, label: instance.displayName,
-      cells: instance.models.options.map(option => ({ label: option.label, options: [option] })),
-    }));
-  }
   instances = pickerInstances(instances);
   const ordered: Array<{ instance: InstanceInfo; label: string }> = ENGINES.flatMap(([kind, label]) => instances
     .filter((instance) => instance.driverKind === kind)
@@ -78,6 +72,10 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
       for (const [id, familyLabel] of GEMINI_4) grouped.set(id, { label: familyLabel, options: [] });
       for (const option of catalog) {
         const match = option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/);
+        if (instance.models.nativeCatalog) {
+          grouped.get(match?.[1] ?? option.id)?.options.push(option);
+          continue;
+        }
         if (!match) continue;
         const family = match[1]!;
         if (RETIRED_PICKER_MODEL_IDS.includes(family) || currentModel("antigravityAgent", option.id) !== option.id) continue;
@@ -116,7 +114,7 @@ export function pickerModels(rows: PickerRow[]) {
 export type PickerEffort = { id: string; label: string; model?: string; effort?: ModelSelection["effort"] };
 
 export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] {
-  if (row.instance.models.nativeCatalog) {
+  if (row.instance.models.nativeCatalog && cell.options.length === 1) {
     return (cell.options[0]?.effortLevels ?? []).map(effort => ({ id: effort, label: effort, effort }));
   }
   if (row.instance.driverKind === "antigravityAgent") {

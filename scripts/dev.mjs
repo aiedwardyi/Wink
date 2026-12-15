@@ -1,4 +1,3 @@
-import "../server/t3/environment.mjs";
 import { fork, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";

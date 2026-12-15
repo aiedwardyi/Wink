@@ -37,9 +37,9 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
 }));
 
 const bot = { id: "bot", name: "Atlas", threadId: "thread", cwd: homedir(), modelSelection: { instanceId: "codex", model: "sample" } };
-function open() {
+function open(activity = () => {}) {
   return createApp({ root: homedir(), restoreAccounts() {}, lookup: (id, thread) => id === (thread ? bot.threadId : bot.id) ? bot : undefined,
-    started() {}, settled() {}, context: () => "", pin() {} });
+    activity, started() {}, settled() {}, context: () => "", pin() {} });
 }
 
 let app;
@@ -58,6 +58,21 @@ async function request(path, body) {
 }
 const send = (sendId, replyToId) => request("/api/t3/bots/bot/messages", { threadId: "thread", sendId, text: "Please explain", replyToId });
 const messages = async () => (await request("/api/t3/bots?botId=bot")).body.bots[0].messages;
+
+it("reports a busy bot to the shared list until the turn settles", async () => {
+  const states = [];
+  app = open((bot, activity) => states.push([bot.threadId, activity]));
+  await send("busy");
+  expect(states).toEqual([["thread", "working"], ["thread", "idle"]]);
+});
+
+it("sends on a saved model outside the picker without changing the selection", async () => {
+  app = open();
+  expect((await send("off-list")).status).toBe(200);
+  const current = (await request("/api/t3/bots?botId=bot")).body.bots[0];
+  expect(current.modelSelection).toMatchObject(bot.modelSelection);
+  expect(current.messages.at(-1).text).toBe("The report is ready.");
+});
 
 it("toggles a new Preview reply by its own id through the regular endpoint and keeps it across reopen", async () => {
   app = open();

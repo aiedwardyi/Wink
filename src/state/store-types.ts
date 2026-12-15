@@ -335,6 +335,7 @@ export interface TaskUsage {
 
 export interface Bot {
   trialMessage?: string | null;
+  turnStartedAt?: number;
   id: string;
   threadId: string;
   /** every context this bot has, newest first */

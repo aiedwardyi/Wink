@@ -56,6 +56,7 @@ const acp = scripted("acp", ["scripted"]);
 
 type Body = Record<string, unknown>;
 type Attempt = {
+  startedAt: number;
   requester?: string;
   runId: string;
   attemptId?: string;
@@ -111,7 +112,7 @@ function frameFor(threadId: string, turn: Attempt, event: { type: "turn.started"
   return { kind: "runtime", event: {
     eventId: randomUUID(), provider: turn.provider, threadId, turnId: turn.turnId,
     providerInstanceId: turn.row.trialSelection.instanceId,
-    createdAt: new Date().toISOString(), ...event,
+    createdAt: new Date(event.type === "turn.started" ? turn.startedAt : Date.now()).toISOString(), ...event,
   } satisfies RuntimeEvent };
 }
 
@@ -172,6 +173,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       color: "blue", unread: false, readAt, busy: Boolean(current),
       activity: current?.waiting ? "waiting-on-you" : current ? "working" : "idle",
       workingThreadId: current ? threadId : null,
+      turnStartedAt: active?.startedAt,
       modelSelection, pendingModelSelection, trialMessage: current?.row.id ?? null,
       messages, activeLeafId: messages.at(-1)?.id ?? null,
     };
@@ -241,6 +243,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   function start(turn: Attempt) {
     if (active) keepPartial(active);
     if (queued.delete(turn.row.id)) {
+      turn.startedAt = Date.now();
       live?.connection?.pickedUp(turn.row.id);
       const receipt = receipts.get(turn.row.id)!;
       receipt.body = { threadId, message: turn.row };
@@ -382,6 +385,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     }
     const early = pending?.events ?? [];
     unacknowledged.set(sendId, { signature, events: early });
+    const startedAt = Date.now();
     const receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
       ...(replyToId && { replyToId }),
       engine: target.instanceId, model: target.model,
@@ -397,7 +401,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       parentId: fork?.parentId, waited: deliver === "after" || undefined,
     };
     const { delivery, runId } = receipt;
-    const turn: Attempt = { runId, requester, turnId: sendId, provider: profile.driverKind,
+    const turn: Attempt = { startedAt, runId, requester, turnId: sendId, provider: profile.driverKind,
       row, ids: new Set([sendId]), partial: "", waiting: false };
     const accepted = { key, body: delivery === "queued"
       ? { queued: true, threadId, queueId: sendId, actedAt: row.at }

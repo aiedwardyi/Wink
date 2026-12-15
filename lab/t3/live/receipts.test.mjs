@@ -73,6 +73,7 @@ test("competing processes exit without closing after only one new reservation", 
   async function attempt() {
     const { stdout } = await promisify(execFile)(process.execPath, [
       "--permission", "--allow-fs-read=" + import.meta.dirname, "--allow-fs-read=" + dirname(root),
+      "--allow-fs-read=" + resolve(import.meta.dirname, "../runtime/release.mjs"),
       "--allow-fs-write=" + root, "--input-type=module", "-e", `
         import { writeSync } from "node:fs";
         import { createReceipts } from "${entry}";

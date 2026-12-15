@@ -57,8 +57,13 @@ export function createApp(options) {
     const stream = channel();
     const questions = new Map();
     let active;
+    let activity = "idle";
     function emit(frame, page) {
       const event = frame.event;
+      if (frame.kind === "bot" && frame.bot.activity !== activity) {
+        activity = frame.bot.activity;
+        options.activity(bot, activity);
+      }
       if (event?.type === "turn.started") {
         active = { id: event.turnId, registryId: randomUUID(), answer: "" };
         options.started(bot, active.registryId, questions.get(active.id)?.root);

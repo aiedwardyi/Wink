@@ -13,22 +13,12 @@ main[data-wink-inner] [data-user-message-bubble] {
 main[data-wink-inner] [data-chat-composer-main-surface] {
   background: color-mix(in srgb, var(--color-ink) 5%, var(--color-panel));
   border-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-panel));
-  anchor-name: --wink-composer;
 }
 main[data-wink-inner] [data-chat-composer-main-surface]:focus-within {
   border-color: color-mix(in srgb, var(--color-accent) 48%, var(--color-panel));
 }
 main[data-wink-inner] textarea[data-orbit-composer] {
   min-height: 48px;
-}
-.quick-card[data-native-catalog], .picker-style-host[data-native-catalog] .picker-style-strip {
-  position-anchor: --wink-composer;
-  position-area: top span-all;
-  top: auto !important;
-  bottom: 8px;
-  max-height: min(480px, 100% - 16px) !important;
-  transform-origin: right bottom;
-  overflow-y: auto;
 }
 .quick-card[data-native-catalog] .quick-lab-btn {
   gap: 3px;

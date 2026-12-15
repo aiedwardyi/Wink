@@ -12,7 +12,11 @@ import { usePresence } from "@/lib/use-presence";
 import { useThreadMessage } from "@/lib/message-pages";
 import { findRowSelector } from "@/lib/chat-find";
 import { usageAccount } from "@/lib/accounts";
-import { isTerminalSkin, useSkin } from "@/lib/skins";
+import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { showToolCallsEnabled } from "@/lib/feature-flags";
+import { liveActivityLabel } from "@/lib/live-activity";
+import { stateForBot } from "@/lib/mascot";
+import { turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { workerRuns, workerAnchors, listedSessionId, shownWorkers } from "@/lib/worker-runs";
 import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { useT3Session, type T3Session } from "@/state/t3-session";
@@ -27,6 +31,7 @@ import { ChatPlanMeters } from "./ChatPlanMeters";
 import { UsageWaitCard } from "./UsageWaitCard";
 import { ModelPickerControl } from "./ModelPicker";
 import { BotAvatar } from "./Avatar";
+import { DockedPresence, TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
 import { WorkerLine } from "./WorkerRows";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { DeviceTag } from "./DeviceSwitcher";
@@ -46,12 +51,14 @@ const usageIds = new Map([["claudeAgent", "claude"], ["grokAgent", "grok"], ["ge
 function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposerBlocked }: Props) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
-  const chat = useT3Session(bot.id, bot.threadId);
+  const chat = useT3Session(bot.id, bot.threadId, state.instances);
   const thread = chat.bot;
   const rows = thread ? visibleMessages(thread) : empty;
   const engine = chat.picker.state.instances.find(item => item.instanceId === thread?.modelSelection.instanceId);
   const selection = thread?.pendingModelSelection ?? thread?.modelSelection;
-  const terminal = isTerminalSkin(useSkin());
+  const skin = useSkin();
+  const terminal = isTerminalSkin(skin);
+  const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const shownEngine = selection && usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId);
   const instance = chat.picker.state.instances.find(item => item.instanceId === selection?.instanceId);
   useLayoutEffect(() => {
@@ -91,6 +98,20 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const launches = useMemo(() => workerAnchors(workers, rows.filter(row => row.kind === "launch")), [workers, rows]);
   const question = rows.find(row => row.kind === "options" && row.card?.requestId && !row.card.answered && !row.card.dismissed);
   const request = chat.activity.requests[0] ?? question;
+  const since = thread?.turnStartedAt ?? chat.sendingSince;
+  const waiting = Boolean(since && !request && thread?.activity !== "waiting-on-you");
+  const tool = chat.activity.tools.findLast(row => row.tool && row.tool.ok === undefined);
+  const phase = turnPhase({ signal: thread?.turnStartedAt ? "started" : "preparing", lastMessage: tool,
+    streaming: chat.partial || undefined, reasoning: chat.reasoning ? "" : undefined });
+  const label = turnStageLabel(phase, liveActivityLabel(tool, showToolCallsEnabled(state.config) || isTerminalToolSkin(skin)));
+  const tail: Message | undefined = chat.partial
+    ? { id: "stream", parentId: rows.at(-1)?.id, role: "bot", kind: "text", at: since ?? 0 }
+    : rows.at(-1);
+  const slot = tail?.role === "bot" && tail.kind === "text" ? replySlot(bot.threadId, tail, rows) : null;
+  const docked = useReplyDock(chat.partial && waiting ? slot : null, slot, waiting);
+  const avatar = (size: number) => <BotAvatar bot={bot} state={tool ? "working" : "thinking"} size={size}
+    forward={false} lookAround={1} trackPointer={false} />;
+  const dock: ReplyDock | null = docked && { ...docked, avatar: avatar(24), label, since };
   const last = rows.findLast(row => row.role === "user" && row.kind === "text");
   const latest = () => {
     follow.current = true;
@@ -111,7 +132,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
       el.scrollTop = anchor.current.top + el.scrollHeight - anchor.current.height;
       anchor.current = null;
     } else if (follow.current) latest();
-  }, [rows, byId, chat.partial, chat.queue, request, chat.activity, hidden]);
+  }, [rows, byId, chat.partial, chat.queue, request, chat.activity, waiting, hidden]);
   const earlier = () => {
     const el = scroll.current;
     if (!el || !rows.length) return;
@@ -121,15 +142,20 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   };
   return <MediaViewerProvider threadId={bot.threadId} messages={rows}>
     <main data-wink-inner="" className="relative flex h-full min-w-0 flex-1 flex-col bg-app text-ink">
-      <header className={`flex items-center gap-3 px-5 py-3 max-md:py-1.5 ${side === "right" ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT}`}>
-        <button data-orbit-chat-focus-fallback className="flex min-w-0 items-center gap-3 rounded-lg p-1.5 hover:bg-raised"
-          onClick={() => dispatch({ type: "toggleSettings", open: true })} title={t("chat.avatarTip")}>
-          <BotAvatar bot={bot} state="idle" size={28} motion="none" motionKey={0} />
-          <span className="truncate text-[15px] font-semibold">{bot.name}</span>
-        </button>
-        <DeviceTag />
-        <div className="flex-1" />
-        <ShowPaneButton threadId={bot.threadId} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }} />
+      <header className={`@container/chathead flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 py-3 max-md:flex-nowrap max-md:py-1.5 ${side === "right" ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT}`}>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden rounded-lg px-1.5 py-1 md:min-w-13 max-md:flex-[0_1000_auto]">
+          <button data-orbit-chat-focus-fallback className="flex min-w-0 items-center gap-3 rounded-lg p-1.5 hover:bg-raised"
+            onClick={() => dispatch({ type: "toggleSettings", open: true })} title={t("chat.avatarTip")}>
+            <BotAvatar bot={bot} state={stateForBot({ ...bot, busy: waiting, messages: rows })} size={28}
+              motion={mascotMotion?.kind ?? "none"} motionKey={mascotMotion?.nonce ?? 0} />
+            <span className="truncate text-[15px] font-semibold">{bot.name}</span>
+          </button>
+          <DeviceTag />
+        </div>
+        <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 max-md:min-w-0 max-md:shrink max-md:flex-nowrap">
+          {thread && <ModelPickerControl bot={thread} dial store={chat.picker} className="max-md:min-w-0" />}
+          <ShowPaneButton threadId={bot.threadId} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }} />
+        </div>
       </header>
       {thread && <PinnedBanner bot={thread} pinnedId={bot.pinnedMessageId} messages={thread.messages} onJump={jump} onUnpin={() => pin("")} />}
       <div data-orbit-transcript ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
@@ -177,6 +203,9 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
           {chat.activity.tools.filter(row => row.tool?.ok === undefined && row.tool?.name !== "Helper").map(row =>
             <div key={row.id} className="text-sm text-ink-secondary">{row.tool?.summary || row.tool?.name}</div>)}
           {chat.partial && <Answer text={chat.partial} bot={bot} streaming />}
+          {dock && <DockedPresence {...dock} />}
+          <TurnPresence key={bot.threadId} avatar={avatar(36)} visible={waiting && !dock?.live}
+            docked={dock?.live} label={label} instant={phase === "responding"} since={since} />
           {chat.queue.map((row, i) => <Queued key={row.queueId} row={row} index={i} chat={chat}>
             {row.replyToId && <Quote bot={bot} id={row.replyToId} held={byId.get(row.replyToId)} jump={jump} />}
           </Queued>)}
@@ -272,7 +301,6 @@ function Input({ chat, bot, focus, latest }: { chat: T3Session; bot: Bot; focus:
         if (intent === "send" || intent === "send-after") { e.preventDefault(); if (!e.repeat) void submit(intent === "send-after"); }
       }} />
     <div className="flex min-w-0 items-center justify-end gap-2">
-      <ModelPickerControl bot={bot} dial store={chat.picker} className="min-w-0" />
       {steer && !stop && <button className="p-1 md:hidden" disabled={chat.disabled} onClick={() => submit(true)} aria-label="Queue message"><ListPlus size={18} /></button>}
       <button data-orbit-composer-stop={stop ? "" : undefined} className={`grid size-8 shrink-0 place-items-center rounded-full ${stop ? "bg-danger text-white" : PRIMARY_BUTTON}`}
         disabled={chat.disabled || (!stop && !chat.draft.trim())} aria-label={label} title={steer && !stop ? label + " · " + shortcutLabel("queue") + " to queue" : label}
