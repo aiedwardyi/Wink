@@ -21,6 +21,7 @@ async function variant(stage, file, edits) {
 export async function stageDesktop(stage, appId, productName) {
   await verify(join(release, "t3.exe"), digest);
   await mkdir(stage, { recursive: true });
+  await copyFile(join(import.meta.dirname, "preview-profile.mjs"), join(stage, "preview-profile.mjs"));
   await variant(stage, "desktop-notify.mjs", [['"com.orbit.agentdesk"', JSON.stringify(appId)]]);
   await variant(stage, "preload.cjs", [[/  updater: \{[\s\S]*?\n  \},/g, ""]]);
   await variant(stage, "main.mjs", [
@@ -30,6 +31,7 @@ process.env.WINK_T3 = "1";
 process.env.OMB_USER_DATA = app.getPath("userData");
 process.env.OMB_DATA_DIR = path.join(app.getPath("userData"), "data");
 process.env.T3CODE_HOME = path.join(process.env.OMB_DATA_DIR, "t3");
+process.env.ORBIT_REMOTE_AUTO = "0";
 if (process.env.OMB_SMOKE_TEST === "1") {
   const { guardVerifyProbeWindow } = await import("./verify-probe-bootstrap.mjs");
   app.on("browser-window-created", (_event, window) => guardVerifyProbeWindow(window));
@@ -38,6 +40,16 @@ let SERVER_PORT = 38799;`],
     ["[8799, 18799, 28799]", "[38799, 48799, 58799]"],
     [/const BRAND = readBrandOverride\(.*\);/g, `const BRAND = { name: ${JSON.stringify(productName)}, iconPath: APP_ICON };`],
     ['app.getPath("home")', 'app.getPath("userData")'],
+    ["app.whenReady().then(async () => {", `app.whenReady().then(async () => {
+  try {
+    const { seedPreview } = await import("./preview-profile.mjs");
+    await seedPreview(process.env.USERPROFILE || os.homedir(), app.getPath("userData"));
+  } catch (error) {
+    slog("Preview profile copy failed: " + error.code);
+    dialog.showErrorBox("Wink Preview", "Could not copy your Wink data. Check disk space and folder permissions, then reopen Wink Preview.");
+    app.exit(1);
+    return;
+  }`],
     ['app.isPackaged ? "Wink" : "Wink-dev"', JSON.stringify(productName)],
     ["if (app.isPackaged && !verifyProbe) app.setAsDefaultProtocolClient(PACKAGE_INSTALL_SCHEME);", ""],
     ["app.isPackaged ? updaterBridge : undefined", "undefined"],

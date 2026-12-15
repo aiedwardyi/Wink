@@ -9418,6 +9418,8 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createApp({
   root: DATA_DIR,
+  copiedHistory: process.env.OMB_PACKAGED === "1"
+    ? (threadId) => store.activePath(threadId).map(clientMessage) : undefined,
   lookup(id, byThread) {
     const bot = byThread ? store.bots.find(row => row.threadId === id) : store.bot(id);
     if (!bot || !ownerChats(bot, notOwnerChats()).includes(bot.threadId)) return;

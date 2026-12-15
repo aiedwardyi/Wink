@@ -9,7 +9,7 @@ import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { history } from "./history.ts";
 
-export async function createChat({ root, host, bot, lookup, context, pin, emit, tools }) {
+export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
   const { instances } = host;
   const { id: botId, threadId, cwd } = bot;
   const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
@@ -56,7 +56,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
         pin(bot);
         return host.prepare(persona + context(bot) + "\n\n[Now reply to the user's latest message:]\n", text);
       },
-      history: store.recover(),
+      history: store.recover(copiedHistory && (() => copiedHistory(threadId))),
       command: (payload, scope) => runtime.approve(payload, scope),
       async openRuntime({ live, ...options }) {
         runtime = await openT3({ ...options, live: {

@@ -38,7 +38,23 @@ export function history(root: string) {
       put.run("partial", JSON.stringify((read("partial") ?? "") + event.delta));
     }
   }
-  function recover() {
+  function recover(copiedHistory?: () => Row[]) {
+    // Import the visible branch on first open. Old prompts are transcript
+    // entries only. They do not belong to a live provider request here.
+    if (copiedHistory && !read("imported") && !db.prepare("SELECT 1 FROM messages LIMIT 1").get()) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const row of copiedHistory()) {
+          const item = row.card?.requestId && !row.card.answered
+            ? { ...row, card: { ...row.card, dismissed: true } } : row;
+          save.run(item.id, JSON.stringify(item));
+        }
+        put.run("imported", "true");
+        db.exec("COMMIT");
+      } finally {
+        if (db.isTransaction) db.exec("ROLLBACK");
+      }
+    }
     const partial = read("partial");
     if (partial !== null) {
       const messages = rows();

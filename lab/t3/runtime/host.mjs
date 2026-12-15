@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { executable, verifyExecutable } from "./release.mjs";
 import { nativeHistory } from "../compare/native-history.ts";
 import { createProfile } from "./profile.mjs";
-import { takeSetup } from "../setup/session.mjs";
+import { takeSetup } from "../setup/live.mjs";
 
 export async function freePort() {
   const server = createServer();

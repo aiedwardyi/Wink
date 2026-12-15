@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Message } from "../store.ts";
 
 type ChatBot = { id: string; threadId: string; name: string; cwd: string; modelSelection: object };
 
 export function createApp(options: {
   root: string;
+  copiedHistory?: (threadId: string) => Message[];
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;
   context: (bot: ChatBot) => string;
   pin: (bot: ChatBot) => void;
