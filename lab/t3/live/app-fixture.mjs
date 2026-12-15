@@ -29,7 +29,7 @@ registerHooks({
         "NODE_OPTIONS: '--require=\"' + process.env.WINK_TEST_SHIM + '\" --require=\"'");
       source = replaced(source, "attach(child) {", "attach(child) { globalThis.winkTestEngines.push(child);");
       source = replaced(source, "const catalog = providers.refresh();",
-        "const catalog = globalThis.winkTestCatalog ? globalThis.winkTestCatalog.then(() => providers.refresh()) : providers.refresh();");
+        "const catalog = globalThis.winkTestCatalog ? globalThis.winkTestCatalog(() => providers.refresh()) : providers.refresh();");
       return { ...result, source };
     }
     if (url.endsWith("/lab/t3/runtime/host.mjs")) {
@@ -157,7 +157,17 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   await mkdir(work, { recursive: true });
   const bots = ["one", "two"].map(id => ({ id, name: "Atlas", threadId: "thread-" + id, cwd: work,
     modelSelection: { instanceId: "codex", model: "gpt-5.4" } }));
-  globalThis.winkTestCatalog = catalog;
+  const held = Promise.withResolvers();
+  globalThis.winkTestCatalog = catalog && (refresh => {
+    const checking = catalog.then(refresh);
+    // The host attaches its own handler first. The next one is a chat that waits for this check.
+    let handlers = 0;
+    checking.catch = onRejected => {
+      if (handlers++) held.resolve();
+      return Promise.prototype.catch.call(checking, onRejected);
+    };
+    return checking;
+  });
   globalThis.winkTestFolderTaken = folderTaken;
   const app = createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
     claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context,
@@ -209,7 +219,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   });
   let sends = 0;
   return {
-    root, app, request, bot, bots, follow, until, warnings, wire, sockets, engines, trace,
+    root, app, request, bot, bots, held: held.promise, follow, until, warnings, wire, sockets, engines, trace,
     starts: async () => (await trace()).filter(row => row.method === "turn/start").map(({ text, model }) => ({ text, model })),
     send: (id, text, options = {}) => request("POST", "bots/" + id + "/messages",
       { threadId: "thread-" + id, sendId: "send-" + ++sends, text, ...options }),

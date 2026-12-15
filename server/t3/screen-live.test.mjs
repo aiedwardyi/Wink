@@ -208,7 +208,7 @@ test("a chat opened during the account check keeps its model and effort", { time
   const local = (await clients(t, client.app))("desktop");
   client.bots[0].modelSelection.effort = "medium";
   const first = local("/api/t3/screen?botId=one");
-  assert.equal(await Promise.race([first.then(() => "opened"), new Promise(done => setTimeout(done, 8000, "checking"))]), "checking");
+  assert.equal(await Promise.race([first.then(() => "opened"), client.held.then(() => "checking")]), "checking");
   check.resolve();
   const channel = await connect(local, JSON.parse((await first).text));
   try {
