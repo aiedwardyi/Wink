@@ -2243,6 +2243,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         rendered = worker?.kind === "managed" || (worker?.kind === "unrouted" && worker.executable) ? worker : null;
         const prepareCommand = (environment, mail) => {
           if (!input.command) return;
+          if (input.helperRun && !slot && rendered) {
+            command = helperLine(input.helperRun, rendered, mail?.profile, environment, mail?.binDir) + "\r";
+            return;
+          }
           const line = normalizeTerminalText(slot ? remoteLine : rendered ? managedWorkerCommand(rendered, environment, platform, mail?.binDir)
             : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, commandText, mail?.binDir) : commandText);
           command = input.helperRun && !slot ? helperLine(input.helperRun, line, mail?.profile, environment) + "\r" : line.endsWith("\r") ? line : `${line}\r`;

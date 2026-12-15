@@ -260,6 +260,28 @@ afterEach(() => {
 });
 
 describe("door routes", () => {
+  it("keeps receipts for 40 concurrent helpers separate from presence updates", async () => {
+    const group = peopleRoom();
+    const owner = await joined(group, "Mina");
+    const path = `/room/v1/rooms/${group.hosted.roomId}`;
+    const auth = { key: owner.key };
+    const botId = (await post(path + "/bots", { name: "Pixel", color: "blue" }, auth)).body.bot.id;
+    const send = (helper: { jobId: string; pc: string } | { pane: string; run: string; event: string; code?: number }) =>
+      post(path + "/status", { helper: { botId, ...helper } }, auth);
+    const receipts = [];
+    for (let i = 0; i < 40; i++) {
+      const claimed = await send({ jobId: "job-" + i, pc: "Home" });
+      expect(claimed.status).toBe(200);
+      receipts.push({ pane: i.toString(16).padStart(64, "0"), run: claimed.body.run });
+    }
+    for (const event of ["start", "pulse", "pulse", "exit"]) {
+      for (const receipt of receipts) {
+        expect((await send({ ...receipt, event, code: event === "exit" ? 0 : undefined })).status).toBe(200);
+      }
+    }
+    expect((await post(path + "/status", { working: [botId] }, auth)).status).toBe(200);
+  });
+
   it("keeps 221 active helpers and the last 20 authorized finishes after an owner leaves", async () => {
     const { sharedHelpers, roomHelpers } = await import("./door.ts");
     const { addTeamBot, removeTeamBot } = await import("./team-bots.ts");

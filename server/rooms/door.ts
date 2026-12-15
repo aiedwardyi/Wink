@@ -95,6 +95,7 @@ let door: {
   reacts: RateLimiter;
   notices: RateLimiter;
   statuses: RateLimiter;
+  helperUpdates: RateLimiter;
   versions: Map<string, { version: number; shared: string }>;
   /** Group id to room id, for rooms that had a stream. */
   watched: Map<string, string>;
@@ -119,6 +120,8 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
     statuses: new RateLimiter(60, MINUTE, now),
+    // Each helper sends two pulses a minute, plus reservations, starts and exits.
+    helperUpdates: new RateLimiter(1_200, MINUTE, now),
     versions: new Map(),
     watched: new Map(),
     status: new Map(),
@@ -408,12 +411,13 @@ const helperUpdate = z.union([
 ]);
 
 async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
-  if (!door!.statuses.take(person.id)) return send(res, 429, { error: "rate-limited" });
   const body = await readJson(req, JOIN_BODY_BYTES);
   if (!body.ok) return bodyError(res, body.status);
+  const helper = record(body.value)?.helper;
+  const budget = helper === undefined ? door!.statuses : door!.helperUpdates;
+  if (!budget.take(person.id)) return send(res, 429, { error: "rate-limited" });
   const still = guestByKey(bearerOf(req) ?? "");
   if (!doorGroup(roomId) || still?.roomId !== roomId || still.person.id !== person.id) return send(res, 401, { error: "unauthorized" });
-  const helper = record(body.value)?.helper;
   if (helper !== undefined) {
     const parsed = helperUpdate.safeParse(helper);
     if (!parsed.success) return send(res, 400, { error: "bad request" });

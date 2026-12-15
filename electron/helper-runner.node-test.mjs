@@ -5,6 +5,43 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { helperLine, helperScript } from "./helper-runner.mjs";
+import { createRemoteHosts } from "./terminal-remote.mjs";
+
+test("managed helper wraps literal arguments before clearing launch-only variables", () => {
+  const worker = { executable: "codex", args: ["review & compare"], clearEnv: ["LAUNCH_ONLY"] };
+  const line = helperLine("a".repeat(36), worker, undefined, { PATH: "" });
+  assert.match(line, /^try \{ .*powershell\.exe.* \} finally \{ Remove-Item Env:LAUNCH_ONLY /);
+  const encoded = line.match(/[A-Za-z0-9+/=]{100,}/)[0];
+  const script = Buffer.from(encoded, "base64").toString("utf16le");
+  assert.match(script, /"review & compare"/);
+  assert.doesNotMatch(script, /LAUNCH_ONLY/);
+});
+
+test("remote account probe accepts token-only and explicit login modes, rejecting key mode", async () => {
+  let probe;
+  const remote = createRemoteHosts({
+    hosts: () => ({ work: { ssh: "work", root: "D:/work", account: "fixture@example.invalid", enabled: true } }),
+    ssh: async (_target, script) => { probe = script; return JSON.stringify({ account: "other" }); },
+  });
+  await assert.rejects(remote.open({ name: "work", command: "codex review", slot: { port: 40123, starting: 0 } }), /another account/);
+  assert.match(probe, /\(\$null -eq \$auth\.auth_mode -or \$auth\.auth_mode -eq 'chatgpt'\)/);
+  assert.match(probe, /!\$env:OPENAI_API_KEY -and !\$env:CODEX_API_KEY/);
+});
+
+test("remote helper resolves an npm-only command on the launching PC", { skip: process.platform !== "win32" }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "remote shim's "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "claude.cmd"), '@node "%~dp0\\cli.js" %*\r\n');
+  writeFileSync(join(dir, "cli.js"), 'require("fs").writeFileSync("marker", JSON.stringify(process.argv.slice(2))); process.exit(7)');
+  const env = { SystemRoot: process.env.SystemRoot, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
+  const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) }\n"
+    + helperScript("a".repeat(36), ["claude", "a & b", "two words"]);
+  const powershell = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    { cwd: dir, env, windowsHide: true, encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 7, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "marker"), "utf8")), ["a & b", "two words"]);
+});
 
 test("registered npm shim runs once with literal arguments and reports its exit", { skip: process.platform !== "win32" }, t => {
   const dir = mkdtempSync(join(tmpdir(), "helper shim's "));

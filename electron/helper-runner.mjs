@@ -1,4 +1,5 @@
 import { quoteWindows } from "./worker-session.mjs";
+import { managedWorkerCommand } from "./terminal-worker.mjs";
 import { parseCmdShim, windowsFile, windowsNode } from "../shared/windows-path.mjs";
 
 // Only literal arguments survive crossing from a pane command to a native process.
@@ -48,8 +49,27 @@ export function helperScript(run, [program, ...args], profile) {
     "$info = New-Object System.Diagnostics.ProcessStartInfo",
     "$info.UseShellExecute = $false",
     "$info.WorkingDirectory = (Get-Location).ProviderPath",
-    `$info.FileName = (Get-Command -Name ${quoteWindows(executable)} -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source`,
     `$info.Arguments = ${quoteWindows(args.map(nativeArg).join(" "))}`,
+    ...(program === "claude" ? [
+      // The remote PC may have only an npm shim. Resolve its target without interpreting the batch file.
+      "$exe = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
+      "if ($exe) { $info.FileName = $exe.Source } else {",
+      "  $shim = (Get-Command claude.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source",
+      "  $dir = Split-Path -Parent $shim",
+      String.raw`  $targets = [regex]::Matches([IO.File]::ReadAllText($shim), '(?i)"%~?dp0%?[\\/]?([^"\r\n]+\.(?:[cm]?js|exe))"')`,
+      "  foreach ($match in $targets) {",
+      "    $file = Join-Path $dir $match.Groups[1].Value",
+      "    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Split-Path -Leaf $file) -eq 'node.exe') { continue }",
+      "    if ([IO.Path]::GetExtension($file) -eq '.exe') { $info.FileName = $file; break }",
+      "    $node = Join-Path $dir 'node.exe'",
+      "    if (!(Test-Path -LiteralPath $node -PathType Leaf)) { $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }",
+      "    $info.FileName = $node",
+      `    $info.Arguments = '"' + $file + '" ' + $info.Arguments`,
+      "    break",
+      "  }",
+      "  if (!$info.FileName) { throw 'Cannot resolve shared worker command' }",
+      "}",
+    ] : [`$info.FileName = (Get-Command -Name ${quoteWindows(executable)} -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source`]),
     "$child = [Diagnostics.Process]::Start($info)",
     "if (!$child) { throw 'Worker failed to start' }",
     "$started = Send-HelperReceipt 'start'",
@@ -77,8 +97,13 @@ function localArgv(command, env) {
   return argv;
 }
 
-export function helperLine(run, command, profile, env = process.env) {
-  const script = helperScript(run, localArgv(command, env), profile);
+export function helperLine(run, command, profile, env = process.env, binDir) {
+  const worker = command?.executable ? command : null;
+  const literal = worker ? managedWorkerCommand({ ...worker, clearEnv: [] }, env, "win32", binDir) : command;
+  const script = helperScript(run, localArgv(literal, env), profile);
   if (script.length > 11000) throw new Error("Shared worker command too long");
-  return "powershell.exe -NoProfile -EncodedCommand " + Buffer.from(script, "utf16le").toString("base64");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  // The pane shell owns cleanup, including a failed helper start.
+  if (worker?.clearEnv?.length) return managedWorkerCommand({ executable: "powershell.exe", args: ["-NoProfile", "-EncodedCommand", encoded], clearEnv: worker.clearEnv }, env, "win32");
+  return "powershell.exe -NoProfile -EncodedCommand " + encoded;
 }

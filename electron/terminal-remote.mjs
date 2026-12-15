@@ -120,7 +120,7 @@ const probeScript = (host, codex) => [
     "  $auth = Get-Content -Raw -LiteralPath (Join-Path $homeDir 'auth.json') | ConvertFrom-Json",
     "  $part = $auth.tokens.id_token.Split('.')[1].Replace('-','+').Replace('_','/')",
     "  $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part.PadRight([Math]::Ceiling($part.Length / 4) * 4, '='))) | ConvertFrom-Json",
-    "  if (!$env:OPENAI_API_KEY -and !$env:CODEX_API_KEY -and $auth.auth_mode -eq 'chatgpt' -and (Get-Command codex.exe -CommandType Application -ErrorAction Stop)) { $claims.email }",
+    "  if (!$env:OPENAI_API_KEY -and !$env:CODEX_API_KEY -and ($null -eq $auth.auth_mode -or $auth.auth_mode -eq 'chatgpt') -and (Get-Command codex.exe -CommandType Application -ErrorAction Stop)) { $claims.email }",
     "} catch { '' }",
   ] : ["$account = try { (claude auth status | Out-String | ConvertFrom-Json).email } catch { '' }"]),
   "@{ free = [int64](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1024; hash = $hash; account = [string]$account } | ConvertTo-Json -Compress",
