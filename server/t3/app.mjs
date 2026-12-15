@@ -82,15 +82,21 @@ export function createApp(options, services = { openTools, startHost }) {
       .catch(error => console.warn("Chat history update failed", error.name));
   });
   const { write, page: pageWriter, idle, writer, waiting, stop: stopWaiting } = chatWriters(options);
-  // A message taken back while it waited for its engine's update never starts. Its sender gets it back like a cancelled one.
-  async function writeOrReturn(bot, chat, work, returned) {
-    try {
-      return await write(bot, chat, work);
-    } catch (error) {
-      if (!error?.stopped) throw error;
-      returned?.("The queued turn was cancelled.");
-      return { cancelled: true, unsent: true, threadId: bot.threadId };
+  // A message taken back while it waited for its engine's update never starts, also when its sender missed the answer and asks again.
+  // The sender gets it back like a cancelled one.
+  const takenBack = new Set();
+  async function writeOrReturn(bot, chat, work, sendId, returned) {
+    const key = sendId && JSON.stringify([bot.threadId, sendId]);
+    if (!takenBack.has(key)) {
+      try {
+        return await write(bot, chat, work);
+      } catch (error) {
+        if (!error?.stopped) throw error;
+        if (key) takenBack.add(key);
+      }
     }
+    returned?.("The queued turn was cancelled.");
+    return { cancelled: true, unsent: true, threadId: bot.threadId };
   }
   let closing, tools;
   let prepared = options.prepared;
@@ -205,7 +211,7 @@ export function createApp(options, services = { openTools, startHost }) {
       const { cardId, answered, ...input } = body;
       const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
       const receipt = await writeOrReturn(bot, chat, () => sending.run({ source, text: input.text },
-        () => starts.send(chat, input, page, source, resolve, call)), reason => {
+        () => starts.send(chat, input, page, source, resolve, call)), input.sendId, reason => {
         resolve?.({ replied: false, text: reason });
         source?.onDispatchError?.(reason);
       });

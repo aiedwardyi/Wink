@@ -154,7 +154,7 @@ it("answers Stop at once while a second message waits for the same update, and s
   let updated!: () => void;
   let updating: Promise<void> | undefined = new Promise(resolve => { updated = resolve; });
   const { app } = setup({ updating: () => updating });
-  const first = app.start("a", "taken back", {});
+  const first = app.start("a", "taken back", { sendId: "one" });
   await vi.waitFor(() => expect(app.writer("a")).toBe("home"));
   const second = app.start("a", "stays", {});
   await new Promise(resolve => setImmediate(resolve));
@@ -164,6 +164,8 @@ it("answers Stop at once while a second message waits for the same update, and s
   updating = undefined;
   updated();
   await second;
+  // The same message once more, because its answer got lost on the way.
+  expect(await app.start("a", "taken back", { sendId: "one" })).toEqual(await first);
   expect(sent.map(input => input.text)).toEqual(["stays"]);
   finish(sent[0]);
   expect(rows().map(row => row.text)).not.toContain("Stopped");

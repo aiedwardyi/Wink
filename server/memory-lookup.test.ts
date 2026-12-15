@@ -765,7 +765,7 @@ describe("send path wiring", () => {
   });
 
   it("gives rows back on every path that stops before the provider", () => {
-    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "if (currentTurnEpoch(turnKey) !== epoch) return;");
+    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "\n      if (currentTurnEpoch(turnKey) !== epoch) {");
     expect(failed).toContain("memoryLookup.release(bot.id, threadId)");
     const stopped = section("  // hang the HTTP request\n", "      // a rewound turn never resumes");
     expect(stopped.match(/if \(!ownsSend\(\)\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/g)).toHaveLength(2);

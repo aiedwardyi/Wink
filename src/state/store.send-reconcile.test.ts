@@ -215,13 +215,22 @@ describe("send reject after the server accepted", () => {
     expect(takeQueuedDraft(sendId)).toBeUndefined();
   });
 
-  it("puts a message back in its box when another window stopped it before it started", async () => {
-    await mount(() => Response.json({ messages: [], hasMore: false }),
-      async () => Response.json({ ok: true, cancelled: true, unsent: true, threadId: bot.threadId }));
+  it.each(["another window", "this window"])("puts a message back in its box when %s stopped it before it started", async (by) => {
+    let answer!: (response: Response) => void;
+    let unqueue: ((response: Response) => void) | undefined;
+    const fetch = await mount(() => Response.json({ messages: [], hasMore: false }), () => new Promise<Response>((resolve) => { answer = resolve; }),
+      [{ ...bot, busy: false, activity: "idle" }]);
+    const route = fetch.getMockImplementation()!;
+    // The server answers this one only after the message that waits behind it.
+    fetch.mockImplementation((url: string, init?: RequestInit) => init?.method === "DELETE" ? new Promise<Response>((resolve) => { unqueue = resolve; }) : route(url, init));
     const draftId = botDraftId(bot.id, bot.threadId);
     rememberQueuedDraft("held", { text: "hello", attachments: [] });
     await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text: "hello", sendId: "held", keep: { draftId, text: "hello" } }));
+    if (by === "this window") await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    await act(async () => answer(Response.json({ ok: true, cancelled: true, unsent: true, threadId: bot.threadId })));
     await vi.waitFor(() => expect(storedDraft(draftId)).toBe("hello"));
+    await act(async () => unqueue?.(Response.json({ cancelled: true })));
+    expect(storedDraft(draftId)).toBe("hello");
     expect(store.state.acceptedSends[bot.threadId]).toBeUndefined();
     expect(takeQueuedDraft("held")).toBeUndefined();
   });

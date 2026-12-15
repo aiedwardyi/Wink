@@ -1734,13 +1734,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (body?.message && typeof body.threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
+              } else if (body?.unsent) {
+                // It was stopped before it started, here or in another window. Only this one still has its words.
+                if (typeof threadId === "string" && (keep || pending.stop)) putBack();
               } else if (pending.stop) {
                 const deleted = body?.queued && typeof body.queueId === "string" &&
                   await api(`/api/bots/${action.botId}/queue/${body.queueId}`, { method: "DELETE" }).catch(() => null);
                 await restoreStopped(body?.cancelled === true || Boolean(deleted?.send));
-              } else if (body?.unsent && keep) {
-                // Another window stopped it before it started. Only this one still has its words.
-                putBack();
               }
               action.onRejected?.(Boolean(pending.stop || body?.cancelled));
               return;

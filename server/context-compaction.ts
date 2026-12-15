@@ -335,12 +335,14 @@ function requestText(history: ReplayUnit[], plans: Set<ReplayUnit>, room: number
 function batchExcerpt(batch: ReplayUnit[], room = Infinity): string {
   const header = "[Conversation excerpts]";
   const requests = batch.filter(item => item.turn || item.card);
-  const rows = requests.map(item => ({
-    item,
-    parts: item.turn
-      ? redactSecretsInText(withoutBlocks(item.text).trim() || item.text).split(/\n\s*\n/).map(text => ({ text: text.trim(), kept: userTyping(text, false) })).filter(part => part.text)
-      : [{ text: item.text, kept: item.text }],
-  }));
+  const rows = requests.map(item => {
+    if (!item.turn) return { item, parts: [{ text: item.text, kept: item.text }] };
+    const typed = withoutBlocks(item.text).trim();
+    // Only a block, such as a log or a paste: it shares the room in one piece.
+    const parts = typed ? redactSecretsInText(typed).split(/\n\s*\n/).map(text => ({ text: text.trim(), kept: userTyping(text, false) }))
+      : [{ text: redactSecretsInText(item.text).trim(), kept: "" }];
+    return { item, parts: parts.filter(part => part.text) };
+  });
   const line = ({ item, parts }: typeof rows[number]) => sourceLine({ ...item, text: parts.map(part => part.kept).join("\n\n") });
   const long = rows.flatMap(row => row.parts).filter(part => !part.kept);
   const answers = batch.filter(item => !item.turn && !item.card).map(item => clipText(sourceLine(item), FALLBACK_EXCERPT_TOKENS)).join("\n");

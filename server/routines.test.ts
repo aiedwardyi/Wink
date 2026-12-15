@@ -517,12 +517,13 @@ describe("RoutineManager", () => {
     h.setNow(start + 60_000);
     await h.manager.tick();
     h.manager.update(routine.id, { prompt: "Check now", schedule: { type: "interval", minutes: 1 } });
-    for (const minute of [2, 3]) {
+    for (const minute of [2, 3, 4]) {
       h.setNow(start + minute * 60_000);
       await h.manager.tick();
+      if (minute === 3) h.manager.update(routine.id, { runOn: "cloud" });
     }
-    expect(h.manager.listRuns().map((run) => [run.prompt, run.status])).toEqual([
-      ["Check now", "queued"], ["Check now", "cancelled"], ["Daily now", "queued"],
+    expect(h.manager.listRuns().map((run) => [run.prompt, run.runOn, run.status])).toEqual([
+      ["Check now", "cloud", "queued"], ["Check now", "maus", "queued"], ["Check now", "maus", "cancelled"], ["Daily now", "maus", "queued"],
     ]);
   });
 

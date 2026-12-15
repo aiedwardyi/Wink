@@ -828,13 +828,13 @@ export class RoutineManager {
   }
 
   /** An interval waits with its latest slot only, so a bot that was busy never runs the earlier ones back to back.
-   * A run from before an edit to other work or another bot stays. */
+   * A run from before an edit to other work, another bot or another place to run stays. */
   private dropPassedSlots(queued: readonly RoutineRun[], now: number) {
     const latest = new Map<string, RoutineRun>();
     const passed: RoutineRun[] = [];
     for (const run of queued) {
       if (run.triggerSource !== "schedule" || this.routines.find((r) => r.id === run.routineId)?.schedule.type !== "interval") continue;
-      const work = JSON.stringify([run.routineId, run.botId, run.prompt]);
+      const work = JSON.stringify([run.routineId, run.botId, run.prompt, run.runOn ?? "maus"]);
       const earlier = latest.get(work);
       if (earlier) passed.push(earlier);
       latest.set(work, run);

@@ -208,17 +208,19 @@ describe("replay across a failed batch", () => {
     expect(ready.estimatedTokens).toBeLessThanOrEqual(ready.budgetTokens);
   });
 
+  const records = "```text\n" + Array.from({ length: 350 }, (_, i) => `Record ${i} passed.`).join("\n\n") + "\n```";
   it.each([
-    ["in its own message", "", ""],
-    ["after a short line in the same message", "One more rule.\n\n", ""],
-    ["in a block of its own", "```text\n", "\n```"],
-  ])("keeps a long instruction %s when its batch fails", async (_, opening, closing) => {
+    ["in its own message", "", "", undefined],
+    ["after a short line in the same message", "One more rule.\n\n", "", undefined],
+    ["in a block of its own", "```text\n", "\n```", undefined],
+    ["and the short one after a block of records", "", "", records],
+  ])("keeps a long instruction %s when its batch fails", async (_, opening, closing, log = "validator output ".repeat(300)) => {
     const secret = `sk-${"z".repeat(32)}`;
     const rule = "Never publish the draft before Dana has read it, because the second table still shows the old numbers. ".repeat(5) + "Ask her first.";
     const path = [...messages];
-    path.splice(4, 0, message("rule", `${opening}${rule} Key ${secret}${closing}`), message("log", "validator output ".repeat(300)), message("ask", "Also check the ramps."));
+    path.splice(4, 0, message("rule", `${opening}${rule} Key ${secret}${closing}`), message("log", log), message("ask", "Also check the ramps."));
     const ready = await prepareModelContext({ ...input, messages: path, summarize: async prompt =>
-      /Never publish|validator output|check the ramps/.test(prompt.split("<new_history>")[1]!) ? "No summary" : "SUMMARY\n" + "Archive review in progress. ".repeat(100) });
+      /Never publish|validator output|Record \d|check the ramps/.test(prompt.split("<new_history>")[1]!) ? "No summary" : "SUMMARY\n" + "Archive review in progress. ".repeat(100) });
     if (ready.status !== "ready") throw new Error(ready.status);
     const summary = ready.compaction!.summary;
     expect(summary).toContain("Archive review in progress.");
