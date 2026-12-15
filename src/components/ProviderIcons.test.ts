@@ -35,16 +35,22 @@ describe("ProviderMark", () => {
     expect(markup).not.toContain(">G</span>");
   });
 
-  it("renders the Muse mark with a thin margin so it sits level with the other marks", () => {
+  it("renders the three Meta infinity paths in a padded Muse mark", () => {
     const markup = renderToStaticMarkup(createElement(MuseMark, { size: 14 }));
-    expect(markup).toContain("<svg");
-    expect(markup).toContain("viewBox=\"2.5 2.5 19 19\"");
-    expect(markup).toContain("M4 20V4h3.2");
+    expect(markup).toContain('viewBox="-16.22 0 320 191"');
+    expect(markup).toContain('d="m31.06,125.96');
+    expect(markup).toContain('d="m24.49,37.3');
+    expect(markup).toContain('d="m82.35,31.23');
   });
 
-  it("serves the padded Muse mark for museAgent", () => {
-    const markup = renderToStaticMarkup(createElement(ProviderMark, { driverKind: "museAgent", size: 14 }));
-    expect(markup).toContain("viewBox=\"2.5 2.5 19 19\"");
+  it("keeps the Meta infinity mark in the caller's color at each Muse size", () => {
+    for (const size of [14, 16, 18, 24]) {
+      const markup = renderToStaticMarkup(createElement(ProviderMark, { driverKind: "museAgent", size, className: "fill-current" }));
+      expect(markup).toContain(`width="${size}" height="${size}"`);
+      expect(markup).toContain("fill-current");
+      expect(markup).toContain('viewBox="-16.22 0 320 191"');
+      expect(markup).not.toContain('fill="');
+    }
   });
 
   it.each([
