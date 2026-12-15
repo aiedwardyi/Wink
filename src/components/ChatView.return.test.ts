@@ -26,6 +26,7 @@ let unmount: () => Promise<void>;
 
 async function open(routineRuns: RoutineRun[] = []) {
   posts = [];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
   vi.stubGlobal("EventSource", class { onmessage?: never; close() {} constructor() { source = this; } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("IntersectionObserver", class {
@@ -79,7 +80,8 @@ async function open(routineRuns: RoutineRun[] = []) {
 const snapshot = () => act(async () => { source.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" }); });
 const select = async (id: string) => {
   await act(async () => store.dispatch({ type: "select", id, openWake: true }));
-  await act(() => new Promise((done) => setTimeout(done, 80)));
+  // runs the frames and timers a switch starts, so a late jump shows before the caller looks
+  await act(() => vi.advanceTimersByTimeAsync(80));
 };
 const visible = () => {
   const pane = document.querySelector("[data-orbit-transcript]")!;
@@ -91,6 +93,7 @@ const visible = () => {
 
 afterEach(async () => {
   await unmount();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();

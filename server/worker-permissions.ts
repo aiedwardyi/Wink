@@ -1,6 +1,6 @@
 import { parseWorkerLaunch, workerProjection, WORKER_STATUS_LIMIT } from "../src/lib/worker-runs.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { messageDatabase, rowToMessage, storedHead, threadVersion, workerReportFilter } from "./message-db.ts";
+import { databaseVersion, messageDatabase, onMessageChange, rowCursor, rowToMessage, storedHead, workerReportFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. */
@@ -83,18 +83,47 @@ export function supersededReport(threadId: string, leaf: string | null, sessionI
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
 
-// The visible page and the status snapshot often read the same branch back to back.
-// Retain just one projection. A changed leaf or a write anywhere on this thread
-// invalidates it, including sync edits to older rows and reads inside a transaction.
-let recent: (PermissionHistory & { threadId: string; leaf: string; version: string }) | undefined;
+// The visible page and the status snapshot read the same branch back to back, and a busy chat mostly
+// grows by words and tool steps. Retain just one projection, for as long as no worker event, branch jump
+// or edit to one can have changed it. Reads inside a transaction neither use nor keep it.
+type Recent = PermissionHistory & { threadId: string; leaf: string; cursor: number; database: string; events: ReadonlySet<string>; edited: Set<string> };
+let recent: Recent | undefined;
+const EDITED_LIMIT = 1000;
+
+onMessageChange((threadId, id, deleted) => {
+  if (recent?.threadId !== threadId) return;
+  if (deleted || recent.events.has(id) || recent.edited.size >= EDITED_LIMIT) recent = undefined;
+  else recent.edited.add(id);
+});
+
+/** The retained projection when a fresh walk from this leaf would yield the same events. */
+function retained(threadId: string, leaf: string, cursor: number, database: string): Recent | undefined {
+  if (recent?.threadId !== threadId || recent.database !== database || cursor < recent.cursor) return;
+  const db = messageDatabase();
+  if (cursor > recent.cursor) {
+    // With no step after the last leaf, the new rows follow it in one line and hold no launch or request.
+    if (db.prepare("SELECT 1 FROM worker_steps WHERE thread_id = ? AND position > ? AND position <= ? LIMIT 1").get(threadId, recent.cursor, cursor)) return;
+    if (db.prepare(`SELECT 1 FROM messages INDEXED BY messages_worker_reports WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND ${workerReportFilter} LIMIT 1`).get(threadId, recent.cursor, cursor)) return;
+    if (rowCursor(threadId, recent.leaf) !== recent.cursor) return;
+  }
+  if (recent.edited.size) {
+    const event = db.prepare("SELECT 1 FROM messages m WHERE m.thread_id = ? AND m.id = ? AND (m.kind IN ('launch', 'note') OR " +
+      "EXISTS (SELECT 1 FROM worker_steps s WHERE s.thread_id = m.thread_id AND s.position = m.rowid))");
+    for (const id of recent.edited) if (event.get(threadId, id)) return;
+    recent.edited.clear();
+  }
+  recent.leaf = leaf;
+  recent.cursor = cursor;
+  return recent;
+}
 
 function permissionHistory(threadId: string, leaf: string | null): PermissionHistory {
   const settled = new Set<string>();
   if (!leaf) return { snapshot: [], settled };
-  const version = threadVersion(threadId);
-  if (version && recent?.threadId === threadId && recent.leaf === leaf && recent.version === version) {
-    return recent;
-  }
+  const database = databaseVersion();
+  const cursor = rowCursor(threadId, leaf);
+  const last = database && cursor !== undefined ? retained(threadId, leaf, cursor, database) : undefined;
+  if (last) return last;
   const db = messageDatabase();
   const permissions = !!db.prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
   const events: Message[] = [];
@@ -107,7 +136,7 @@ function permissionHistory(threadId: string, leaf: string | null): PermissionHis
     }
   }
   const snapshot = workerProjection(events.reverse(), undefined, settled);
-  if (version && !db.isTransaction) recent = { threadId, leaf, version, snapshot, settled };
+  if (database && cursor !== undefined) recent = { threadId, leaf, cursor, database, snapshot, settled, events: new Set(events.map((event) => event.id)), edited: new Set() };
   return { snapshot, settled };
 }
 
