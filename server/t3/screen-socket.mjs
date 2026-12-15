@@ -16,8 +16,10 @@ function deny(requestId) {
 function restrict(packet, tag, projectId, providers) {
   function config(value) {
     if (!value) return;
-    if (value.settings) value.settings = {};
-    if (value.sparseSettings) value.sparseSettings = {};
+    // The client hides the button for its default. Use an unlisted mode only
+    // for this display comparison. The server sets the actual thread mode.
+    if (value.settings) value.settings = { defaultRuntimeMode: "auto" };
+    if (value.sparseSettings) value.sparseSettings = { defaultRuntimeMode: "auto" };
     for (const key of ["directEndpoints", "remoteOpenTargets", "availableEditors", "issues", "keybindings"]) {
       if (key in value) value[key] = [];
     }
@@ -27,6 +29,8 @@ function restrict(packet, tag, projectId, providers) {
       otlpTracesEnabled: false, otlpMetricsEnabled: false, otlpLogsEnabled: false };
     value.providers = value.providers?.filter(p => providers.some(row => row.instanceId === p.instanceId)).map(p => ({
       ...p, auth: { status: p.auth?.status }, accounts: undefined, config: undefined, skills: [], usageLimits: undefined,
+      supportedRuntimeModes: ["approval-required", "full-access"].filter(mode =>
+        !p.supportedRuntimeModes || p.supportedRuntimeModes.includes(mode)),
       runtimePaths: undefined, workspaceSnapshots: undefined, nativeSessions: undefined, message: undefined,
     }));
     for (const key of ["cwd", "hostname", "keybindingsConfigPath", "scratchWorkspaceRoot", "newProjectsRoot"]) {

@@ -197,7 +197,7 @@ export async function openFixture(t, { ttl, context = () => "" } = {}) {
   });
   let sends = 0;
   return {
-    root, app, request, bot, follow, until, warnings, wire, sockets, engines, trace,
+    root, app, request, bot, bots, follow, until, warnings, wire, sockets, engines, trace,
     starts: async () => (await trace()).filter(row => row.method === "turn/start").map(({ text, model }) => ({ text, model })),
     send: (id, text, options = {}) => request("POST", "bots/" + id + "/messages",
       { threadId: "thread-" + id, sendId: "send-" + ++sends, text, ...options }),

@@ -40,7 +40,7 @@ function fixture(cwd) {
   const frames = [], replies = [];
   const res = Object.assign(new EventEmitter(), { end() {}, write(line) { replies.push(JSON.parse(line.slice(5))); } });
   const socket = { send(data) { frames.push(JSON.parse(data)); }, close() { this.closed = true; }, closed: false };
-  const screen = { host: { origin: "http://127.0.0.1:8799", providers: [], access: { rpc: () => socket } },
+  const screen = { host: { origin: "http://127.0.0.1:8799", providers: [{ instanceId: "one" }], access: { rpc: () => socket } },
     t3ThreadId: "native", projectId: "project", current: () => ({ cwd }) };
   const channel = screenSocket(screen, res, "?orchestrationProtocol=2", () => {});
   function request(tag, payload = {}) {
@@ -95,6 +95,22 @@ for (const [tag, payload] of [
     assert.equal(socket.closed, false);
   });
 }
+
+test("the access menu offers only Ask and Auto, respecting provider limits", async () => {
+  const { request, replies, receive } = fixture();
+  await request("subscribeServerConfig");
+  const modes = ["approval-required", "full-access"];
+  for (const supportedRuntimeModes of [undefined, [...modes, "auto", "auto-accept-edits"], ["approval-required"]]) {
+    receive({ type: "snapshot", config: { settings: {}, sparseSettings: {}, providers: [{ instanceId: "one", supportedRuntimeModes }] } });
+    const { settings, sparseSettings, providers } = replies.at(-1).values[0].config;
+    // The composer hides a mode matching the client default.
+    for (const config of [settings, sparseSettings]) {
+      assert.ok(config.defaultRuntimeMode && !modes.includes(config.defaultRuntimeMode));
+    }
+    assert.deepEqual(providers[0].supportedRuntimeModes,
+      supportedRuntimeModes?.length === 1 ? ["approval-required"] : modes);
+  }
+});
 
 test("configuration does not expose accounts, endpoints or settings", async () => {
   const { request, replies, receive } = fixture();
