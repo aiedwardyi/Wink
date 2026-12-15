@@ -12,8 +12,10 @@ const enabled = ["codex", "claudeAgent", "muse"];
 const disabled = ["fx", "opencode", "kiro", "pi", "acpRegistry", "cursor", "antigravity"];
 
 export async function startHost(root, observe) {
-  const binary = existsSync(executable) ? executable : resolve(import.meta.dirname,
-    "../../../t3-join-1214/.omb-scratch", name, "t3.exe");
+  const binary = process.env.OMB_PACKAGED === "1"
+    ? join(process.env.OMB_RESOURCES_PATH, "chat", "wink-chat.exe")
+    : existsSync(executable) ? executable : resolve(import.meta.dirname,
+      "../../../t3-join-1214/.omb-scratch", name, "t3.exe");
   await verify(binary, "52c0821f746e3711fad704f3f0233b7600aca0fa8d1f8018661f9c34bec682e8");
   const cwd = join(root, "work");
   const home = join(root, "t3");

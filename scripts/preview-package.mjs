@@ -30,13 +30,16 @@ process.env.WINK_T3 = "1";
 process.env.OMB_USER_DATA = app.getPath("userData");
 process.env.OMB_DATA_DIR = path.join(app.getPath("userData"), "data");
 process.env.T3CODE_HOME = path.join(process.env.OMB_DATA_DIR, "t3");
+if (process.env.OMB_SMOKE_TEST === "1") {
+  const { guardVerifyProbeWindow } = await import("./verify-probe-bootstrap.mjs");
+  app.on("browser-window-created", (_event, window) => guardVerifyProbeWindow(window));
+}
 let SERVER_PORT = 38799;`],
     ["[8799, 18799, 28799]", "[38799, 48799, 58799]"],
-    ["OMB_PORT: String(port),", "OMB_PORT: String(port), WINK_T3_PORT: String(port),"],
     [/const BRAND = readBrandOverride\(.*\);/g, `const BRAND = { name: ${JSON.stringify(productName)}, iconPath: APP_ICON };`],
     ['app.getPath("home")', 'app.getPath("userData")'],
     ['app.isPackaged ? "Wink" : "Wink-dev"', JSON.stringify(productName)],
-    ["app.setAsDefaultProtocolClient(PACKAGE_INSTALL_SCHEME);", "void 0;"],
+    ["if (app.isPackaged && !verifyProbe) app.setAsDefaultProtocolClient(PACKAGE_INSTALL_SCHEME);", ""],
     ["app.isPackaged ? updaterBridge : undefined", "undefined"],
     ["if (!verifyProbe) registerUpdaterIpc();", ""],
     [/if \(!verifyProbe\) startUpdater\(win, .*;/g, ""],

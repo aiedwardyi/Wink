@@ -7,16 +7,8 @@ import { serveSetup } from "./isolated/http.mjs";
 import { prepareProfile } from "./isolated/profile.mjs";
 import { createSetup } from "./isolated/setup.mjs";
 
-const sessions = new WeakMap();
-
-// Only the exact object returned to the parent can reopen the prepared home.
-export function takeSetup(root, provider) {
-  const session = sessions.get(provider);
-  if (!session) return;
-  if (root !== session.root || !session.ready) throw new Error("Unverified Codex setup");
-  session.ready = false;
-  return session.profile;
-}
+import { registerSetup } from "./session.mjs";
+export { takeSetup } from "./session.mjs";
 
 export async function startLiveSetup(root, options) {
   const profile = await prepareProfile(root, options, { spawn });
@@ -34,7 +26,7 @@ export async function startLiveSetup(root, options) {
   });
   const server = await serveSetup(setup, assets, createServer);
   const session = { root, profile, ready: false };
-  sessions.set(profile.provider, session);
+  registerSetup(profile.provider, session);
   const finished = server.finished.then(done => {
     session.ready = done;
     return done;
