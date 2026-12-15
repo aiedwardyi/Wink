@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { BotChat } from "@/App";
-import { stayInThread } from "@/lib/t3-screen";
+import { stayInThread, themeScreen } from "@/lib/t3-screen";
 import { StoreProvider, useStore, type Bot } from "@/state/store";
 import { watchThread, type ThreadPicker } from "../../lab/t3/chat/shell-thread";
 
@@ -16,6 +18,59 @@ const bot: Bot = {
 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("tracks the active background across light, dark and plain themes in the same frame", () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const root = document.documentElement;
+  const original = root.dataset.skin;
+  try {
+    const doc = frame.contentDocument!;
+    for (const skin of ["astra", "astra-dark", "wink"]) {
+      root.dataset.skin = skin;
+      themeScreen(doc);
+      expect(doc.documentElement.dataset.skin).toBe(skin);
+    }
+  } finally {
+    if (original) root.dataset.skin = original;
+    else delete root.dataset.skin;
+    frame.remove();
+  }
+});
+
+const PLAYWRIGHT = process.env.PLAYWRIGHT;
+it.skipIf(!PLAYWRIGHT)("keeps the silk outside the scroll area and gives status labels a halo without a box", async () => {
+  const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  try {
+    const page = await browser.newPage();
+    const css = readFileSync("src/components/T3Screen.css", "utf8");
+    await page.setContent(`<style>${css}</style><div data-assistant-citation-viewport>
+      <div class="messages-timeline-scroll">
+        <div data-timeline-row-kind="work"><button data-work-entry-id>Memory saved</button></div>
+        <div data-timeline-row-kind="event"><span data-v2-item-type="subagent">Helper</span></div>
+        <div data-message-role="assistant"><div class="text-xs tabular-nums">Time<svg></svg></div></div>
+      </div></div>`);
+    for (const skin of ["astra", "astra-dark", "wink"]) {
+      const result = await page.evaluate((id: string) => {
+        document.documentElement.dataset.skin = id;
+        document.documentElement.style.setProperty("--background", "#101010");
+        const silk = getComputedStyle(document.querySelector("[data-assistant-citation-viewport]")!, "::before");
+        const labels = document.querySelectorAll("[data-work-entry-id], [data-v2-item-type], .tabular-nums");
+        return {
+          image: silk.backgroundImage, opacity: silk.opacity,
+          halo: [...labels].every(el => getComputedStyle(el).textShadow !== "none"),
+          clear: [...labels].every(el => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)"),
+          icons: getComputedStyle(document.querySelector("svg")!).filter.includes("drop-shadow"),
+        };
+      }, skin);
+      const astra = skin !== "wink";
+      expect(result.image.includes("dial-silk.jpg")).toBe(astra);
+      expect(result.opacity).toBe(skin === "astra-dark" ? "0.68" : "1");
+      expect(result.clear && result.halo && result.icons).toBe(astra);
+    }
+  } finally { await browser.close(); }
+});
 
 it("keeps the assigned clients mounted and leaves the transcript and composer to them", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

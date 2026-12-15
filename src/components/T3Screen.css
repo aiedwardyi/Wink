@@ -52,3 +52,39 @@ a[href^="/settings"],
 [data-wink-inner] [data-chat-composer-main-surface]:focus-within {
   border-color: color-mix(in srgb, var(--primary) 48%, var(--muted));
 }
+
+/* The viewport stays put while the timeline inside it scrolls. */
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-assistant-citation-viewport] {
+  isolation: isolate;
+  background-color: var(--background);
+}
+
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-assistant-citation-viewport]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  transform: translateZ(0);
+  background: url("../assets/dial-silk.jpg") center / 100% 100% no-repeat;
+}
+
+[data-skin="astra-dark"] [data-assistant-citation-viewport]::before {
+  filter: invert(1) hue-rotate(180deg) brightness(1.5);
+  mix-blend-mode: screen;
+  mask-image: linear-gradient(transparent, #000 28%, #000 63%, transparent 92%);
+  opacity: .68;
+}
+
+:is([data-skin="astra"], [data-skin="astra-dark"]) .messages-timeline-scroll :is(
+  [data-timeline-row-kind|="work"], [data-timeline-row-kind="working"], [data-timeline-row-kind="thinking"],
+  [data-timeline-row-kind="event"] [data-v2-item-type], [data-timeline-row-kind="turn-fold"], [data-timeline-row-kind="assistant-meta"],
+  [data-work-entry-id], [data-message-role] .text-xs.tabular-nums
+) {
+  background-color: transparent;
+  text-shadow: 0 0 1px var(--background), 0 0 2px var(--background), 0 0 4px var(--background);
+
+  svg {
+    filter: drop-shadow(0 0 1px var(--background)) drop-shadow(0 0 1px var(--background)) drop-shadow(0 0 2px var(--background));
+  }
+}
