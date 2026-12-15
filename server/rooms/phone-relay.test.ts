@@ -50,6 +50,7 @@ function app(deps: Record<string, unknown>) {
   expect(end).toBeGreaterThan(start);
   // Selected routes must stay top-level in the request handler.
   const wanted = [
+    'const signedIn =',
     'if (path.startsWith("/api/") &&', 'if (await phoneAccess.handle(', 'if (method === "GET" && path === "/api/bots")',
     'if (await joinedFileRoute(', 'if (await peopleRoute(', 'if (await hostFileRoute(', 'const joinedReply =', 'if (joinedReply)',
   ].map((prefix) => {

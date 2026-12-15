@@ -716,7 +716,8 @@ describe("linked files", () => {
   it("admits a page's grant at the server's Origin and sign-in gates", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source.includes('!originAllowedByRemote(origin, REMOTE_HOST) && !(origin === "null" && linkedFileGrant(method, path, (holder) => holder === PC_HOLDER))'), "Origin gate").toBe(true);
-    expect(source.includes("!apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)"), "sign-in gate").toBe(true);
+    expect(source).toContain("const signedIn = credentials.phoneSession || apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path);");
+    expect(source.replace(/\s+/g, " "), "sign-in gate").toContain('if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !signedIn && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER))');
   });
 
   it("refuses an unlinked path, escapes, a file outside the roots, and an unauthenticated request", async () => {
