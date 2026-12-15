@@ -37,8 +37,10 @@ function helper(scope, task) {
 }
 
 function sameChild(a, b) {
+  // A turn item can identify the child thread before T3 supplies its native reference.
   return a.origin === b.origin && a.driver === b.driver && a.providerInstanceId === b.providerInstanceId &&
-    a.childThreadId === b.childThreadId && a.nativeTaskId === b.nativeTaskId;
+    a.childThreadId === b.childThreadId && (a.nativeTaskId === b.nativeTaskId ||
+      (a.nativeTaskId === null && a.childThreadId !== null));
 }
 
 function noticeKey(task) {

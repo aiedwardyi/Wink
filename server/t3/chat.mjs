@@ -8,6 +8,7 @@ import { createConnection } from "../../lab/t3/chat/connect.ts";
 import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { history } from "./history.ts";
+import { createWorkers } from "./workers.mjs";
 import { promptWithReply } from "../replies.ts";
 
 export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
@@ -16,8 +17,14 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
   mkdirSync(folder, { recursive: true });
   const store = history(folder);
-  const binding = bindLive({ root: folder, dataDir: root, instances: host.providers });
   let runtime, connection, chat;
+  const workers = createWorkers(botId, threadId, row => chat.worker(row));
+  function attach(scope, projection) {
+    tools.bind(scope.t3ThreadId, botId, threadId);
+    workers.attach(projection, scope);
+  }
+  const binding = bindLive({ root: folder, dataDir: root, instances: host.providers,
+    onResume: (projection, scope) => attach(scope, projection) });
   const current = () => {
     const found = lookup(botId);
     if (!found || found.threadId !== threadId || found.cwd !== cwd) throw new Refusal(409, "Chat changed");
@@ -45,6 +52,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
     }
   }
   try {
+    const source = copiedHistory?.(threadId);
     connection = createConnection({
       root, draftParent: dirname(root), identity: { botId, threadId }, instances, selection: selection(),
       route: host.route, usageLimit: host.usageLimit,
@@ -59,21 +67,15 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         return host.prepare(persona + context(bot) + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
-      history: store.recover(copiedHistory && (() => copiedHistory(threadId))),
+      history: store.recover(source && (() => source)),
       command: (payload, scope) => runtime.approve(payload, scope),
       async openRuntime({ live, ...options }) {
         runtime = await openT3({ ...options, live: {
           ...live, ...binding, provider: {}, title: bot.name,
-          onThread: scope => tools.bind(scope.t3ThreadId, botId, threadId),
+          onThread: attach,
           startServer: async () => ({ ...host, cwd, access: undefined, close: async () => {} }),
         } });
-        try {
-          await runtime.resume(threadId);
-          return runtime;
-        } catch (error) {
-          await runtime.close();
-          throw error;
-        }
+        return runtime;
       },
     });
     const { chatOptions, openRuntime } = connection;
@@ -86,6 +88,14 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       store.record(frame);
       emit(frame, page);
     }, chatOptions);
+    // A pane can report before its chat reopens after a restart.
+    if (source) {
+      const saved = new Set(chat.snapshot().bots[0].messages.map(row => row.id));
+      for (const row of source) {
+        if (!saved.has(row.id) && (row.kind === "launch" || (row.kind === "note" && row.workerSessionId))) chat.launch(row);
+      }
+    }
+    await runtime.resume(threadId);
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close,

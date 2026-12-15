@@ -13,7 +13,8 @@ import { useThreadMessage } from "@/lib/message-pages";
 import { findRowSelector } from "@/lib/chat-find";
 import { usageAccount } from "@/lib/accounts";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
-import { workerRuns, workerAnchors, listedSessionId, shownWorkers } from "@/lib/worker-runs";
+import { workerAnchors, listedSessionId, shownWorkers } from "@/lib/worker-runs";
+import { chatWorkers } from "@/lib/t3-workers";
 import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { useT3Session, type T3Session } from "@/state/t3-session";
 import { SteerMarker, showSteer, useModelDividers } from "../../lab/t3/chat/view";
@@ -27,7 +28,7 @@ import { ChatPlanMeters } from "./ChatPlanMeters";
 import { UsageWaitCard } from "./UsageWaitCard";
 import { ModelPickerControl } from "./ModelPicker";
 import { BotAvatar } from "./Avatar";
-import { WorkerLine } from "./WorkerRows";
+import { WorkerRow } from "./WorkerRows";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { DeviceTag } from "./DeviceSwitcher";
 import { SignInCard } from "./SignInCard";
@@ -84,19 +85,23 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   };
   const [away, setAway] = useState(false);
   const anchor = useRef<{ height: number; top: number; first: string } | null>(null);
-  const runs = useMemo(() => workerRuns(rows), [rows]);
-  const panes = useLivePanes(bot.id, !!onOpenTerminalPane && !hidden && !!runs.length,
+  const runs = useMemo(() => chatWorkers(rows, thread?.workerHistory), [rows, thread?.workerHistory]);
+  const live = useLivePanes(bot.id, !!onOpenTerminalPane && !hidden && runs.some(run => run.sessionId),
     state.terminalPanes[bot.id]?.join("\n") ?? "", runs.map(row => row.sessionId).join("\n"), dispatch, runs);
+  const panes = runs.length ? live : null;
   const workers = useMemo(() => shownWorkers(runs, panes), [runs, panes]);
   const launches = useMemo(() => workerAnchors(workers, rows.filter(row => row.kind === "launch")), [workers, rows]);
   const question = rows.find(row => row.kind === "options" && row.card?.requestId && !row.card.answered && !row.card.dismissed);
   const request = chat.activity.requests[0] ?? question;
+  const activity = chat.activity.tools.filter(row => row.tool?.ok === undefined && row.tool?.name !== "Helper");
+  const tail = rows.findLast(row => row.kind !== "launch" && row.kind !== "note");
   const last = rows.findLast(row => row.role === "user" && row.kind === "text");
   const latest = () => {
     follow.current = true;
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     setAway(false);
   };
+  // A worker patch replaces the message array but adds no conversation content.
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
@@ -111,7 +116,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
       el.scrollTop = anchor.current.top + el.scrollHeight - anchor.current.height;
       anchor.current = null;
     } else if (follow.current) latest();
-  }, [rows, byId, chat.partial, chat.queue, request, chat.activity, hidden]);
+  }, [rows[0]?.id, tail?.id, tail?.text, chat.partial, chat.queue.length, request?.id, activity.at(-1)?.id, hidden]);
   const earlier = () => {
     const el = scroll.current;
     if (!el || !rows.length) return;
@@ -144,9 +149,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
             const worker = launches.get(row.id);
             if (worker) {
               const session = (!worker.run.botId || worker.run.botId === bot.id) && listedSessionId(worker.run, panes);
-              return <button key={row.id} data-worker-run={worker.run.id} disabled={!session || !onOpenTerminalPane || hidden}
-                className="flex min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] enabled:hover:bg-raised/50"
-                onClick={() => session && onOpenTerminalPane?.(session)}><WorkerLine {...worker} /></button>;
+              return <WorkerRow key={row.id} {...worker} live={!!session && !hidden} onOpenTerminalPane={onOpenTerminalPane} />;
             }
             if (row.kind === "activity" && row.tool?.name.startsWith("error:")) {
               if (row.tool.usageLimit) return <UsageWaitCard key={row.id} botId={bot.id} usageLimit={row.tool.usageLimit}
@@ -174,7 +177,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
               </div>
             </div>;
           })}
-          {chat.activity.tools.filter(row => row.tool?.ok === undefined && row.tool?.name !== "Helper").map(row =>
+          {activity.map(row =>
             <div key={row.id} className="text-sm text-ink-secondary">{row.tool?.summary || row.tool?.name}</div>)}
           {chat.partial && <Answer text={chat.partial} bot={bot} streaming />}
           {chat.queue.map((row, i) => <Queued key={row.queueId} row={row} index={i} chat={chat}>

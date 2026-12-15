@@ -72,6 +72,8 @@ export interface SecretRequestCardData {
 }
 
 export interface Message {
+  helper?: import("../lib/helper-record.ts").HelperRecord;
+  paneEvents?: Message[];
   trialSelection?: ModelSelection;
   verify?: import("../../shared/live-verify").VerifyCardData;
   id: string;
@@ -334,6 +336,7 @@ export interface TaskUsage {
 }
 
 export interface Bot {
+  workerHistory?: Message[];
   trialMessage?: string | null;
   id: string;
   threadId: string;

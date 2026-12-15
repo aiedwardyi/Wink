@@ -34,6 +34,7 @@ const instances = [
 
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
 import T3Chat from "./T3Chat";
+import { WorkerPage, useSharedWorkers } from "./WorkerRows";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -50,6 +51,125 @@ async function markup(element: ReturnType<typeof createElement>) {
 const SKINS = ["astra-dark", "github-dimmed", "precision", "precision-arcade", "precision-arcade-light", "glass-waves", "samurai-ink", "warp", "snow-night", "terminal", "astra", "atelier", "ledger"];
 
 describe("Wink Preview chat", () => {
+  it("keeps both sets of ten worker nodes, interleaved messages and scroll offsets through 200 changes", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    function Workers() {
+      const source = useSharedWorkers(bot.threadId);
+      return createElement(WorkerPage, { source, maximized: false, onClose: () => {} });
+    }
+    const render = () => act(async () => root.render([createElement(T3Chat, { key: "chat", bot }), createElement(Workers, { key: "list" })]));
+    const original = bot.messages;
+    const transcript: Message[] = [];
+    for (let i = 0; i < 10; i++) {
+      transcript.push({ id: "h" + i, parentId: transcript.at(-1)?.id, role: "bot", kind: "launch", at: i * 2 + 1,
+        helper: { title: "Worker " + i, driver: "codex", state: "working", model: null, prompt: null, progress: null, result: null } },
+      { id: "u" + i, parentId: "h" + i, at: i * 2 + 2, role: "user", kind: "text", text: "Message " + i });
+    }
+    bot.messages = transcript;
+    bot.activeLeafId = "u9";
+    try {
+      await render();
+      const log = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+      const list = host.querySelector<HTMLElement>("[data-worker-list] ul")!;
+      const chatRows = [...log.querySelectorAll("[data-worker-run], [data-mid]")];
+      const listed = [...list.querySelectorAll("li")];
+      expect(chatRows).toHaveLength(20);
+      expect(listed).toHaveLength(10);
+      // Simulate a reader one line above the bottom, inside the follow threshold.
+      Object.defineProperty(log, "scrollHeight", { value: 900 });
+      log.scrollTop = 580;
+      list.scrollTop = 64;
+      const removed: Node[] = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) removed.push(...record.removedNodes);
+      });
+      observer.observe(log.querySelector('[role="log"]')!, { childList: true });
+      observer.observe(list, { childList: true });
+      for (let step = 0; step < 20; step++) {
+        for (let i = 9; i >= 0; i--) {
+          const row = bot.messages[2 * i];
+          const state = step % 2 ? "working" : "waiting";
+          bot.messages = bot.messages.with(2 * i, { ...row, helper: { ...row.helper!, state, progress: "Update " + step } });
+          await render();
+          const current = [...log.querySelectorAll("[data-worker-run], [data-mid]")];
+          const workers = [...list.querySelectorAll("li")];
+          expect(current.length === 20 && current.every((node, index) => node === chatRows[index])).toBe(true);
+          expect(workers.length === 10 && workers.every((node, index) => node === listed[index])).toBe(true);
+          expect(workers[i].querySelector("[data-worker-state]")?.getAttribute("data-worker-state")).toBe(state);
+          expect(log.scrollTop).toBe(580);
+          expect(list.scrollTop).toBe(64);
+        }
+      }
+      observer.disconnect();
+      expect(removed).toHaveLength(0);
+    } finally {
+      await act(async () => root.unmount());
+      bot.messages = original;
+      bot.activeLeafId = "m2";
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("opens the live terminal from its launch even with a same-named helper", async () => {
+    const sessionId = "abc12345-1";
+    const onOpenTerminalPane = vi.fn();
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    vi.stubGlobal("ogb", { terminal: { readBot: async () => ({ panes: [{ sessionId }] }) } });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    rows.push({ id: "h", parentId: "m2", at: 3, role: "bot", kind: "launch", helper: {
+      title: "Designer", driver: "codex", state: "working", model: null, prompt: null, progress: null, result: null,
+    } }, { id: "p", parentId: "h", at: 4, role: "bot", kind: "launch", text: "Launched Designer\nSession: " + sessionId });
+    bot.activeLeafId = "p";
+    try {
+      await act(async () => root.render(createElement(T3Chat, { bot, onOpenTerminalPane })));
+      const launches = host.querySelectorAll<HTMLButtonElement>("[data-orbit-transcript] [data-worker-run] > button:not([aria-expanded])");
+      expect(launches).toHaveLength(1);
+      await act(async () => launches[0].click());
+      expect(onOpenTerminalPane).toHaveBeenCalledWith(sessionId);
+    } finally {
+      await act(async () => root.unmount());
+      rows.splice(2);
+      bot.activeLeafId = "m2";
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("lists native and delegated helpers and opens the record in either surface without a terminal", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    function Workers() {
+      const source = useSharedWorkers(bot.threadId);
+      return createElement(WorkerPage, { source, maximized: false, onClose: () => {} });
+    }
+    const helpers = (["starting", "waiting", "done"] as const).map<Message>((state, i) => ({
+      id: "worker" + i, parentId: i ? "worker" + (i - 1) : "m2", role: "bot", kind: "launch", at: 3 + i,
+      helper: { title: ["Designer", "Tester", "Reviewer"][i], driver: "codex", state, model: null,
+        prompt: null, progress: null, result: i === 2 ? "Reviewed." : null },
+    }));
+    rows.push(...helpers);
+    bot.activeLeafId = "worker2";
+    try {
+      await act(async () => root.render([createElement(T3Chat, { key: "chat", bot }), createElement(Workers, { key: "list" })]));
+      expect(host.querySelectorAll("[data-orbit-transcript] [data-worker-run]")).toHaveLength(3);
+      expect(host.querySelectorAll("[data-worker-list] li")).toHaveLength(3);
+      for (const surface of ["[data-orbit-transcript]", "[data-worker-list]"]) {
+        const button = [...host.querySelectorAll<HTMLButtonElement>(surface + " button")].find(el => el.textContent?.includes("Reviewer"));
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+        expect(host.querySelector(surface)?.textContent).toContain("Reviewed.");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      rows.splice(2);
+      bot.activeLeafId = "m2";
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers Usage and retry for a confirmed limit without the raw provider error", async () => {
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const name = "error: Claude API rate limit reached. Try again later.";

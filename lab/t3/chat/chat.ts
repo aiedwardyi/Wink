@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { isEffortLevel, type RuntimeEvent } from "../../../server/contracts.ts";
 import { isEffortOffered } from "../../../shared/model-effort.ts";
 import { sameModelSelection } from "../../../shared/model-selection.ts";
@@ -154,6 +155,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   let closed = false;
   let readAt = 0;
   const messages: Message[] = structuredClone(live?.history ?? []);
+  const paneReports = new Map<string, Message[]>();
   let latest = messages.findLast(row => row.role === "user");
   const queued = new Map<string, Attempt>();
   const receipts = new Map<string, { key: string; body: object }>();
@@ -492,17 +494,44 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
 
   return {
     stop, patch, retry, replay, profiles,
+    worker(row: Message) {
+      if (closed) return;
+      const saved = messages.find(item => item.id === row.id);
+      if (!saved) return append(row);
+      if (!saved.helper || !row.helper || isDeepStrictEqual(saved.helper, row.helper)) return;
+      saved.helper = row.helper;
+      publish({ kind: "message.patch", threadId, message: saved });
+      live?.onMessages?.(structuredClone(messages));
+    },
     peerReply(id: string, from: NonNullable<Message["from"]>, text: string) {
       if (!closed && text && !messages.some(row => row.id === id)) {
         append({ id, from, role: "bot", kind: "text", text: "@" + from.name + "\n\n" + text, at: Date.now() });
       }
     },
     launch(row: Message) {
-      if (closed || row.kind !== "launch" || row.role !== "bot" || !row.text) return;
+      if (closed || row.role !== "bot" || !row.text || messages.some(item => item.id === row.id)) return;
+      if (row.kind === "note" && row.workerSessionId) {
+        const { id, at, text, workerSessionId, workerPermission, queuedReport } = row;
+        const launch = messages.find(item => item.kind === "launch" &&
+          /^Session: (.+)$/m.exec(item.text ?? "")?.[1] === workerSessionId);
+        const reports = launch?.paneEvents ?? paneReports.get(workerSessionId) ?? [];
+        if (reports.some(report => report.id === id)) return;
+        reports.push({ id, at, role: "bot", kind: "note", text, workerSessionId, workerPermission, queuedReport });
+        // The host can deliver a fast result before the launch receipt.
+        if (!launch) {
+          paneReports.set(workerSessionId, reports);
+          return;
+        }
+        launch.paneEvents = reports;
+        publish({ kind: "message.patch", threadId, message: launch });
+        return live?.onMessages?.(structuredClone(messages));
+      }
+      if (row.kind !== "launch") return;
       const session = /^Session: (.+)$/m.exec(row.text)?.[1];
       if (!session || messages.some(item => item.kind === "launch" &&
           /^Session: (.+)$/m.exec(item.text ?? "")?.[1] === session)) return;
-      append({ id: row.id, role: "bot", kind: "launch", at: row.at, text: row.text });
+      append({ id: row.id, role: "bot", kind: "launch", at: row.at, text: row.text, paneEvents: paneReports.get(session) });
+      paneReports.delete(session);
     },
     send(body: Body, requester?: string) { return dispatch(body, requester); },
     get profile() { return profiles.find(item => item.instanceId === selected.instanceId)!; },

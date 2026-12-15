@@ -106,6 +106,7 @@ export function useT3Session(id: string, threadId: string) {
         if (message.role === "user") drop([message.sendId ?? message.id]);
         // Peer replies also arrive as bot text. Only turn.completed ends the stream.
         setBot(prev => prev && { ...prev, messages: update(prev.messages, message, kind === "message"),
+          workerHistory: prev.workerHistory && update(prev.workerHistory, message, false),
           activeLeafId: kind === "message" ? message.id : prev.activeLeafId });
       } else if (kind === "queue.cancelled") {
         drop((frame.sends ?? []).map(send => send.queueId));
