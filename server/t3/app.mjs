@@ -5,6 +5,7 @@ import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { createChat } from "./chat.mjs";
 import { createEngine } from "./engine.mjs";
 import { startHost } from "./host.mjs";
+export { prepareHost } from "./host.mjs";
 import { reason } from "./reason.mjs";
 import { openTools } from "./tools.mjs";
 import { phoneMessage, threadStarts } from "./starts.mjs";
@@ -12,6 +13,7 @@ import { savedPage } from "./history.ts";
 import { chatWriters } from "./writers.mjs";
 import { postedCard } from "../../shared/chat-cards.ts";
 import { screenRoute } from "./screen.mjs";
+import { signedOutSelection } from "./providers.mjs";
 
 function channel() {
   const listeners = new Map();
@@ -52,16 +54,23 @@ export function createApp(options, services = { openTools, startHost }) {
   const chats = new Map();
   const { write, idle, writer } = chatWriters(options);
   let closing, tools;
+  let prepared = options.prepared;
   const engine = createEngine(async contexts => {
     await options.restoreAccounts();
     // Running chats stay bound to these tools while the engine restarts.
     tools ??= await services.openTools(options.integrations);
+    if (prepared) {
+      const start = prepared;
+      prepared = undefined;
+      return start(tools.mcpServers, options.claudeAccounts, contexts, options);
+    }
     return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts, options);
   });
   async function server() {
     const current = engine.current();
     const running = await engine.get();
-    if (current === running) {
+    if (running.checking) await running.checking;
+    else if (current === running) {
       try {
         await running.refresh?.();
       } catch (error) {
@@ -181,7 +190,8 @@ export function createApp(options, services = { openTools, startHost }) {
     const query = new URLSearchParams(url.search);
     if (closing) throw new Refusal(503, "Closing");
     if (path === "screen" || path.startsWith("screen/")) {
-      return screenRoute(req, res, url, owner, options.lookup, getChat);
+      return screenRoute(req, res, url, owner, options.lookup, getChat, engine.current,
+        bot => signedOutSelection((bot.pendingModelSelection ?? bot.modelSelection).instanceId, options));
     }
     if (!owner) throw new Refusal(403, "Access denied");
     if (path === "instances" && method === "GET") {

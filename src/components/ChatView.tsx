@@ -1023,7 +1023,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const unverified = signInEngine && bot.modelSelection.mode === "automatic" &&
     signInEngine.snapshot.state === "available" &&
     !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
-  const showSignIn = signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
+  const showSignIn = !offline && signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
     (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);

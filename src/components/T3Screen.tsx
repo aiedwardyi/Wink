@@ -56,16 +56,27 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
   const [picker, setPicker] = useState<ThreadPicker>();
   const [error, setError] = useState("");
   const skin = useSkin();
+  const { state } = useStore();
+  const connected = state.instances.some(instance =>
+    (instance.instanceId === bot.modelSelection.instanceId || instance.accountOf === bot.modelSelection.instanceId) &&
+    instance.snapshot.authenticated === true);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     chatScreen(bot.id, signal).then(value => {
-      if (!signal.aborted) setScreen(value);
+      if (signal.aborted) return;
+      setError("");
+      setScreen(previous => previous?.url === value?.url && previous !== undefined ? previous : value);
+      if (!value) {
+        setDoc(undefined);
+        setReady(false);
+        setPicker(undefined);
+      }
     }).catch(error => {
       if (!signal.aborted) setError(error.message);
     });
     return () => controller.abort();
-  }, [bot.id, bot.modelSelection.instanceId, bot.modelSelection.model]);
+  }, [bot.id, bot.modelSelection.instanceId, bot.modelSelection.model, connected]);
 
   useLayoutEffect(() => {
     if (!doc || !screen) return;

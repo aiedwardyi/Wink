@@ -114,7 +114,7 @@ async function launch(root, browser, profile) {
     servingEnv: { TRIAL_SERVER: "1", NODE_OPTIONS: env.NODE_OPTIONS + " --allow-net --allow-child-process" } });
 }
 
-export async function launchConfigured({ root, port, env, cwd, browser, profile, executable, servingEnv, attach }) {
+export async function launchConfigured({ root, port, env, cwd, browser, profile, executable, servingEnv, attach, beforeLaunch }) {
   const state = join(root, "t3/userdata/server-runtime.json");
   const origin = "http://127.0.0.1:" + port;
 
@@ -159,16 +159,20 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
   };
   const revoke = session => command(["auth", "session", "revoke", session.sessionId]);
   let observer = await issue();
-  let client = await issue("--subject", "mcp-client", "--scope", "orchestration:operate")
-    .catch(async error => { await revoke(observer); throw error; });
   const issueWeb = () => issue("--subject", "trial-browser", "--scope", "orchestration:operate");
-  let web = browser === true
-    ? await issueWeb()
-      .catch(async error => {
-        try { await revoke(client); } finally { await revoke(observer); }
-        throw error;
-      })
-    : undefined;
+  // The first issue initializes a new profile. The remaining clients are independent.
+  const [commands, page] = await Promise.allSettled([
+    issue("--subject", "mcp-client", "--scope", "orchestration:operate"),
+    browser === true ? issueWeb() : undefined,
+  ]);
+  if (commands.status === "rejected" || page.status === "rejected") {
+    const issued = [observer];
+    for (const result of [commands, page]) if (result.status === "fulfilled" && result.value) issued.push(result.value);
+    await Promise.allSettled(issued.map(revoke));
+    throw commands.status === "rejected" ? commands.reason : page.reason;
+  }
+  let client = commands.value;
+  let web = page.value;
   async function accepted({ token }) {
     const response = await Promise.race([
       fetch(origin + "/api/auth/session", {
@@ -193,10 +197,16 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
   }
   let controller;
   const issueController = () => issue("--subject", "trial-stop", "--scope", "orchestration:operate");
+  function prepareControl() {
+    if (closed) return;
+    if (controller) return controller;
+    const held = controller = issueController();
+    held.catch(() => { if (controller === held) controller = undefined; });
+    return held;
+  }
   async function control(use) {
     if (closed) throw new Error("Trial closed");
-    const held = controller ??= issueController();
-    held.catch(() => { if (controller === held) controller = undefined; });
+    const held = prepareControl();
     if (!await accepted(await held) && controller === held && !closed) controller = issueController();
     const grant = await controller;
     if (closed) throw new Error("Trial closed");
@@ -261,6 +271,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
     }
   }
   try {
+    await beforeLaunch?.();
     server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
       "--auto-bootstrap-project-from-cwd"], true);
     attach?.(server.child);
@@ -280,7 +291,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
           throw new Error("Unexpected T3 server identity");
         }
         const addProject = path => command(["project", "add", "--base-dir", env.T3CODE_HOME, path]);
-        return { origin, token: client.token, readToken: observer.token, access, control, renew, close, closed: server.closed, cwd,
+        return { origin, token: client.token, readToken: observer.token, access, control, prepareControl, renew, close, closed: server.closed, cwd,
           ...(attach && { addProject }) };
       }
       await delay(40);

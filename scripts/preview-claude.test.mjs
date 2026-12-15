@@ -8,7 +8,10 @@ import { startHost } from "../server/t3/host.mjs";
 // oxlint-disable-next-line anti-slop/no-module-mocking -- stop at the packaged binary boundary.
 vi.mock("../lab/t3/runtime/release.mjs", () => ({ scratch: dirname(testHome()), executable: "fake", name: "fake", verify: async () => {} }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- no engine or account processes in this test.
-vi.mock("../lab/t3/runtime/host.mjs", () => ({ freePort: async () => 0, launchConfigured: async () => ({ close() {} }) }));
+vi.mock("../lab/t3/runtime/host.mjs", () => ({ freePort: async () => 0, launchConfigured: async ({ beforeLaunch }) => {
+  await beforeLaunch();
+  return { close() {} };
+} }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- exercise dispatch through the native model selection without running a CLI.
 vi.mock("../lab/t3/runtime.mjs", () => ({
   openT3: async ({ live, onEvent }) => ({

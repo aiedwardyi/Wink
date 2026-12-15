@@ -10,7 +10,9 @@ import type { chatCards } from "./cards.ts";
 
 type ChatBot = { id: string; threadId: string; name: string; cwd: string; modelSelection: object };
 
+export function prepareHost(root: string): (servers: object, accounts: () => ReturnType<typeof claudeAccounts>, contexts: Map<string, object>, options: object) => Promise<object>;
 export function createApp(options: {
+  prepared?: ReturnType<typeof prepareHost>;
   root: string;
   record?: ChatRecord;
   writers?: Map<string, string>;
