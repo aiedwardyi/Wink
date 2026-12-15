@@ -8080,7 +8080,7 @@ configureRoomAsks({
   endSession: async (ask) => { const bot = store.bot(ask.botId); await (bot && botAccounts.instance(bot, ask.threadId)?.adapter.endSession?.(ask.threadId)); },
   alert: roomAlert,
 });
-configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
+configureRoomDoor({ store, mintRoomCode: () => phoneAccess.mintRoomCode(true), hostName: () => cfg.profile?.name?.trim() || "The host", turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
 sweepRoomFiles(store.groups);
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },

@@ -1,13 +1,15 @@
 // Room creation and details share the same bot rows.
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import type { Bot } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { BotModelLine } from "./BotModelLine";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
+import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { answerOrderKey, answerOrderVars } from "@/lib/room-members";
+import type { BotsDraft } from "./RoomDetailsBots";
 
 const FILTER_FROM = 8;
 
@@ -17,6 +19,8 @@ export function BotPickerList({
   onToggle,
   emptyHint,
   ordered = false,
+  locked,
+  disabled = false,
 }: {
   bots: Bot[];
   picked: Set<string>;
@@ -25,6 +29,9 @@ export function BotPickerList({
   emptyHint: string;
   /** label each ticked bot with its place in the tick order */
   ordered?: boolean;
+  /** already in: shown ticked, not untickable here */
+  locked?: ReadonlySet<string>;
+  disabled?: boolean;
 }) {
   const { t, locale } = useI18n();
   const [query, setQuery] = useState("");
@@ -50,7 +57,9 @@ export function BotPickerList({
       {shown.map((b) => (
         <button
           key={b.id}
+          type="button"
           onClick={() => onToggle(b.id)}
+          disabled={disabled || locked?.has(b.id)}
           role="checkbox"
           aria-checked={picked.has(b.id)}
           className={cn("flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left", MENU_ITEM_HOVER)}
@@ -78,6 +87,51 @@ export function BotPickerList({
         </button>
       ))}
     </div>
+    </>
+  );
+}
+
+/** Add bot's list: a tap only ticks a bot, and Add sends the ticked ones once. `save` resolves false to keep the list open. */
+export function AddBotPicker({ bots, members = [], draft, emptyHint, save, children }: {
+  bots: Bot[];
+  members?: readonly string[];
+  draft: BotsDraft;
+  emptyHint: string;
+  save: (ids: string[]) => boolean | Promise<boolean>;
+  children?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const { picked, setPicked, setAdding } = draft;
+  const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const locked = new Set(members);
+  const ids = picked.filter((id) => !locked.has(id) && bots.some((b) => b.id === id));
+  const add = async () => {
+    if (sending.current || !ids.length) return;
+    sending.current = true;
+    setBusy(true);
+    try {
+      if (await save(ids)) setAdding(false);
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <BotPickerList bots={bots} picked={new Set([...members, ...ids])} locked={locked} disabled={busy} emptyHint={emptyHint}
+        onToggle={(id) => setPicked((old) => (old.includes(id) ? old.filter((each) => each !== id) : [...old, id]))} />
+      {children}
+      {bots.length > 0 && (
+        <div className="mt-2 flex justify-end gap-2">
+          <button type="button" onClick={() => setAdding(false)} disabled={busy} className="rounded-lg px-3 py-1.5 text-[13px] font-medium text-ink-secondary hover:text-ink">
+            {t("groupWizard.cancel")}
+          </button>
+          <button type="button" data-confirm-add-bots onClick={() => void add()} disabled={busy || !ids.length} className={cn("rounded-lg px-3 py-1.5 text-[13px] font-semibold disabled:opacity-40", PRIMARY_BUTTON)}>
+            {t("chrome.add")}
+          </button>
+        </div>
+      )}
     </>
   );
 }

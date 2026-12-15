@@ -9,12 +9,10 @@ import { useStore } from "@/state/store";
 
 import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
-import { BotPickerList } from "./BotPickerList";
+import { AddBotPicker } from "./BotPickerList";
 import type { BotsDraft } from "./RoomDetailsBots";
 import { RemoveBotButton, useRemoveBotConfirm, type AskedRemove } from "./RemoveBotConfirm";
 import { OwnBots, SUB_ROW } from "./RoomRoster";
-
-const NONE = new Set<string>();
 
 /** `remove` comes from useRemoveBotConfirm, so Remove always asks first. */
 export function BotRow({ bot, label, sub = false, remove }: { bot: RoomBotLook & { id: string }; label: string; sub?: boolean; remove?: AskedRemove }) {
@@ -56,12 +54,23 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
   const mine = room.myBots ?? [];
   const choices = state.bots.filter((bot) => !bot.hidden && !mine.some((added) => added.botId === bot.id));
   const onProblem = (cause?: unknown) => setProblem(cause instanceof Error && cause.message === "someone in this room already has that name" ? "teamRoom.botNameTaken" : "errors.request");
-  const add = (botId: string) => {
-    setPicking(false);
+  // one at a time, so a failure keeps only the bots not yet in ticked for Add again
+  const add = async (ids: string[]) => {
     setProblem(null);
-    void addMyBot(room.roomId, botId).catch(onProblem);
+    for (const id of ids) {
+      try {
+        await addMyBot(room.roomId, id);
+      } catch (cause) {
+        onProblem(cause);
+        return false;
+      }
+      draft.setPicked((old) => old.filter((each) => each !== id));
+    }
+    return true;
   };
-  const removable = (bot: { id: string; name: string }) => (mine.some((own) => own.id === bot.id) ? ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(onProblem)) : undefined);
+  // the owner, on any of their PCs, takes out anyone's; the host PC's own bots stay its to change
+  const owner = room.status === "joined" && Boolean(room.me.host);
+  const removable = (bot: { id: string; name: string }) => (mine.some((own) => own.id === bot.id) || (owner && room.state?.teamBots?.some((each) => each.id === bot.id)) ? ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(onProblem)) : undefined);
   const addButton = room.status === "joined" && (
     <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent-text hover:brightness-110">
       + {t("groupWizard.addBot")}
@@ -80,7 +89,7 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
           {addButton && <li className={DETAILS_ROW}>{addButton}</li>}
         </ul>
       )}
-      {picking && <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}><BotPickerList bots={choices} picked={NONE} onToggle={add} emptyHint={t("teamRoom.noBotsToAdd")} /></div>}
+      {picking && <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}><AddBotPicker bots={choices} draft={draft} save={add} emptyHint={t("teamRoom.noBotsToAdd")} /></div>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
       {dialog}
     </>

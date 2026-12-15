@@ -248,6 +248,7 @@ export interface Group {
 
 /** A teammate's own bot in a team room; it runs on its owner's PC. */
 export interface TeamBot {
+  portrait?: string;
   id: string;
   name: string;
   color: string;

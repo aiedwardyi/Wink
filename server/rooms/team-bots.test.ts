@@ -14,6 +14,7 @@ import { hostedSend } from "./send.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const HOST = "abcdefghijklmnop.wink.test";
+const PORTRAIT = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
 
 let server: Server;
 let port = 0;
@@ -136,6 +137,34 @@ describe("teammates' own bots", () => {
     const { state } = (await call(room("snapshot?with=bots"), "GET", peter.key)).body;
     expect(state.teamBots.map((bot: { mascotStyle?: string }) => bot.mascotStyle)).toEqual(["icon-11", undefined]);
     expect(state.bots).toEqual([{ id: wink, name: "Wink", color: "purple", mascotStyle: "icon-21" }]);
+  });
+
+  it("keeps a bot's picture off the limit names share", async () => {
+    const peter = await join("Peter");
+    const ids: string[] = [];
+    for (let n = 1; n <= 5; n++) ids.push((await call(room("bots"), "POST", peter.key, { name: `Bot ${n}` })).body.bot.id);
+    for (let n = 1; n <= 5; n++) expect((await call(room("name"), "POST", peter.key, { name: `Peter ${n}` })).status).toBe(200);
+    for (const id of ids) expect((await call(room("bot-look"), "POST", peter.key, { id, portrait: PORTRAIT })).status).toBe(200);
+  });
+
+  it("keeps a bot's picture and drops a pick it can't read", async () => {
+    const peter = await join("Peter");
+    const bot = (await call(room("bots"), "POST", peter.key, { name: "Pete-Coder", color: "teal", mascotStyle: "icon-11" })).body.bot;
+    for (const mascotStyle of ["", "icon-999"]) expect((await call(room("bot-look"), "POST", peter.key, { id: bot.id, mascotStyle, portrait: PORTRAIT })).status).toBe(200);
+    expect((await call(room("snapshot?with=bots"), "GET", peter.key)).body.state.teamBots).toEqual([{ id: bot.id, name: "Pete-Coder", color: "teal", owner: peter.id, portrait: PORTRAIT }]);
+  });
+
+  it("takes only a WebP picture with its real signature", async () => {
+    const peter = await join("Peter");
+    const bot = (await call(room("bots"), "POST", peter.key, { name: "Pete-Coder" })).body.bot;
+    const [prefix, data] = PORTRAIT.split(",") as [string, string];
+    const forged = (at: number, value: number) => {
+      const bytes = Buffer.from(data, "base64");
+      bytes[at] = value;
+      return `${prefix},${bytes.toString("base64")}`;
+    };
+    for (const portrait of [forged(3, 0x44), forged(20, 0xd1), forged(23, 0)]) expect((await call(room("bot-look"), "POST", peter.key, { id: bot.id, portrait })).status).toBe(400);
+    expect((await call(room("bot-look"), "POST", peter.key, { id: bot.id, portrait: PORTRAIT })).status).toBe(200);
   });
 
   it("caps each person at five bots", async () => {

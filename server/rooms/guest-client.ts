@@ -8,6 +8,7 @@ import type { Readable } from "node:stream";
 import { z } from "zod";
 
 import { handsOff } from "../../shared/bot-chain.ts";
+import { PORTRAIT_BYTES } from "../../shared/room-portrait.ts";
 import { hostFor, LABEL_RE, labelFromHost, ROOM_CODE_RE } from "../../shared/relay-protocol.ts";
 import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step.ts";
 import { cleanRoomText, roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
@@ -112,7 +113,7 @@ const stateSchema = z.object({
   hostSeats: z.array(id).optional(),
   people: z.array(personSchema.extend({ works: z.boolean().optional() })).max(100),
   bots: z.array(z.object({ id, name, color: z.string().max(64), mascotStyle: z.string().max(64).optional() })).max(100).default([]),
-  teamBots: z.array(z.object({ id, name, color: z.string().max(64), owner: id, mascotStyle: z.string().max(64).optional() })).max(200).optional(),
+  teamBots: z.array(z.object({ id, name, color: z.string().max(64), owner: id, portrait: z.string().max(PORTRAIT_BYTES).optional(), mascotStyle: z.string().max(64).optional() })).max(200).optional(),
 });
 const joinSchema = z.object({ roomId: id, person: meSchema, key: z.string().regex(/^wkg_[A-Za-z0-9_-]{43}$/), code: z.string().regex(CODE).optional() });
 const snapshotSchema = z.object({ head: z.number().int().nonnegative(), entries: z.array(entrySchema).max(1_000), state: stateSchema });
@@ -509,6 +510,40 @@ export class GuestClient {
     saveMyRoomBot(roomId, bot.data.bot.id, botId);
     this.changed(roomId);
     return { ok: true, value: bot.data.bot };
+  }
+
+  /** This PC's bot's picture and pick, sent again whenever its owner changes them. */
+  async updateLook(roomId: string, id: string, look: { mascotStyle?: string; portrait?: string }): Promise<GuestResult<boolean>> {
+    const creds = joinedKey(roomId);
+    if (!creds || !myRoomBots(roomId).some((bot) => bot.id === id)) return failed(404, "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/bot-look`, creds.key, JSON.stringify({ id, mascotStyle: look.mascotStyle, portrait: look.portrait }));
+    return reply.ok ? { ok: true, value: true } : reply;
+  }
+
+  /** The owner's Invite from this PC: the host hands back the room's code. */
+  async invite(roomId: string): Promise<GuestResult<{ code: string; short?: string }>> {
+    const creds = joinedKey(roomId);
+    if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/invites`, creds.key, "{}");
+    if (!reply.ok) {
+      if (reply.status === 401) this.end(roomId, creds.key);
+      return reply;
+    }
+    const code = z.object({ code: z.string().regex(CODE), short: z.string().regex(ROOM_CODE_RE).optional() }).safeParse(reply.value);
+    if (!code.success || CODE.exec(code.data.code)?.[1] !== creds.relayHost) return unavailable();
+    return { ok: true, value: code.data };
+  }
+
+  /** The owner's Remove from this PC. */
+  async removePerson(roomId: string, personId: string): Promise<GuestResult<boolean>> {
+    const creds = joinedKey(roomId);
+    if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/people/${personId}/remove`, creds.key, "{}");
+    if (!reply.ok) {
+      if (reply.status === 401) this.end(roomId, creds.key);
+      return reply;
+    }
+    return { ok: true, value: true };
   }
 
   async removeBot(roomId: string, id: string): Promise<GuestResult<boolean>> {
