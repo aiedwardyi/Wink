@@ -11,13 +11,11 @@ import * as db from "../message-db.ts";
 import { createMediaIndex } from "../media-index.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { Store, type Message } from "../store.ts";
-import { removeTempDir } from "../testing/cleanup.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { createThreadRoutes } from "../thread-routes.ts";
 import { chatFolder, history, recoverChatRecords } from "./history.ts";
 
 const selection = () => ({ instanceId: "codex", model: "test" });
-const roots: string[] = [];
 const sessions = new Set<{ close(): void }>();
 function open(store: Store, threadId: string) {
   const folder = chatFolder(DATA_DIR, threadId);
@@ -39,11 +37,10 @@ function fixture() {
 const row = (id: string, role: Message["role"], parentId: string | null = null): Message =>
   ({ id, role, parentId, at: Date.now(), kind: "text", text: "orchard " + id });
 
-afterEach(async () => {
+afterEach(() => {
   for (const session of sessions) close(session);
   db.closeMessageDb();
   removeTestData(DATA_DIR);
-  for (const path of roots.splice(0)) await removeTempDir(path);
 });
 
 it("1 copies rows, edits and stops by id without notifying any turn or wake listener", async () => {
@@ -156,7 +153,6 @@ it("2 a backup restores the selected head, original ids, quote and picture refer
   mkdirSync(join(DATA_DIR, "attachments"), { recursive: true });
   writeFileSync(join(DATA_DIR, "attachments", "chart.png"), "synthetic");
   const dir = mkdtempSync(join(testHome(), "record-backup-"));
-  roots.push(dir);
   await writeBackup({ dataDir: DATA_DIR, dir, maxBytes: BACKUP_MAX_BYTES, syncFolders: [], now: Date.now() });
   const [entry] = listBackups(dir);
   const saved = readBackupBot(entry.path, bot.id)!.threads[0];
