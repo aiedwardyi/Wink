@@ -12,7 +12,7 @@ const connect = z.object({ id: z.string().uuid(), data: z.string().max(4096) });
 const send = connect.extend({ data: z.array(z.string()).min(1).max(512) });
 
 async function get(host, path) {
-  const response = await fetch(host.origin + path, { redirect: "error", signal: AbortSignal.timeout(15000) });
+  const response = await fetch(host.origin + path, { redirect: "error", signal: AbortSignal.timeout(60000) });
   if (!response.ok) throw new Refusal(404, "Chat resource unavailable");
   return response;
 }

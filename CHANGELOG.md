@@ -2,6 +2,13 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.337] - 2026-12-15
+
+### Fixed
+- Chats with Gemini bots open on the new chat engine.
+- Chats open on slower PCs, when a bot's folder is missing, and when bots use many folders.
+- A chat that cannot reach its model still shows its messages and the model menu.
+
 ## [1.0.336] - 2026-12-15
 
 ### Added

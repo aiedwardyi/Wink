@@ -39,7 +39,7 @@ export async function hostCatalog(server, read = readSnapshot) {
     throw new Error("T3 host unavailable");
   }
   const result = Promise.withResolvers();
-  const timeout = setTimeout(() => result.reject(new Error("T3 host catalog timed out")), 15000);
+  const timeout = setTimeout(() => result.reject(new Error("T3 host catalog timed out")), 60000);
   const fail = () => result.reject(invalid());
   let ready = false;
   let current;

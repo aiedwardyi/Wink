@@ -10,6 +10,9 @@ import { nativeHistory } from "../compare/native-history.ts";
 import { createProfile } from "./profile.mjs";
 import { takeSetup } from "../setup/live.mjs";
 
+// A virus scan on a slow laptop can hold each start of the engine for many seconds. Only a stuck one is ended.
+const patience = 120000;
+
 export async function freePort() {
   const server = createServer();
   server.listen(0, "127.0.0.1");
@@ -136,7 +139,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
 
   async function command(args) {
     const cli = run(args);
-    const timer = setTimeout(() => cli.child.kill(), 15000);
+    const timer = setTimeout(() => cli.child.kill(), patience);
     try {
       const code = await cli.closed;
       if (code !== 0) throw cli.failure();
@@ -176,7 +179,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
   async function accepted({ token }) {
     const response = await Promise.race([
       fetch(origin + "/api/auth/session", {
-        headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(5000),
+        headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(30000),
       }),
       server.closed.then(() => { throw new Error("T3 server exited"); }),
     ]);
@@ -227,7 +230,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
     history: nativeHistory(origin, authorization),
     async session() {
       const response = await fetch(origin + "/api/auth/session", {
-        headers: authorization(), redirect: "error", signal: AbortSignal.timeout(5000),
+        headers: authorization(), redirect: "error", signal: AbortSignal.timeout(30000),
       });
       if (!response.ok) throw new Error("Trial browser session refused");
       const state = await response.json();
@@ -275,7 +278,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
     server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
       "--auto-bootstrap-project-from-cwd"], true);
     attach?.(server.child);
-    const until = Date.now() + 20000;
+    const until = Date.now() + patience;
     while (Date.now() < until) {
       if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) throw server.failure();
       const data = await readFile(state, "utf8").catch(error => {
@@ -290,9 +293,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
         if (info.pid !== server.child.pid || info.origin !== origin || info.serverVersion !== "0.1.16") {
           throw new Error("Unexpected T3 server identity");
         }
-        const addProject = path => command(["project", "add", "--base-dir", env.T3CODE_HOME, path]);
-        return { origin, token: client.token, readToken: observer.token, access, control, prepareControl, renew, close, closed: server.closed, cwd,
-          ...(attach && { addProject }) };
+        return { origin, token: client.token, readToken: observer.token, access, control, prepareControl, renew, close, closed: server.closed, cwd };
       }
       await delay(40);
     }

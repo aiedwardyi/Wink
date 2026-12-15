@@ -32,13 +32,13 @@ registerHooks({
         "const catalog = globalThis.winkTestCatalog ? globalThis.winkTestCatalog(() => providers.refresh()) : providers.refresh();");
       return { ...result, source };
     }
+    if (url.endsWith("/lab/t3/runtime/folders.mjs")) {
+      const create = 'return await tools.call("t3_project_create",';
+      return { ...result, source: replaced(result.source.toString(), create,
+        create.replace("return await", "if (globalThis.winkTestFolderTaken) await") + " { title: \"Taken\", workspaceRoot: cwd });\n    " + create) };
+    }
     if (url.endsWith("/lab/t3/runtime/host.mjs")) {
       let source = result.source.toString().replace('"--ttl", "1h", ', "");
-      source = replaced(source, "const addProject = path => command(", `const addProject = async path => {
-        if (globalThis.winkTestFolderTaken) await addOnce(path);
-        return addOnce(path);
-      };
-      const addOnce = path => command(`);
       return { ...result, source: replaced(source, '"--json", ...args]',
         '...(process.env.WINK_TEST_TTL ? ["--ttl", process.env.WINK_TEST_TTL] : []), "--json", ...args]') };
     }

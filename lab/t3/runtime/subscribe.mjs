@@ -3,7 +3,7 @@ import { threadProjection } from "./projection.mjs";
 export async function subscribe({ origin, readToken }, failed) {
   const response = await fetch(origin + "/api/auth/websocket-ticket/rpc", {
     method: "POST", headers: { authorization: "Bearer " + readToken },
-    redirect: "error", signal: AbortSignal.timeout(5000),
+    redirect: "error", signal: AbortSignal.timeout(30000),
   });
   if (!response.ok) throw new Error("T3 refused the read-only subscription");
   const { ticket } = await response.json();
@@ -75,7 +75,7 @@ export async function subscribe({ origin, readToken }, failed) {
   }
 
   async function bounded(promise) {
-    const timeout = setTimeout(() => close(new Error("T3 subscription timed out")), 10000);
+    const timeout = setTimeout(() => close(new Error("T3 subscription timed out")), 60000);
     try {
       await promise;
     } finally {

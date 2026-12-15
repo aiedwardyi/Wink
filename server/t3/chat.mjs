@@ -14,6 +14,7 @@ import { sameModelSelection } from "../../shared/model-selection.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
 import { nativeFrame, nativeTurns, routeSelection } from "./screen-turns.mjs";
 import { screenHistory } from "./screen-history.mjs";
+import { reason } from "./reason.mjs";
 
 export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights, media }) {
   const { id: botId, threadId } = bot;
@@ -127,7 +128,13 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         if (!initial || !model || host.display?.some(p => p.instanceId === instanceId && p.snapshot.state === "unavailable")) {
           return { unavailable: true };
         }
-        const scope = await runtime.resume(threadId, { instanceId: initial, model, effort });
+        let scope;
+        try { scope = await runtime.resume(threadId, { instanceId: initial, model, effort }); } catch (error) {
+          if (error instanceof Refusal) throw error;
+          // The saved conversation and its model picker stay usable when the engine cannot open this model or folder.
+          console.warn("Chat opened without its engine:", reason(error));
+          return { unavailable: true };
+        }
         const saved = screenHistory(scope.t3ThreadId, store.earlier(chat.snapshot().bots[0].messages));
         return { ...scope, saved, media, get host() { return getHost(); }, current, async reconnect() {
           const active = await runtime.resume(threadId);

@@ -4,6 +4,7 @@ import { bindConsent, dispatch as dispatchCommand } from "./live/bind-consent.mj
 import { activeSnapshot, prepareMessage, receipt, restore, sameSelection, scopeFor, select,
   validateLive, validId } from "./live/route.mjs";
 import { stopForChat, withCommands } from "./runtime/control.mjs";
+import { projectFor } from "./runtime/folders.mjs";
 import { startServer } from "./runtime/host.mjs";
 import { createLink } from "./runtime/link.mjs";
 import { observe } from "./runtime/projection.mjs";
@@ -123,15 +124,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       if (server.renew) server = { ...server, ...await server.renew(requested) };
     }
     tools = await session(server);
-    const findProject = async () => (await tools.call("t3_project_list", {})).projects.find(entry => entry.workspaceRoot === server.cwd);
-    let project = await findProject();
-    if (!project && live && server.addProject) {
-      // The engine refuses a folder that another chat added in the meantime. That project is the one to use.
-      const refused = await server.addProject(server.cwd).then(() => undefined, error => error);
-      project = await findProject();
-      if (!project && refused) throw refused;
-    }
-    if (!validId(project?.id) || (projectId && project.id !== projectId)) throw new Error("Missing isolated T3 project");
+    const project = await projectFor(tools, server, projectId);
+    if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
     live?.onProject?.(projectId);
     const feed = streams = await subscribe(server, link ? link.dropped : failed);
