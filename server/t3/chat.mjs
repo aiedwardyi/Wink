@@ -8,6 +8,7 @@ import { createConnection } from "../../lab/t3/chat/connect.ts";
 import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { history } from "./history.ts";
+import { promptWithReply } from "../replies.ts";
 
 export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
   const { instances } = host;
@@ -52,10 +53,11 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       loadBot: scope => ({ ...current(), ownerId: scope.ownerId }),
       loadMembership: scope => ({ ...scope, allowed: current().threadId === scope.threadId }),
       loadMemory: () => [],
-      prepareProvider(persona, text) {
+      prepareProvider(persona, text, replyToId) {
         const bot = current();
         pin(bot);
-        return host.prepare(persona + context(bot) + "\n\n[Now reply to the user's latest message:]\n", text);
+        const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
+        return host.prepare(persona + context(bot) + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
       history: store.recover(copiedHistory && (() => copiedHistory(threadId))),
       command: (payload, scope) => runtime.approve(payload, scope),
@@ -87,6 +89,13 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close,
+      react(messageId, emoji, by) {
+        const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
+        if (!message) return null;
+        store.react(message, emoji, by);
+        emit({ kind: "message.patch", threadId, message });
+        return message;
+      },
       patch(body) {
         const { bot } = chat.patch(body);
         if (body.modelSelection) store.select(bot.pendingModelSelection ?? bot.modelSelection);

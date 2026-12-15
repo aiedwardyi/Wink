@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientId, request } from "@/lib/api-request";
 import { openLiveEvents } from "@/lib/live-events";
+import { restoreReplyDraft, useReplyDraft } from "@/lib/drafts";
 import { useActivityFeed } from "../../lab/t3/chat/activity";
 import type { RuntimeEvent } from "../../server/contracts";
 import type { Action, AppState, Bot, InstanceInfo, Message } from "./store-types";
@@ -9,7 +10,8 @@ type Queue = AppState["pendingQueued"][string];
 type Snapshot = { bots: Bot[]; queued?: AppState["pendingQueued"]; cursor?: string };
 type Frame = { kind: string; bot?: Bot; threadId?: string; message?: Message;
   event?: RuntimeEvent; sends?: Queue; seq?: number };
-type Draft = { id?: string; sendId: string; text: string };
+type Draft = { id?: string; sendId: string; text: string; replyToId?: string };
+const empty: Message[] = [];
 
 // ACP is a shared transport. Give the picker its provider mark without
 // changing the instanceId or model slug sent back to the runtime.
@@ -22,14 +24,16 @@ function call(path: string, data?: object, method = data ? "POST" : "GET", targe
       ...(target && { "x-trial-message": target }) } });
 }
 
-function update(rows: Message[], message: Message) {
+function update(rows: Message[], message: Message, append: boolean) {
   const index = rows.findIndex(row => row.id === message.id);
-  return index < 0 ? [...rows, message] : rows.with(index, message);
+  if (index < 0) return append ? [...rows, message] : rows;
+  return rows.with(index, message);
 }
 
 export function useT3Session(id: string, threadId: string) {
   const base = "bots/" + encodeURIComponent(id);
   const [bot, setBot] = useState<Bot>();
+  const reply = useReplyDraft(threadId, `bot:${id}:${threadId}`, bot?.messages ?? empty);
   const [instances, setInstances] = useState<InstanceInfo[]>([]);
   const [queue, setQueue] = useState<Queue>([]);
   const [partial, setPartial] = useState("");
@@ -60,13 +64,14 @@ export function useT3Session(id: string, threadId: string) {
     const held: Draft[] = (await call(path).catch(() => null))?.drafts ?? [];
     const seen = new Set(current.current.seen);
     if (skip) seen.add(skip);
-    const texts = [];
+    const drafts: Draft[] = [];
     for (const row of [...returned, ...held]) {
       if (!row.sendId || seen.has(row.sendId) || !row.text?.trim()) continue;
       seen.add(row.sendId);
-      texts.push(row.text);
+      drafts.push(row);
     }
-    if (texts.length || skip) write([...texts, current.current.text].filter(Boolean).join("\n\n"), [...seen].slice(-512));
+    if (drafts.length === 1 && drafts[0].replyToId && !current.current.text) restoreReplyDraft(threadId, drafts[0].replyToId);
+    if (drafts.length || skip) write([...drafts.map(row => row.text), current.current.text].filter(Boolean).join("\n\n"), [...seen].slice(-512));
     const ids = held.filter(row => seen.has(row.sendId)).map(row => row.id);
     if (ids.length) await call(path + "/ack", { ids }).catch(() => {});
   }, [write]);
@@ -100,7 +105,7 @@ export function useT3Session(id: string, threadId: string) {
       } else if ((kind === "message" || kind === "message.patch") && message) {
         if (message.role === "user") drop([message.sendId ?? message.id]);
         // Peer replies also arrive as bot text. Only turn.completed ends the stream.
-        setBot(prev => prev && { ...prev, messages: update(prev.messages, message),
+        setBot(prev => prev && { ...prev, messages: update(prev.messages, message, kind === "message"),
           activeLeafId: kind === "message" ? message.id : prev.activeLeafId });
       } else if (kind === "queue.cancelled") {
         drop((frame.sends ?? []).map(send => send.queueId));
@@ -168,23 +173,28 @@ export function useT3Session(id: string, threadId: string) {
     finally { busy.current = false; setSaving(false); }
   }
 
-  async function send(text: string, after: boolean) {
-    const body = await call(base + "/messages", { threadId: thread.current, text, sendId: crypto.randomUUID(), deliver: after ? "after" : undefined });
+  async function send(text: string, after: boolean, replyToId?: string) {
+    const body = await call(base + "/messages", { threadId: thread.current, text, replyToId, sendId: crypto.randomUUID(), deliver: after ? "after" : undefined });
     if (body.queued && !delivered.current.has(body.queueId)) {
-      setQueue(rows => [...rows.filter(row => row.queueId !== body.queueId), { queueId: body.queueId, sendId: body.queueId, text }]);
+      setQueue(rows => [...rows.filter(row => row.queueId !== body.queueId), { queueId: body.queueId, sendId: body.queueId, text, replyToId }]);
     }
   }
   const submit = (after: boolean) => run(async () => {
     const text = current.current.text;
     if (!text.trim()) return;
     write("");
+    const target = reply.replyTo;
+    if (target) reply.consumeReply();
     let accepted = false;
     try {
       if (modelSave.current && !await modelSave.current) return;
-      await send(text, after);
+      await send(text, after, target?.id);
       accepted = true;
     } finally {
-      if (!accepted) write([text, current.current.text].filter(Boolean).join("\n\n"));
+      if (!accepted) {
+        write([text, current.current.text].filter(Boolean).join("\n\n"));
+        if (target) reply.restoreReply(target, threadId);
+      }
     }
   });
   const stop = () => run(async () => {
@@ -199,8 +209,12 @@ export function useT3Session(id: string, threadId: string) {
     await restore(thread.current, [], queueId);
     if (intent === "remove") return;
     const text = replacement ?? result.send.text;
-    try { await send(text, intent === "edit"); }
-    catch (e) { write([text, current.current.text].filter(Boolean).join("\n\n")); throw e; }
+    try { await send(text, intent === "edit", result.send.replyToId); }
+    catch (e) {
+      if (result.send.replyToId) restoreReplyDraft(threadId, result.send.replyToId);
+      write([text, current.current.text].filter(Boolean).join("\n\n"));
+      throw e;
+    }
   });
   const dispatch = (action: Action) => {
     if (action.type !== "setModel" || action.botId !== id || !online) return;
@@ -233,15 +247,28 @@ export function useT3Session(id: string, threadId: string) {
   const respond = (requestId: string, behavior: "allow" | "deny" | "answer", message?: string) => run(async () => {
     await call(base + "/respond", { requestId, behavior, message });
   });
-  const older = () => run(async () => {
+  const older = (target?: string) => run(async () => {
     const before = bot?.messages[0]?.id;
     if (!before) return;
-    const page = await call("threads/" + encodeURIComponent(thread.current) + "/messages?limit=200&before=" + encodeURIComponent(before));
+    const path = "threads/" + encodeURIComponent(thread.current) + "/messages?limit=200&pages=" + (target ? 5 : 1) + "&before=";
+    const pages: Message[][] = [];
+    let cursor = before;
+    let hasMore: boolean;
+    do {
+      const page: { messages: Message[]; hasMore: boolean } = await call(path + encodeURIComponent(cursor));
+      const next = page.messages[0]?.id;
+      if (next === cursor) return;
+      pages.push(page.messages);
+      hasMore = page.hasMore;
+      if (!target || !next || page.messages.some(row => row.id === target)) break;
+      cursor = next;
+    } while (hasMore);
+    const messages = pages.reverse().flat();
     setBot(prev => !prev || prev.messages[0]?.id !== before ? prev :
-      { ...prev, messages: [...page.messages, ...prev.messages], hasMore: page.hasMore });
+      { ...prev, messages: [...messages, ...prev.messages], hasMore });
   });
   const shown = bot && picking ? { ...bot, pendingModelSelection: picking } : bot;
-  return { bot: shown, queue, partial, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
+  return { bot: shown, queue, partial, ...reply, activity: view, error, clearError: () => setError(""), disabled: !online || saving,
     draft: current.current.text, write, submit, stop, changeQueue, retry, respond, older,
     picker: { state: { instances, selectedId: id }, dispatch, refreshInstances } };
 }

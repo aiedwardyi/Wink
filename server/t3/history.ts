@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
+import { toggledReactions } from "../../shared/reactions.ts";
 
 type Row = { id: string; role: string; kind: string; text?: string; stopped?: boolean; parentId?: string | null; from?: object;
+  replyToId?: string; reactions?: { emoji: string; by: string }[];
   at: number; card?: { requestId?: string; dismissed?: boolean; answered?: string } };
 type Frame = { kind: string; message?: Row; event?: { type: string; delta?: string } };
 
@@ -15,6 +17,16 @@ export function history(root: string) {
   const get = db.prepare("SELECT body FROM state WHERE key = ?");
   const put = db.prepare("INSERT INTO state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body");
   const save = db.prepare("INSERT INTO messages VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body");
+  const lookup = db.prepare("SELECT body FROM messages WHERE id = ?");
+  function message(id: string): Row | undefined {
+    const row = lookup.get(id);
+    return row && JSON.parse(String(row.body));
+  }
+  function react(row: Row, emoji: string, by: string) {
+    const reactions = toggledReactions(row.reactions, emoji, by);
+    record({ kind: "message.patch", message: { ...row, reactions } });
+    row.reactions = reactions;
+  }
   const read = (key: string) => JSON.parse(String(get.get(key)?.body ?? "null"));
   function rows(): Row[] {
     return db.prepare("SELECT body FROM messages ORDER BY rowid").all().map(row => JSON.parse(String(row.body)));
@@ -69,6 +81,6 @@ export function history(root: string) {
     }
     return rows();
   }
-  return { record, recover, selection: () => read("selection"),
+  return { record, recover, message, react, selection: () => read("selection"),
     select: (choice: object) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
 }

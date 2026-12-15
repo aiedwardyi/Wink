@@ -20,5 +20,7 @@ export function createApp(options: {
   reply: (threadId: string, id: string, from: { botId: string; name: string; color: string }, text: string) => void;
   launch: (threadId: string, row: object) => void;
   handle: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
+  messageLookup: (method: string, url: URL) => boolean;
+  react: (threadId: string, messageId: string, emoji: string, by: string) => Promise<Message | null | undefined>;
   close: () => Promise<void>;
 };

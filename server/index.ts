@@ -9547,6 +9547,7 @@ const botChatRoutes = createBotChatRoutes({
   },
 });
 const threadRoutes = createThreadRoutes({
+  previewReaction: t3?.react,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   cfg,
   threadSyncGate,
@@ -9632,7 +9633,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
     }
-    if (t3 && (path.startsWith("/api/t3/") ||
+    if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
         /^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path))) {
       return await t3.handle(req, res, url);
     }
@@ -10439,7 +10440,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     // emoji reactions — works on any thread (1:1 or room)
-    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/reactions$/);
+    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w.-]+)\/reactions$/);
     if (m && method === "POST") {
       return await threadRoutes.reaction(req, res, m);
     }
