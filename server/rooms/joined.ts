@@ -57,7 +57,7 @@ export interface JoinedState {
   people: Array<{ id: string; name: string; works?: boolean }>;
   bots: Array<{ id: string; name: string; color: string; mascotStyle?: string }>;
   /** Only from a host that takes teammates' bots. */
-  teamBots?: Array<{ id: string; name: string; color: string; owner: string; mascotStyle?: string }>;
+  teamBots?: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string }>;
 }
 
 /** One of this PC's bots in a joined room: the host's id for it, and its hidden room task. */

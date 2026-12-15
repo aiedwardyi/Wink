@@ -15,13 +15,14 @@ import type { PrepareFocus, ProviderInstance, RequestOutcome } from "./contracts
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { noteSendLocale } from "./memory-import-offer.ts";
+import { withoutTaker } from "./line-taker.ts";
 import { callLinesSinceLastUserTurn, parseCallTag } from "./live-call.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
 import type { QueuePressure } from "./queue-pressure.ts";
-import { answerQuick, askStopped, cancelQuickAsks, markTaken, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
+import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, takeLine, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
 import { composeUserTurnPrompt, promptWithReply, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
@@ -38,9 +39,9 @@ import { TASK_RESUME_PROMPT } from "./turn-context.ts";
 
 // A stopped thread stays held through the driver's cancel grace (ACP and MSP: 5 s), and an edit inside it is refused.
 const STOP_RELEASE_MS = 6_000;
-// The bot's mark on a send mid-turn is its ack, so its reply is the only line under it.
-const ACK_SEEN =
-  "[Wink note, automated, not from the person. The person saw your reaction on the message below, so write no acknowledgement of your own; answer it in your reply.]";
+// The bot's reply is the only line under a send it takes mid-turn.
+const ANSWER_IN_REPLY =
+  "[Wink note, automated, not from the person. Write no separate acknowledgement for the message below; answer it in your reply.]";
 
 type BotChatRouteDeps = {
   cancelUsageWait?: (botId: string, waitId?: string, preserveTurn?: boolean) => void;
@@ -215,7 +216,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     let consumed = false;
     let ownerJoined: (() => void) | undefined;
     let callRow: Message | undefined;
-    // the mark on a covered send promises it, so a late drop requeues it like a call
+    // the note on a covered send promises it a reply, so a late drop requeues it like a call
     const requeues = Boolean(call) || Boolean(covered);
     let peerInput: ReturnType<typeof beginPeerUserReply>;
     // a held switch: the adapter is still the old turn's engine, so this send queues for the chip's model
@@ -243,7 +244,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const prompt = [
         ...closedAskNotes(turnOpts.messages, text, ask?.id),
         ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
-        ...(covered ? [ACK_SEEN] : []),
+        ...(covered ? [ANSWER_IN_REPLY] : []),
         ...(pressure ? [pressure.text] : []),
         consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),
       ].join("\n\n");
@@ -319,7 +320,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           waited,
         });
       if (requeues) callRow = message;
-      if (covered) markTaken(store, threadId, bot.id, message);
+      if (covered) takeLine(store, threadId, bot.id, message);
       peerInput?.accept(message);
       if (consumed && !dropped) ownerJoined?.();
       cancelUsageWait?.(bot.id, undefined, true);
@@ -467,7 +468,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 const canonical = {
                   ok: true as const,
                   threadId,
-                  message: accepted.message,
+                  message: withoutTaker(accepted.message),
                 };
                 return accepted.message.steered
                   ? { ...canonical, steered: true as const }
@@ -524,7 +525,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 startQuick(quick, bot.id, threadId, message);
                 return { ok: true as const, quick: true as const, threadId, message };
               }
-              // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the bot's mark
+              // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the note to answer in its reply
               const ack = Boolean(quick && gate && !call && !hasPeerWatch(threadId) && routesAck(gate));
               return await deliverBusy(currentAtStart, threadId, text, { adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack });
             }

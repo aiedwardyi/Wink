@@ -140,6 +140,7 @@ describe("dream-check script", () => {
     // run as a user would: outside Vitest's data guard, with its home and throwaway data dir in the test home
     const { VITEST: _vitest, ...env } = process.env;
     const result = spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, copy, ...args], {
+      windowsHide: true,
       encoding: "utf8",
       env: { ...env, HOME: home, USERPROFILE: home, TMP: tmp, TEMP: tmp, TMPDIR: tmp, ...extra },
     });
@@ -284,6 +285,7 @@ describe("topic night", () => {
     writeFileSync(join(copy, "bots.json"), JSON.stringify(bots.map((id) => ({ id }))));
     const { VITEST: _vitest, ...env } = process.env;
     const night = (args = [], extra = {}) => spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, copy, "--topics", "1", "--practice", practice, "--json", join(world, "summary.json"), ...args], {
+      windowsHide: true,
       encoding: "utf8",
       env: { ...env, HOME: home, USERPROFILE: home, TMP: tmp, TEMP: tmp, TMPDIR: tmp, CLAUDE_CONFIG_DIR: join(world, "login"), CLAUDE_CLI: STUB, ...extra },
     });
@@ -329,6 +331,7 @@ describe("topic night", () => {
     writeFileSync(join(copy, "bots.json"), JSON.stringify([{ id: "bot-a", name: "Alpha" }, { id: "bot-b", name: "Beta" }]));
     const { VITEST: _vitest, ...env } = process.env;
     const night = () => spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, copy, "--topics", "1", "--practice", practice, "--json", join(world, "summary.json")], {
+      windowsHide: true,
       encoding: "utf8",
       env: { ...env, HOME: home, USERPROFILE: home, TMP: tmp, TEMP: tmp, TMPDIR: tmp, CLAUDE_CONFIG_DIR: join(world, "login"), CLAUDE_CLI: STUB },
     });
@@ -373,6 +376,7 @@ describe("night canary", () => {
     const before = files(world);
     const { VITEST: _vitest, ...env } = process.env;
     const result = spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, copy, "--json", join(results, "summary.json"), "--detail", join(practice, "detail.json"), "--build", "9f2983532"], {
+      windowsHide: true,
       encoding: "utf8",
       env: { ...env, HOME: home, USERPROFILE: home, TMP: tmp, TEMP: tmp, TMPDIR: tmp, CLAUDE_CONFIG_DIR: login, CLAUDE_CLI: STUB, DREAM_STUB_MARKER: MARKER, DREAM_STUB_FAIL: FAIL },
     });

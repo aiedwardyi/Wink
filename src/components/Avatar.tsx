@@ -2,6 +2,7 @@
 // API so call sites keep compiling. Motion is blink + soft idle eyes only;
 // expression / pointer props are still accepted and ignored.
 import { User } from "lucide-react";
+import { isRoomPortrait } from "../../shared/room-portrait";
 import {
   forwardRef,
   memo,
@@ -143,6 +144,8 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
     mascotStyle?: BotAvatarChoice | string | null;
     avatarUrl?: string | null;
     avatarCrop?: BotAvatarCrop;
+    /** a teammate's bot's picture, sent from its own PC */
+    portrait?: string;
   };
   /** Working-row only. Other call sites leave this off. */
   orbitRing?: boolean;
@@ -188,7 +191,7 @@ export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
  * so an old/corrupt profile can never leave a broken-image icon in the app.
  */
 export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotProps }: BotAvatarProps) {
-  const profile = botAvatarProfile(bot);
+  const profile = isRoomPortrait(bot.portrait) ? { ...botAvatarProfile(bot), avatarUrl: bot.portrait, avatarCrop: "rounded" as const } : botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
   // the logo itself failed: the next round mounts it afresh, since the same src never loads again
@@ -270,7 +273,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
 }
 
 /** A bot as a room knows it: a teammate's or the host's carries only these, from its owner. */
-export type RoomBotLook = { name: string; color?: string | null; mascotStyle?: string | null };
+export type RoomBotLook = { name: string; color?: string | null; mascotStyle?: string | null; portrait?: string };
 
 /** Every room view draws a bot here, so a room bot looks the same in every spot and on every PC. */
 export function RoomBotAvatar({ bot, ...props }: Omit<BotAvatarProps, "bot"> & { bot: RoomBotLook | BotAvatarProps["bot"] }) {

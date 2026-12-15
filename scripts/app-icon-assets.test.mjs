@@ -72,7 +72,7 @@ describe("app icon assets", () => {
     const output = execFileSync(
       process.execPath,
       [join(ROOT, "scripts/generate-app-icon.mjs"), "--check"],
-      { encoding: "utf8" },
+      { encoding: "utf8", windowsHide: true },
     );
     expect(output).toContain("ok build/icon-1024.png");
     expect(output).not.toContain("FAIL");
@@ -100,6 +100,7 @@ describe("app icon assets", () => {
       let error = null;
       try {
         execFileSync(process.execPath, [join(ROOT, "scripts/generate-app-icon.mjs"), "--source", small], {
+          windowsHide: true,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
         });

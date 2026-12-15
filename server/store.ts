@@ -11,6 +11,7 @@ import { toggledReactions } from "../shared/reactions.ts";
 import type { BotHooks } from "./bot-hooks.ts";
 import { seedRows } from "./sidebar-ranks.ts";
 import { TrashList } from "./bot-trash.ts";
+import { syncedRow, syncedRows } from "./line-taker.ts";
 import { indexMailRow, rebuildMailIndex } from "./mail-index.ts";
 import type { UsageWaitView } from "./limit-wait-store.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
@@ -218,6 +219,8 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
+  /** A line sent while the bot worked that the bot answers in its own reply: that bot's id. Kept on the row so a restart still knows, and no fast reply covers the line too. */
+  takenBy?: string;
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
@@ -2546,6 +2549,7 @@ export class Store {
     const t = this.thread(threadId);
     const receipts = new Map(t.messages.filter(message => message.mailbox).map(message => [message.id, message.mailbox]));
     messages = messages.map(message => receipts.has(message.id) ? { ...message, mailbox: receipts.get(message.id) } : message);
+    messages = syncedRows(messages, t.messages);
     const before = new Map(t.messages.map((m) => [m.id, JSON.stringify(m)]));
     mdb.replaceThread(threadId, messages, activeLeafId);
     this.threads.reset(threadId, messages);
@@ -2638,7 +2642,7 @@ export class Store {
             task.createdAt = metadata.createdAt;
           } else if (change.kind === "row") {
             // SAFETY: The sync engine validates each row before adding a change page.
-            const message = structuredClone(change.value as Message);
+            const message = syncedRow(structuredClone(change.value as Message), this.row(threadId, (change.value as Message).id));
             const exists = db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id);
             if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
             indexMailRow(task, message);

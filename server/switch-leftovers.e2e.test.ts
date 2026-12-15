@@ -364,7 +364,7 @@ it("files nothing for questions the engine that took them answered: no row, no c
   expect(asks(threadId)).toEqual([]);
 }, 120_000);
 
-it("files the question beside an order the bot only marked", async () => {
+it("files the question beside an order the bot only took", async () => {
   const { id, threadId } = await bot("claudeHold", "claude-fake");
   rmSync(dump, { force: true });
   await claudeTurn(id, "hello");
@@ -373,7 +373,6 @@ it("files the question beside an order the bot only marked", async () => {
   await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
   const mixed = "Check the release notes. Which reviewer owns the launch checklist?";
   expect((await api("POST", `/api/bots/${id}/messages`, { text: mixed })).body).toMatchObject({ steered: true });
-  await waitFor(async () => (await getBot(id)).messages.some((row: any) => row.text === mixed && row.reactions?.some((mark: any) => mark.by === id)), "the bot's mark");
   writeFileSync(join(holds, "receipt"), "");
   await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
   const input = await switched(id, "Continue after the switch.");

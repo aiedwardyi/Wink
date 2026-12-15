@@ -322,7 +322,7 @@ describe("kit script", () => {
   };
   const run = (w, script, args, extra = {}) => {
     const { VITEST: _vitest, ...env } = process.env;
-    return spawnSync(process.execPath, ["--experimental-strip-types", script, ...args], { encoding: "utf8", env: { ...env, HOME: w.home, USERPROFILE: w.home, TMP: w.tmp, TEMP: w.tmp, TMPDIR: w.tmp, CLAUDE_CLI: STUB, DREAM_STUB_MARKER: MARKER, ...extra } });
+    return spawnSync(process.execPath, ["--experimental-strip-types", script, ...args], { windowsHide: true, encoding: "utf8", env: { ...env, HOME: w.home, USERPROFILE: w.home, TMP: w.tmp, TEMP: w.tmp, TMPDIR: w.tmp, CLAUDE_CLI: STUB, DREAM_STUB_MARKER: MARKER, ...extra } });
   };
 
   it("logs the cleaner's fresh and processed spend with check turns off, and runs no check", () => {
@@ -352,7 +352,7 @@ describe("kit script", () => {
     const at = Date.parse("2026-11-23T18:50:00Z");
     const clock = `data:text/javascript,${encodeURIComponent(`const Real = Date; const shift = ${at} - Real.now(); globalThis.Date = class extends Real { constructor(...args) { super(...(args.length ? args : [Real.now() + shift])); } };`)}`;
     const { VITEST: _vitest, ...env } = process.env;
-    const start = (script, args) => spawnSync(process.execPath, ["--import", clock, "--experimental-strip-types", script, ...args], { encoding: "utf8", env: { ...env, HOME: w.home, USERPROFILE: w.home, TMP: w.tmp, TEMP: w.tmp, TMPDIR: w.tmp } });
+    const start = (script, args) => spawnSync(process.execPath, ["--import", clock, "--experimental-strip-types", script, ...args], { windowsHide: true, encoding: "utf8", env: { ...env, HOME: w.home, USERPROFILE: w.home, TMP: w.tmp, TEMP: w.tmp, TMPDIR: w.tmp } });
     const ledger = join(w["dream-practice"], "ledger");
     start(CHECK, [w.copy, "--no-model", "--ledger", ledger, "--json", join(w.results, "summary.json")]);
     expect(start(KIT, ["--practice", w["dream-practice"], "--json", join(w.results, "kit.json")]).status).toBe(0);
@@ -444,7 +444,7 @@ describe("wink engine", () => {
       "process.stdout.write(JSON.stringify(reply));",
     ].join("\n");
     const { VITEST: _vitest, ...env } = process.env;
-    const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { cwd: kit.root, encoding: "utf8", env });
+    const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { windowsHide: true, cwd: kit.root, encoding: "utf8", env });
     expect(JSON.parse(result.stdout).error).toBeUndefined();
   });
 
@@ -493,9 +493,9 @@ describe("wink engine", () => {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, print);
     }
-    const script = `const { spawnSync } = require("node:child_process"); const run = (args) => spawnSync(process.execPath, args, { encoding: "utf8" }).stdout; process.stdout.write(JSON.stringify([run([${JSON.stringify(other)}, "claude"]), run([${JSON.stringify(shim)}]), run([${JSON.stringify(npm)}, "-p"])]));`;
+    const script = `const { spawnSync } = require("node:child_process"); const run = (args) => spawnSync(process.execPath, args, { windowsHide: true, encoding: "utf8" }).stdout; process.stdout.write(JSON.stringify([run([${JSON.stringify(other)}, "claude"]), run([${JSON.stringify(shim)}]), run([${JSON.stringify(npm)}, "-p"])]));`;
     const { CLAUDE_CODE_OAUTH_TOKEN: _token, ...env } = process.env;
-    const result = spawnSync(process.execPath, ["--require", PRELOAD, "-e", script], { encoding: "utf8", env: { ...env, EVAL_CLAUDE_OAUTH: "kit-token", EVAL_CLAUDE_CONFIG: dir } });
+    const result = spawnSync(process.execPath, ["--require", PRELOAD, "-e", script], { windowsHide: true, encoding: "utf8", env: { ...env, EVAL_CLAUDE_OAUTH: "kit-token", EVAL_CLAUDE_CONFIG: dir } });
     expect(JSON.parse(result.stdout)).toEqual(["none", "kit-token", "kit-token"]);
   });
 });

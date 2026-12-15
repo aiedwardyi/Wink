@@ -430,7 +430,7 @@ describe("repeated rows", () => {
     const dir = mkdtempSync(join(tmpdir(), "mi-build-"));
     try {
       for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(value));
-      return spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "build-data.mjs"), "--dir", dir, "--print"], { encoding: "utf8" });
+      return spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "build-data.mjs"), "--dir", dir, "--print"], { windowsHide: true, encoding: "utf8" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -590,12 +590,12 @@ describe("build-data cli", () => {
   const script = join(dirname(fileURLToPath(import.meta.url)), "build-data.mjs");
 
   it("imports when node was started without a script path", () => {
-    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(script).href)})`], { encoding: "utf8" });
+    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(script).href)})`], { windowsHide: true, encoding: "utf8" });
     expect(imported.status, imported.stderr).toBe(0);
   });
 
   it("rejects an option where --dir expects a folder", () => {
-    const ran = spawnSync(process.execPath, [script, "--dir", "--print"], { encoding: "utf8" });
+    const ran = spawnSync(process.execPath, [script, "--dir", "--print"], { windowsHide: true, encoding: "utf8" });
     expect(ran.status).not.toBe(0);
     expect(ran.stderr).toMatch(/--dir needs a folder/);
   });

@@ -2,17 +2,27 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
-## [1.0.335] - 2026-12-15
+## [1.0.336] - 2026-12-15
 
 ### Added
 - Bot chats run on a new chat engine. Saved messages, model changes, queued messages and helpers carry over, and a chat recovers after a restart.
 - Fork a conversation from any message.
 
 ### Changed
-- Bots set to Auto work without stopping for approvals. Bots set to Ask still ask.
+- Every bot set to Auto works without stopping for approvals, and so do its helpers. Bots set to Ask still ask.
 - Your bot list keeps the same order on every device.
 
+## [1.0.335] - 2026-12-15
+
+### Changed
+- Codex bots set to Auto work without stopping for approvals. Bots set to Ask still ask.
+- The group owner can manage the group from any of their PCs.
+- Lines sent while a bot is busy no longer get an automatic reaction.
+
 ### Fixed
+- Numbered lists keep the number that was typed.
+- Astra backgrounds stay visible behind memory, helper and status rows.
+- The phone model dial follows the direction of your finger.
 - Chats with very long runs of tool steps open quickly on every theme.
 
 ## [1.0.334] - 2026-12-15

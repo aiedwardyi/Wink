@@ -17,7 +17,7 @@ async function relay(health) {
   return `http://127.0.0.1:${server.address().port}/v1/stats`;
 }
 
-const check = (url) => new Promise((done) => execFile(process.execPath, ["scripts/check-stats-relay.mjs"], { env: { ...process.env, WINK_STATS_URL: url } },
+const check = (url) => new Promise((done) => execFile(process.execPath, ["scripts/check-stats-relay.mjs"], { windowsHide: true, env: { ...process.env, WINK_STATS_URL: url } },
   (error, out) => done({ code: error?.code ?? 0, out })));
 
 describe("stats relay release gate", () => {

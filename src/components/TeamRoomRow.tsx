@@ -161,7 +161,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
       {newDay && <DaySeparator at={line.at} />}
       {named && line.author.kind === "bot" ? (
         <div className="mt-1 flex items-center gap-1.5 pl-0.5" data-team-room-bot>
-          <RoomBotAvatar bot={{ name: line.author.name, color: line.color, mascotStyle: line.mascotStyle }} state="happy" size={16} motion="none" motionKey={0} animated={false} />
+          <RoomBotAvatar bot={{ name: line.author.name, color: line.color, mascotStyle: line.mascotStyle, portrait: line.portrait }} state="happy" size={16} motion="none" motionKey={0} animated={false} />
           <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{authorName ?? line.author.name}</span>
         </div>
       ) : named && <PersonLabel name={authorName ?? line.author.name} />}

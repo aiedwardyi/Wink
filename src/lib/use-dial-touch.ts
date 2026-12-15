@@ -8,7 +8,7 @@ const WAIT_MS = 500;
 type Moves = { step: (dir: number) => void; shift: (dir: number) => void };
 type Drag = { id: number; x: number; y: number; at: number; axis: SwipeAxis; shifted: boolean; held: boolean; anchor?: number };
 
-/** A swipe turns one model at any speed; a drag held 600 ms turns one more per pitch. A horizontal swipe moves effort one notch. */
+/** A swipe turns one model at any speed; a drag held 600 ms turns one more per pitch. A horizontal swipe moves effort one notch the way the finger goes, as the arrow keys do. */
 export function useDialTouch(ref: RefObject<HTMLElement | null>, index: number, pitch: number, moves: Moves): void {
   const latest = useRef({ moves, pitch });
   latest.current = { moves, pitch };
@@ -75,7 +75,7 @@ export function useDialTouch(ref: RefObject<HTMLElement | null>, index: number, 
       if (drag.axis === "x") {
         if (drag.shifted || Math.abs(dx) < SWIPE_PX) return;
         drag.shifted = true;
-        latest.current.moves.shift(-Math.sign(dx));
+        latest.current.moves.shift(Math.sign(dx));
         return;
       }
       // Travel from before the hold never counts, so a fast swipe that rests still turns one model.

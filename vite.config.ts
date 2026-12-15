@@ -1,9 +1,13 @@
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { pdfjsData } from "./scripts/pdfjs-data.mjs";
 import { chatHtml } from "./server/t3/platform.ts";
+
+// Direct Vitest runs bypass the package scripts but still fork a worker per file.
+if (process.platform === "win32" && process.env.VITEST) createRequire(import.meta.url)("./scripts/node-test-windows.cjs");
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), pdfjsData(), { name: "wink-chat", transformIndexHtml: (html) => chatHtml(html) }],
