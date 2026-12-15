@@ -1,4 +1,4 @@
-.verify-watch.show-pane[data-own-drop] { z-index: 51; }
+.verify-watch.show-pane[data-file-drag] { z-index: 51; }
 .folders-pane { --folders-line: var(--color-hairline); --folders-hair: color-mix(in oklab, var(--color-hairline) 72%, transparent); --folders-mark: color-mix(in oklab, var(--color-accent) 18%, var(--color-panel)); --folders-blue: var(--color-accent-text); --folders-cols: minmax(0, 1fr) 98px 64px 34px; display: flex; flex-direction: column; min-height: 0; container: folders / inline-size; font-size: 14px; }
 .folders-pane button:focus-visible, .folders-incoming:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .folders-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

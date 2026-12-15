@@ -48,13 +48,14 @@ export function takeDrop(transfer: DataTransfer): (() => Promise<Dropped | null>
   const item = [...transfer.items].find((entry) => entry.kind === "file");
   const entry = item?.webkitGetAsEntry();
   const picked = item?.getAsFile();
-  if (!entry) return null;
+  if (!entry && !picked) return null;
   const path = picked ? window.ogb?.getPathForFile?.(picked) : undefined;
   const from = path ? path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-2) : undefined;
   return async () => {
-    if (entry.isFile) {
+    // A drop with no folder entry, as some browsers give for a lone file, is read as that file.
+    if (!entry || entry.isFile) {
       const file = picked ?? await fileOf(entry as FileSystemFileEntry);
-      return { manifest: { name: entry.name, dir: false, dirs: [], files: [{ path: "", size: file.size, modified: file.lastModified }] }, files: [file], from };
+      return { manifest: { name: entry?.name ?? file.name, dir: false, dirs: [], files: [{ path: "", size: file.size, modified: file.lastModified }] }, files: [file], from };
     }
     if (!entry.isDirectory) return null;
     const dirs: string[] = [];

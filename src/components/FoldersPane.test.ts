@@ -52,7 +52,7 @@ async function show(chat = vi.fn()) {
     return createElement("p", { className: "chat" }, useFileDrop(chat) ? "dragging" : "idle");
   }
   const pane = createElement(FoldersPane, { botId: "b1", botName: "도담", active: true, binSlot: slot });
-  await act(async () => root.render(createElement(Fragment, null, createElement(Chat), createElement("aside", { "data-own-drop": "" }, pane))));
+  await act(async () => root.render(createElement(Fragment, null, createElement(Chat), createElement("aside", { "data-own-drop": "", className: "show-pane" }, pane))));
   await flush();
   return chat;
 }
@@ -119,8 +119,10 @@ describe("Folders tab", () => {
     Object.defineProperty(enter, "dataTransfer", { value: { types: ["Files"], files: [] } });
     await act(async () => { row("1_원본 자료").dispatchEvent(enter); });
     expect(part(host, ".chat").textContent).toBe("idle");
+    expect(part(host, ".show-pane").hasAttribute("data-file-drag")).toBe(true);
     const drop = await dropFile(row("1_원본 자료"), file);
     expect(drop.defaultPrevented).toBe(true);
+    expect(part(host, ".show-pane").hasAttribute("data-file-drag")).toBe(false);
     expect(document.body.textContent).toContain("Copy to 1_원본 자료?");
     expect(document.body.textContent).toContain("The original stays where it is. Nothing goes to chat or AI search.");
     await click(button("Copy here"));

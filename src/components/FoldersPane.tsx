@@ -107,6 +107,31 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
 
   const closeMenu = useCallback(() => setMenu(null), []);
   useListMenuDismiss(".folders-menu", ".folders-tree", menu === null, closeMenu);
+  // At rest the pane stays under dialogs; while files are dragged over the window it rises over the chat's drop cover, so a drop here lands here.
+  useEffect(() => {
+    const pane = treeRef.current?.closest<HTMLElement>(".show-pane");
+    if (!active || phone || !pane) return;
+    let timer = 0;
+    const settle = () => {
+      window.clearTimeout(timer);
+      pane.removeAttribute("data-file-drag");
+    };
+    const lift = (event: globalThis.DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      pane.setAttribute("data-file-drag", "");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(settle, 1000);
+    };
+    window.addEventListener("dragenter", lift, true);
+    window.addEventListener("dragover", lift, true);
+    window.addEventListener("drop", settle, true);
+    return () => {
+      window.removeEventListener("dragenter", lift, true);
+      window.removeEventListener("dragover", lift, true);
+      window.removeEventListener("drop", settle, true);
+      settle();
+    };
+  }, [active, phone]);
 
   const names = (path: string) => lists[path]?.entries.map((entry) => entry.name);
   const refresh = (...more: string[]) => Promise.all([...new Set([folder, ...opened, ...more])].map((path) => load(path).catch(() => {

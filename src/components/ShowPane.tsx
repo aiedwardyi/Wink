@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
@@ -25,10 +25,23 @@ import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRow
 import "./VerifyWatch.css";
 import "./ShowPane.css";
 import "./PaneTray.css";
+import type { FoldersPane as FoldersView } from "./FoldersPane";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
 const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
-const FoldersPane = lazy(() => import("./FoldersPane").then(module => ({ default: module.FoldersPane })));
+// Loaded by hand, not with lazy(): React holds a Suspense reveal until 300 ms after its fallback, most of the tab's first open.
+let foldersView: typeof FoldersView | undefined;
+function FoldersSlot(props: ComponentProps<typeof FoldersView>) {
+  const [View, setView] = useState(() => foldersView);
+  useEffect(() => {
+    if (View) return;
+    void import("./FoldersPane").then((module) => {
+      foldersView = module.FoldersPane;
+      setView(() => module.FoldersPane);
+    });
+  }, [View]);
+  return View ? <View {...props} /> : null;
+}
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
 
@@ -262,7 +275,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
       {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !onPeople && !hidden && !closing} kept={hides("map")} /></Suspense>}
-      {keep.includes("folders") && botId && <Suspense fallback={null}><FoldersPane key={botId} botId={botId} botName={botName ?? ""} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} /></Suspense>}
+      {keep.includes("folders") && botId && <FoldersSlot key={botId} botId={botId} botName={botName ?? ""} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
       {onPeople && roster && <PeoplePage roster={roster} maximized={expanded} />}
