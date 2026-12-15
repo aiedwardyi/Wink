@@ -5,7 +5,7 @@ import { cn } from "@/lib/cn";
 import type { Translate } from "@/lib/i18n";
 import { chartProvider, effortRank, fitLogTicks, formatCost, linearTicks, logTicks, type ChartProvider, type ModelIndexPoint } from "@/lib/model-index";
 import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
-import { BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
+import { alignLabel, BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
 import { ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
 
@@ -335,7 +335,8 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
           const [cos, sin] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
           const cx = at.x + cos * (reach + (w / 2) * Math.abs(cos));
           const cy = at.y + sin * (reach + (h / 2) * Math.abs(sin));
-          yield { x: cx, y: cy + 4, anchor: "middle" as const, box: { x: cx - w / 2, y: cy - 8, w, h }, far: true };
+          const { x, y } = alignLabel(at, cx - w / 2, cy - h / 2, w, h, frame);
+          yield { x: x + w / 2, y: y + 12, anchor: "middle" as const, box: { x, y, w, h }, far: true };
         }
       }
     }
@@ -343,10 +344,14 @@ export function placeNames(named: Array<{ id: string; text: string; at: Spot }>,
     const leaderOf = (box: Box): [Spot, Spot] | undefined => {
       const to = { x: Math.min(Math.max(at.x, box.x), box.x + box.w), y: Math.min(Math.max(at.y, box.y), box.y + box.h) };
       const along = Math.hypot(to.x - at.x, to.y - at.y);
-      return along > r + 3 ? [{ x: at.x + ((to.x - at.x) / along) * (r + 2), y: at.y + ((to.y - at.y) / along) * (r + 2) }, to] : undefined;
+      // Shorter lines vanish under the name's halo, which then cuts into the selection ring.
+      const start = r + 4;
+      if (along - start < 4) return undefined;
+      return [{ x: at.x + ((to.x - at.x) / along) * start, y: at.y + ((to.y - at.y) / along) * start }, to];
     };
     const fits = ({ box, far }: { box: Box; far: boolean }) => {
       const line = far ? leaderOf(box) : undefined;
+      if (far && !line) return false;
       return (
         box.x >= frame.left &&
         box.x + box.w <= frame.right &&
@@ -404,11 +409,11 @@ export function ChartDetails({
           <select
             aria-label={t("model.choose")}
             data-mi-model
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            className="absolute inset-0 h-full w-full cursor-pointer bg-panel text-ink opacity-0"
             value={model.model}
             onChange={(e) => onPick(rows.find((row) => row.model === e.currentTarget.value)!.dot)}
           >
-            {rows.map((row) => <option key={row.model} value={row.model}>{row.label}</option>)}
+            {rows.map((row) => <option key={row.model} value={row.model} className="bg-panel text-ink">{row.label}</option>)}
           </select>
         </div>
         <div data-mi-callout={active.key} aria-live="polite" aria-atomic="true" className="shrink-0 text-right tabular-nums">
@@ -637,7 +642,7 @@ export function PhoneChart({
               <g key={row.model}>
                 {name.leader && (
                   <line x1={name.leader[0].x} y1={name.leader[0].y} x2={name.leader[1].x} y2={name.leader[1].y}
-                    pointerEvents="none" strokeWidth={1.25} stroke={color(row.provider)} strokeOpacity={row.model === active?.model ? 1 : 0.75} />
+                    pointerEvents="none" strokeWidth={1.25} strokeDasharray="3 2" className="stroke-ink-secondary" strokeOpacity={row.model === active?.model ? 1 : 0.75} />
                 )}
                 <text
                   data-mi-name={row.model}

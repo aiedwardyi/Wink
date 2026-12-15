@@ -60,7 +60,7 @@ describe("ModelDial caption", () => {
 describe("ModelPicker off-list card", () => {
   const card = (note: boolean) => {
     document.head.innerHTML = `<style>${css}</style>`;
-    document.body.innerHTML = `<button class="model-cross-cell"><svg></svg><span>Engine</span><span>Name</span>${note ? '<span class="model-cross-note">Current</span>' : ""}</button>`;
+    document.body.innerHTML = `<button class="model-cross-cell"><svg class="lucide"></svg><span>Engine</span><span>Name</span>${note ? '<span class="model-cross-note">Current</span>' : ""}</button>`;
     const cell = document.querySelector(".model-cross-cell")!;
     const icon = getComputedStyle(cell.querySelector("svg")!);
     return { gap: parseFloat(getComputedStyle(cell).gap), icon: parseFloat(icon.width), iconMargin: parseFloat(icon.marginBottom) };

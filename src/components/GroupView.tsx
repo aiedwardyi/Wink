@@ -4,7 +4,8 @@
 // default responder; @mentions override that routing.
 import { ActivityChip, ErrorRow, NoteMessage, PinnedBanner, commPeer } from "./ChatView";
 import { CodexAstraUpdateNotice } from "./EngineSetup";
-import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
+import { ChatGuide } from "./ChatGuide";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { ChatScene, sceneOf } from "./ChatScene";
@@ -186,6 +187,7 @@ export function RoomToolChip({
     );
   }
   if (tool.name === CODEX_ASTRA_UPDATE) return <CodexAstraUpdateNotice instanceId={tool.updateInstanceId} />;
+  if (tool.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
   if (!tool.name.startsWith("error:")) return <ActivityChip message={message} notices={notices} />;
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
   const accountId = tool.accountId;
@@ -252,6 +254,7 @@ export const Transcript = memo(function Transcript({
   members,
   messages: listed,
   transcript,
+  questionTranscript = transcript,
   streamingMessage: streamingRow,
   onLiveText,
   dock,
@@ -267,6 +270,7 @@ export const Transcript = memo(function Transcript({
   messages: Message[];
   /** Full room transcript, used to resolve quoted messages outside the mounted window. */
   transcript: Message[];
+  questionTranscript?: Message[];
   streamingMessage: Message | null;
   /** Live reply text changed: GroupView keeps a following list at its end. */
   onLiveText?: () => void;
@@ -471,10 +475,13 @@ export const Transcript = memo(function Transcript({
             <div className="flex justify-start empty:hidden">
               <AskUserRecord
                 message={m}
-                transcript={transcript}
+                transcript={questionTranscript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
                 pinned={pinnedQuestion(group)?.id === m.id}
-                onPick={readOnly ? undefined : (answer) => dispatch({ type: "answerGroupCard", groupId: group.id, messageId: m.id, answer })}
+                onPick={readOnly ? undefined : (answer) => dispatch({
+                  type: "answerGroupCard", groupId: group.id, messageId: m.id, answer,
+                  view: { threadId: group.threadId, messages: questionTranscript },
+                })}
               />
             </div>
           ) : m.kind === "compaction" ? (
@@ -1115,6 +1122,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
+  // A choice sent from a search result lands in the live tail, outside the displayed page.
+  const questionTranscript = useMemo(() => {
+    if (!jump.messages) return shown;
+    const linked = messages.filter(message => message.answersCard);
+    return linked.length ? [...shown, ...linked] : shown;
+  }, [jump.messages, shown, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
   const workers = useMemo(() => workerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
@@ -1614,6 +1627,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             members={members}
             messages={windowRows}
             transcript={shown}
+            questionTranscript={questionTranscript}
             streamingMessage={listedStreaming}
             onLiveText={followTail}
             dock={dock}

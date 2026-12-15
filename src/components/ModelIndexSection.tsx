@@ -30,7 +30,7 @@ import {
 } from "@/lib/model-index";
 import { MODEL_INDEX_SOURCES, type ModelIndexKey, type ModelPrice } from "../../shared/model-index-data.ts";
 import "./ModelIndexSection.css";
-import { BADGE, chartModels, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
+import { alignLabel, BADGE, chartModels, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
 import { ChartDetails, PhoneBadge, PROVIDER_NAME, PhoneChart, crosses, useFontLoads, PhoneRanked, PhoneSwitch, PhoneTabs, ProviderChips, bestValue, rankModels, seriesStyle } from "./ModelIndexPhone";
 import { Segmented } from "./Segmented";
 
@@ -271,18 +271,23 @@ function placeLabels(
     const rings = [r + 14, r + 26, r + 40, r + 56].flatMap((reach) =>
       [0, -30, 30, -60, 60, -90, 90, -120, 120, -150, 150, 180].map((deg) => {
         const [cos, sin] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
-        return { x: end.x + cos * (reach + (w / 2) * Math.abs(cos)) - w / 2, y: end.y + sin * (reach + (h / 2) * Math.abs(sin)) - h / 2, anchor: end, from: end };
+        const x = end.x + cos * (reach + (w / 2) * Math.abs(cos)) - w / 2;
+        const y = end.y + sin * (reach + (h / 2) * Math.abs(sin)) - h / 2;
+        return { ...alignLabel(end, x, y, w, h, bounds), anchor: end, from: end };
       }),
     );
     const leaderOf = (c: Spot): [Spot, Spot] | undefined => {
       const to = { x: Math.min(Math.max(end.x, c.x), c.x + w), y: Math.min(Math.max(end.y, c.y), c.y + h) };
       const along = Math.hypot(to.x - end.x, to.y - end.y);
-      return along ? [{ x: end.x + ((to.x - end.x) / along) * (r + 2), y: end.y + ((to.y - end.y) / along) * (r + 2) }, to] : undefined;
+      const start = r + 4;
+      if (along - start < 4) return undefined;
+      return [{ x: end.x + ((to.x - end.x) / along) * start, y: end.y + ((to.y - end.y) / along) * start }, to];
     };
     const own = (box: Box) => box.x < end.x && box.x + box.w > end.x && box.y < end.y && box.y + box.h > end.y;
     const spot = [...hug, ...rings].find((c) => {
       const box = { x: c.x, y: c.y, w, h };
       const line = "from" in c ? leaderOf(c) : undefined;
+      if ("from" in c && !line) return false;
       return (
         c.x >= bounds.left &&
         c.x + w <= bounds.right &&
@@ -669,7 +674,7 @@ function Scatter({
           const label = labels.get(mark.model);
           const current = active?.model === mark.model;
           const { x: lx, y: ly } = label ?? (list ? drawn(list[list.length - 1]!.key) : rest());
-          const [from, to] = label?.leader ?? [{ x: lx, y: ly }, { x: lx, y: ly }];
+          const [from, to] = label?.leader ?? [];
           const anchor = input === "mouse" && label ? { "data-mi-ax": label.anchor.x, "data-mi-ay": label.anchor.y } : {};
           return (
             <g key={`label-${mark.model}`} data-mi-focus={dim(mark.model)}>
@@ -679,10 +684,14 @@ function Scatter({
                 data-mi-live-lines={zoomable ? "" : undefined}
                 vectorEffect={zoomable ? "non-scaling-stroke" : undefined}
                 fill="none"
-                strokeWidth={current ? 1.75 : 1.25}
+                strokeWidth={1.25}
+                strokeDasharray="3 2"
                 pointerEvents="none"
-                stroke={color(mark.provider)}
-                style={{ d: `path("M${from.x.toFixed(1)} ${from.y.toFixed(1)}L${to.x.toFixed(1)} ${to.y.toFixed(1)}")`, opacity: label?.leader ? (current ? 1 : 0.65) : 0 } as React.CSSProperties}
+                className="stroke-ink-secondary"
+                style={{
+                  d: from && to ? `path("M${from.x.toFixed(1)} ${from.y.toFixed(1)}L${to.x.toFixed(1)} ${to.y.toFixed(1)}")` : "none",
+                  opacity: label?.leader ? (current ? 1 : 0.65) : 0,
+                } as React.CSSProperties}
               />
               <text
                 {...anchor}

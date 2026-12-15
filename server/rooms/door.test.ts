@@ -721,6 +721,7 @@ describe("snapshot and stream", () => {
     const stream = await openStream(group.hosted.roomId, mina.key, 0);
     const [first] = await stream.until((frames) => frames.length >= 1);
     store.patchGroup(group.id, { unread: true });
+    store.patchGroup(group.id, { pinned: true });
     store.patchGroup(group.id, { name: "Lunch crew", bulletin: "Fridays" });
     const renamed = await stream.until((frames) => frames.length >= 2);
     const joon = await joined(group, "Joon");
@@ -730,6 +731,7 @@ describe("snapshot and stream", () => {
     expect(versions[1]).toBeGreaterThan(versions[0]!);
     expect(versions[2]).toBeGreaterThan(versions[1]!);
     expect(renamed[1]).toMatchObject({ kind: "state", state: { roomName: "Lunch crew", instructions: "Fridays" } });
+    expect(JSON.stringify(after)).not.toContain("pinned");
     expect(after[2]).toMatchObject({ kind: "state", state: { me: { id: mina.personId }, people: [{ id: mina.personId, name: "Mina" }, { id: joon.personId, name: "Joon" }] } });
     expect(first).toMatchObject({ kind: "state" });
     expect(recentRoomEntries(group.hosted.roomId, 5)).toEqual([]);

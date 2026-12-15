@@ -8,11 +8,80 @@ export type SidebarItemOrder = Record<string, string[]>;
 
 export type JoinedRoomLayout = Record<string, { section?: string; pinned?: boolean }>;
 const ROOM_LAYOUT_KEY = "openmausbot.sidebarRooms.v1";
+const ROOM_PIN_PREFIX = "openmausbot.sidebarRoomPin.v1:";
 export const ROOM_LAYOUT_EVENT = "orbit-sidebar-rooms";
 
-export function loadJoinedRoomLayout(): JoinedRoomLayout {
+export function isRoomLayoutKey(key: string | null): boolean {
+  return key === null || key === ROOM_LAYOUT_KEY || key.startsWith(ROOM_PIN_PREFIX);
+}
+
+// A section edit in another tab must never write a snapshot of the pins.
+const pinKey = (roomId: string, seat: string) => ROOM_PIN_PREFIX + roomId + ":" + seat;
+const unsaved = new Map<string, { before: string | null; pinned: boolean }>();
+const legacySeats = new Map<string, string>();
+
+function legacySeat(key: string): string | undefined {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(ROOM_LAYOUT_KEY) ?? "{}");
+    return localStorage.getItem(key) ?? legacySeats.get(key) ?? sessionStorage.getItem(key) ?? undefined;
+  } catch {
+    return legacySeats.get(key);
+  }
+}
+
+// Old room-only choices belong to the seat already using them on this browser.
+export function bindLegacyPin(roomId: string, seat: string): void {
+  const key = ROOM_PIN_PREFIX + roomId;
+  if (legacySeat(key) !== undefined) return;
+  try {
+    localStorage.setItem(key, seat);
+  } catch {
+    legacySeats.set(key, seat);
+    try { sessionStorage.setItem(key, seat); } catch {}
+  }
+}
+
+export function loadJoinedRoomPin(roomId: string, seat: string, legacy?: boolean): boolean | undefined {
+  const key = pinKey(roomId, seat);
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(key); } catch {}
+  try {
+    const pending = unsaved.get(key) ?? JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (pending?.before === saved && typeof pending.pinned === "boolean") return pending.pinned;
+  } catch {}
+  try {
+    const choice = saved && JSON.parse(saved);
+    if (typeof choice?.pinned === "boolean") return choice.pinned;
+    if (legacy !== undefined && (legacySeat(ROOM_PIN_PREFIX + roomId) ?? seat) === seat) return legacy;
+  } catch {}
+  return undefined;
+}
+
+export function saveJoinedRoomPin(roomId: string, seat: string, pinned: boolean): void {
+  const key = pinKey(roomId, seat);
+  unsaved.delete(key);
+  let before: string | null = null;
+  try {
+    before = localStorage.getItem(key);
+    // A later unpin can have the same value as the one before a failed pin.
+    localStorage.setItem(key, JSON.stringify({ pinned, revision: crypto.randomUUID() }));
+    try { sessionStorage.removeItem(key); } catch {}
+  } catch {
+    // Keep a failed write across reloads of this tab until the stored choice changes.
+    try { sessionStorage.setItem(key, JSON.stringify({ before, pinned })); }
+    catch { unsaved.set(key, { before, pinned }); }
+  }
+  window.dispatchEvent(new Event(ROOM_LAYOUT_EVENT));
+}
+
+// A failed write stays in this window until the stored layout changes.
+let unsavedLayout: { before: string | null; layout: JoinedRoomLayout } | null = null;
+
+export function loadJoinedRoomLayout(): JoinedRoomLayout {
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(ROOM_LAYOUT_KEY); } catch {}
+  if (unsavedLayout?.before === saved) return { ...unsavedLayout.layout };
+  try {
+    const value: unknown = JSON.parse(saved ?? "{}");
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     return Object.fromEntries(Object.entries(value).flatMap(([id, entry]) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
@@ -25,10 +94,13 @@ export function loadJoinedRoomLayout(): JoinedRoomLayout {
 }
 
 export function saveJoinedRoomLayout(layout: JoinedRoomLayout): void {
+  let before: string | null = null;
   try {
+    before = localStorage.getItem(ROOM_LAYOUT_KEY);
     localStorage.setItem(ROOM_LAYOUT_KEY, JSON.stringify(layout));
+    unsavedLayout = null;
   } catch {
-    // The current window can still keep the move when storage is full.
+    unsavedLayout = { before, layout };
   }
   window.dispatchEvent(new CustomEvent(ROOM_LAYOUT_EVENT, { detail: layout }));
 }

@@ -87,7 +87,7 @@ function fixture(routed = false) {
     approval: "auto", readOnly: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
     foldedOwners: Array<() => boolean>(),
-    currentTurnEpoch: () => 1, epoch: 1, isUnattended: () => false, isSendCancelled, notOwnerChats: () => new Set<string>(),
+    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, isSendCancelled, notOwnerChats: () => new Set<string>(),
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),
     turnRegistry: { started: noop }, limitWaits: { bind: noop }, holdNotes: false, paneNoteIds: [], trace: null, cwd: undefined,
     turnCwdByThread: new Map(), wordlessReply: { dispatched: noop },

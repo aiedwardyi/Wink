@@ -23,8 +23,10 @@ export interface MyRoomBotDeps {
   /** The bot's task thread still exists. */
   hasTask(botId: string, threadId: string): boolean;
   createTask(botId: string, title: string): { threadId: string } | null;
-  /** `prompt` goes to the model; `typed` is the task's user row. `readOnly` when the asker can't make bots work; `guest` when anyone but this PC's person asked; `repliedTo` names who wrote the line a Reply answers. */
-  startTurn(botId: string, threadId: string, prompt: string, typed: string, failed: () => void, readOnly: boolean, guest: boolean, repliedTo?: string): Promise<unknown>;
+  /** `prompt` goes to the model; `typed` is the task's user row. `readOnly` when the asker can't make bots work; `guest` when anyone but this PC's person asked; `repliedTo` names who wrote the line a Reply answers; `lane` asks for the busy bot's room lane. */
+  startTurn(botId: string, threadId: string, prompt: string, typed: string, failed: () => void, readOnly: boolean, guest: boolean, repliedTo?: string, lane?: boolean): Promise<unknown>;
+  /** The busy bot's room lane could take a read-only turn now, by the host's lane rules. */
+  lane?(botId: string, threadId?: string): boolean;
   /** The bot's engine can run a read-only turn. */
   readOnlyTurns(botId: string, threadId: string): boolean;
   messagesFor(threadId: string): Message[];
@@ -32,8 +34,9 @@ export interface MyRoomBotDeps {
   interrupt(botId: string, threadId: string): Promise<void>;
 }
 
-type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; starterLimited?: boolean };
-type Running = Waiting & { since: number; pictureAbort: AbortController };
+/** `main`: the ask or its engine requires the bot's own turn. */
+type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; main?: boolean };
+type Running = Waiting & { since: number; pictureAbort: AbortController; starterLimited: boolean };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
 
@@ -43,15 +46,14 @@ const lineOf = (entry: JoinedEntry) => `${entry.author.name}: ${entry.text}`;
 const senderId = (entry: JoinedEntry) => entry.seat ?? entry.author.id;
 
 const shown = (message: Message) =>
-  message.role === "bot" && message.kind === "text" && !message.summarized && !message.queued && !message.quick && !message.comm && Boolean(message.text?.trim());
+  message.role === "bot" && message.kind === "text" && !message.stopped && !message.summarized && !message.queued && !message.quick && !message.comm && Boolean(message.text?.trim());
 
 /** Lines since the bot's last turn, newest kept, under the room window's caps. */
 function since(roomId: string, after: number, before: number): JoinedEntry[] {
   const out: JoinedEntry[] = [];
   let chars = 0;
-  for (const entry of joinedEntries(roomId, WINDOW_ENTRIES + 1).reverse()) {
-    if (entry.seq <= after || out.length >= WINDOW_ENTRIES) break;
-    if (entry.seq >= before) continue;
+  for (const entry of joinedEntries(roomId, WINDOW_ENTRIES, before).reverse()) {
+    if (entry.seq <= after) break;
     chars += entry.text.length;
     if (chars > WINDOW_CHARS) break;
     out.unshift(entry);
@@ -76,17 +78,7 @@ export class MyRoomBotTurns {
   private readonly deps: MyRoomBotDeps;
 
   constructor(deps: MyRoomBotDeps) {
-    // The active row survives settlement until posting finishes. Use its
-    // dispatch-time switch for every outgoing line, including refusals.
-    const limited = (roomId: string, id: string, replyToId?: string) =>
-      [...this.active.values()].find(row => row.roomId === roomId && row.id === id && row.entry.id === replyToId)?.starterLimited ?? true;
-    const client: MyRoomBotDeps["client"] = {
-      file: (...args) => deps.client.file(...args),
-      botSend: (room, id, text, reply) => deps.client.botSend(room, id, text, reply, limited(room, id, reply)),
-      botPicture: (room, id, text, reply, name, bytes, signal) =>
-        deps.client.botPicture(room, id, text, reply, name, bytes, signal, limited(room, id, reply)),
-    };
-    this.deps = Object.create(deps, { client: { value: client } });
+    this.deps = deps;
   }
 
   turn(roomId: string, id: string): MyBotTurn | undefined {
@@ -184,6 +176,8 @@ export class MyRoomBotTurns {
   }
 
   drain(): void {
+    // a bot's asks keep their order: one that waits holds the ones behind it
+    const held = new Set<string>();
     for (const row of [...this.waiting]) {
       const room = joinedRoom(row.roomId);
       const bot = myRoomBots(row.roomId).find((candidate) => candidate.id === row.id && candidate.botId === row.botId);
@@ -202,13 +196,18 @@ export class MyRoomBotTurns {
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, undefined);
         continue;
       }
-      if (this.active.has(row.botId) || this.deps.busy(row.botId)) {
+      const busy = this.active.has(row.botId) || this.deps.busy(row.botId);
+      // a bot busy with its own turn answers a read-only ask on its room lane, as the host's bots do
+      const lane = busy && !this.active.has(row.botId) && !held.has(row.botId) && !row.main &&
+        this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true && !memberLineWorks(row.roomId, room.me.id, room.state!, row.entry);
+      if (busy && !lane) {
+        held.add(row.botId);
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, { waiting: true });
         continue;
       }
       this.waiting.splice(this.waiting.indexOf(row), 1);
       this.active.set(row.botId, row);
-      void this.run(row, bot, listed.name);
+      void this.run(row, bot, listed.name, lane);
     }
   }
 
@@ -219,7 +218,15 @@ export class MyRoomBotTurns {
     this.deps.changed(roomId);
   }
 
-  private async run(row: Waiting, bot: MyRoomBot, roomName: string): Promise<void> {
+  private requeue(row: Waiting, main = false): void {
+    if (main) row.main = true;
+    this.active.delete(row.botId);
+    this.waiting.unshift(row);
+    this.set(row.roomId, row.id, { waiting: true });
+    if (main && !this.deps.busy(row.botId)) queueMicrotask(() => this.drain());
+  }
+
+  private async run(row: Waiting, bot: MyRoomBot, roomName: string, lane = false): Promise<void> {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
     const local = this.deps.bot(bot.botId);
@@ -260,9 +267,10 @@ export class MyRoomBotTurns {
       const rootId = entry.author.kind === "bot" ? roomTurnRoot(entry, find) : undefined;
       const root = rootId ? find(rootId) : null;
       const readOnly = !memberLineWorks(roomId, room.me.id, state, entry);
-      row.starterLimited = readOnly;
+      // The owner may have granted full access during the download.
+      if (lane && !readOnly) return this.requeue(row, true);
       if (readOnly && !this.deps.readOnlyTurns(local.id, threadId)) {
-        const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id);
+        const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id, true);
         setMyRoomBotTurn(roomId, bot.id, threadId, posted.ok ? posted.value.seq : entry.seq);
         this.active.delete(bot.botId);
         this.set(roomId, bot.id, posted.ok ? undefined : { error: "failed" });
@@ -289,20 +297,18 @@ export class MyRoomBotTurns {
         inert`${asker} asked you: ${ours(entry) ? asIs(entry.text) : JSON.stringify(entry.text)}`,
       ];
       const prompt = lines.map((line) => line.text).join("\n");
-      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController() }));
+      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController(), starterLimited: readOnly }));
       await this.deps.startTurn(local.id, threadId, prompt, entry.text, () => {
         if (this.running.get(threadId) === mine) void this.settled(threadId, false);
-      }, readOnly, readOnly || sender !== room.me.id, quote?.author.name);
+      }, readOnly, readOnly || sender !== room.me.id, quote?.author.name, lane);
       // a Stop before dispatch cancels the turn without a turn.completed
       if (this.stopped.has(threadId) && this.running.get(threadId) === mine && !this.deps.busy(local.id)) void this.settled(threadId, false);
     } catch (error) {
       if (this.active.get(bot.botId) !== row) return;
       for (const [threadId, run] of this.running) if (run === mine) this.running.delete(threadId);
+      const rejection = error as { code?: unknown; main?: boolean } | null;
+      if (rejection?.code === "BOT_BUSY") return this.requeue(row, rejection.main);
       this.active.delete(bot.botId);
-      if ((error as { code?: unknown } | null)?.code === "BOT_BUSY") {
-        this.waiting.unshift(row);
-        return this.set(roomId, bot.id, { waiting: true });
-      }
       this.set(roomId, bot.id, { error: "failed" });
       queueMicrotask(() => this.drain());
     }
@@ -325,7 +331,7 @@ export class MyRoomBotTurns {
       if (this.running.get(threadId) !== run || run.pictureAbort.signal.aborted) throw refused(409, "the turn was stopped");
       const bytes = await readFile(path);
       if (this.running.get(threadId) !== run || run.pictureAbort.signal.aborted) throw refused(409, "the turn was stopped");
-      const posted = await this.deps.client.botPicture(run.roomId, run.id, caption, run.entry.id, name, bytes, run.pictureAbort.signal);
+      const posted = await this.deps.client.botPicture(run.roomId, run.id, caption, run.entry.id, name, bytes, run.pictureAbort.signal, run.starterLimited);
       if (!posted.ok) throw refused(posted.status, posted.status === 404 && posted.error === "not found" ? "the host's Wink is too old for pictures from teammates' bots" : posted.error);
       const file = posted.value.files?.[0];
       if (!file) throw refused(503, "unavailable");
@@ -341,9 +347,10 @@ export class MyRoomBotTurns {
     this.running.delete(threadId);
     const stopped = this.stopped.delete(threadId);
     try {
+      if (stopped || !ok) return this.set(run.roomId, run.id, stopped ? undefined : { error: "failed" });
       const text = this.deps.messagesFor(threadId).slice(run.since).filter(shown).map((message) => message.text!.trim()).join("\n\n");
-      if (!text) return this.set(run.roomId, run.id, ok || stopped ? undefined : { error: "failed" });
-      const posted = await this.deps.client.botSend(run.roomId, run.id, text, run.entry.id);
+      if (!text) return this.set(run.roomId, run.id, undefined);
+      const posted = await this.deps.client.botSend(run.roomId, run.id, text, run.entry.id, run.starterLimited);
       setMyRoomBotTurn(run.roomId, run.id, threadId, posted.ok ? posted.value.seq : run.entry.seq);
       this.set(run.roomId, run.id, posted.ok ? undefined : { error: "failed" });
     } catch {

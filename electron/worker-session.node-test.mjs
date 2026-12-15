@@ -448,14 +448,48 @@ test("registered helper session gets permission events without becoming resumabl
   assert.ok(resumeSessionReason(f.read()[0]));
 });
 
+function runPermissionHook(f, tool_name, tool_input) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(f.binDir, "orbit-session.ps1")],
+      { windowsHide: true, env: { ...process.env, ...f.children[0].options.env } }, (error, stdout) => error || stdout ? reject(Error("hook failed")) : resolve());
+    child.stdin.end(JSON.stringify({ ...f.ask, hook_event_name: "PermissionRequest", turn_id: f.ask.turn, tool_name, tool_input }));
+  });
+}
+
+for (const [approval_policy, reviewer] of [["never", "auto_review"], ["on-request", "auto_review"], ["on-request", "user"], ["on-request", null]]) {
+  test(`Codex command review with ${approval_policy} and ${reviewer ?? "no matching turn"}`, { skip: process.platform !== "win32" }, async t => {
+    const { workerRuns } = await import("../src/lib/worker-runs.ts");
+    const rows = [], notes = [];
+    const f = await permissionFixture(t, {
+      notePane: async (_, { pane }, text, fetch, identity, workerPermission) => {
+        notes.push(text.split(":")[0]);
+        rows.push({ id: identity.messageId, at: rows.length, role: "bot", kind: "note", workerSessionId: pane,
+          workerPermission, text: `[pane ${pane.slice(0, 8)}] [Check] ${text}` });
+      },
+    });
+    rows.push({ id: "launch", at: 0, role: "bot", kind: "launch", text: `Launched Check\nLabel: Check\nSession: ${f.ask.pane}` });
+    const context = (turn_id, approvals_reviewer) => JSON.stringify({ type: "turn_context", payload: { turn_id, approval_policy, approvals_reviewer } });
+    fs.writeFileSync(f.ask.transcript_path, [
+      context(randomUUID(), reviewer === "auto_review" ? "user" : "auto_review"),
+      ...(reviewer ? [context(f.ask.turn, reviewer)] : []),
+      JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "exec_command" } }),
+    ].join("\n") + "\n");
+    const state = () => workerRuns(rows)[0].state;
+    const states = [state()];
+    await runPermissionHook(f, "Bash", { command: "Get-Location", description: "Check the folder" });
+    states.push(state());
+    await f.send({ ...f.next, started: Date.now() + 1 });
+    states.push(state());
+    assert.deepEqual({ states, notes }, reviewer === "auto_review"
+      ? { states: ["working", "working", "working"], notes: [] }
+      : { states: ["working", "waiting", "working"], notes: ["PERMISSION", "PERMISSION CLOSED"] });
+  });
+}
+
 test("permission hook hashes missing names and non-command patch input", { skip: process.platform !== "win32" }, async t => {
   const f = await permissionFixture(t);
   for (const [tool_name, patch] of [[undefined, "private-one"], ["apply_patch", "private-two"], ["apply_patch", "private-three"]]) {
-    await new Promise((resolve, reject) => {
-      const child = execFile(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(f.binDir, "orbit-session.ps1")],
-        { windowsHide: true, env: { ...process.env, ...f.children[0].options.env } }, (error, stdout) => error || stdout ? reject(Error("hook failed")) : resolve());
-      child.stdin.end(JSON.stringify({ ...f.ask, hook_event_name: "PermissionRequest", turn_id: f.ask.turn, tool_name, tool_input: { patch } }));
-    });
+    await runPermissionHook(f, tool_name, { patch });
   }
   assert.equal(new Set(f.read()[0].session.permissions.pending.map(p => p.operation)).size, 3);
   assert.doesNotMatch(fs.readFileSync(f.file, "utf8"), /private-/);

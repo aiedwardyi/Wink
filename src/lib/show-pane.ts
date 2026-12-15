@@ -235,10 +235,23 @@ function openItem(next: ShowItem): boolean {
   return true;
 }
 
-/** A click on the file already showing pulses the pane, so it reads as "this is it". */
-export function showItem(next: ShowItem, pulse = true) {
+const textViews = new Map<string, () => void>();
+const textKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
+
+/** A mounted preview can be reopened from Code or chat even while another tab is in front. */
+export function watchText(item: ShowItem, refresh: () => void) {
+  const key = textKey(item);
+  textViews.set(key, refresh);
+  return () => {
+    if (textViews.get(key) === refresh) textViews.delete(key);
+  };
+}
+
+/** A file click refreshes its preview and pulses it if already showing. Tab selection does neither. */
+export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
-  if (openItem(next) || !pulse || prefersReducedMotion()) return;
+  if (explicit && next.kind === "text") textViews.get(textKey(next))?.();
+  if (openItem(next) || !explicit || prefersReducedMotion()) return;
   pulses++;
   emit();
 }

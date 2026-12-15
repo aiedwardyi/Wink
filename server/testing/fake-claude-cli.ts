@@ -112,6 +112,8 @@
 //                      answers only once <dir>/<name> exists; a partial:<words>
 //                      after it streams first as one text delta, dashes as spaces
 //   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
+//   FAKE_CLAUDE_SIGNED_OUT  a word; a prompt holding it is answered "Not logged in",
+//                      as auth-recovery is, while the other prompts run as usual
 //   FAKE_CLAUDE_REJECT_FLAG  a flag the text helper rejects the way an older
 //                      CLI's Commander does: unknown option, exit 1
 //   FAKE_CLAUDE_VERBOSE  1: the json helper prints every message as one array,
@@ -818,7 +820,8 @@ const playTurn = (prompt: JsonValue, held = false) => {
     finishIfDone();
     return;
   }
-  if (mode.startsWith("auth-recovery") && !authReady) {
+  const signedOut = Boolean(process.env.FAKE_CLAUDE_SIGNED_OUT && promptText(prompt).includes(process.env.FAKE_CLAUDE_SIGNED_OUT));
+  if ((mode.startsWith("auth-recovery") || signedOut) && !authReady) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     if (mode === "auth-recovery-background") {
       out({ type: "system", subtype: "task_started", task_id: "auth-task", is_backgrounded: true });

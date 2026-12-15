@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { cn } from "@/lib/cn";
 import type { Translate } from "@/lib/i18n";
-import { resetCompact, resetPhrase, windowExpired, type CompactReset } from "@/lib/usage";
+import { resetCompact, resetPhrase, type CompactReset } from "@/lib/usage";
+import { windowExpired } from "../../shared/usage-limits.ts";
 import type { UsageBoardAccount, UsageBoardWindow } from "@/lib/usage-board";
 import { leftOf, splitWindows } from "@/lib/usage-pace";
 import { reducedMotion } from "@/lib/phone-swipe";

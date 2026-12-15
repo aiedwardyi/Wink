@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type Server, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -594,6 +594,33 @@ it("reads a repo with no commits as git with every file new, and keeps it throug
   expect(committed.workers[0]).toMatchObject({ git: true, path: "c.md" });
   expect(await fetch(`${map.url}/file?worker=pane-g&path=a.md`).then(res => res.json())).toMatchObject({ lines: [{ kind: "add", text: "a", line: 1 }] });
   map.close();
+});
+
+it("revisions survive a preserved timestamp copy followed by an empty folder", async () => {
+  const { root, git } = plain();
+  git("init", "-q");
+  const file = join(root, "a.txt");
+  const backup = join(plain().root, "a.txt");
+  const latest = join(root, "latest.txt");
+  writeFileSync(file, "version-A");
+  writeFileSync(backup, "version-B");
+  writeFileSync(latest, "pinned");
+  utimesSync(file, 1700000000, 1700000000);
+  utimesSync(backup, 1700000100, 1700000100);
+  utimesSync(latest, 1700000200, 1700000200);
+  const map = await open([{ sessionId: "pane-a", cwd: root }]);
+  const stamp = (data: MapSnapshot) => data.workers[0].editedAt === 1700000200000;
+  let first = await map.until(() => true);
+  if (!stamp(first)) {
+    mkdirSync(join(root, "output"));
+    first = await map.until(stamp);
+  }
+  cpSync(backup, file, { preserveTimestamps: true });
+  const copied = await map.until(data => data.workers[0].path === "a.txt");
+  mkdirSync(join(root, "artifacts"));
+  const last = await map.until(stamp);
+  map.close();
+  expect(new Set([first, copied, last].map(data => data.workers[0].revision)).size).toBe(3);
 });
 
 it("switches a folder to git once it becomes a repo after Map first read it", async () => {

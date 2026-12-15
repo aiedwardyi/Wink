@@ -72,8 +72,8 @@ import {
 import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
-import { groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
-import { mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
+import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
+import { EVERYONE_MENTION, mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
@@ -289,10 +289,11 @@ export function Composer({
   const steerBot = group ? members?.find((member) => member.id === group.busyBotId) : bot;
   const canSteer =
     Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
-  const teammateNames = group?.hosted ? roomPeople(group).map((person) => person.name) : undefined;
+  const routingPeople = group?.hosted ? groupRoutingPeople(group) : undefined;
   const teammateBots = group?.hosted ? roomTeamBots(group) : undefined;
+  const openAsker = group && groupQuestionAsker({ messages: group.messages }, members ?? []);
   // only a line that member alone would answer joins its turn
-  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, teammateNames, teammateBots));
+  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, routingPeople, teammateBots, openAsker?.id));
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
   const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
@@ -349,9 +350,10 @@ export function Composer({
     [room?.people, group, hostName, t],
   );
   const editText = useCallback(
-    (next: string) => {
+    (next: string, pick?: { id: string; at: number }) => {
       markDraftEdited(draftId);
-      if (group || room) keepMentionPicks(draftId, next, [...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
+      if (group || room) keepMentionPicks(draftId, next, [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
+      if (pick) noteMentionPick(draftId, pick.id, pick.at, next);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -619,14 +621,23 @@ export function Composer({
   // instance is still hydrating, so keep the image and validate before send.
   const imageTargetsSupport = (message: string, after: boolean, reply: Message | null, picked?: readonly string[]) => {
     if (room) return "supported";
+    const rule = openAsker ? { kind: "member" as const, botId: openAsker.id } : group?.defaultResponder;
     const responders = group
-      ? busy && !after && steerBot && roomSteers(message, reply, picked) ? [steerBot] : roomRespondersForComposer(message, members ?? [], group, reply, picked, teammateNames, teammateBots)
+      ? busy && !after && steerBot && roomSteers(message, reply, picked)
+        ? [steerBot]
+        : roomRespondersForComposer(message, members ?? [], { defaultResponder: rule ?? group.defaultResponder }, reply, picked, routingPeople, teammateBots)
       : bot
         ? [{ modelSelection: modelForNextSend(bot, { busy, canSteer: canSteer && !after }) }]
         : [];
     return imageSupportForTargets(state.instances, responders);
   };
-  const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, mentionPicks(draftId));
+  // Older pickers omitted the broadcast ID. An explicit empty list distinguishes a typed tag.
+  const groupPicks = (value: string) => {
+    if (!group) return undefined;
+    return mentionPicks(draftId) ?? (value.toLowerCase().includes(`@${EVERYONE_MENTION.name}`) ? [] : undefined);
+  };
+  const picks = groupPicks(text);
+  const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, picks);
   // the host's bots this line wakes, told before Send that they can only answer
   const readOnlyBots = room?.readOnly && text.trim()
     ? roomResponders(text, room.bots ?? [], room.readOnly.rule, replyTo, mentionPicks(draftId), room.people?.map((person) => person.name)).filter((roomBot) => !roomBot.owner)
@@ -636,7 +647,7 @@ export function Composer({
   const [imageNotice, setImageNotice] = useState<(ComposerThreadNotice & { draft?: { after: boolean } }) | null>(null);
   const refused = imageNotice?.draft;
   const draftRefusalGone = refused !== undefined &&
-    (!attachments.some((attachment) => attachment.kind === "image") || imageTargetsSupport(text, refused.after, replyTo ?? null, mentionPicks(draftId)) === "supported");
+    (!attachments.some((attachment) => attachment.kind === "image") || imageTargetsSupport(text, refused.after, replyTo ?? null, picks) === "supported");
   const shownImageNotice = draftRefusalGone ? null : visibleComposerNotice(imageNotice, threadId);
   const catchingUp = useCatchingUp(!preview && bot && !group ? threadId : null);
   const showImageSupportNotice = (support: ReturnType<typeof imageTargetsSupport>, draft?: { after: boolean }) => {
@@ -664,7 +675,7 @@ export function Composer({
         ]
       : group
       ? [
-          { id: "__everyone__", name: "everyone" },
+          EVERYONE_MENTION,
           ...(members ?? []).map((member) => ({ id: member.id, name: member.name, bot: member })),
           ...(teammateBots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
           ...people.map((person) => ({ id: person.id, name: person.name, person: true })),
@@ -707,8 +718,7 @@ export function Composer({
     if (!mention) return;
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
-    editText(next);
-    if ((group || room) && (peer.bot || peer.person || peer.agent)) noteMentionPick(draftId, peer.id, mention.start, next);
+    editText(next, group || room ? { id: peer.id, at: mention.start } : undefined);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
@@ -819,7 +829,7 @@ export function Composer({
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
   const tooLongNotice = t("composer.tooLongToSend");
-  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, mentionPicks(draftId)) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
+  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, picks) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
@@ -906,8 +916,9 @@ export function Composer({
       return;
     }
     const liveText = composerSendSourceText(inputRef.current?.value, text);
+    const mentionIds = groupPicks(liveText);
     if (attachments.some((attachment) => attachment.kind === "image")) {
-      const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionPicks(draftId));
+      const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionIds);
       if (support !== "supported") {
         showImageSupportNotice(support, { after });
         return;
@@ -936,7 +947,7 @@ export function Composer({
       replyToId: replyTo?.id,
       threadId,
       after,
-      mentionIds: group ? mentionPicks(draftId) : undefined,
+      mentionIds,
     };
     setMentionPicks(draftId, undefined);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");

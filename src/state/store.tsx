@@ -478,14 +478,13 @@ export function reducer(state: AppState, action: Action): AppState {
         config: action.config,
       };
     case "select": {
+      const covered = !routineChatOnScreen(state);
       if (action.reveal) state = { ...state, ...appSettingsNavigation(state, { open: false }), pluginsOpen: false, createBotOpen: false, revealed: state.revealed + 1 };
       // the slot's panels belong to the chat being left, and so does a jump still loading there: a fresh phone page would replay it
       if (action.id !== state.selectedId) {
         state = reducer(reducer(state, { type: "toggleSettings", open: false }), { type: "toggleInspector", open: false });
         state = consumeFocus(state);
       }
-      // reselecting the conversation a workspace covers does not reveal it
-      const covered = state.workspaceOpen && state.selectedId === action.id;
       if (state.groups.some((g) => g.id === action.id)) {
         return {
           ...state,
@@ -510,11 +509,8 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "dismissCard":
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
-    case "answerGroupCard": {
-      const group = state.groups.find((candidate) => candidate.id === action.groupId);
-      if (group && !canAnswerCard(group.messages, action.messageId)) return state;
-      return patchGroupCard(state, action.groupId, action.messageId, { answered: action.answer });
-    }
+    case "answerGroupCard":
+      return state;
     case "dismissGroupCard":
       return patchGroupCard(state, action.groupId, action.messageId, { dismissed: true });
     case "decideRequest":
@@ -805,21 +801,13 @@ export function reducer(state: AppState, action: Action): AppState {
       return state.mascotMotion?.nonce === action.nonce ? { ...state, mascotMotion: null } : state;
     case "setWorkspaceOpen": {
       if (state.workspaceOpen === action.open) return state;
-      const next = { ...state, workspaceOpen: action.open };
-      // closing the workspace puts the selected conversation back on screen
-      if (action.open) return next;
-      return {
-        ...next,
-        bots: next.bots.map((b) => (b.id === next.selectedId && !unseenWakeChat(next.routineRuns, b) ? { ...b, unread: false } : b)),
-        groups: next.groups.map((g) => (g.id === next.selectedId ? { ...g, unread: false } : g)),
-      };
+      return { ...state, workspaceOpen: action.open };
     }
     // the window just regained focus/visibility with an unread chat still
     // on screen - that is the user reading it, same as opening it fresh
     case "windowActivated": {
-      if (state.workspaceOpen) return state;
-      // Runs inside focus/visibilitychange, which React renders synchronously
-      // before the restored window's first frame.
+      if (!routineChatOnScreen(state)) return state;
+      // Focus or a panel closing can put the current conversation back in view.
       const selectedUnread =
         state.bots.some((b) => b.id === state.selectedId && b.unread && !unseenWakeChat(state.routineRuns, b)) ||
         state.groups.some((g) => g.id === state.selectedId && g.unread);
@@ -1134,7 +1122,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "newBot":
       return {
         ...state,
-        createBotOpen: true,
+        createBotOpen: action.providerKind ?? true,
         settingsOpen: false,
         inspectorOpen: false,
         appSettingsOpen: false,
@@ -1230,16 +1218,17 @@ export function api(...args: Parameters<typeof request>): Promise<any> {
 }
 
 /** Phone browsers fail in-flight fetches when the tab backgrounds, even ones the server already accepted. */
-async function acceptedSend(state: AppState, threadId: string, sendId: string, text: string): Promise<Message | null> {
+async function recoverSend(state: AppState, threadId: string, sendId: string, text: string) {
   const isSend = (message: Message) =>
     message.role === "user" && message.sendId === sendId && message.text === text.trim();
   const held = (
     state.bots.find((bot) => bot.threadId === threadId)?.messages ??
     state.groups.find((group) => group.threadId === threadId)?.messages
   )?.find(isSend);
-  if (held) return held;
+  if (held) return { accepted: held, rows: [] };
   const page = await api(`/api/threads/${threadId}/messages?limit=200`, { signal: AbortSignal.timeout(5_000) }).catch(() => null);
-  return Array.isArray(page?.messages) ? ((page.messages as Message[]).find(isSend) ?? null) : null;
+  const rows: Message[] = Array.isArray(page?.messages) ? page.messages : [];
+  return { accepted: rows.find(isSend), rows };
 }
 
 function normalizeSnapshotFailure(cause: unknown): Error {
@@ -1539,11 +1528,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const dispatch = useMemo(() => {
     const showError = errorBanner.show;
+    const applySettlement = (threadId: string, cardId: string, message?: Message, answer?: Message) => {
+      const closed = message?.id === cardId && Boolean(message.card?.dismissed || message.card?.answered);
+      const linked = answer?.answersCard === cardId;
+      if (closed) rawDispatch({ type: "messagePatched", threadId, message });
+      if (linked) rawDispatch({ type: "messageAdded", threadId, message: answer });
+      return closed || linked;
+    };
     // 409: the question settled elsewhere (a screen that missed the close), so show its row and send nothing
     const stillOpen = async (res: Response, threadId: string | undefined) => {
       if (res.status !== 409) return true;
-      const { message } = await res.json().catch(() => ({}));
+      const { message, answer } = await res.json().catch(() => ({}));
       if (message && threadId) rawDispatch({ type: "messagePatched", threadId, message });
+      if (threadId && message && answer?.answersCard === message.id) rawDispatch({ type: "messageAdded", threadId, message: answer });
       return false;
     };
 
@@ -1636,12 +1633,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .then((body) => {
               const seenAt = body?.run?.seenAt;
               if (typeof seenAt === "number") rawDispatch({ type: "routineRunSeen", runId: action.runId, seenAt });
-              const current = stateRef.current;
-              const bot = current.bots.find((candidate) => candidate.id === current.selectedId && candidate.id === body?.run?.botId);
-              if (body?.run?.wakeChat && bot?.threadId === body.run.sourceThreadId && bot?.unread &&
-                  !unseenWakeChat(current.routineRuns.filter((run) => run.id !== action.runId), bot)) {
-                api(`/api/bots/${bot.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
-              }
             })
             .catch(showError)
             .finally(() => seenPostsRef.current.delete(action.runId));
@@ -1778,7 +1769,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .then(settle)
             .catch(async (error) => {
               const accepted =
-                typeof threadId === "string" ? await acceptedSend(stateRef.current, threadId, sendId, action.text) : null;
+                typeof threadId === "string" ? (await recoverSend(stateRef.current, threadId, sendId, action.text)).accepted : null;
               if (accepted && typeof threadId === "string") {
                 retainDraft = Boolean(accepted.quick);
                 if (action.queueId) rawDispatch({ type: "consumePendingQueued", threadId, queueId: action.queueId });
@@ -1915,13 +1906,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "answerGroupCard": {
           const room = stateRef.current.groups.find((group) => group.id === action.groupId);
-          const messages = room?.messages ?? [];
-          if (!canAnswerCard(messages, action.messageId)) break;
-          const asked = messages.find((m) => m.id === action.messageId);
-          const text = asked ? answerText(messages, asked, action.answer) : action.answer;
-          const send = stampGroupSend(stateRef.current, { type: "sendGroup", groupId: action.groupId, text, threadId: room?.threadId, cardId: action.messageId }, sendStamps.current);
-          void holdReload(persistGroupCard(action.groupId, action.messageId, { answered: action.answer })
-            .then((open) => { if (open) wrapped(send); }));
+          if (!room || (action.view && action.view.threadId !== room.threadId)) break;
+          const messages = action.view?.messages ?? room.messages;
+          const asked = messages.find((message) => message.id === action.messageId);
+          if (!asked || !canAnswerCard(messages, asked.id) || !canAnswerCard(room.messages, asked.id)) break;
+          if (stateRef.current.acceptedSends[room.threadId]?.some((send) => send.posting && send.answersCard === asked.id)) break;
+          wrapped({
+            type: "sendGroup", groupId: room.id, threadId: room.threadId,
+            text: answerText(messages, asked, action.answer), cardId: asked.id, answered: action.answer,
+          });
           break;
         }
         case "dismissGroupCard":
@@ -2010,20 +2003,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           );
           break;
         }
-        case "setWorkspaceOpen": {
-          if (action.open) break;
-          const selected = stateRef.current.selectedId;
-          const shown = stateRef.current.bots.find((b) => b.id === selected);
-          const shownGroup = stateRef.current.groups.find((g) => g.id === selected);
-          if (shown?.unread && !unseenWakeChat(stateRef.current.routineRuns, shown)) {
-            api(`/api/bots/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
-          } else if (shownGroup?.unread) {
-            api(`/api/groups/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
-          }
-          break;
-        }
         case "windowActivated": {
-          if (stateRef.current.workspaceOpen) break;
+          if (!routineChatOnScreen(stateRef.current)) break;
           const selected = stateRef.current.selectedId;
           const shown = stateRef.current.bots.find((b) => b.id === selected);
           const shownGroup = stateRef.current.groups.find((g) => g.id === selected);
@@ -2046,7 +2027,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const group = stateRef.current.groups.find((g) => g.id === action.id);
           const wake = bot && unseenWakeChat(stateRef.current.routineRuns, bot);
           const openWake = Boolean(bot && wake?.sourceThreadId && action.openWake);
-          if (!openWake && stateRef.current.workspaceOpen && stateRef.current.selectedId === action.id) break;
           if (bot && wake?.sourceThreadId && openWake) {
             if (wake.sourceThreadId !== bot.threadId) {
               dispatch({ type: "switchTask", botId: action.id, threadId: wake.sourceThreadId, wakeRunId: wake.id });
@@ -2054,6 +2034,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               const messageId = wakeReplyId(wake, visibleMessages(bot));
               if (messageId) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId, quiet: true });
             }
+          } else if (!routineChatOnScreen(stateRef.current)) {
+            break;
           } else if (bot?.unread && !wake) {
             api(`/api/bots/${action.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
           } else if (group?.unread) {
@@ -2097,7 +2079,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, answered: action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {
@@ -2131,8 +2113,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             })
             .catch(async (error) => {
               cancelledSendsRef.current.delete(sendId);
-              const accepted =
-                typeof threadId === "string" ? await acceptedSend(stateRef.current, threadId, sendId, action.text) : null;
+              const conflict = action.cardId && error?.conflict?.message?.id === action.cardId ? error.conflict : undefined;
+              const recovery = threadId && !conflict ? await recoverSend(stateRef.current, threadId, sendId, action.text) : undefined;
+              const accepted = recovery?.accepted;
               if (accepted && typeof threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId, message: accepted });
                 rawDispatch({ type: "sendSettled", threadId, sendId });
@@ -2140,6 +2123,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (typeof threadId === "string") {
                 rawDispatch({ type: "sendRejected", threadId, sendId });
+                if (action.cardId) {
+                  // A missed close can arrive with the refusal or on the existing receipt lookup.
+                  const message = conflict?.message ?? recovery?.rows.find(row => row.id === action.cardId);
+                  const answer = conflict?.answer ?? recovery?.rows.find(row => row.answersCard === action.cardId);
+                  if (applySettlement(threadId, action.cardId, message, answer)) return;
+                }
               }
               showError(roomFileRefusal(error) ?? error);
               action.onError?.();
@@ -3048,9 +3037,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [dispatch]);
 
   // Opening a chat settles its fired routines, once that conversation is on screen.
-  const shownChat = routineChatOnScreen(state)
-    ? (state.bots.find((b) => b.id === state.selectedId) ?? state.groups.find((g) => g.id === state.selectedId))
-    : undefined;
+  const chatOnScreen = routineChatOnScreen(state);
+  const chatWasOnScreen = useRef(chatOnScreen);
+  useLayoutEffect(() => {
+    const revealed = chatOnScreen && !chatWasOnScreen.current;
+    chatWasOnScreen.current = chatOnScreen;
+    if (revealed && document.visibilityState === "visible" && document.hasFocus()) {
+      dispatch({ type: "windowActivated" });
+    }
+  }, [chatOnScreen, dispatch]);
+  const shownBot = chatOnScreen ? state.bots.find((b) => b.id === state.selectedId) : undefined;
+  const shownChat = shownBot ?? (chatOnScreen ? state.groups.find((g) => g.id === state.selectedId) : undefined);
+  const shownWake = shownBot && unseenWakeChat(state.routineRuns, { id: shownBot.id, threadId: shownBot.threadId });
+  const previousShownWake = useRef(shownWake);
+  useLayoutEffect(() => {
+    const previous = previousShownWake.current;
+    previousShownWake.current = shownWake;
+    // The stream and several /seen replies can settle together in the same render.
+    if (shownBot?.unread && previous?.botId === shownBot.id && previous.sourceThreadId === shownBot.threadId &&
+        !unseenWakeChat(state.routineRuns, shownBot) && state.routineRuns.some((run) => run.id === previous.id && run.seenAt) &&
+        document.visibilityState === "visible" && document.hasFocus()) {
+      dispatch({ type: "windowActivated" });
+    }
+  }, [shownWake, shownBot, state.routineRuns, dispatch]);
   // a wake with a visible reply is settled by the transcript, once that reply is in view
   const ringKey = shownChat ? unseenRunsInChat(state.routineRuns, shownChat.threadId)
     .filter((run) => !run.wakeChat || (run.status === "completed" && !wakeReplyId(run, visibleMessages(shownChat))))

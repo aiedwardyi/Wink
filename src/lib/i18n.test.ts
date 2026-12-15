@@ -732,7 +732,7 @@ describe("first-run core path leftovers", () => {
     expect(ko["chrome.add"]).toBe("추가");
     expect(en["chrome.removeFromContext"]).toBe("Remove from section");
     expect(ko["chrome.removeFromContext"]).not.toMatch(/Remove from context/i);
-    expect(en["chrome.newContextName"]).toBe("New section name");
+    expect(en["chrome.newContextName"]).toBe("Section name");
     expect(en["chat.startConversation"]).toContain("Send a message");
     expect(ko["chat.startConversation"]).not.toMatch(/Send a message/i);
     expect(en["model.automatic"]).toBe("Current model");

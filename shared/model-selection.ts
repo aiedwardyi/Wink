@@ -20,6 +20,13 @@ export function isRetiredEngineKind(kind?: string): boolean {
   return kind !== undefined && RETIRED_ENGINE_KINDS.has(kind);
 }
 
+const SIGN_IN_ENGINES = new Set(["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"]);
+
+export function hasEngineAccess(engine: { driverKind?: string; access?: string; authenticated?: boolean }): boolean {
+  if (engine.access === "custom") return true;
+  return SIGN_IN_ENGINES.has(engine.driverKind ?? "") ? engine.authenticated === true : engine.authenticated !== false;
+}
+
 export function retiredEngineLabel(kind: string): string | undefined {
   return RETIRED_ENGINE_KINDS.get(kind);
 }

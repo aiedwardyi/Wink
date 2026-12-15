@@ -9,7 +9,8 @@ import { Card } from "./SettingsPrimitives";
 import { UsageDesk } from "./UsageDesk";
 import { useI18n } from "@/lib/i18n";
 import { showUsagePerBotTable } from "@/lib/friends-chrome";
-import { botUsage, cachedInput, costCaption, formatTokens, formatUsd, hasFiniteCost, sumUsage, usageDetail } from "@/lib/usage";
+import { botUsage, cachedInput, costCaption, formatTokens, formatUsd, sumUsage, usageDetail } from "@/lib/usage";
+import { hasFiniteCost } from "../../shared/usage-limits.ts";
 
 export function UsageSection({ closing = false }: { closing?: boolean }) {
   const { t } = useI18n();
