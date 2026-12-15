@@ -56,6 +56,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
 });
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
+const FORWARD = fileURLToPath(new URL("../../test/fixtures/windows/forward.cjs", import.meta.url));
 
 /** agy 1.3.0 as recorded: no `acp`, and `agy update` with no network. Turns run the fake CLI with `turnEnv`. */
 function oldOfflineAgy(dir: string, calls: string, turnEnv: Record<string, string> = {}): string {
@@ -65,8 +66,7 @@ function oldOfflineAgy(dir: string, calls: string, turnEnv: Record<string, strin
 const fs = require("node:fs");
 if (process.argv.includes("--version")) { console.log("1.3.0"); process.exit(0); }
 if (process.argv[2] !== "acp" && process.argv[2] !== "update") {
-  const turn = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, ...${JSON.stringify(turnEnv)} } });
-  process.exit(turn.status ?? 1);
+  return require(${JSON.stringify(FORWARD)})(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], ${JSON.stringify(turnEnv)});
 }
 fs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(" ") + "\\n");
 const reply = process.argv.includes("update") ? ${JSON.stringify(reply("update-offline"))} : ${JSON.stringify(reply("acp-unsupported"))};
@@ -1717,8 +1717,7 @@ const fs = require("node:fs");
 const updated = fs.existsSync(${JSON.stringify(updated)});
 if (process.argv.includes("--version")) { console.log(updated ? "1.5.14" : "1.3.0"); process.exit(0); }
 if (process.argv[2] !== "acp" && process.argv[2] !== "update") {
-  const turn = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, ...${JSON.stringify(turnEnv)} } });
-  process.exit(turn.status ?? 1);
+  return require(${JSON.stringify(FORWARD)})(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], ${JSON.stringify(turnEnv)});
 }
 fs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(" ") + "\\n");
 if (process.argv[2] === "update") {
@@ -2008,8 +2007,7 @@ const fs = require("node:fs");
 const updated = fs.existsSync(${JSON.stringify(updated)});
 if (process.argv.includes("--version")) { console.log(updated ? "1.5.14" : "1.3.0"); process.exit(0); }
 if (process.argv[2] !== "acp" && process.argv[2] !== "update") {
-  const turn = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, ...${JSON.stringify(turnEnv)} } });
-  process.exit(turn.status ?? 1);
+  return require(${JSON.stringify(FORWARD)})(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], ${JSON.stringify(turnEnv)});
 }
 fs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(" ") + "\\n");
 if (process.argv[2] === "update") process.stdout.write(${JSON.stringify(offline.stdout ?? "")}, () => process.stderr.write(${JSON.stringify(offline.stderr ?? "")}, () => process.exit(${offline.exitCode})));

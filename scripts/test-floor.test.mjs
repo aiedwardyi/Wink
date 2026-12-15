@@ -88,6 +88,7 @@ describe("isTargetedRun", () => {
   it("forwards the caller's filters to Vitest", () => {
     expect(vitestArguments("/vitest.mjs", "/summary.json", ["server/config.test.ts", "-t", "env"]))
       .toEqual([
+        "--require=./scripts/node-test-windows.cjs",
         "/vitest.mjs",
         "run",
         "server/config.test.ts",

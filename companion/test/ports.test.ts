@@ -37,6 +37,7 @@ const ENTRY = join(HERE, "..", "src", "index.ts");
 const start = (env: Record<string, string>): Promise<{ code: number | null; err: string }> =>
   new Promise((resolve) => {
     const child = spawn(process.execPath, [ENTRY], {
+      windowsHide: true,
       env: {
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),

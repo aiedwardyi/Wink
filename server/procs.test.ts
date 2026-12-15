@@ -189,7 +189,7 @@ describe("describeSpawnFailure cwd", () => {
 
 describe.runIf(process.platform === "win32")("setCliPriority", () => {
   // The host prints its pid, then on "go" starts an engine child that prints its own and stays.
-  const host = `console.log(process.pid); process.stdin.once("data", () => { const c = require("node:child_process").spawn(process.execPath, ["-e", "console.log(process.pid); setTimeout(() => {}, 30000)"], { stdio: ["ignore", "inherit", "ignore"] }); });`;
+  const host = `console.log(process.pid); process.stdin.once("data", () => { const c = require("node:child_process").spawn(process.execPath, ["-e", "console.log(process.pid); setTimeout(() => {}, 30000)"], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }); c.stdout.pipe(process.stdout); });`;
   const pids = (child: ReturnType<typeof spawn>, count: number) => new Promise<number[]>((resolve) => {
     let text = "";
     child.stdout!.on("data", (chunk) => {

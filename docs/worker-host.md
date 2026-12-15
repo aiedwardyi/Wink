@@ -91,10 +91,10 @@ error, as it does today when its terminal thread dies.
 ## Tests
 
 ```sh
-node --test electron/worker-host.node-test.mjs
-node --test electron/worker-host-runtime.node-test.mjs
-node --test electron/worker-host-panes.node-test.mjs
-node --test electron/worker-host-adopt.node-test.mjs
+node --test --require=./scripts/node-test-windows.cjs electron/worker-host.node-test.mjs
+node --test --require=./scripts/node-test-windows.cjs electron/worker-host-runtime.node-test.mjs
+node --test --require=./scripts/node-test-windows.cjs electron/worker-host-panes.node-test.mjs
+node --test --require=./scripts/node-test-windows.cjs electron/worker-host-adopt.node-test.mjs
 ```
 
 They start real hosts and real shells under a temp folder and check that every host ends by itself.

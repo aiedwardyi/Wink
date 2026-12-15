@@ -38,6 +38,7 @@
     "relay/scripts/gen-operator-key.ts",
     "relay/deploy/cli.ts",
     "relay/vitest.config.ts",
+    "cloudflare/composio-broker/vitest.config.ts",
     "scripts/dead-code-probe.mjs",
     "scripts/after-pack.mjs",
     "scripts/bench-late-reports.mjs",

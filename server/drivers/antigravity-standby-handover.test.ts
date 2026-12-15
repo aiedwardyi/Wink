@@ -30,6 +30,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
 
 void DATA_DIR;
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
+const FORWARD = fileURLToPath(new URL("../../test/fixtures/windows/forward.cjs", import.meta.url));
 
 const botIntegrations = (bot: string) => ({
   agents: {
@@ -85,8 +86,7 @@ describe("standby agy hand-over between two chats", () => {
     const fake = join(dir, "fake-agy.cjs");
     writeFileSync(fake, `
 if (process.argv.includes("--version")) { console.log("1.3.0"); process.exit(0); }
-const turn = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, FAKE_AGY_DUMP: ${JSON.stringify(dump)} } });
-process.exit(turn.status ?? 1);
+return require(${JSON.stringify(FORWARD)})(process.execPath, [${JSON.stringify(FAKE_CLI)}, ...process.argv.slice(2)], { FAKE_AGY_DUMP: ${JSON.stringify(dump)} });
 `);
     cli = join(dir, "spawn-log.cjs");
     writeFileSync(cli, `

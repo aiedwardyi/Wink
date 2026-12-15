@@ -18,7 +18,7 @@ afterEach(() => {
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), "sim-tourney-test-"));
   temps.push(dir);
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, ...args], { encoding: "utf8" }).trim();
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, ...args], { windowsHide: true, encoding: "utf8" }).trim();
   const put = (path, text) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
@@ -46,7 +46,7 @@ function repo() {
 }
 const run = (dir, spec, extra = []) => {
   writeFileSync(join(dir, "spec.json"), JSON.stringify(spec));
-  return spawnSync(process.execPath, [TOURNEY, join(dir, "spec.json"), "--repo", dir, "--sets", join(dir, "sets"), "--ledger", join(dir, "no-ledger.mjs"), "--out", join(dir, "runs"), ...extra], { encoding: "utf8" });
+  return spawnSync(process.execPath, [TOURNEY, join(dir, "spec.json"), "--repo", dir, "--sets", join(dir, "sets"), "--ledger", join(dir, "no-ledger.mjs"), "--out", join(dir, "runs"), ...extra], { windowsHide: true, encoding: "utf8" });
 };
 
 describe("bench lock", () => {
@@ -115,7 +115,7 @@ const pins = () => ({
   generatorHash: fileHash(join(BENCH, "scripts", "recall-sets.ts")),
   tuning: manifest.tuning.hash,
   heldOut: manifest["held-out"].hash,
-  bench: execFileSync("git", ["-C", BENCH, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  bench: execFileSync("git", ["-C", BENCH, "rev-parse", "HEAD"], { windowsHide: true, encoding: "utf8" }).trim(),
 });
 const filed = (dir, files) => writeFileSync(join(dir, "ledger.json"), JSON.stringify({ bench: { prereg: [{ id: "p", files }] } }));
 

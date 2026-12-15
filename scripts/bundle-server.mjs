@@ -102,6 +102,6 @@ const unchecked = readdirSync(dist, { recursive: true }).filter((file) => /\.c?j
 const check = promisify(execFile);
 await Promise.all(
   Array.from({ length: availableParallelism() }, async () => {
-    for (let file = unchecked.pop(); file; file = unchecked.pop()) await check(process.execPath, ["--check", join(dist, file)]);
+    for (let file = unchecked.pop(); file; file = unchecked.pop()) await check(process.execPath, ["--check", join(dist, file)], { windowsHide: true });
   }),
 );

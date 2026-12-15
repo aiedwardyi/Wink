@@ -29,7 +29,7 @@ function kit() {
 }
 const bench = (dir, extra = [], root = ROOT) => {
   const { VITEST: _vitest, ...env } = process.env;
-  return spawnSync(process.execPath, ["--experimental-strip-types", BENCH, "--root", root, "--sets", dir, "--set", "tiny", "--manifest", join(dir, "manifest.json"), "--out", join(dir, "out.json"), ...extra], { encoding: "utf8", env: { ...env, TMP: dir, TEMP: dir, TMPDIR: dir } });
+  return spawnSync(process.execPath, ["--experimental-strip-types", BENCH, "--root", root, "--sets", dir, "--set", "tiny", "--manifest", join(dir, "manifest.json"), "--out", join(dir, "out.json"), ...extra], { windowsHide: true, encoding: "utf8", env: { ...env, TMP: dir, TEMP: dir, TMPDIR: dir } });
 };
 
 describe("case judge", () => {

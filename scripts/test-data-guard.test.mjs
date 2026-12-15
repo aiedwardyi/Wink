@@ -91,16 +91,15 @@ it("protects both profiles when Vitest skips setupFiles", () => {
     delete env.OMB_COMPANION_DIR;
     delete env.WINK_VITEST_HOME;
     delete env.WINK_VITEST_HOME_NONCE;
-    const options = { cwd: root, env, encoding: "utf8", windowsHide: true };
-    const preflight = spawnSync(process.execPath, ["-p", "require('node:os').homedir()"], options);
+    const preflight = spawnSync(process.execPath, ["-p", "require('node:os').homedir()"], { cwd: root, env, encoding: "utf8", windowsHide: true });
     expect(preflight.status, preflight.stderr).toBe(0);
     expect(preflight.stdout.trim()).toBe(home);
 
     const result = spawnSync(process.execPath, [
-      "node_modules/vitest/vitest.mjs", "run", "--config", config,
+      "--require=./scripts/node-test-windows.cjs", "node_modules/vitest/vitest.mjs", "run", "--config", config,
       "server/verify-site.test.ts", "companion/test/devices.test.ts",
       "-t", "streams to the app and the user's bots|issues a token that authenticates",
-    ], options);
+    ], { cwd: root, env, encoding: "utf8", windowsHide: true });
     const output = result.stdout + result.stderr;
     console.log(`Missing setupFiles: exit=${result.status}, accounts=${existsSync(accounts)}, devices=${existsSync(devices)}`);
     expect(result.error).toBeUndefined();

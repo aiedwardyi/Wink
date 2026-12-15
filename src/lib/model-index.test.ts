@@ -148,7 +148,7 @@ describe("model index data", () => {
 
 describe("sourced data", () => {
   it("matches what the build script makes from the committed snapshots", () => {
-    const built = execFileSync(process.execPath, [join(ROOT, "scripts/model-index/build-data.mjs"), "--print"], { encoding: "utf8" });
+    const built = execFileSync(process.execPath, [join(ROOT, "scripts/model-index/build-data.mjs"), "--print"], { windowsHide: true, encoding: "utf8" });
     expect(readFileSync(join(ROOT, "shared/model-index-data.ts"), "utf8").replace(/\r\n/g, "\n")).toBe(built);
   });
 
