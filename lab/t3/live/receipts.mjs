@@ -143,6 +143,15 @@ export function createReceipts({ root, select, dataDir = scratch }) {
     });
   }
 
+  // Only for a message the engine refused. An unknown delivery keeps its reservation for good.
+  function release(threadId, messageId, key) {
+    identity(key, "key");
+    update(threadId, messageId, () => {
+      db.prepare("DELETE FROM receipts WHERE threadId = ? AND messageId = ? AND key = ? AND runId IS NULL")
+        .run(threadId, messageId, key);
+    });
+  }
+
   function hasBinding(threadId) {
     identity(threadId, "threadId");
     ready();
@@ -182,5 +191,5 @@ export function createReceipts({ root, select, dataDir = scratch }) {
     closed = true;
   }
 
-  return { reserve, accept, accepted, hasBinding, pending, close };
+  return { reserve, accept, release, accepted, hasBinding, pending, close };
 }

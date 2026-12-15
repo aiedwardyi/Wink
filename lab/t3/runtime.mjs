@@ -5,7 +5,10 @@ import { activeSnapshot, prepareMessage, receipt, restore, sameSelection, scopeF
   validateLive, validId } from "./live/route.mjs";
 import { stopForChat, withCommands } from "./runtime/control.mjs";
 import { startServer } from "./runtime/host.mjs";
+import { createLink } from "./runtime/link.mjs";
 import { observe } from "./runtime/projection.mjs";
+import { releaseRefused } from "./runtime/refusal.mjs";
+import { hasQueued, isQueued, sendWithModel, steered } from "./runtime/send.mjs";
 import { session } from "./runtime/session.mjs";
 import { subscribe } from "./runtime/subscribe.mjs";
 
@@ -31,7 +34,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (live.startServer === startServer) throw new Error("Scripted host is unavailable in live mode");
   }
   /** @type {Awaited<ReturnType<typeof startServer>>} */
-  const server = live ? await live.startServer(root, { browser, provider: live.provider })
+  let server = live ? await live.startServer(root, { browser, provider: live.provider })
     : await startServer(root, { browser });
   const threads = new Map();
   const owners = new Map();
@@ -39,12 +42,15 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   const chatConsent = live?.onProjection && !live.onConsent && typeof server.control === "function";
   let tools, streams, projectId, closing;
   let exited = false;
+  // A chat with a saved thread opens its connection again. Without one, a drop still ends the session.
+  const link = live?.resume && createLink({ open: connect, lost });
 
   function ready() {
     if (closing || exited) throw new Error("T3 session closed");
   }
 
   async function shutdown() {
+    link?.stop();
     for (const thread of threads.values()) {
       for (const state of thread.runs.values()) thread.consent?.finish(state);
     }
@@ -65,6 +71,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (closing || (thread.steering && !error)) return;
     for (const [runId, state] of thread.runs) {
       const snapshot = thread.projection?.read(runId);
+      if (error && link && isQueued(snapshot?.run)) continue;
       if (!snapshot && !error) {
         if (chatConsent) thread.consent.finish(state);
         continue;
@@ -73,6 +80,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       const active = !error && (live?.onProjection || thread.consent) && activeSnapshot(state, snapshot);
       thread.consent?.observe(state, active);
       if (state.finished || error) thread.runs.delete(runId);
+      if (error) thread.ended.add(runId);
       if (active) live.onProjection?.(active, scopeFor(thread, state));
       for (const event of events) {
         onEvent({ threadId: thread.winkId, messageId: state.winkId, runId,
@@ -93,8 +101,65 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     }
   }
 
+  function lost(error) {
+    if (!closing) for (const thread of threads.values()) publish(thread, error);
+  }
+
+  /** Repeats a call once when the engine turned its pass away unread. */
+  async function call(name, args) {
+    try {
+      return await tools.call(name, args);
+    } catch (error) {
+      if (error.status !== 401 || !server.renew) throw error;
+      server = { ...server, ...await server.renew() };
+      tools = await session(server);
+      return tools.call(name, args);
+    }
+  }
+
+  async function connect(requested) {
+    if (projectId) {
+      void tools.close().catch(() => {});
+      if (server.renew) server = { ...server, ...await server.renew(requested) };
+    }
+    tools = await session(server);
+    const findProject = async () => (await tools.call("t3_project_list", {})).projects.find(entry => entry.workspaceRoot === server.cwd);
+    let project = await findProject();
+    if (!project && live && server.addProject) {
+      await server.addProject(server.cwd);
+      project = await findProject();
+    }
+    if (!validId(project?.id) || (projectId && project.id !== projectId)) throw new Error("Missing isolated T3 project");
+    projectId = project.id;
+    const feed = streams = await subscribe(server, link ? link.dropped : failed);
+    try {
+      for (const thread of threads.values()) if (thread.id) await rejoin(thread);
+    } catch (error) {
+      feed.close();
+      throw error;
+    }
+  }
+
+  async function rejoin(thread) {
+    const restored = await restore(live.resume, thread.scope, { call }, streams, () => publish(thread), live, true);
+    Object.assign(thread, restored);
+    live.onThread?.(thread.scope, thread.projection);
+    if (hasQueued(thread)) thread.selection = undefined;
+    for (const runId of thread.ended) {
+      // The chat already shows this reply as ended, so nothing may keep it running or make the next one wait.
+      const { status } = thread.projection.read(runId)?.run ?? {};
+      if (status === "queued") {
+        await server.control(socket => withCommands(socket, command => command(thread.id, runId, "queued-run.cancel")));
+      } else if (["preparing", "starting", "running", "waiting"].includes(status)) {
+        await call("t3_thread_interrupt", { threadId: thread.id, runId, clientRequestId: randomUUID() });
+      }
+      thread.ended.delete(runId);
+    }
+    publish(thread);
+  }
+
   async function launch(clientRequestId, modelSelection) {
-    const created = await tools.call("t3_thread_launch", {
+    const created = await call("t3_thread_launch", {
       projectId, clientRequestId, title: live?.title ?? "Trial", generateTitle: false,
       runtimeMode: "approval-required", workspaceStrategy: { type: "root" }, modelSelection,
     });
@@ -109,9 +174,10 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (!threads.has(threadId)) {
       const thread = {
         winkId: threadId, key: randomUUID(), runs: new Map(), receipts: new Map(), pending: Promise.resolve(),
+        ended: new Set(),
       };
       if (directConsent || chatConsent) {
-        thread.consent = bindConsent(thread, server, live.onConsent, ready);
+        thread.consent = bindConsent(thread, { control: use => server.control(use) }, live.onConsent, ready);
       }
       threads.set(threadId, thread);
     }
@@ -147,7 +213,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       throw new Error("Unexpected T3 resume scope");
     }
     const route = claim(thread, mapping.t3ThreadId);
-    const restored = await restore(live.resume, route, tools, streams, () => publish(thread), live);
+    const restored = await restore(live.resume, route, { call }, streams, () => publish(thread), live);
     const runs = live.receipts.accepted?.(route) ?? new Map();
     for (const [runId, state] of runs) {
       const snapshot = restored.projection.read(runId);
@@ -166,6 +232,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     await live.resume.onResume?.(restored.projection, route);
     ready();
     Object.assign(thread, restored, { scope: route, id: route.t3ThreadId, runs });
+    if (hasQueued(thread)) thread.selection = undefined;
     publish(thread);
   }
 
@@ -175,37 +242,13 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const thread = getThread(threadId);
     const result = thread.pending.then(async () => {
       ready();
+      await link?.ready();
       await reconnect(thread);
       if (!thread.id && initial) await openThread(thread, await select(live, initial));
       return scope(threadId);
     });
     thread.pending = result.catch(() => {});
     return result;
-  }
-
-  async function dispatch(thread, request, clientRequestId, requesterId) {
-    ready();
-    const { threadId, messageId, engine, model, mode, effort } = request;
-    const modelSelection = live ? await select(live, { instanceId: engine, model, effort })
-      : { instanceId: engine, model };
-    await reconnect(thread);
-    if (mode === "steer" && (!thread.id || !sameSelection(thread.selection, modelSelection))) {
-      throw new Error("Cannot steer without a matching T3 selection");
-    }
-    const message = live ? await prepareMessage(live, request) : request.text;
-    if (live) {
-      const reserved = await live.receipts.reserve(request);
-      if (!validId(reserved?.key)) throw new Error("Invalid T3 reservation");
-      if (reserved.state === "accepted") return receipt(reserved.receipt);
-      if (reserved.state !== "new") throw new Error("T3 delivery uncertain");
-      clientRequestId = reserved.key;
-    }
-    ready();
-    await openThread(thread, modelSelection);
-    const sent = await tools.call("t3_thread_send", {
-      threadId: thread.id, message, mode, clientRequestId,
-    });
-    return accept(thread, request, sent, clientRequestId, requesterId);
   }
 
   async function openThread(thread, modelSelection) {
@@ -215,7 +258,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       if (live?.resume) {
         await live.resume.registry.bind(route);
         // Pin the generation and cursor before the first send, including a cold first reconnect.
-        const restored = await restore(live.resume, route, tools, streams, () => publish(thread), live);
+        const restored = await restore(live.resume, route, { call }, streams, () => publish(thread), live);
         if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
         thread.projection = restored.projection;
       } else {
@@ -223,21 +266,44 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       }
       thread.scope = route;
       thread.id = id;
-    } else if (!sameSelection(thread.selection, modelSelection)) {
-      // A lost configure reply leaves the old selection unconfirmed.
-      thread.selection = undefined;
-      const result = await tools.call("t3_thread_configure", { threadId: thread.id, modelSelection });
-      if (live && !Number.isSafeInteger(result.sequence)) throw new Error("Unexpected T3 configure result");
+      thread.selection = modelSelection;
     }
-    thread.selection = modelSelection;
     live?.onThread?.(thread.scope, thread.projection);
     ready();
   }
 
-  async function accept(thread, { threadId, messageId, engine }, sent, clientRequestId, requesterId) {
+  async function dispatch(thread, request, clientRequestId, requesterId, attempt) {
+    ready();
+    const { threadId, messageId, engine, model, mode, effort } = request;
+    const modelSelection = live ? await select(live, { instanceId: engine, model, effort })
+      : { instanceId: engine, model };
+    await link?.ready();
+    await reconnect(thread);
+    if (mode === "steer" && (!thread.id || !sameSelection(steered(thread), modelSelection))) {
+      throw new Error("Cannot steer without a matching T3 selection");
+    }
+    const message = live ? await prepareMessage(live, request) : request.text;
+    if (live) {
+      const reserved = await live.receipts.reserve(request);
+      if (!validId(reserved?.key)) throw new Error("Invalid T3 reservation");
+      if (reserved.state === "accepted") return receipt(reserved.receipt);
+      if (reserved.state !== "new") throw new Error("T3 delivery uncertain");
+      clientRequestId = attempt.key = reserved.key;
+    }
+    ready();
+    await openThread(thread, modelSelection);
+    attempt.sending = true;
+    const matching = sameSelection(thread.selection, modelSelection);
+    // Until the engine confirms a switch, its model is unknown and the next message has to name its own.
+    if (!matching) thread.selection = undefined;
+    const sent = matching ? await call("t3_thread_send", { threadId: thread.id, message, mode, clientRequestId })
+      : await sendWithModel(server, thread, { key: clientRequestId, text: message, mode, modelSelection },
+        async () => link?.ready());
     if (!validId(sent.messageId) || sent.threadId !== thread.id) throw new Error("Unexpected T3 send result");
     const result = receipt(sent);
     const { runId, delivery } = result;
+    // A waiting message takes its model along, so only one that started settles the thread's model.
+    if (!matching && delivery === "started") thread.selection = modelSelection;
     const previous = thread.runs.get(runId);
     // Keep Stop available immediately, but bind approval authority only after the receipt is durable.
     const state = { threadId: thread.id, runId, delivery, messageId: sent.messageId, winkId: messageId,
@@ -263,11 +329,15 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (prior && prior.signature !== signature) throw new Error("Conflicting messageId");
     if (prior?.promise) return prior.promise;
     const entry = prior ?? { signature, key: live ? undefined : randomUUID() };
-    // Serialize only the configure/send RPCs. T3 owns the turn queue.
+    // Serialize only the send RPCs. T3 owns the turn queue.
     entry.promise = thread.pending.then(async () => {
       thread.steering = mode === "steer";
+      const attempt = {};
       try {
-        return await dispatch(thread, input, entry.key, requesterId);
+        return await dispatch(thread, input, entry.key, requesterId, attempt);
+      } catch (error) {
+        if (live) await releaseRefused(live.receipts, input, attempt, error);
+        throw error;
       } finally {
         thread.steering = false;
         publish(thread);
@@ -304,11 +374,13 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       state.stopping = true;
       thread.consent.finish(state);
     }
+    await link?.ready();
+    if (!thread.runs.has(runId)) throw new Error("Unknown or finished T3 run");
     if (pending) {
       return server.control(socket => withCommands(socket, command =>
         stopForChat(thread, target, pending, command)));
     }
-    const result = await tools.call("t3_thread_interrupt", {
+    const result = await call("t3_thread_interrupt", {
       threadId: thread.id, runId, clientRequestId: randomUUID(),
     });
     if (result.runId !== runId || result.status !== "interrupt_requested") {
@@ -317,17 +389,9 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   }
 
   try {
-    server.closed.then(() => failed(new Error("T3 server exited")));
-    tools = await session(server);
-    const findProject = async () => (await tools.call("t3_project_list", {})).projects.find(entry => entry.workspaceRoot === server.cwd);
-    let project = await findProject();
-    if (!project && live && server.addProject) {
-      await server.addProject(server.cwd);
-      project = await findProject();
-    }
-    if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
-    projectId = project.id;
-    streams = await subscribe(server, failed);
+    // With a link, the socket closing already reports an exited engine.
+    if (!link) server.closed.then(() => failed(new Error("T3 server exited")));
+    await (link ? link.ready() : connect());
     const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }),
       ...(directConsent && { respond }), ...(chatConsent && { approve }) };
     if (!server.access) return runtime;

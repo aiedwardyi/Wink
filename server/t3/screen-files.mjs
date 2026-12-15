@@ -33,7 +33,8 @@ export async function readProjectFile({ cwd, relativePath }, root) {
 
 // T3 signs asset and upload URLs. Only the host follows them. The page gets an ordinary
 // resource name that still requires the Wink owner and the assigned thread on every read.
-export function screenFiles({ host, t3ThreadId, current }) {
+export function screenFiles(screen) {
+  const { t3ThreadId, current } = screen;
   const links = new Map();
   const attachments = new Set();
   function remember(items) {
@@ -72,7 +73,7 @@ export function screenFiles({ host, t3ThreadId, current }) {
   async function serve(req, res, path) {
     const link = links.get(path);
     if (!link || link.expiresAt <= Date.now() || req.method !== (link.upload ? "POST" : "GET")) throw denied();
-    const response = await fetch(host.origin + link.relativeUrl, {
+    const response = await fetch(screen.host.origin + link.relativeUrl, {
       redirect: "error", method: req.method,
       ...(link.upload && { body: req, duplex: "half", headers: {
         "content-type": req.headers["content-type"] ?? "application/octet-stream",

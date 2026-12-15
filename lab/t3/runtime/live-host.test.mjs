@@ -309,7 +309,7 @@ test("verified T3 receives only existing Codex and scoped grants, then revokes o
   assert.match(env.NODE_OPTIONS, /live-host-guard\.mjs/);
   assert.equal(calls[0].env.TRIAL_SERVER, undefined);
   assert.doesNotMatch(calls[0].env.NODE_OPTIONS, /allow-child-process/);
-  const read = ["auth", "session", "issue", "--scope", "orchestration:read", "--ttl", "1h", "--json"];
+  const read = ["auth", "session", "issue", "--scope", "orchestration:read", "--json"];
   assert.deepEqual(calls.slice(1, 4).map(c => c.args), [read, ...["mcp-client", "trial-browser"]
     .map(subject => [...read, "--subject", subject, "--scope", "orchestration:operate"])]);
   assert.equal(server.readToken, "synthetic-2");
@@ -331,10 +331,43 @@ for (const reason of ["browser", "identity", "spawn"]) {
   });
 }
 
+// The engine answers 200 for a pass that it no longer accepts.
+function passes(t, ended = new Set()) {
+  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/api\/auth\/session$/);
+    return Response.json({ authenticated: !ended.has(headers.authorization.replace("Bearer synthetic-", "")) });
+  });
+  return ended;
+}
+
+test("only a pass the engine no longer accepts is replaced, and close revokes the new one", async t => {
+  const { root, provider } = await stage(t);
+  const { live, calls } = await fakeT3(t);
+  const server = await live.startLiveServer(root, { provider });
+  const ended = passes(t);
+  const before = calls.length;
+  assert.deepEqual(await server.renew(), { token: "synthetic-3", readToken: "synthetic-2" });
+  assert.equal(calls.length, before);
+  ended.add("3");
+  const [first, second] = await Promise.all([server.renew(), server.renew()]);
+  assert.deepEqual(first, { token: "synthetic-5", readToken: "synthetic-2" });
+  assert.deepEqual(second, first);
+  assert.equal(calls.length, before + 1);
+  ended.add("5");
+  const last = assert.rejects(server.renew(), /closed/);
+  await server.close();
+  await last;
+  const issued = calls.filter(c => c.args[2] === "issue").length;
+  const revoked = calls.filter(c => c.args[2] === "revoke").map(c => c.args[3]);
+  assert.deepEqual(revoked, [issued === 3 ? "5" : "6", "2"]);
+  await assert.rejects(server.renew(), /closed/);
+});
+
 test("Stop uses a separate session that is revoked even when the command fails", async t => {
   const { root, provider } = await stage(t);
   const { live, calls } = await fakeT3(t);
   const server = await live.startLiveServer(root, { provider });
+  passes(t);
   t.mock.method(globalThis, "WebSocket", function (url, options) {
     assert.equal(url, server.origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2");
     assert.equal(options.headers.authorization, "Bearer synthetic-5");

@@ -31,8 +31,8 @@ async function serve(screen, req, res, path, url, owner) {
     const key = owner + ":" + id;
     if (path === "/ws") {
       if (channels.has(key) || typeof data !== "string") throw missing;
-      await host.renew?.();
-      checkSession(await host.access.session());
+      await screen.reconnect();
+      checkSession(await screen.host.access.session());
       if (!res.destroyed) channels.set(key, screenSocket(screen, res, data, () => channels.delete(key)));
       return;
     }
@@ -84,12 +84,13 @@ export async function screenRoute(req, res, url, owner, lookup, getChat) {
   const screen = await run(async () => {
     if (!screens.has(chat)) {
       const scope = await chat.screen();
-      const history = historyScope(scope.t3ThreadId, scope.host?.access.history);
-      screens.set(chat, { ...scope, history, channels: new Map() });
+      const history = historyScope(scope.t3ThreadId, (id, params) => scope.host.access.history(id, params));
+      screens.set(chat, Object.assign(scope, { history, channels: new Map() }));
     }
     return screens.get(chat);
   });
   const { t3ThreadId: threadId } = screen;
+  if (!resource || resource[3] === "/" || resource[3] === "/api/auth/session") await screen.reconnect?.();
   if (lookup(id)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
   res.setHeader("cache-control", "no-store");
   if (resource) {

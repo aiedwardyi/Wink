@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { refusedCommand } from "./refusal.mjs";
+
 // Only the local bridge can issue Stop and conditional cancellation commands.
 export async function withCommands(socket, use) {
   const ready = Promise.withResolvers();
@@ -7,7 +9,7 @@ export async function withCommands(socket, use) {
   const abort = AbortSignal.timeout(15000);
   function fail() {
     const error = new Error("Trial control session interrupted");
-    ready.reject(error);
+    ready.reject(Object.assign(new Error(error.message), { refused: true }));
     for (const pending of replies.values()) pending.reject(error);
     replies.clear();
   }
@@ -24,25 +26,29 @@ export async function withCommands(socket, use) {
       if (frame._tag === "Exit" && frame.exit?._tag === "Success" && Number.isSafeInteger(frame.exit.value?.sequence)) {
         pending.resolve(frame.exit.value.sequence);
       } else {
-        pending.reject(new Error("T3 refused " + pending.type));
+        pending.reject(refusedCommand(pending.type, frame.exit));
       }
     } catch {
       fail();
     }
   };
-  async function command(threadId, runId, type) {
-    if (type !== "queued-run.cancel" && type !== "run.interrupt") throw new Error("Invalid Stop command");
-    if (abort.aborted || socket.readyState !== WebSocket.OPEN) throw new Error("Trial control unavailable");
-    const id = randomUUID();
-    const payload = { type, commandId: id, threadId, runId, ...(type === "run.interrupt" && { holdQueue: true }) };
+  async function dispatch(payload) {
+    if (abort.aborted || socket.readyState !== WebSocket.OPEN) {
+      throw Object.assign(new Error("Trial control unavailable"), { refused: true });
+    }
+    const id = payload.commandId;
     const result = Promise.withResolvers();
     socket.send(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", payload, headers: [] }));
-    replies.set(id, { type, ...result });
+    replies.set(id, { type: payload.type, ...result });
     return result.promise;
+  }
+  async function command(threadId, runId, type) {
+    if (type !== "queued-run.cancel" && type !== "run.interrupt") throw new Error("Invalid Stop command");
+    return dispatch({ type, commandId: randomUUID(), threadId, runId, ...(type === "run.interrupt" && { holdQueue: true }) });
   }
   try {
     await ready.promise;
-    return await use(command);
+    return await use(command, dispatch);
   } finally {
     abort.removeEventListener("abort", fail);
     socket.close();

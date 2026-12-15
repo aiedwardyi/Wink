@@ -1,3 +1,5 @@
+import { failedCall } from "./refusal.mjs";
+
 // The same local MCP handshake as the upstream thread CLI.
 export async function session({ origin, token }) {
   const url = origin + "/mcp";
@@ -17,7 +19,7 @@ export async function session({ origin, token }) {
     const sessionId = response.headers.get("mcp-session-id");
     if (sessionId) headers["mcp-session-id"] = sessionId;
     const body = await response.text();
-    if (!response.ok) throw new Error("T3 " + method + " HTTP " + response.status);
+    if (!response.ok) throw Object.assign(new Error("T3 " + method + " HTTP " + response.status), { status: response.status });
     if (!id) return;
     const packets = response.headers.get("content-type")?.includes("text/event-stream")
       ? body.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => JSON.parse(line.slice(5)))
@@ -30,7 +32,7 @@ export async function session({ origin, token }) {
   async function call(name, args) {
     const result = await request("tools/call", { name, arguments: args });
     if (result.isError || !result.structuredContent) {
-      throw new Error(name + " failed: " + (result.content?.[0]?.text ?? "no structured result"));
+      throw failedCall(name, result.content?.[0]?.text);
     }
     return result.structuredContent;
   }
