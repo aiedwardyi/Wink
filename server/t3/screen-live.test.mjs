@@ -201,3 +201,29 @@ test("one owner thread on desktop, phone and a second PC survives sleep and engi
   assert.equal(client.engines.length, 2);
   assert.deepEqual(messages().map(row => row.text), ["desktop", "reply desktop", "phone", "reply phone", "second-pc", "reply second-pc"]);
 });
+
+test("a chat opened during the account check keeps its model and effort", { timeout: 90000 }, async t => {
+  const check = Promise.withResolvers();
+  const client = await openFixture(t, { catalog: check.promise });
+  const local = (await clients(t, client.app))("desktop");
+  client.bots[0].modelSelection.effort = "medium";
+  const first = local("/api/t3/screen?botId=one");
+  assert.equal(await Promise.race([first.then(() => "opened"), new Promise(done => setTimeout(done, 8000, "checking"))]), "checking");
+  check.resolve();
+  const channel = await connect(local, JSON.parse((await first).text));
+  try {
+    const { instanceId, model, options } = channel.thread.modelSelection;
+    assert.deepEqual([instanceId, model, options?.map(o => o.value)], ["codex", "gpt-5.4", ["medium"]]);
+  } finally { channel.close(); }
+});
+
+test("a chat still opens when the account check fails", { timeout: 90000 }, async t => {
+  const failed = Promise.reject(new Error("no answer"));
+  failed.catch(() => {});
+  const client = await openFixture(t, { catalog: failed });
+  const local = (await clients(t, client.app))("desktop");
+  for (let i = 0; i < 2; i++) {
+    const { status, text } = await local("/api/t3/screen?botId=one");
+    assert.equal(status, 200, text + client.warnings.join("\n"));
+  }
+});

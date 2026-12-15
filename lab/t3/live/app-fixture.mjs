@@ -28,6 +28,8 @@ registerHooks({
       let source = replaced(result.source.toString(), "NODE_OPTIONS: '--require=\"'",
         "NODE_OPTIONS: '--require=\"' + process.env.WINK_TEST_SHIM + '\" --require=\"'");
       source = replaced(source, "attach(child) {", "attach(child) { globalThis.winkTestEngines.push(child);");
+      source = replaced(source, "const catalog = providers.refresh();",
+        "const catalog = globalThis.winkTestCatalog ? globalThis.winkTestCatalog.then(() => providers.refresh()) : providers.refresh();");
       return { ...result, source };
     }
     if (url.endsWith("/lab/t3/runtime/host.mjs")) {
@@ -38,7 +40,7 @@ registerHooks({
     return result;
   },
 });
-const { createApp } = await import("../../../server/t3/app.mjs");
+const { createApp, prepareHost } = await import("../../../server/t3/app.mjs");
 
 const shim = (root, node) => `
 const cp = require("node:child_process");
@@ -88,7 +90,8 @@ async function provider(root) {
 const restored = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
   "GROK_HOME", "PATH", "WINK_TEST_SHIM", "WINK_TEST_TTL"];
 
-export async function openFixture(t, { ttl, context = () => "" } = {}) {
+/** "catalog" starts the engine early, as the packaged app does, and holds the account check until it settles. */
+export async function openFixture(t, { ttl, catalog, context = () => "" } = {}) {
   const root = await mkdtemp(join(scratch, "reconnect-"));
   t.diagnostic(root);
   const saved = Object.fromEntries(restored.map(key => [key, process.env[key]]));
@@ -149,7 +152,8 @@ export async function openFixture(t, { ttl, context = () => "" } = {}) {
   await mkdir(work, { recursive: true });
   const bots = ["one", "two"].map(id => ({ id, name: "Atlas", threadId: "thread-" + id, cwd: work,
     modelSelection: { instanceId: "codex", model: "gpt-5.4" } }));
-  const app = createApp({ root: join(root, "data"), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
+  globalThis.winkTestCatalog = catalog;
+  const app = createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
     claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context,
     integrations: () => ({ agents: null, terminal: null }),
     lookup: (id, thread) => bots.find(bot => id === (thread ? bot.threadId : bot.id)) });
@@ -192,6 +196,7 @@ export async function openFixture(t, { ttl, context = () => "" } = {}) {
     for (const child of engines.splice(0)) if (child.exitCode === null && child.signalCode === null) { child.kill(); await once(child, "close"); }
     globalThis.WebSocket = Native;
     globalThis.fetch = fetch;
+    delete globalThis.winkTestCatalog;
     console.warn = warn;
     for (const key of restored) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   });

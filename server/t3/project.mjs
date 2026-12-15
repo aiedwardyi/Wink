@@ -153,6 +153,9 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       const bot = current();
       if (initial && bot.autoApprove) host().prepareControl?.();
       await attach(bot);
+      // A first open creates the native thread, so its model and effort need the
+      // finished account check. A thread that already exists opens right away.
+      if (initial && !binding.resume.registry.lookup(threadId)) await host().checking?.catch(() => {});
       const scope = await runtime.resume(threadId, initial);
       screenEngine = initial?.instanceId ?? screenEngine;
       await runtime.refreshRights?.(threadId, screenEngine);

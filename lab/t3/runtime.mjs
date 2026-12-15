@@ -260,7 +260,8 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
         await live.resume.registry.bind(route);
         // Pin the generation and cursor before the first send, including a cold first reconnect.
         const restored = await restore(live.resume, route, { call }, streams, () => publish(thread), live);
-        if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
+        // Without a catalog there is no validated selection. launch() already checked what the engine saved.
+        if (restored.selection && !sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
         Object.assign(thread, restored);
       } else {
         thread.projection = await streams.watch(id, () => publish(thread));
