@@ -210,6 +210,6 @@ describe("Store drop log", () => {
     expect(body("persistTaskPacket")).toContain("const replaced = [...(pending?.seen ?? []), ...(pending?.packet.asks ?? []), ...seen];");
     expect(body("persistTaskPacket")).toContain("store.writeTaskPacket(packet, { staged: opts?.staged }, replaced)");
     // a failed save keeps a packet that was waiting, with what it replaced
-    expect(body("persistTaskPacket")).toContain("if (pending || opts?.retain) queueTaskPacket(packet, replaced);");
+    expect(body("persistTaskPacket")).toContain("if (pending || opts?.staged || opts?.retain) queueTaskPacket(packet, replaced);");
   });
 });

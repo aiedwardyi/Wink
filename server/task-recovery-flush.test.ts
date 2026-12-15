@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -425,9 +426,23 @@ describe("turn completion disposition after stop", () => {
     expect(indexSource.slice(send, spent)).not.toContain("clearResumeCursors");
   });
 
+  it("retains a staged send on a failed write without having to request retention twice", () => {
+    const source = indexSource.slice(indexSource.indexOf("function persistTaskPacket(")).split(/\r?\n}/, 1)[0] + "\n}";
+    const queue = vi.fn();
+    const writeTaskPacket = vi.fn(() => { throw new Error("write failed"); });
+    const persist = new Function("store", "pendingTaskPackets", "queueTaskPacket", "console",
+      stripTypeScriptTypes(source) + "\nreturn persistTaskPacket;")({ writeTaskPacket }, new Map(), queue, { error: vi.fn() });
+    const packet = { threadId: "staged" };
+    expect(persist(packet, { staged: true })).toBeNull();
+    expect(writeTaskPacket).toHaveBeenCalledWith(packet, { staged: true }, []);
+    expect(queue).toHaveBeenCalledWith(packet, []);
+    persist({ threadId: "ordinary" });
+    expect(queue).toHaveBeenCalledTimes(1);
+  });
+
   it("stages the send's record before dispatch and settles it when the dispatch ends", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
-    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true, retain: true });", claimed);
+    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true });", claimed);
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
     const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId, stagedPacket);");
     expect(staged).toBeGreaterThan(claimed);
@@ -439,7 +454,7 @@ describe("turn completion disposition after stop", () => {
   });
 
   it("settles the staged record on every early return before the dispatch", () => {
-    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true, retain: true });");
+    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true });");
     const early = indexSource.slice(staged, indexSource.indexOf("const releaseStarting = takeStartingHold(bot.id);", staged));
     const exits = early.split("logSummaryWait();").slice(1);
     expect(exits).toHaveLength(6);

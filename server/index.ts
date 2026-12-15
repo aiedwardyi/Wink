@@ -3336,7 +3336,7 @@ function persistTaskPacket(packet: TaskResumePacket, opts?: { staged?: boolean; 
     return store.writeTaskPacket(packet, { staged: opts?.staged }, replaced);
   } catch (error) {
     console.error("task state: write failed", error);
-    if (pending || opts?.retain) queueTaskPacket(packet, replaced);
+    if (pending || opts?.staged || opts?.retain) queueTaskPacket(packet, replaced);
     return null;
   }
 }
@@ -6176,7 +6176,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           now: userMessage.at,
           turnsAtWrite: task.usage?.turns ?? 0,
         });
-    stagedPacket = persistTaskPacket(packet, { staged: true, retain: true });
+    stagedPacket = persistTaskPacket(packet, { staged: true });
   }
 
   let summaryWait: SummaryWait | undefined;
