@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
@@ -76,6 +76,7 @@ function event(sequence, text) {
 }
 
 function fixture(t) {
+  mkdirSync(resolve(".omb-scratch"), { recursive: true });
   const root = mkdtempSync(resolve(".omb-scratch/T3-RESUME-1214.stream-"));
   let registry = createResume({ root });
   registry.bind(binding);

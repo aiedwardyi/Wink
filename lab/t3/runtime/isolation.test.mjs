@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -9,6 +10,7 @@ import test from "node:test";
 import { openT3 } from "../runtime.mjs";
 
 const scratch = resolve(".omb-scratch");
+mkdirSync(scratch, { recursive: true });
 const fresh = () => mkdtemp(join(scratch, "isolated trial-"));
 
 function probe(root, args) {

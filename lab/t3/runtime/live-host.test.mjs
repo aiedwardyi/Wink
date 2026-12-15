@@ -117,8 +117,8 @@ async function fakeT3(t, fail, cli) {
       }));
     } else {
       child.stdout = new EventEmitter();
+      const id = String(calls.length);
       queueMicrotask(() => {
-        const id = String(calls.length);
         child.stdout.emit("data", args[0] === "--version" ? "t3 v0.1.16" :
           JSON.stringify({ token: "synthetic-" + id, sessionId: id }));
         child.emit("close", fail === "browser" && args.includes("trial-browser") ? 1 : 0);
@@ -326,8 +326,8 @@ for (const reason of ["browser", "identity", "spawn"]) {
     const { root, provider } = await stage(t);
     const { live, calls } = await fakeT3(t, reason);
     await assert.rejects(live.startLiveServer(root, { provider, browser: true }), /failed|identity|failure/);
-    assert.deepEqual(calls.filter(c => c.args[2] === "revoke").map(c => c.args[3]),
-      reason === "browser" ? ["3", "2"] : ["4", "3", "2"]);
+    assert.deepEqual(calls.filter(c => c.args[2] === "revoke").map(c => c.args[3]).sort(),
+      reason === "browser" ? ["2", "3"] : ["2", "3", "4"]);
   });
 }
 

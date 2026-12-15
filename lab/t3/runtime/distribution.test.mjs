@@ -17,6 +17,7 @@ const files = {
 const digest = data => createHash("sha256").update(data).digest("hex");
 
 async function fixture(t) {
+  await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(join(scratch, "distribution-"));
   t.after(async () => {
     assert.equal(dirname(root), scratch);

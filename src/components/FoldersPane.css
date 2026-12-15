@@ -9,12 +9,12 @@
 
 .folders-path { display: flex; flex: none; gap: 6px; align-items: center; min-width: 0; padding: 12px; border-bottom: 1px solid var(--folders-line); background: linear-gradient(var(--tray-plate-top, var(--color-panel)), var(--tray-plate, var(--color-panel))); }
 .folders-ico { display: inline-grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: 6px; color: var(--color-ink-secondary); }
-.folders-ico:hover:enabled { background: var(--color-raised); color: var(--color-ink); }
+@media (hover: hover) { .folders-ico:hover:enabled { background: var(--color-raised); color: var(--color-ink); } }
 .folders-ico:disabled { opacity: .35; }
 .folders-crumbs, .folders-search { display: flex; align-items: center; min-width: 0; height: 34px; border: 1px solid var(--folders-line); border-radius: 7px; background: var(--color-panel); }
 .folders-crumbs { flex: 1; gap: 2px; padding: 0 6px; overflow: hidden; color: var(--color-ink-secondary); }
 .folders-crumb { display: inline-flex; align-items: center; gap: 7px; min-width: 0; height: 26px; padding: 0 5px; border-radius: 6px; font-size: 13px; color: var(--color-ink); }
-.folders-crumb:hover { background: var(--color-raised); }
+@media (hover: hover) { .folders-crumb:hover { background: var(--color-raised); } }
 .folders-crumb:first-child { flex: none; }
 .folders-crumb:last-child { flex: auto; }
 .folders-crumb:only-child { flex: 1; }
@@ -27,7 +27,8 @@
 .folders-pins { flex: none; padding: 14px 14px 10px; }
 .folders-cap { display: flex; align-items: center; gap: 7px; padding: 0 6px 7px; font-size: 12px; font-weight: 600; color: var(--color-ink-secondary); }
 .folders-incoming { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; border: 1px solid var(--folders-line); border-radius: 9px; background: var(--color-raised); text-align: left; color: var(--color-ink); }
-.folders-incoming:hover, .folders-incoming[data-current], .folders-incoming[data-target] { border-color: var(--folders-blue); }
+@media (hover: hover) { .folders-incoming:hover { border-color: var(--folders-blue); } }
+.folders-incoming[data-current], .folders-incoming[data-target] { border-color: var(--folders-blue); }
 .folders-incoming[data-current], .folders-incoming[data-target] { background: var(--folders-mark); }
 .folders-incoming strong { display: block; font-size: 14px; font-weight: 600; }
 .folders-sub { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -38,19 +39,19 @@
 .folders-heading, .folders-entry { display: grid; grid-template-columns: var(--folders-cols); align-items: center; }
 .folders-heading { flex: none; height: 34px; margin: 0 16px; padding: 0 9px; border-bottom: 1px solid var(--folders-hair); font-size: 12px; color: var(--color-ink-secondary); }
 .folders-heading button { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 3px; border-radius: 6px; white-space: nowrap; }
-.folders-heading button:hover { background: var(--color-raised); color: var(--color-ink); }
+@media (hover: hover) { .folders-heading button:hover { background: var(--color-raised); color: var(--color-ink); } }
 .folders-heading button > svg { color: var(--folders-blue); }
 .folders-heading [data-order="size"] { justify-self: end; }
 .folders-tree { flex: 1; min-height: 0; margin: 4px 8px 0; padding: 0 6px; overflow: auto; }
 .folders-entry { position: relative; height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.folders-entry:hover { background: var(--color-raised); }
+@media (hover: hover) { .folders-entry:hover { background: var(--color-raised); } }
 .folders-entry[data-mark] { background: var(--folders-mark); }
 .folders-entry[data-chosen] { border-color: color-mix(in oklab, var(--color-accent) 32%, transparent); background: var(--folders-mark); }
 .folders-entry[data-target] { border-color: var(--folders-blue); background: var(--folders-mark); }
 .folders-entry[data-result] { height: 54px; }
 .folders-group { display: flex; align-items: center; gap: 1px; min-width: 0; margin-left: min(calc(18px * var(--level)), 24%); }
 .folders-expander { display: grid; flex: none; place-items: center; width: 22px; height: 28px; border-radius: 6px; color: var(--color-ink-secondary); }
-button.folders-expander:hover { background: var(--folders-line); }
+@media (hover: hover) { button.folders-expander:hover { background: var(--folders-line); } }
 .folders-name { display: flex; flex: auto; align-items: center; gap: 9px; min-width: 0; height: 34px; padding: 0 2px; overflow: hidden; text-align: left; color: var(--color-ink); cursor: grab; }
 .folders-name:active { cursor: grabbing; }
 .folders-entry[data-result] .folders-name { height: 50px; }
@@ -59,7 +60,8 @@ button.folders-expander:hover { background: var(--folders-line); }
 .folders-date { padding-left: 5px; }
 .folders-size { text-align: right; }
 .folders-more { display: grid; place-items: center; justify-self: end; width: 28px; height: 28px; border-radius: 6px; color: var(--color-ink-secondary); }
-.folders-more:hover, .folders-more:focus-visible, .folders-entry[data-mark] .folders-more { background: var(--folders-line); color: var(--color-ink); }
+@media (hover: hover) { .folders-more:hover { background: var(--folders-line); color: var(--color-ink); } }
+.folders-more:focus-visible, .folders-entry[data-mark] .folders-more { background: var(--folders-line); color: var(--color-ink); }
 .folders-empty { padding: 28px 12px; text-align: center; font-size: 13px; color: var(--color-ink-secondary); }
 .folders-details { display: flex; flex: none; align-items: center; gap: 10px; margin: 0 16px; padding: 10px 4px; border-top: 1px solid var(--folders-hair); font-size: 13px; }
 .folders-details small { display: block; }
@@ -70,7 +72,7 @@ button.folders-expander:hover { background: var(--folders-line); }
 .folders-info { max-width: 68%; margin-left: auto; }
 
 .folders-bin { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--color-ink-secondary); }
-.folders-bin:hover { background: var(--color-raised); color: var(--color-ink); }
+@media (hover: hover) { .folders-bin:hover { background: var(--color-raised); color: var(--color-ink); } }
 .folders-bin-count { padding: 0 5px; border-radius: 6px; background: color-mix(in oklab, var(--color-accent) 18%, var(--color-panel)); font-size: 11px; font-weight: 600; color: var(--color-accent-text); }
 .folders-key { margin-left: auto; font: 12px inherit; font-family: inherit; color: var(--color-ink-secondary); }
 .folders-menu .text-danger svg { color: var(--color-danger); }
@@ -107,7 +109,7 @@ button.folders-expander:hover { background: var(--folders-line); }
 .folders-ext { color: var(--color-ink-secondary); }
 .folders-location { max-height: min(31vh, 248px); margin-top: 7px; padding: 4px; overflow: auto; border: 1px solid var(--color-hairline); border-radius: 8px; }
 .folders-location button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 7px 10px; border-radius: 6px; font-size: 13px; text-align: left; color: var(--color-ink); }
-.folders-location button:hover:enabled { background: var(--color-raised); }
+@media (hover: hover) { .folders-location button:hover:enabled { background: var(--color-raised); } }
 .folders-location button[aria-pressed="true"] { background: color-mix(in oklab, var(--color-accent) 18%, var(--color-panel)); }
 .folders-location button:disabled { opacity: .5; }
 .folders-dest-line { display: flex; align-items: center; gap: 8px; margin-top: 7px; font-size: 13px; }
@@ -126,7 +128,7 @@ button.folders-expander:hover { background: var(--folders-line); }
 .folders-bin-line { display: flex; align-items: center; gap: 10px; }
 .folders-bin-line > .folders-subject { flex: 1; min-width: 0; }
 .folders-restore { display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 8px; background: var(--color-raised); font-size: 13px; font-weight: 600; color: var(--color-accent-text); }
-.folders-restore:hover:enabled { background: var(--color-raised-hover); }
+@media (hover: hover) { .folders-restore:hover:enabled { background: var(--color-raised-hover); } }
 .folders-restore:disabled { opacity: .5; }
 
 @container folders (max-width: 620px) {

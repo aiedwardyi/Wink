@@ -20,7 +20,8 @@ vi.mock("../server/t3/tools.mjs", () => ({ openTools: () => ({ close() {} }) }))
 // oxlint-disable-next-line anti-slop/no-module-mocking -- request provider context in memory.
 vi.mock("../lab/t3/runtime/host.mjs", () => ({
   freePort: () => 0,
-  async launchConfigured({ attach }) {
+  async launchConfigured({ attach, beforeLaunch }) {
+    await beforeLaunch();
     const stdout = new PassThrough();
     const stdin = new PassThrough();
     function pickup(text) {

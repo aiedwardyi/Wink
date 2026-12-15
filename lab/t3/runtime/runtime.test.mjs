@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -7,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { openT3 } from "../runtime.mjs";
 
 const scratch = resolve(".omb-scratch");
+mkdirSync(scratch, { recursive: true });
 const fresh = () => mkdtemp(join(scratch, "trial-"));
 
 test("rejects relative, repository and populated roots without modifying them", async () => {
