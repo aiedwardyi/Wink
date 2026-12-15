@@ -23,7 +23,17 @@ export async function stageDesktop(stage, appId, productName) {
   await mkdir(stage, { recursive: true });
   await copyFile(join(import.meta.dirname, "preview-profile.mjs"), join(stage, "preview-profile.mjs"));
   await variant(stage, "desktop-notify.mjs", [['"com.orbit.agentdesk"', JSON.stringify(appId)]]);
-  await variant(stage, "preload.cjs", [[/  updater: \{[\s\S]*?\n  \},/g, ""]]);
+  await variant(stage, "preload.cjs", [
+    [/  updater: \{[\s\S]*?\n  \},/g, ""],
+    // Fill in, before the page reads them, the look choices the regular app saved.
+    ['const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron");', `$&
+if (location.hostname === "127.0.0.1") {
+  for (const [key, value] of Object.entries(ipcRenderer.sendSync("preview:look"))) {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
+  }
+}
+`],
+  ]);
   await variant(stage, "main.mjs", [
     // The hidden verification bootstrap resets the environment and the paths.
     ["let SERVER_PORT = 8799;", `
@@ -44,16 +54,20 @@ let SERVER_PORT = 38799;`],
     // The cleanup worker creates worker-peak.json before app.whenReady().
     // Copy after the single-instance lock but before any worker can start.
     ['appendUpdateTrace(app, process, "lock won");', `appendUpdateTrace(app, process, "lock won");
+let previewLook = {};
 try {
   const { seedPreview } = await import("./preview-profile.mjs");
-  await seedPreview(process.env.USERPROFILE || os.homedir(), app.getPath("userData"));
+  previewLook = await seedPreview(process.env.USERPROFILE || os.homedir(), app.getPath("userData"));
 } catch (error) {
   console.error("Preview profile copy failed", error.code);
   if (process.env.OMB_SMOKE_TEST !== "1") {
     dialog.showErrorBox("Wink Preview", "Could not copy your Wink data. Check disk space and folder permissions, then reopen Wink Preview.");
   }
   process.exit(1);
-}`],
+}
+ipcMain.on("preview:look", (event) => {
+  event.returnValue = previewLook;
+});`],
     ['app.isPackaged ? "Wink" : "Wink-dev"', JSON.stringify(productName)],
     ["if (app.isPackaged && !verifyProbe) app.setAsDefaultProtocolClient(PACKAGE_INSTALL_SCHEME);", ""],
     ["app.isPackaged ? updaterBridge : undefined", "undefined"],

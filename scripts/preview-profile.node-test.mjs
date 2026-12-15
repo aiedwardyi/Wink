@@ -100,6 +100,96 @@ test("the copy cannot run routines, phone access or the team relay as this PC", 
   assert.equal(await readFile(join(source, "config.json"), "utf8"), config);
 });
 
+const varint = number => {
+  const bytes = [];
+  for (; number >= 0x80; number >>>= 7) bytes.push((number & 0x7f) | 0x80);
+  return [...bytes, number];
+};
+const field = bytes => Buffer.concat([Buffer.from(varint(bytes.length)), bytes]);
+const stored = (origin, key) => Buffer.from(`_${origin}\0\x01${key}`, "latin1");
+
+// Literals and short back-references, as snappy writes them.
+function snappy(data) {
+  const out = varint(data.length);
+  let literal = 0;
+  const flush = end => {
+    for (; literal < end; literal += 60) out.push((Math.min(60, end - literal) - 1) << 2, ...data.subarray(literal, Math.min(end, literal + 60)));
+    literal = end;
+  };
+  for (let i = 0; i < data.length; ) {
+    let best = 0;
+    let offset = 0;
+    for (let j = Math.max(0, i - 2047); j < i; j++) {
+      let length = 0;
+      while (length < 11 && data[j + length] === data[i + length] && i + length < data.length) length++;
+      if (length > best) [best, offset] = [length, i - j];
+    }
+    if (best < 4) i++;
+    else {
+      flush(i);
+      out.push(1 | ((best - 4) << 2) | ((offset >> 8) << 5), offset & 0xff);
+      literal = i += best;
+    }
+  }
+  flush(data.length);
+  return Buffer.from(out);
+}
+
+function block(rows) {
+  let previous = Buffer.alloc(0);
+  const parts = rows.map(([key, value]) => {
+    let shared = 0;
+    while (shared < key.length && key[shared] === previous[shared]) shared++;
+    previous = key;
+    return Buffer.concat([Buffer.from([...varint(shared), ...varint(key.length - shared), ...varint(value.length)]), key.subarray(shared), value]);
+  });
+  return Buffer.concat([...parts, Buffer.from([0, 0, 0, 0, 1, 0, 0, 0])]);
+}
+
+function table(rows) {
+  const data = snappy(block(rows.map(([key, sequence, value]) => [Buffer.concat([key, Buffer.from(new BigUint64Array([(BigInt(sequence) << 8n) | 1n]).buffer)]), value])));
+  const index = block([[Buffer.from("~"), Buffer.from([0, ...varint(data.length)])]]);
+  const footer = Buffer.alloc(48);
+  Buffer.from([0, 0, ...varint(data.length + 5), ...varint(index.length)]).copy(footer);
+  return Buffer.concat([data, Buffer.from([1, 0, 0, 0, 0]), index, Buffer.from([0, 0, 0, 0, 0]), footer]);
+}
+
+function log(sequence, puts, removals) {
+  const batch = Buffer.concat([
+    Buffer.from(new BigUint64Array([BigInt(sequence)]).buffer),
+    Buffer.from(new Uint32Array([puts.length + removals.length]).buffer),
+    ...puts.map(([key, value]) => Buffer.concat([Buffer.from([1]), field(key), field(value)])),
+    ...removals.map(key => Buffer.concat([Buffer.from([0]), field(key)])),
+  ]);
+  const header = Buffer.alloc(7);
+  header.writeUInt16LE(batch.length, 4);
+  header[6] = 1;
+  return Buffer.concat([header, batch]);
+}
+
+test("first run carries the regular app's look choices and reads its storage only", async t => {
+  const { home, desktop } = await fixture(t);
+  const storage = join(home, "orbit-desktop", "Local Storage", "leveldb");
+  await mkdir(storage, { recursive: true });
+  const app = "http://127.0.0.1:8799";
+  const tried = JSON.stringify(["github-dimmed", "astra-dark", "github-dimmed", "astra-dark"]);
+  const older = table([
+    [stored(app, "omb-rainbow-box"), 6, Buffer.concat([Buffer.from([0]), Buffer.from("theme", "utf16le")])],
+    [stored(app, "omb-drafts"), 4, Buffer.from("\x01{}")],
+    [stored(app, "omb-shape"), 2, Buffer.from("\x01soft")],
+    [stored(app, "omb-skin"), 1, Buffer.from("\x01github-dimmed")],
+    [stored(app, "omb-skins-tried"), 3, Buffer.from(`\x01${tried}`)],
+    [stored("http://192.168.1.9:8799", "omb-reply-style"), 5, Buffer.from("\x01compact")],
+  ]);
+  const newer = log(9, [[stored(app, "omb-skin"), Buffer.from("\x01astra-dark")]], [stored(app, "omb-shape")]);
+  await writeFile(join(storage, "000005.ldb"), older);
+  await writeFile(join(storage, "000007.log"), newer);
+  assert.deepEqual(await seedPreview(home, desktop), { "omb-rainbow-box": "theme", "omb-skin": "astra-dark", "omb-skins-tried": tried });
+  assert.deepEqual(await readFile(join(storage, "000005.ldb")), older);
+  assert.deepEqual(await readFile(join(storage, "000007.log")), newer);
+  assert.deepEqual(await seedPreview(home, desktop), {});
+});
+
 test("existing Preview data is never overlaid", async t => {
   const { home, desktop, data } = await fixture(t);
   await writeFile(join(data, "bots.json"), "[]");
