@@ -18,6 +18,8 @@ export function createApp(options: {
   writers?: Map<string, string>;
   occupied?: (id: string, threadId: string) => boolean;
   busyRejection?: (reason: string) => Error;
+  media?: { save: (meta: { name: string; mimeType: string; sizeBytes: number }, bytes: Buffer) => string;
+    picture: (name: string) => { bytes: Buffer; mime: string } | null };
   restoreAccounts: () => Promise<unknown>;
   claudeAccounts: () => ReturnType<typeof claudeAccounts>;
   codexAccounts: () => ReturnType<typeof codexAccounts>;

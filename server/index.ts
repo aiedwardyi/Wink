@@ -4,6 +4,7 @@
 import { chatRuntime } from "./t3/platform.ts";
 import { recoverChatRecords } from "./t3/history.ts";
 import { chatLifecycle } from "./t3/lifecycle.ts";
+import { saveUpload } from "./t3/screen-media.ts";
 import { chatBranch } from "./chat-branches.mjs";
 import { chatCards } from "./t3/cards.ts";
 import { postedCard } from "../shared/chat-cards.ts";
@@ -9606,10 +9607,16 @@ applyBrandLeadBot({
   applyProfile: botRoutes.applyProfile,
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
+function syncedPicture(name: string) {
+  const found = readAttachment(name);
+  if (found || !profileSyncSettings.folder || !pullSyncedPicture(profileSyncSettings.folder, ATTACHMENTS_DIR, name)) return found;
+  return readAttachment(name);
+}
 const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
   prepared: preparedChat,
   root: DATA_DIR,
+  media: { save: saveUpload, picture: syncedPicture },
   record: {
     store, clientMessage, pull: pullSyncedThread,
     settle: threadId => threadSyncGate.enabled ? syncHold.settle(threadId) : Promise.resolve(),
@@ -10565,10 +10572,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     m = path.match(/^\/api\/attachments\/([\w.-]+)$/);
     if (m && method === "GET") {
       const name = m[1]!;
-      let attachment = readAttachment(name);
-      if (!attachment && profileSyncSettings.folder && pullSyncedPicture(profileSyncSettings.folder, ATTACHMENTS_DIR, name)) {
-        attachment = readAttachment(name);
-      }
+      const attachment = syncedPicture(name);
       if (!attachment) return json(res, 404, { error: "no such attachment" });
       res.writeHead(200, {
         "content-type": attachment.mime,

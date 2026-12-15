@@ -7,8 +7,9 @@ import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { BotChat } from "@/App";
 import { SKIN_CHANGE_EVENT } from "@/lib/skins";
 import { stayInThread, themeScreen } from "@/lib/t3-screen";
+import { shownCards } from "./ChatCards";
 import { sceneColumn } from "@/scenes/scene-host";
-import { StoreProvider, useStore, type Bot } from "@/state/store";
+import { StoreProvider, useStore, type Bot, type Message } from "@/state/store";
 import { watchThread, type ThreadPicker } from "../../lab/t3/chat/shell-thread";
 
 vi.hoisted(() => { document.documentElement.dataset.winkChat = "new"; });
@@ -144,20 +145,45 @@ it("keeps links, new windows and client-side routing in the assigned thread", ()
     const doc = frame.contentDocument!;
     const navigation = new EventTarget();
     Object.defineProperty(doc.defaultView, "navigation", { value: navigation });
-    stayInThread(doc);
-    doc.body.innerHTML = '<a href="/other" target="_blank"><span>Other thread</span></a>';
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    stayInThread(doc, "wink");
+    doc.body.innerHTML = '<a href="https://example.com/page"><b>Site</b></a><a href="file:///C:/work/notes.docx"><i>File</i></a>' +
+      '<a href="/other" target="_blank"><span>Other thread</span></a>';
+    const site = (button: number, type = "click") => doc.querySelector("b")!
+      .dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
+    expect(site(0)).toBe(false);
+    expect(open.mock.calls).toEqual([["https://example.com/page", "_blank", "noopener,noreferrer"]]);
+    site(2, "auxclick");
+    expect(open).toHaveBeenCalledTimes(1);
+    const desktop = vi.fn(async () => {});
+    vi.stubGlobal("ogb", { openFile: desktop });
+    doc.querySelector("i")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(desktop).toHaveBeenCalledWith("C:/work/notes.docx");
     for (const type of ["click", "auxclick"]) {
       const event = new MouseEvent(type, { bubbles: true, cancelable: true });
       expect(doc.querySelector("span")!.dispatchEvent(event)).toBe(false);
     }
     const navigate = (url: string) => navigation.dispatchEvent(Object.assign(new Event("navigate", { cancelable: true }),
       { destination: { url } }));
+    expect(open).toHaveBeenCalledTimes(1);
     expect(navigate("/settings")).toBe(false);
     expect(navigate("/lab/other")).toBe(false);
     expect(navigate(doc.location.href)).toBe(true);
   } finally {
     frame.remove();
   }
+});
+
+it("shows what the bot posted since the last message, and keeps an unanswered question until it is answered", () => {
+  // SAFETY: the list reads only the fields each row sets.
+  const row = (id: string, rest: object) => ({ id, at: 1, role: "bot", kind: "text", ...rest }) as Message;
+  const ask = (id: string, card = {}) => row(id, { kind: "options", card: { title: "", subtitle: "Ship it?", options: ["Yes"], askUser: true, ...card } });
+  const key = row("key", { kind: "secret", secret: { requestKey: "k" } });
+  const picture = (id: string) => row(id, { kind: "screen", image: "a.png" });
+  const ids = (rows: Message[]) => shownCards(rows).map(item => item.id);
+  expect(ids([picture("old"), key, row("me", { role: "user", text: "next" }), picture("new"), ask("question")])).toEqual(["key", "new", "question"]);
+  expect(ids([ask("done", { answered: "Yes" }), row("me", { role: "user", text: "Yes" })])).toEqual([]);
 });
 
 it("routes a new access pick to the bot setting only for an authorized thread and clears stale picks", async () => {

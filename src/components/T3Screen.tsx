@@ -6,6 +6,7 @@ import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, useStoreDispatch, visibleMessages } from "@/state/store";
 import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
+import { ChatCards } from "./ChatCards";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { ChatView } from "./ChatView";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
@@ -27,7 +28,7 @@ export default function T3Screen(props: Props) {
   if (recent[0] !== bot.threadId) setRecent([bot.threadId, recent[0]]);
 
   // Moving an iframe in the DOM reloads it. Keep the last two in stable order at full size.
-  return <main data-scene={scene} className="relative isolate grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-app text-ink">
+  return <main data-scene={scene} className="relative isolate grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_auto_minmax(0,1fr)] bg-app text-ink">
     {scene && <ChatScene scene={scene} skin={skin} working={!!bot.busy} threadId={bot.threadId} hidden={!!props.hidden} sendRef={sceneSend} />}
     {/* Scenes measure this area to dim the art behind messages. The rows themselves live inside the frame. */}
     {scene && <div aria-hidden data-scene-column className={`pointer-events-none absolute inset-0 ${CHAT_COLUMN_CLASS}`} />}
@@ -84,7 +85,7 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
     let off: (() => void) | undefined;
     async function connect(document: Document, threadId: string) {
       try {
-        const disconnect = await mountScreen(document, threadId, value => {
+        const disconnect = await mountScreen(document, bot.threadId, threadId, value => {
           if (!closed) setPicker(value);
         }, auto => { if (!closed) setAuto(auto); });
         if (closed) disconnect();
@@ -95,7 +96,7 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
     }
     void connect(doc, screen.threadId);
     return () => { closed = true; off?.(); };
-  }, [doc, screen]);
+  }, [doc, screen, bot.threadId]);
 
   useLayoutEffect(() => {
     if (doc) themeScreen(doc, backdrop);
@@ -115,23 +116,24 @@ function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; 
     return () => observer.disconnect();
   }, [doc]);
 
-  if (screen === null) return active && <div className="col-start-1 row-span-2 flex min-h-0 min-w-0">
+  if (screen === null) return active && <div className="col-start-1 row-span-3 flex min-h-0 min-w-0">
     <ChatView {...props} bot={bot} needsConnection />
   </div>;
   return <>
     {active && <Header {...props} bot={bot} picker={picker} />}
+    {active && <ChatCards key={bot.threadId} bot={bot} />}
     {active && <LocalComputerAutoWarning open={confirmAuto} onCancel={() => setConfirmAuto(false)} onConfirm={() => {
       dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, acknowledgeLocalAuto: true } });
       setConfirmAuto(false);
     }} />}
-    {active && !ready && !error && <div role="status" className="col-start-1 row-start-2 grid place-items-center text-ink-secondary">
+    {active && !ready && !error && <div role="status" className="col-start-1 row-start-3 grid place-items-center text-ink-secondary">
       <Loader2 size={20} className="animate-spin" />
     </div>}
     {error ? active && <div role="alert" className="p-4 text-sm text-ink-secondary">{error}</div> :
       screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
         sandbox="allow-scripts allow-same-origin allow-forms"
         inert={!active} aria-hidden={!active}
-        className={`col-start-1 row-start-2 h-full w-full border-0 ${active && ready ? "" : "invisible"}`}
+        className={`col-start-1 row-start-3 h-full w-full border-0 ${active && ready ? "" : "invisible"}`}
         onLoad={event => {
           const document = event.currentTarget.contentDocument;
           if (document) setDoc(document);

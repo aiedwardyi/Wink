@@ -14,6 +14,7 @@ import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
 import { rig, StatusLog } from "../phone-relay/testing/harness.ts";
 import { isRelayRequest } from "../phone-relay/via.ts";
 import { savedPage } from "./history.ts";
+import { createWorkerTurns } from "../worker-turn.ts";
 
 async function clients(t, app) {
   const r = await rig();
@@ -262,5 +263,65 @@ test("a message reaches the bot with the file attached to it", { timeout: 90000 
     const turn = () => client.trace().then(rows => rows.find(row => row.method === "turn/start"));
     await client.until(turn, "the bot's turn");
     assert.match((await turn()).text, /^read it\n\n\[Attached file "test\.txt" is saved at: /);
+  } finally { channel.close(); }
+});
+
+const typed = (channel, threadId, text, extra = {}) => channel.rpc("orchestration.dispatchCommand", {
+  commandId: randomUUID(), type: "message.dispatch", messageId: randomUUID(), threadId, text, attachments: [],
+  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web", ...extra,
+});
+
+test("a bot can start helpers while it answers a message typed in the chat", { timeout: 90000 }, async t => {
+  const turns = createWorkerTurns();
+  const ended = [];
+  const writers = new Map();
+  const client = await openFixture(t, { services: { writers,
+    started: (bot, _turn, source, event, model, mode) => {
+      assert.deepEqual([source, model.model], [{}, "gpt-5.4"]);
+      turns.capture(bot.id, bot.threadId, { instanceId: model.instanceId, driverKind: event.provider },
+        { approval: mode === "full-access" ? "auto" : "ask" });
+    },
+    settled: (bot, _turn, ok, _source, answer) => { turns.settled(bot.threadId); ended.push([ok, answer?.text]); },
+  } });
+  client.bots[0].autoApprove = true;
+  const local = (await clients(t, client.app))("desktop");
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  await client.follow("one");
+  const channel = await connect(local, contract);
+  try {
+    assert.equal((await typed(channel, contract.threadId, "wait go")).exit._tag, "Success");
+    const turn = await client.until(() => turns.resolveWorkerTurn("one"), "the turn Wink starts helpers from");
+    assert.deepEqual([turn.instanceId, turn.driverKind, turn.approval], ["codex", "codex", "auto"]);
+    assert.equal(writers.get("one"), "thread-one");
+    await client.release("go");
+    await client.until(() => ended.length, "the end of the turn");
+    assert.deepEqual(ended, [[true, "reply first half, second half"]]);
+    assert.equal(turns.resolveWorkerTurn("one"), undefined);
+    assert.equal(writers.size, 0);
+  } finally { channel.close(); }
+});
+
+test("a picture sent in the chat stays in Wink's own copy of it", { timeout: 90000 }, async t => {
+  const kept = [];
+  const media = { picture: () => null, save(meta, bytes) {
+    kept.push([meta.name, meta.mimeType, bytes.toString()]);
+    return '<attached-image path="C:\\data\\11-22.png" />';
+  } };
+  const client = await openFixture(t, { services: { media } });
+  const local = (await clients(t, client.app))("desktop");
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  await client.follow("one");
+  const channel = await connect(local, contract);
+  try {
+    const file = { name: "cat.png", mimeType: "image/png", sizeBytes: 5 };
+    const { relativeUrl, attachmentId } = (await channel.rpc("attachments.createUploadUrl", { type: "image", ...file })).exit.value;
+    assert.equal((await local(contract.url.slice(0, -1) + relativeUrl, Buffer.from("image"))).status, 204);
+    const sent = await typed(channel, contract.threadId, "look", { attachments: [{ type: "image", id: attachmentId, ...file }] });
+    assert.equal(sent.exit._tag, "Success", JSON.stringify(sent));
+    const rows = () => savedPage(join(client.root, "data"), "thread-one")?.messages ?? [];
+    await client.until(() => rows().find(row => row.role === "user"), "the saved message");
+    assert.deepEqual(kept, [["cat.png", "image/png", "image"]]);
+    assert.equal(rows().find(row => row.role === "user").text, 'look\n\n<attached-image path="C:\\data\\11-22.png" />');
   } finally { channel.close(); }
 });

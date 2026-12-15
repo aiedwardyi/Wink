@@ -96,7 +96,7 @@ const restored = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP
   "GROK_HOME", "PATH", "WINK_TEST_SHIM", "WINK_TEST_TTL"];
 
 /** "catalog" starts the engine early, as the packaged app does, and holds the account check until it settles. */
-export async function openFixture(t, { ttl, catalog, folderTaken, context = () => "" } = {}) {
+export async function openFixture(t, { ttl, catalog, folderTaken, context = () => "", services = {} } = {}) {
   const root = await mkdtemp(join(scratch, "reconnect-"));
   t.diagnostic(root);
   const saved = Object.fromEntries(restored.map(key => [key, process.env[key]]));
@@ -171,7 +171,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   globalThis.winkTestFolderTaken = folderTaken;
   const app = createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
     claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context,
-    integrations: () => ({ agents: null, terminal: null }),
+    integrations: () => ({ agents: null, terminal: null }), ...services,
     lookup: (id, thread) => bots.find(bot => id === (thread ? bot.threadId : bot.id)) });
 
   async function request(method, path, body, headers = {}) {

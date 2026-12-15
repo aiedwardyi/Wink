@@ -4,6 +4,8 @@ import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
+import { DOCUMENT_MAX_BYTES } from "../attachments.ts";
+import { pictureName } from "./screen-media.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 
 const denied = () => new Refusal(403, "File unavailable");
@@ -41,9 +43,10 @@ export async function readProjectFile({ cwd, relativePath }, root) {
 // T3 signs asset and upload URLs. Only the host follows them. The page gets an ordinary
 // resource name that still requires the Wink owner and the assigned thread on every read.
 export function screenFiles(screen) {
-  const { t3ThreadId, current } = screen;
+  const { t3ThreadId, current, media } = screen;
   const links = new Map();
   const attachments = new Set();
+  const tags = new Map();
   function remember(items) {
     for (const item of items ?? []) {
       const row = item.item ?? item;
@@ -70,6 +73,25 @@ export function screenFiles(screen) {
     links.set(relativeUrl, { file, expiresAt });
     return { relativeUrl, expiresAt };
   }
+  /** A picture from Wink's own history. The engine has never seen it, so Wink serves it. */
+  function saved({ _tag, attachmentId }) {
+    const picture = _tag === "attachment" && attachments.has(attachmentId) && pictureName(attachmentId);
+    if (!picture || !media) return;
+    const relativeUrl = "/api/assets/" + createHash("sha256").update(attachmentId).digest("hex") + "/" + picture;
+    const expiresAt = Date.now() + 600000;
+    links.set(relativeUrl, { picture, expiresAt });
+    return { relativeUrl, expiresAt };
+  }
+  /** Copies an upload on its way to the engine. Past Wink's own limit only the engine keeps it. */
+  async function* copied(body, chunks) {
+    let size = 0;
+    for await (const chunk of body) {
+      size += chunk.length;
+      if (size <= DOCUMENT_MAX_BYTES) chunks.push(chunk);
+      else chunks.length = 0;
+      yield chunk;
+    }
+  }
   function rewrite(value, upload) {
     const { relativeUrl, attachmentId, expiresAt } = value;
     if (upload ? !/^\/api\/attachments\/upload\/[\w.-]+$/.test(relativeUrl) || !/^[\w-]+$/.test(attachmentId)
@@ -83,15 +105,22 @@ export function screenFiles(screen) {
   async function serve(req, res, path) {
     const link = links.get(path);
     if (!link || link.expiresAt <= Date.now() || req.method !== (link.upload ? "POST" : "GET")) throw denied();
+    if (link.picture) {
+      const found = media.picture(link.picture);
+      if (!found) throw denied();
+      res.writeHead(200, { ...headers, "content-type": found.mime });
+      return res.end(found.bytes);
+    }
     if (link.file) {
       const file = await open(await projectFile(current().cwd, link.file), "r");
       const type = types[extname(link.file).toLowerCase()] ?? "application/octet-stream";
       res.writeHead(200, { ...headers, "content-type": type });
       return pipeline(file.createReadStream(), res);
     }
+    const chunks = [];
     const response = await fetch(screen.host.origin + link.relativeUrl, {
       redirect: "error", method: req.method,
-      ...(link.upload && { body: req, duplex: "half", headers: {
+      ...(link.upload && { body: copied(req, chunks), duplex: "half", headers: {
         "content-type": req.headers["content-type"] ?? "application/octet-stream",
         ...(req.headers["content-length"] && { "content-length": req.headers["content-length"] }),
       } }),
@@ -103,6 +132,11 @@ export function screenFiles(screen) {
     if (link.upload) {
       attachments.add(link.attachmentId);
       links.delete(path);
+      try {
+        if (media && chunks.length) tags.set(link.attachmentId, media.save(link.upload, Buffer.concat(chunks)));
+      } catch (error) {
+        console.warn("Chat attachment was not copied", error.name);
+      }
       await response.body?.cancel();
       res.writeHead(204);
       return res.end();
@@ -110,5 +144,6 @@ export function screenFiles(screen) {
     res.writeHead(200, { ...headers, "content-type": response.headers.get("content-type") ?? "application/octet-stream" });
     await pipeline(Readable.fromWeb(response.body), res);
   }
-  return { remember, attached, allow, project, rewrite, serve };
+  return { remember, attached, allow, project, saved, rewrite, serve,
+    tags: rows => (rows ?? []).map(row => tags.get(row.id)).filter(Boolean).join("\n") };
 }

@@ -52,7 +52,7 @@ function turns(bot) {
 
 export function createApp(options, services = { openTools, startHost }) {
   const chats = new Map();
-  const { write, idle, writer } = chatWriters(options);
+  const { write, hold, idle, writer } = chatWriters(options);
   let closing, tools;
   let prepared = options.prepared;
   const engine = createEngine(async contexts => {
@@ -95,6 +95,7 @@ export function createApp(options, services = { openTools, startHost }) {
     const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current,
       omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), rights: starts.rights,
       emit(frame, page) {
+        if (frame.native) hold(bot, frame.event.type === "turn.started");
         if ((frame.kind === "bot" && !frame.bot.busy) ||
             (frame.event?.type === "turn.completed" && !frame.retrying && !chat.snapshot().bots[0].busy)) idle(bot);
         starts.emit(frame, page);

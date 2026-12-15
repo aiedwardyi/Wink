@@ -14,6 +14,7 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Your bot list keeps the same order on every device.
 
 ### Fixed
+- Pictures in a chat open on your other PCs too.
 - An open group chat shows new replies right away, even while bots are working or the PC is busy.
 
 ## [1.0.335] - 2026-12-15

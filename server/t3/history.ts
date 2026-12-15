@@ -174,7 +174,11 @@ function createHistory(root: string, destination?: Destination) {
     message, react, selection: () => read("selection"),
     binding: () => read("binding"), bind: (value: { name?: string; cwd: string }) => put.run("binding", JSON.stringify(value)),
     meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),
-    trackNative: (id: string) => put.run("native:" + id, "true"),
-    isNative: (id: string) => read("native:" + id) === true,
+    trackNative(id: string, attached = "") {
+      // An edited or retried send has no uploads of its own. Keep the ones already recorded.
+      if (attached || !read("native:" + id)) put.run("native:" + id, JSON.stringify(attached || true));
+    },
+    isNative: (id: string) => Boolean(read("native:" + id)),
+    attached: (id: string) => { const saved = read("native:" + id); return typeof saved === "string" ? saved : ""; },
     select: (choice: ModelSelection | null) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
 }

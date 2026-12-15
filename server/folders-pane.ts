@@ -299,6 +299,8 @@ async function renameTo(folder: Folder, path: string, name: string) {
   const parent = dirname(at.abs);
   // a case-only change is the same name to Windows, and allowed
   if (sameName(name) !== sameName(old) && (await taken(parent)).has(sameName(name))) fail(409, "exists");
+  // some drives hold both spellings as two files, and a rename there would replace the other one
+  if (name !== old && (await readdir(parent)).includes(name)) fail(409, "exists");
   if (name !== old) await rename(at.abs, join(parent, name));
   return { from: at.rel, path: [...at.names.slice(0, -1), name].join("/") };
 }

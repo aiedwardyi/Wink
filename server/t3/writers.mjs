@@ -4,8 +4,16 @@ import { Refusal } from "../../lab/t3/chat/chat.ts";
 // A bot frame can arrive before the send RPC returns, including on failure.
 export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
   const preparing = new Map();
+  const native = new Set();
+  // A run typed in the chat screen holds the bot until it ends, like one sent through write().
+  function hold({ id, threadId }, running) {
+    if (running) {
+      native.add(threadId);
+      if (!writers.has(id)) writers.set(id, threadId);
+    } else native.delete(threadId);
+  }
   function idle({ id, threadId }) {
-    if (!preparing.has(id) && writers.get(id) === threadId) writers.delete(id);
+    if (!native.has(threadId) && !preparing.has(id) && writers.get(id) === threadId) writers.delete(id);
   }
   async function write(bot, chat, work) {
     const { id, threadId } = bot;
@@ -24,5 +32,5 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection }) {
       if (!chat.snapshot().bots[0].busy) idle(bot);
     }
   }
-  return { write, idle, writer: id => writers.get(id) };
+  return { write, hold, idle, writer: id => writers.get(id) };
 }

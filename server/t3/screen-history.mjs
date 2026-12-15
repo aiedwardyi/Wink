@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { savedMessage } from "./screen-media.ts";
 
 // Prepend older Wink rows to the oldest engine page. Only opaque cursors from
 // this screen can page back through the shared store.
@@ -21,7 +22,7 @@ export function screenHistory(threadId, rows) {
       const id = "saved-" + row.id;
       const user = row.role === "user";
       const runId = "saved-run-" + row.id;
-      const common = { threadId, runId, nodeId: null, text: row.text, attachments: [], updatedAt: at };
+      const common = { threadId, runId, nodeId: null, ...(user ? savedMessage(row.text) : { text: row.text, attachments: [] }), updatedAt: at };
       const by = user ? { createdBy: "user", creationSource: "web" } : { createdBy: "agent", creationSource: "provider" };
       messages.push({ ...common, ...by, id, createdAt: at, streaming: false, role: user ? "user" : "assistant" });
       const item = { ...common, id, messageId: id, ordinal: position, status: "completed", title: null,

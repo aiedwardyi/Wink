@@ -1,4 +1,5 @@
 import { request } from "./api-request";
+import { openFile } from "./open-file";
 import { watchThread, type ThreadClient, type ThreadPicker } from "../../lab/t3/chat/shell-thread";
 import styles from "../components/T3Screen.css?inline";
 
@@ -13,7 +14,18 @@ export async function chatScreen(id: string, signal: AbortSignal) {
   return { url, threadId };
 }
 
-export function stayInThread(doc: Document) {
+/** The frame stays on its chat, so Wink opens a link: a site in the browser, a file the way every other surface does. */
+function openLink(href: string, threadId: string) {
+  const url = URL.parse(href);
+  if (!url || url.origin === location.origin) return;
+  if (url.protocol === "file:") {
+    const path = decodeURIComponent(url.pathname);
+    return openFile({ threadId, path: url.host ? "//" + url.host + path : path.replace(/^\/(?=[a-z]:)/i, "") });
+  }
+  if (["http:", "https:", "mailto:"].includes(url.protocol)) window.open(url.href, "_blank", "noopener,noreferrer");
+}
+
+export function stayInThread(doc: Document, threadId: string) {
   const url = doc.location.href;
   const view: (Window & { navigation?: EventTarget }) | null = doc.defaultView;
   view?.navigation?.addEventListener("navigate", (event: Event & { destination?: { url: string } }) => {
@@ -21,9 +33,12 @@ export function stayInThread(doc: Document) {
   });
   function blockLink(event: MouseEvent) {
     const win = doc.defaultView;
-    if (!win || !event.composedPath().some(node => node instanceof win.Element && node.matches("a[href]"))) return;
+    const link = win && event.composedPath().find((node): node is HTMLAnchorElement => node instanceof win.Element && node.matches("a[href]"));
+    if (!link) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    // A right click also arrives as auxclick, and opens the menu instead.
+    if (event.button < 2) openLink(link.href, threadId);
   }
   doc.addEventListener("click", blockLink, true);
   doc.addEventListener("auxclick", blockLink, true);
@@ -51,7 +66,7 @@ export function themeScreen(doc: Document, backdrop = false) {
   root.style.setProperty("--font-mono", source.getPropertyValue("--font-mono"));
 }
 
-export function mountScreen(doc: Document, threadId: string, publish: (picker?: ThreadPicker) => void,
+export function mountScreen(doc: Document, winkThreadId: string, threadId: string, publish: (picker?: ThreadPicker) => void,
   setAuto: (auto: boolean) => void) {
   const root = doc.getElementById("root");
   const entry = doc.querySelector<HTMLScriptElement>('script[type="module"][src]');
@@ -59,7 +74,7 @@ export function mountScreen(doc: Document, threadId: string, publish: (picker?: 
   if (!root || !entry || !environment || extra !== undefined || decodeURIComponent(thread) !== threadId) {
     throw new Error("Chat unavailable");
   }
-  stayInThread(doc);
+  stayInThread(doc, winkThreadId);
   root.dataset.winkInner = "";
   const sheet = doc.createElement("style");
   sheet.textContent = styles;

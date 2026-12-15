@@ -57,7 +57,8 @@ export function threadStarts(bot, options, stream) {
         pending.delete(event.turnId);
         active = { id: event.turnId, original: event.turnId, registryId: randomUUID(), source: item?.source ?? {},
           resolve: item?.resolve, internal: !!item };
-        options.started(bot, active.registryId, active.source, event, currentModel, dispatchModes.get(event.turnId));
+        options.started(bot, active.registryId, active.source, event, frame.model ?? currentModel,
+          frame.runtimeMode ?? dispatchModes.get(event.turnId));
         dispatchModes.delete(event.turnId);
         item?.accepted?.(active.registryId);
       }

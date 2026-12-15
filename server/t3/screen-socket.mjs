@@ -71,6 +71,7 @@ export function screenSocket(screen, res, query, dispose) {
   const scope = shellScope(threadId, history);
   const files = screen.files ??= screenFiles(screen);
   const pending = new Map();
+  const uploads = new Map();
   const approvals = createNativeApproval(threadId);
   const socket = host.access.rpc();
   socket.binaryType = "arraybuffer";
@@ -111,9 +112,11 @@ export function screenSocket(screen, res, query, dispose) {
       }
       if (packet._tag === "Exit") {
         pending.delete(packet.requestId);
+        const upload = uploads.get(packet.requestId);
+        uploads.delete(packet.requestId);
         if (packet.exit._tag === "Failure") return write(deny(packet.requestId));
         if (tag === "assets.createUrl" || tag === "attachments.createUploadUrl") {
-          files.rewrite(packet.exit.value, tag === "attachments.createUploadUrl");
+          files.rewrite(packet.exit.value, upload);
         }
       }
       checkThread(packet, threadId);
@@ -149,6 +152,8 @@ export function screenSocket(screen, res, query, dispose) {
         current();
         return write({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
       }
+      const picture = tag === "assets.createUrl" && files.saved(payload.resource);
+      if (picture) return write({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: picture } });
       let command = raw;
       if (tag === "orchestration.dispatchCommand" && (payload.modelSelection || payload.type === "message.dispatch")) {
         await host.checking;
@@ -161,7 +166,7 @@ export function screenSocket(screen, res, query, dispose) {
       }
       if (tag === "server.getSettings" || (!permits(command, threadId, () => {}, host.providers) &&
           !approvals.permits(raw) && !files.allow(packet))) return write(deny(id));
-      if (tag === "orchestration.dispatchCommand") await prepare(payload);
+      if (tag === "orchestration.dispatchCommand") await prepare(payload, files.tags(payload.attachments));
       current();
     } catch {
       return write(deny(id));
@@ -174,6 +179,7 @@ export function screenSocket(screen, res, query, dispose) {
     }
     scope.request(packet);
     pending.set(id, tag);
+    if (tag === "attachments.createUploadUrl") uploads.set(id, payload);
     if (!closed) socket.send(JSON.stringify(packet));
   }
   return { async receive(frames) {

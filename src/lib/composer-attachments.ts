@@ -3,6 +3,7 @@
 // send, so every driver receives the same message shape.
 import { z } from "zod";
 
+import { escapeAttribute, unescapeAttribute } from "../../shared/attachment-attr.ts";
 import { holdReload } from "./reload-hold.ts";
 import { keepTrayMedia } from "./tray-media.ts";
 
@@ -436,30 +437,6 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
   // a block ends the line before it, but the indent of the line after is the user's own
   parts[0] = [...body, text.slice(from)].map((piece) => piece.replace(/^\s*\n|\s+$/g, "")).filter(Boolean).join("\n\n").trim();
   return parts.filter(Boolean).join("\n\n");
-}
-
-/** File paths are untrusted prompt content. Keep them inside the quoted
- * attribute even when a filename contains XML characters or line breaks. */
-function escapeAttribute(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll("\t", "&#9;")
-    .replaceAll("\r", "&#13;")
-    .replaceAll("\n", "&#10;");
-}
-
-function unescapeAttribute(value: string): string {
-  return value
-    .replaceAll("&quot;", '"')
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&#9;", "\t")
-    .replaceAll("&#13;", "\r")
-    .replaceAll("&#10;", "\n")
-    .replaceAll("&amp;", "&");
 }
 
 export type AttachedFile = { path: string; name: string; size?: number; preview?: string };

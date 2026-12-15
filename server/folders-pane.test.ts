@@ -269,6 +269,15 @@ describe("folders pane rename", () => {
     expect((await get("list")).body.pin).toBeNull();
   });
 
+  it("never replaces a second file that differs only in case", async () => {
+    put("a.pdf");
+    put("A.pdf");
+    // Most Windows folders hold one of the two, and the rename is allowed there.
+    const both = names().filter(name => name.toLowerCase() === "a.pdf").length === 2;
+    expect((await post("rename", { path: "a.pdf", name: "A.pdf" })).status).toBe(both ? 409 : 200);
+    expect(names().filter(name => name.toLowerCase() === "a.pdf")).toHaveLength(both ? 2 : 1);
+  });
+
   it("turns away invalid Windows names and names in use", async () => {
     put("a.pdf");
     const invalid = ["", " ", "x".repeat(256), "a<b", "a>b", "a:b", "a\"b", "a/b", "a\\b", "a|b", "a?b", "a*b", "a\u0001b", "name.", "name ", "CON", "con.pdf", "Prn.txt", "AUX", "nul.docx", "COM1", "com9.pdf", "LPT1", "lpt9.xlsx"];

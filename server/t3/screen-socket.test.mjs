@@ -24,6 +24,24 @@ test("saved messages precede native turns and page only in their own chat", () =
   assert.deepEqual(more.projection, {});
 });
 
+test("a picture from another PC shows as a picture and comes from Wink's store", async () => {
+  const rows = [{ id: "a", at: 1, kind: "text", role: "user", text: 'look\n\n<attached-image path="D:\\other pc\\11-22.png" />' }];
+  const media = { picture: name => name === "11-22.png" ? { mime: "image/png", bytes: Buffer.from("image") } : null };
+  const { request, receive, replies, frames, screen } = fixture(tmpdir(), { saved: screenHistory("native", rows), media });
+  await request("orchestration.subscribeThread", { threadId: "native" });
+  receive({ kind: "snapshot", snapshotSequence: 1, projection: { thread: { id: "native" } } });
+  const { projection } = replies[0].values[0];
+  assert.equal(projection.messages[0].text, "look");
+  const [{ id, mimeType }] = projection.messages[0].attachments;
+  assert.equal(mimeType, "image/png");
+  const asked = () => frames.filter(frame => frame.tag === "assets.createUrl").length;
+  await request("assets.createUrl", { resource: { _tag: "attachment", attachmentId: id } }, "2");
+  assert.equal(asked(), 0);
+  let body;
+  await screen.files.serve({ method: "GET" }, { writeHead() {}, end(bytes) { body = bytes; } }, replies[1].exit.value.relativeUrl);
+  assert.equal(String(body), "image");
+});
+
 test("native picks go through the bot's account router with model options intact", () => {
   const host = {
     providers: [{ instanceId: "first", driverKind: "claudeAgent" }],
@@ -36,20 +54,20 @@ test("native picks go through the bot's account router with model options intact
   assert.deepEqual(routeSelection(host, pick), { ...pick, instanceId: "second" });
 });
 
-function fixture(cwd) {
+function fixture(cwd, extra) {
   const frames = [], replies = [];
   const res = Object.assign(new EventEmitter(), { end() {}, write(line) { replies.push(JSON.parse(line.slice(5))); } });
   const socket = { send(data) { frames.push(JSON.parse(data)); }, close() { this.closed = true; }, closed: false };
   const screen = { host: { origin: "http://127.0.0.1:8799", providers: [{ instanceId: "one" }], access: { rpc: () => socket } },
-    t3ThreadId: "native", projectId: "project", current: () => ({ cwd }) };
+    t3ThreadId: "native", projectId: "project", current: () => ({ cwd }), ...extra };
   const channel = screenSocket(screen, res, "?orchestrationProtocol=2", () => {});
-  function request(tag, payload = {}) {
-    return channel.receive([JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] })]);
+  function request(tag, payload = {}, id = "1") {
+    return channel.receive([JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] })]);
   }
   function receive(value) {
     socket.onmessage({ data: JSON.stringify({ _tag: "Chunk", requestId: "1", values: [value] }) });
   }
-  return { frames, replies, request, receive, socket };
+  return { frames, replies, request, receive, socket, screen };
 }
 
 for (const [tag, payload] of [
