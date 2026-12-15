@@ -13,6 +13,9 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Every bot set to Auto works without stopping for approvals, and so do its helpers. Bots set to Ask still ask.
 - Your bot list keeps the same order on every device.
 
+### Fixed
+- An open group chat shows new replies right away, even while bots are working or the PC is busy.
+
 ## [1.0.335] - 2026-12-15
 
 ### Changed
