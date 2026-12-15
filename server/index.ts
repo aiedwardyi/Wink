@@ -6798,10 +6798,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       return;
     }
     const releaseStarting = takeStartingHold(bot.id);
-    const dispatchAdapterTurn = adapterDispatcher(instance.driverKind);
     let systemSeed: ReturnType<typeof systemSeeds.set> | undefined;
     let watch: ReturnType<typeof watchdog.watch> | undefined;
     let registration: ReturnType<typeof turnRegistry.prepare> | undefined;
+    const dispatchAdapterTurn = adapterDispatcher(instance.driverKind);
     const checkPreparation = () => {
       if (!ownsSend()) throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
     };
