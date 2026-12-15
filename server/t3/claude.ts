@@ -1,0 +1,17 @@
+import type { AccountService } from "../accounts.ts";
+import type { BotAccounts } from "../bot-accounts.ts";
+import { instanceConfigs, type AppConfig } from "../config.ts";
+import type { ProviderRegistry } from "../harness/registry.ts";
+import type { RateLimitsMap } from "../rate-limits-store.ts";
+
+export function claudeAccounts(cfg: AppConfig, accounts: AccountService, bots: BotAccounts, registry: ProviderRegistry, limits: RateLimitsMap) {
+  const main = bots.routedAccount("claude") ?? "claude";
+  const order = cfg.usageOrder?.orders.claude ?? [];
+  const rows = accounts.list().filter(row => row.of === "claude" && row.driverKind === "claudeAgent");
+  return { main, order, accounts: rows.map(row => ({
+    id: row.id,
+    home: row.existing ? instanceConfigs(cfg).claude?.environment?.CLAUDE_CONFIG_DIR : accounts.get(row.id)?.home,
+    ready: row.state === "ready" && !row.userSignedOut && !accounts.drains[row.id] && registry.accountAvailable(row.id),
+    windows: limits.get(row.id)?.windows,
+  })) };
+}

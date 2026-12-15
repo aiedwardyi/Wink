@@ -7,12 +7,16 @@ import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { shortcutLabel } from "@/lib/shortcuts";
 import { useI18n } from "@/lib/i18n";
+import { usageAccount } from "@/lib/accounts";
+import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { workerRuns, workerAnchors, listedSessionId, shownWorkers } from "@/lib/worker-runs";
 import { useStore, visibleMessages, type Bot, type Message } from "@/state/store";
 import { useT3Session, type T3Session } from "@/state/t3-session";
 import { SteerMarker, showSteer, useModelDividers } from "../../lab/t3/chat/view";
 import { ChatView, useLivePanes } from "./ChatView";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatPlanMeters } from "./ChatPlanMeters";
+import { UsageWaitCard } from "./UsageWaitCard";
 import { ModelPickerControl } from "./ModelPicker";
 import { BotAvatar } from "./Avatar";
 import { WorkerLine } from "./WorkerRows";
@@ -30,6 +34,7 @@ export default function T3Chat(props: Props) {
 }
 
 const empty: Message[] = [];
+const usageIds = new Map([["claudeAgent", "claude"], ["grokAgent", "grok"], ["gemini", "antigravity"]]);
 function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposerBlocked }: Props) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -38,6 +43,8 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const rows = thread ? visibleMessages(thread) : empty;
   const engine = chat.picker.state.instances.find(item => item.instanceId === thread?.modelSelection.instanceId);
   const selection = thread?.pendingModelSelection ?? thread?.modelSelection;
+  const terminal = isTerminalSkin(useSkin());
+  const shownEngine = selection && usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId);
   const instance = chat.picker.state.instances.find(item => item.instanceId === selection?.instanceId);
   useLayoutEffect(() => {
     if (selection && instance) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection, instance });
@@ -105,6 +112,9 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
                 onClick={() => session && onOpenTerminalPane?.(session)}><WorkerLine {...worker} /></button>;
             }
             if (row.kind === "activity" && row.tool?.name.startsWith("error:")) {
+              if (row.tool.usageLimit) return <UsageWaitCard key={row.id} botId={bot.id} usageLimit={row.tool.usageLimit}
+                message="" retryDisabled={chat.disabled}
+                onRetry={row === rows.at(-1) && last && !thread?.busy ? () => void chat.retry(last) : undefined} />;
               return <div role="alert" className="text-sm text-ink-secondary" key={row.id}>{row.tool.name.slice(6)}
                 {row === rows.at(-1) && last && !thread?.busy && <button className="ml-3 text-accent" disabled={chat.disabled} onClick={() => void chat.retry(last)}>Retry</button>}
               </div>;
@@ -126,12 +136,25 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
           {chat.queue.map((row, i) => <Queued key={row.queueId} row={row} index={i} chat={chat} />)}
         </div>
       </div>
-      <div className={`${CHAT_COLUMN_CLASS} relative w-full px-5 pb-5 max-md:px-3 max-md:pb-3`}>
-        {away && <button onClick={latest} title="Scroll to bottom" className="absolute bottom-full left-1/2 mb-2 rounded-full bg-control p-2"><ArrowDown size={16} /></button>}
-        {chat.error && <div role="alert" className="flex justify-between gap-2 p-2 text-sm text-ink-secondary">{chat.error}<button aria-label="Dismiss" onClick={chat.clearError}><X size={16} /></button></div>}
-        {engine?.snapshot.authenticated === false && <SignInCard instance={engine} help={t("chat.signInHelp", { name: bot.name })} />}
-        {thread && (request?.card ? <Decision key={request.id} card={request.card} chat={chat} /> :
-          <Input chat={chat} bot={thread} focus={!hidden && !focusComposerBlocked} latest={latest} />)}
+      <div className={`${CHAT_COLUMN_CLASS} relative w-full pb-5 max-md:pb-3`}>
+        <div className="px-5 max-md:px-3">
+          {away && <button onClick={latest} title="Scroll to bottom" className="absolute bottom-full left-1/2 mb-2 rounded-full bg-control p-2"><ArrowDown size={16} /></button>}
+          {chat.error && <div role="alert" className="flex justify-between gap-2 p-2 text-sm text-ink-secondary">{chat.error}<button aria-label="Dismiss" onClick={chat.clearError}><X size={16} /></button></div>}
+          {engine?.snapshot.authenticated === false && <SignInCard instance={engine} help={t("chat.signInHelp", { name: bot.name })} />}
+        </div>
+        {!terminal && <ChatPlanMeters
+          identity={`${bot.id}:${bot.threadId}:${shownEngine?.accountOf ?? shownEngine?.instanceId}`}
+          hidden={hidden}
+          instanceId={shownEngine?.instanceId}
+          windows={shownEngine?.rateLimits?.windows}
+          driverKind={shownEngine?.driverKind}
+          observedAt={shownEngine?.rateLimits?.observedAt}
+          onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
+        />}
+        <div className="px-5 max-md:px-3">
+          {thread && (request?.card ? <Decision key={request.id} card={request.card} chat={chat} /> :
+            <Input chat={chat} bot={thread} focus={!hidden && !focusComposerBlocked} latest={latest} />)}
+        </div>
       </div>
     </main>
   </MediaViewerProvider>;

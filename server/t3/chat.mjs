@@ -15,7 +15,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
   mkdirSync(folder, { recursive: true });
   const store = history(folder);
-  const binding = bindLive({ root: folder, instances });
+  const binding = bindLive({ root: folder, instances: host.providers });
   let runtime, connection, chat;
   const current = () => {
     const found = lookup(botId);
@@ -46,6 +46,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   try {
     connection = createConnection({
       root, identity: { botId, threadId }, instances, selection: selection(),
+      route: host.route, usageLimit: host.usageLimit,
       session: { ownerId: "owner", actorId: "owner", sessionId: "wink" },
       clientIdForPage: page => page,
       loadBot: scope => ({ ...current(), ownerId: scope.ownerId }),

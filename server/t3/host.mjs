@@ -7,11 +7,20 @@ import { freePort, launchConfigured } from "../../lab/t3/runtime/host.mjs";
 import { executable, name, verify } from "../../lab/t3/runtime/release.mjs";
 import { hostCatalog } from "../../lab/t3/live/host-catalog.mjs";
 import { catalog } from "../../lab/t3/live/models.mjs";
+import { Refusal } from "../../lab/t3/chat/chat.ts";
+import { chatUsageLimit, exhaustedWindow } from "../drivers/rate-limits.ts";
 
 const enabled = ["codex", "claudeAgent", "muse"];
 const disabled = ["fx", "opencode", "kiro", "pi", "acpRegistry", "cursor", "antigravity"];
 
-export async function startHost(root, mcpServers = {}) {
+const providerId = account => account.id === "claude" ? "claudeAgent" : account.id;
+
+function ordered({ accounts, main, order }) {
+  const rank = id => id === main ? -1 : order.includes(id) ? order.indexOf(id) : order.length;
+  return accounts.filter(row => row.ready).sort((a, b) => rank(a.id) - rank(b.id));
+}
+
+export async function startHost(root, mcpServers, claudeAccounts) {
   const binary = process.env.OMB_PACKAGED === "1"
     ? join(process.env.OMB_RESOURCES_PATH, "chat", "wink-chat.exe")
     : existsSync(executable) ? executable : resolve(import.meta.dirname,
@@ -23,6 +32,12 @@ export async function startHost(root, mcpServers = {}) {
   await mkdir(join(home, "userdata"), { recursive: true });
   const providerInstances = Object.fromEntries([...enabled, ...disabled].map(driver =>
     [driver, { driver, enabled: enabled.includes(driver), config: driver === "codex" ? { setupMode: "existing" } : {} }]));
+  providerInstances.claudeAgent.enabled = false;
+  for (const account of claudeAccounts().accounts) {
+    if (account.id !== "claude" && !account.home) continue;
+    providerInstances[providerId(account)] = { driver: "claudeAgent", enabled: account.ready,
+      config: account.home ? { homePath: account.home } : {} };
+  }
   for (const [id, displayName, binary, ...commandArgs] of [
     ["gemini", "Gemini", "agy.exe", "acp"], ["grokAgent", "Grok", "grok.exe", "agent", "stdio"],
   ]) {
@@ -56,13 +71,33 @@ export async function startHost(root, mcpServers = {}) {
     },
   });
   try {
-    const instances = await hostCatalog(server, snapshot => {
+    const { picker, native } = await hostCatalog(server, snapshot => {
       const providers = snapshot.providers.filter(p => p.enabled);
       if (!providers.length || providers.some(p => p.auth?.status === "unknown" &&
           /checking|not been checked/i.test(p.message))) return {};
-      return { instances: catalog({ ...snapshot, providers }) };
+      const native = catalog({ ...snapshot, providers });
+      // Keep account ids out of the picker and saved model selections.
+      const chosen = ordered(claudeAccounts()).find(row => native.some(p => p.instanceId === providerId(row)));
+      const visible = providers.flatMap(p => p.driver !== "claudeAgent" ? [p]
+        : chosen && p.instanceId === providerId(chosen) ? [{ ...p, instanceId: "claudeAgent" }] : []);
+      return { instances: { native, picker: catalog({ ...snapshot, providers: visible }) } };
     });
-    if (!instances.length) throw new Error("No available chat providers");
+    if (!picker.length) throw new Error("No available chat providers");
+    function route({ engine, model }) {
+      if (engine !== "claudeAgent") return engine;
+      const available = ordered(claudeAccounts()).filter(row => native.some(p =>
+        p.instanceId === providerId(row) && p.models.options.some(option => option.id === model)));
+      const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
+      if (!account) throw new Refusal(409, "This account is unavailable or draining. Sign in again in Settings > Connections");
+      return providerId(account);
+    }
+    function usageLimit(engine, message) {
+      const account = claudeAccounts().accounts.find(row => providerId(row) === engine);
+      if (!account) return;
+      const failure = exhaustedWindow(account.windows) && /Claude API rate limit reached/i.test(message)
+        ? { type: "usage_limit_reached", message } : message;
+      return chatUsageLimit("claude", failure, account.windows)?.usageLimit;
+    }
     async function prepare(instructions, text) {
       const id = randomUUID();
       try {
@@ -76,7 +111,7 @@ export async function startHost(root, mcpServers = {}) {
       }
       return { text: "[wink:" + id + "]\n" + text };
     }
-    return { ...server, instances, prepare };
+    return { ...server, instances: picker, providers: native, route, usageLimit, prepare };
   } catch (error) {
     await server.close();
     throw error;

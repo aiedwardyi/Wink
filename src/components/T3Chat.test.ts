@@ -19,7 +19,18 @@ vi.mock("@/state/t3-session", () => ({
   useT3Session: () => ({ bot, picker: { state: { instances: [] } }, activity: { requests: [], tools: [] }, partial: "", queue: [], draft: "", disabled: false, error: "" }),
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- both chats only read panes and dispatch; the rest of the store is real.
-vi.mock("@/state/store", async (original) => ({ ...(await original<object>()), useStore: () => ({ state: { terminalPanes: {} }, dispatch: () => {} }), useStoreDispatch: () => () => {} }));
+vi.mock("@/state/store", async (original) => ({
+  ...(await original<object>()),
+  useStore: () => ({ state: { terminalPanes: {}, instances }, dispatch: () => {} }),
+  useStoreDispatch: () => () => {},
+  useOptionalStoreDispatch: () => () => {},
+}));
+
+const instances = [
+  { instanceId: "claude", accountOf: "claude", driverKind: "claudeAgent", snapshot: { authenticated: true } },
+  { instanceId: "second", accountOf: "claude", driverKind: "claudeAgent", accountMain: true, snapshot: { authenticated: true },
+    rateLimits: { windows: [{ id: "five_hour", usedPercent: 37, resetsAt: Date.now() + 3600000 }] } },
+];
 
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
 import T3Chat from "./T3Chat";
@@ -39,6 +50,40 @@ async function markup(element: ReturnType<typeof createElement>) {
 const SKINS = ["astra-dark", "github-dimmed", "precision", "precision-arcade", "precision-arcade-light", "glass-waves", "samurai-ink", "warp", "snow-night", "terminal", "astra", "atelier", "ledger"];
 
 describe("Wink Preview chat", () => {
+  it("offers Usage and retry for a confirmed limit without the raw provider error", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const name = "error: Claude API rate limit reached. Try again later.";
+    rows.push({ id: "limit", parentId: "m2", role: "bot", kind: "activity", at: 3,
+      tool: { name, ok: false, usageLimit: { resetsAt: null } } });
+    bot.activeLeafId = "limit";
+    try {
+      const html = await markup(createElement(T3Chat, { bot }));
+      expect(html).toContain("data-usage-wait");
+      expect(html).toContain("data-all-usage");
+      expect(html).toContain("Retry");
+      expect(html).not.toContain("Claude API rate limit reached");
+    } finally {
+      rows.pop();
+      bot.activeLeafId = "m2";
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows Main's usage above the composer for a pending Claude pick", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    bot.pendingModelSelection = { instanceId: "claudeAgent", model: "claude-sonnet" };
+    try {
+      const host = document.createElement("div");
+      host.innerHTML = await markup(createElement(T3Chat, { bot }));
+      const meter = host.querySelector("[data-usage-meter]");
+      expect(meter?.querySelector("[data-left]")?.textContent).toBe("63%");
+      expect(meter?.parentElement?.nextElementSibling?.querySelector("[data-orbit-composer]")).toBeTruthy();
+    } finally {
+      delete bot.pendingModelSelection;
+      vi.unstubAllGlobals();
+    }
+  });
+
   const PLAYWRIGHT = process.env.PLAYWRIGHT;
   it.skipIf(!PLAYWRIGHT)("paints a bot reply with the theme's bot bubble, the same as the regular chat", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));

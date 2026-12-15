@@ -34,6 +34,8 @@ type Hooks = {
 type Helper = (row: Readonly<Record<string, unknown>>, scope: Readonly<Activity>) => unknown;
 type Dependency<T> = (scope: Readonly<Access>) => T | Promise<T>;
 export type ConnectionOptions = {
+  route?: (input: Send) => string;
+  usageLimit?: (engine: string, message: string) => RunEvent["usageLimit"];
   identity?: { botId: string; threadId: string };
   prepareProvider?: (instructions: string, text: string) => Promise<{ text: string }>;
   root: string;
@@ -82,7 +84,7 @@ export function createConnection(options: ConnectionOptions) {
   const pages = new Map<string, string>();
   const drafts = createDrafts({ root });
   const queued = new Map<string, { page: string; clientId: string; runId: string; text: string }>();
-  const sends = new Map<string, { page: string; input: Send; prepared: boolean; scope?: Scope; root?: string;
+  const sends = new Map<string, { page: string; input: Send; provider: string; prepared: boolean; scope?: Scope; root?: string;
     blocked?: number }>();
   let runtime: Runtime | undefined;
   let opened = false;
@@ -199,7 +201,7 @@ export function createConnection(options: ConnectionOptions) {
       send.blocked = undefined;
       send.root = snapshot.run.rootNodeId;
       send.scope = scope;
-      const provider = instances.find(row => row?.instanceId === send.input.engine)!.driverKind;
+      const provider = send.provider;
       onEvent({ ...scope, type: "projection", project(turnId, publish) {
         activities.observe(snapshot, Object.freeze({ ...scope, turnId, botId, requesterId: send.page,
           provider, providerInstanceId: send.input.engine }), publish);
@@ -215,6 +217,9 @@ export function createConnection(options: ConnectionOptions) {
         if (!scope || scope.runId !== event.runId || scope.attemptId !== event.attemptId ||
             scope.attemptOrdinal !== event.attemptOrdinal) return;
       } else if (event.type !== "interrupted" && event.type !== "error") return;
+      if (event.type === "error" && event.text && options.usageLimit) {
+        event = { ...event, usageLimit: options.usageLimit(send.input.engine, event.text) };
+      }
       onEvent(event);
     }
 
@@ -230,7 +235,9 @@ export function createConnection(options: ConnectionOptions) {
         const { clientId } = owner(page);
         if (input.threadId !== threadId) throw new Refusal(403, "Unexpected thread");
         selectModel(instances, { instanceId: input.engine, model: input.model, effort: input.effort });
-        sends.set(input.messageId, { page: page!, input, prepared: false });
+        const provider = instances.find(row => row.instanceId === input.engine)!.driverKind;
+        if (options.route) input = { ...input, engine: options.route(input) };
+        sends.set(input.messageId, { page: page!, input, prepared: false, provider });
         const receipt = await host.send(input, page);
         if (receipt.delivery === "queued") {
           const { messageId: sendId, text } = input;

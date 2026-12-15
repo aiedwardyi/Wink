@@ -137,6 +137,7 @@ import { codexCredit, codexCreditRows } from "./codex-credit.ts";
 import { createCodexPromoStatus, refreshCodexPromo } from "./codex-promo.ts";
 import { clearCodexPromo } from "../electron/codex-promo.mjs";
 import { BotAccounts } from "./bot-accounts.ts";
+import { claudeAccounts } from "./t3/claude.ts";
 import { createBotCalls } from "./bot-call.ts";
 import { BOARD_DIR, createBoard, projectIdOf } from "./board.ts";
 import { createBoardCalls, FORUM_HOLDS_FILE } from "./board-calls.ts";
@@ -9441,6 +9442,8 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createApp({
   root: DATA_DIR,
+  restoreAccounts: () => startupTiming.waitFor("accounts"),
+  claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
   copiedHistory: process.env.OMB_PACKAGED === "1"
     ? (threadId) => store.activePath(threadId).map(clientMessage) : undefined,
   lookup(id, byThread) {

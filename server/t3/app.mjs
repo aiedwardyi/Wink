@@ -45,8 +45,9 @@ export function createApp(options) {
   const chats = new Map();
   let host, closing, tools;
   async function boot() {
+    await options.restoreAccounts();
     tools = await openTools(options.integrations);
-    try { return await startHost(options.root, tools.mcpServers); }
+    try { return await startHost(options.root, tools.mcpServers, options.claudeAccounts); }
     catch (error) { tools.close(); throw error; }
   }
   function server() {
