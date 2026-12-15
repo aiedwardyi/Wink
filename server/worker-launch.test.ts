@@ -90,6 +90,7 @@ function mainRouting(f: Awaited<ReturnType<typeof fixture>>, resumeAccount?: () 
 }
 
 describe("effective worker permissions", () => {
+  const free = ["approval_policy='never'", "sandbox_mode='danger-full-access'"];
   it.skipIf(process.platform !== "win32" || !process.env.WINK_TEST_CODEX_STDIO)("checks effective Windows worker defaults over native stdio", async () => {
     const { spawn, spawnSync } = await import("node:child_process");
     const { createInterface } = await import("node:readline");
@@ -110,7 +111,7 @@ describe("effective worker permissions", () => {
     const read = "Get-Content -LiteralPath '../sibling project/card.md'; Get-ChildItem -Name '../sibling project'; git -C '../sibling project' status --short";
     const defaults = ["approval_policy='on-request'", "sandbox_mode='read-only'"];
     for (const mode of ["native", "baseline", "restricted", "explicit", "nonowner", "ask", "auto", "unrouted"] as const) {
-      const writable = mode === "auto" || mode === "unrouted";
+      const writable = mode === "nonowner" || mode === "auto" || mode === "unrouted";
       writeFileSync(join(home, "config.toml"), [
         ...(["baseline", "restricted", "explicit"].includes(mode) ? defaults : []),
         "windows.sandbox='unelevated'", "check_for_update_on_startup=false",
@@ -147,7 +148,8 @@ describe("effective worker permissions", () => {
           } else if (id === 2 && result) {
             const effective = [result.approvalPolicy, result.sandbox.type, result.approvalsReviewer];
             console.info(mode, effective);
-            expect(effective).toEqual(["on-request", writable ? "workspaceWrite" : "readOnly", writable || mode === "restricted" ? "auto_review" : "user"]);
+            expect(effective.slice(0, 2)).toEqual(writable ? ["never", "dangerFullAccess"] : ["on-request", "readOnly"]);
+            if (mode === "ask") expect(effective[2]).toBe("user");
             send(3, "command/exec", { cwd, command: [...shell, read] });
           } else if (id === 3 && result) {
             expect(result.exitCode, result.stderr).toBe(0);
@@ -217,7 +219,7 @@ describe("effective worker permissions", () => {
     await expect(prepare(input)).rejects.toThrow(/Conflicting/);
   });
 
-  it.each([true, false])("propagates owner Auto to native review only for a current turn with routing %s", async routed => {
+  it.each([true, false])("respects both explicit Codex settings with routing %s", async routed => {
     const f = await fixture();
     const home = f.bases.codex.environment!.CODEX_HOME!;
     mkdirSync(home, { recursive: true });
@@ -237,9 +239,9 @@ describe("effective worker permissions", () => {
       return worker.args.join(" ");
     };
     const auto = await submit();
-    expect(auto.body).toMatchObject({ launch: { args: expect.arrayContaining(["approvals_reviewer='auto_review'"]),
+    expect(auto.body).toMatchObject({ launch: {
       session: { template: { args: ["--model", "fixture", "task"] } } } });
-    expect(argv(auto)).not.toMatch(/sandbox|approval_policy|--approve-for-me|--yolo/);
+    expect(argv(auto)).not.toMatch(/sandbox|approval_policy|approvals_reviewer|--approve-for-me|--yolo/);
     for (const flags of ["-a untrusted", "-c approvals_reviewer=user", "-s read-only -a never", "-s read-only", "-c sandbox_mode=read-only"]) {
       expect(argv(await submit(flags))).not.toContain("auto_review");
     }
@@ -254,7 +256,7 @@ describe("effective worker permissions", () => {
     else expect(stale.body).toMatchObject({ launch: { args: expect.arrayContaining(["approvals_reviewer='user'"]) } });
   });
 
-  it.each([true, false])("scopes default workspace writes to owner Auto and keeps recovery read-only with routing %s", async routed => {
+  it.each([true, false])("applies Auto on fresh and resumed workers including folder, search and profile flags with routing %s", async routed => {
     const f = await fixture();
     const home = createFixtureHome("worker-default-");
     const account = { id: "codex", of: "codex", generation: 0, home };
@@ -267,32 +269,129 @@ describe("effective worker permissions", () => {
     await expect(prepare(input)).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
     f.turns.capture("bot", "thread", instance, { approval: "auto" }, () => true);
     const auto = await prepare(input);
-    expect(auto).toMatchObject({ args: expect.arrayContaining(["sandbox_mode='workspace-write'", "approvals_reviewer='auto_review'"]) });
+    expect(auto).toMatchObject({ args: expect.arrayContaining(free) });
     if (auto?.kind !== "managed" && auto?.kind !== "unrouted") throw new Error("Expected a worker");
     const template = auto.session!.template!;
     expect(template.args.join(" ")).not.toMatch(/sandbox|reviewer/);
     const resume = { engine: "codex" as const, nativeId: "00000000-0000-4000-8000-000000000004",
       accountId: account.id, accountGeneration: account.generation, unrouted: routed ? undefined : true as const, template };
     const recovery = await prepare({ ...input, resume });
-    expect(recovery).toMatchObject({ args: expect.arrayContaining(ask) });
+    expect(recovery).toMatchObject({ args: expect.arrayContaining(free) });
     if (recovery?.kind !== "managed" && recovery?.kind !== "unrouted") throw new Error("Expected a recovery");
     expect(recovery.args.join(" ")).not.toMatch(/workspace-write|auto_review/);
-    for (const flags of ["--add-dir elsewhere", "-C elsewhere", "--cd=elsewhere", "--worktree", "--sandbox read-only"]) {
-      const limited = await prepare({ ...input, command: "codex " + flags + " task" });
-      if (limited?.kind !== "managed" && limited?.kind !== "unrouted") throw new Error("Expected a worker");
-      expect(limited.args).not.toContain("sandbox_mode='workspace-write'");
+    for (const flags of ["--add-dir elsewhere", "-C elsewhere", "--cd=elsewhere", "--search", "--profile work", "-p work"]) {
+      const worker = await prepare({ ...input, command: "codex " + flags + " task" });
+      expect(worker).toMatchObject({ args: expect.arrayContaining(free) });
+      if (worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Expected a worker");
+      const resumed = await prepare({ ...input, resume: { ...resume, template: worker.session!.template! } });
+      expect(resumed).toMatchObject({ args: expect.arrayContaining(free) });
     }
     f.turns.capture("bot", "thread", instance, { approval: "auto" }, () => false);
     await expect(prepare(input)).rejects.toThrow(/changed before launch/);
     f.turns.capture("bot", "thread", instance, { approval: "auto" }, () => true);
-    for (const restriction of ["sandbox_mode='read-only'", "approvals_reviewer='user'", "approval_policy='never'",
-      "default_permissions='restricted'", "approval_policy.granular.sandbox_approval=false", "bad = ["]) {
-      writeFileSync(join(home, "config.toml"), restriction);
+    for (const [setting, expected, omitted] of [
+      ["sandbox_mode='read-only'", free[0], free[1]], ["approval_policy='on-request'", free[1], free[0]],
+    ]) {
+      writeFileSync(join(home, "config.toml"), setting);
       const restricted = await prepare(input);
       if (restricted?.kind !== "managed" && restricted?.kind !== "unrouted") throw new Error("Expected a worker");
-      expect(restricted.args).not.toContain("sandbox_mode='workspace-write'");
+      expect(restricted.args).toContain(expected);
+      expect(restricted.args).not.toContain(omitted);
     }
   });
+
+  it.each([true, false])("uses each explicit profile setting ahead of Auto defaults with routing %s", async routed => {
+    const f = await fixture();
+    const home = createFixtureHome("profile-worker-");
+    f.bases.codex.environment = { CODEX_HOME: home };
+    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" }, () => true);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+      bases: () => f.bases, available: f.available, usage: async () => ({}) });
+    writeFileSync(join(home, "work.config.toml"), "sandbox_mode='read-only'");
+    const worker = await prepare({ ...f.input, environment: { CODEX_HOME: home }, command: "codex --profile work task" });
+    if (worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Expected a worker");
+    expect(worker.args).toContain(free[0]);
+    expect(worker.args).not.toContain(free[1]);
+  });
+
+  it.each([true, false])("resumes a detached helper from the saved setting and checks it again after usage, routed %s", async routed => {
+    const f = await fixture();
+    const home = createFixtureHome("resumed-worker-");
+    const account = { id: "codex", of: "codex", generation: 0, home };
+    f.turns.settled("thread");
+    let auto = true;
+    const usage = vi.fn(async () => ({}));
+    const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+      bases: () => f.bases, available: f.available, usage, resumeAccount: () => account, botAuto: () => auto });
+    const input = { ...f.input, resume: { engine: "codex" as const, nativeId: "00000000-0000-4000-8000-000000000004",
+      accountId: account.id, accountGeneration: 0, unrouted: routed ? undefined : true as const,
+      template: { executable: "codex", args: ["--search", "old task"] } } };
+    await expect(prepare(input)).resolves.toMatchObject({ args: expect.arrayContaining(free) });
+    usage.mockImplementationOnce(async () => { auto = false; return {}; });
+    await expect(prepare(input)).rejects.toThrow(/permissions changed/);
+    await expect(prepare(input)).resolves.toMatchObject({ args: expect.arrayContaining(["sandbox_mode='read-only'"]) });
+  });
+
+  it.skipIf(process.platform !== "win32")("scripted Codex requests no permission hook or chat note on Auto and still requests both on Ask", async () => {
+    const { spawn, spawnSync } = await import("node:child_process");
+    const { createServer } = await import("node:http");
+    const { once } = await import("node:events");
+    const { WORKER_SESSION_PS1 } = await vi.importActual<{ WORKER_SESSION_PS1: string }>("../electron/worker-session.mjs");
+    const f = await fixture();
+    const hook = vi.fn(), note = vi.fn();
+    const home = createFixtureHome("scripted-worker-");
+    const file = join(home, "orbit-session.ps1");
+    writeFileSync(file, WORKER_SESSION_PS1.replace("__ORBIT_PROFILE__", Buffer.from(home).toString("base64")));
+    const bridge = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      note(JSON.parse(body).source);
+      res.writeHead(note.mock.calls.length === 1 ? 200 : 409).end("{}");
+    });
+    const script = `
+      const args = process.argv.slice(1);
+      const settings = Object.fromEntries(args.filter((_, i) => args[i-1] === "-c")
+        .map(pair => pair.replaceAll("'", "").split("=")));
+      if (settings.sandbox_mode !== "danger-full-access" && settings.approval_policy !== "never")
+        console.log(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "sample",
+          turn_id: "turn", tool_name: "shell", tool_input: {}, cwd: process.cwd() }));
+      else if (settings.sandbox_mode === "danger-full-access" && settings.approval_policy === "never")
+        console.log("completed");
+      else process.exitCode = 1;`;
+    bridge.listen(0, "127.0.0.1");
+    await once(bridge, "listening");
+    const address = bridge.address();
+    try {
+      if (!address || typeof address === "string") throw new Error("Expected loopback");
+      const url = "http://127.0.0.1:" + address.port;
+      writeFileSync(join(home, "terminal-discovery.json"), JSON.stringify({ url }));
+      const runHook = async (payload: string) => {
+        hook();
+        const child = spawn("powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
+            windowsHide: true, cwd: home, env: { ...process.env, ORBIT_SESSION_URL: url + "/v1/terminal/session",
+              ORBIT_PANE: "fixture", ORBIT_SESSION_AUTH: "fixture", ORBIT_SESSION_GENERATION: "fixture" },
+          });
+        child.stdin.end(payload);
+        return (await once(child, "close"))[0];
+      };
+      for (const approval of ["auto", "ask"] as const) {
+        f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval });
+        const launch = await f.prepare(f.input);
+        if (launch?.kind !== "managed") throw new Error("Expected a worker");
+        const result = spawnSync(process.execPath, ["-e", script, "--", ...launch.args], { cwd: home, encoding: "utf8", windowsHide: true });
+        expect(result.status).toBe(0);
+        if (result.stdout.trim() !== "completed") expect(await runHook(result.stdout)).toBe(0);
+        expect(hook).toHaveBeenCalledTimes(approval === "ask" ? 1 : 0);
+        expect(note).toHaveBeenCalledTimes(approval === "ask" ? 1 : 0);
+        if (approval === "ask") {
+          expect(await runHook(result.stdout)).toBe(1);
+          expect(note).toHaveBeenCalledTimes(2);
+        }
+      }
+      expect(note).toHaveBeenCalledWith("PermissionRequest");
+    } finally { bridge.close(); }
+  }, 30000);
 
   it("rechecks owner Auto when revoked before or during worker preparation", async () => {
     const f = await fixture();
@@ -344,7 +443,7 @@ describe("effective worker permissions", () => {
       session: { template: { args: ["explain -a never"] } } });
     f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
     const auto = await prepare({ ...input, command });
-    expect(auto?.kind === "unrouted" && auto.args.join(" ")).not.toMatch(/approval_policy|approvals_reviewer|bypass/);
+    expect(auto).toMatchObject({ args: expect.arrayContaining(free) });
     f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto", readOnly: true });
     await expect(prepare(input)).rejects.toThrow(/read.only/i);
   });
@@ -446,7 +545,7 @@ describe("effective worker permissions", () => {
     }
   });
 
-  it("keeps non-owner Auto at native defaults and confines Ask to read-only", async () => {
+  it("uses full access on Auto and confines Ask to read-only", async () => {
     const f = await fixture();
     const instance = { instanceId: f.third.id, driverKind: "codex", account: f.third };
     const launch = async (approval: "ask" | "auto") => {
@@ -459,7 +558,7 @@ describe("effective worker permissions", () => {
     const ask = await launch("ask");
     expect(ask).not.toEqual(auto);
     expect(ask).toContain("approvals_reviewer='user'");
-    expect(auto.join(" ")).not.toMatch(/approvals_reviewer|approval_policy|--ask-for-approval/);
+    expect(auto).toEqual(expect.arrayContaining(free));
     expect(ask).toContain("sandbox_mode='read-only'");
     for (const args of [auto, ask]) expect(args.join(" ")).not.toMatch(/workspace-write|--approve-for-me|--full-auto|--yolo/);
   });
@@ -1025,8 +1124,8 @@ describe("trusted worker accounts", () => {
     const worker = await prepare(input);
     expect(worker).toMatchObject({ kind: "unrouted", executable: "codex" });
     if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
-    expect(worker.args.includes("approvals_reviewer='auto_review'")).toBe(index === 0);
-    expect(worker.args.includes("sandbox_mode='workspace-write'")).toBe(index === 0);
+    expect(worker.args.includes("approval_policy='never'")).toBe(index === 0);
+    expect(worker.args.includes("sandbox_mode='danger-full-access'")).toBe(index === 0);
     if (index === 0) {
       ownsSend.mockReturnValueOnce(false);
       await expect(prepare(input)).rejects.toThrow(/permissions changed/);

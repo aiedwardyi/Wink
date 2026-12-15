@@ -44,7 +44,7 @@ const run = new Function("scope", ts.transpile(`with (scope) { return (async () 
 })(); }`, {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
 }));
-const auto = ["approvals_reviewer='auto_review'", "sandbox_mode='workspace-write'"];
+const auto = ["approval_policy='never'", "sandbox_mode='danger-full-access'"];
 const ask = ["approvals_reviewer='user'", "sandbox_mode='read-only'"];
 const text = "Run the checks";
 const noop = () => {};
@@ -101,7 +101,7 @@ function fixture(routed = false) {
   const reply = async (ids?: { sendId: string; queueId: string }) => {
     type RouteDeps = Parameters<typeof createBotChatRoutes>[0];
     const deps: Partial<RouteDeps> = {
-      beginOwnerSteer: workerTurns.beginOwnerSteer, store, cfg: {}, threadSyncGate: createThreadSyncV2Gate(environment.CODEX_HOME, "0"),
+      store, cfg: {}, threadSyncGate: createThreadSyncV2Gate(environment.CODEX_HOME, "0"),
       instanceForBot: () => scope.live,
       sendSequencer: new SendSequencer(), noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: () => undefined,
       ensureChatLatency: noop, drainQueuedSends: noop, markChatLatency: noop, clearUnattended: noop, resumePaneWakes: noop, paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(),
@@ -139,7 +139,7 @@ it.each(["folded", "late"] as const)("carries an owner reply in the %s batch thr
   scope.foldedOwners.length = 0;
   scope[batch] = [];
   await run(scope);
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
 for (const batch of ["folded", "late"] as const) {
@@ -154,12 +154,12 @@ for (const batch of ["folded", "late"] as const) {
       scope.runningTurnIdByThread.set(scope.threadId, "retained");
       scope.live.adapter.steer.mockImplementation(async () => { cancel(); return true; });
       await expect(run(scope)).resolves.toEqual({ turnId: "retained" });
-      await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+      await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
     } else {
       await run(scope);
       await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
       cancel();
-      await expect(launch()).rejects.toThrow(/permissions changed/);
+      await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
     }
   });
 }
@@ -175,7 +175,7 @@ it.each(["folded", "late"] as const)("keeps the remaining %s reply until both ar
   await run(scope);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   expect(cancelSteeredMessage(scope.bot.id, ids[1]!)).toMatchObject({ cancelled: true });
-  await expect(launch()).rejects.toThrow(/permissions changed/);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
 it("keeps the initiating owner edit when a folded reply is cancelled", async () => {
@@ -195,15 +195,15 @@ it("allows a new live reply after every folded reply was cancelled before captur
   fold("folded", sendId);
   expect(cancelSteeredMessage(scope.bot.id, sendId)).toMatchObject({ cancelled: true });
   await run(scope);
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   await reply();
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
-it("authorizes a live report only after the typed reply lands and rechecks revocation", async () => {
+it("keeps a report on Auto with or without a typed reply and rechecks revocation", async () => {
   const { scope, launch, reply } = fixture();
   await run(scope);
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   await reply();
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   scope.store.patchBot(scope.bot.id, { autoApprove: false });
@@ -218,7 +218,7 @@ it.each(["taken", "dropped", "replaced", "stopped", "revoked"])("binds a delayed
   adapter.steer.mockImplementation(async (_thread, _text, taken) => { consume = taken; return true; });
   await run(scope);
   await reply();
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   if (mode === "replaced") {
     scope.workerTurns.settled(scope.threadId);
     await run(scope);
@@ -226,7 +226,8 @@ it.each(["taken", "dropped", "replaced", "stopped", "revoked"])("binds a delayed
   if (mode === "stopped") scope.currentTurnEpoch = () => 2;
   if (mode === "revoked") scope.store.patchBot(scope.bot.id, { autoApprove: false });
   consume!(mode !== "dropped");
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(mode === "taken" ? auto : ask) });
+  if (mode === "stopped" || mode === "revoked") await expect(launch()).rejects.toThrow(/permissions changed/);
+  else await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
 it.each([
@@ -247,9 +248,9 @@ it.each([
   if (when === "after") {
     await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
     cancel();
-    await expect(launch()).rejects.toThrow(/permissions changed/);
+    await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   } else {
-    await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+    await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   }
 });
 
@@ -261,7 +262,7 @@ it("rejects launch after Stop even before the provider settles", async () => {
   await expect(launch()).rejects.toThrow(/permissions changed/);
 });
 
-it.each(["ask", "unattended", "peer", "room", "scheduled", "guest", "groupReply"])("keeps %s restricted even with a typed follow-up", async mode => {
+it.each(["ask", "unattended", "peer", "room", "scheduled", "guest", "groupReply"])("inherits the bot turn on %s with a typed follow-up", async mode => {
   const { scope, launch, fold, reply } = fixture();
   if (mode === "ask") scope.approval = "ask";
   if (mode === "unattended") scope.isUnattended = () => true;
@@ -272,7 +273,7 @@ it.each(["ask", "unattended", "peer", "room", "scheduled", "guest", "groupReply"
   fold("late");
   await run(scope);
   await reply();
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(mode === "ask" ? ask : auto) });
 });
 
 it.each(["sendId", "queueId", "epoch", "stale"])("rejects a joined owner send invalidated during steering by %s", async mode => {
@@ -323,7 +324,7 @@ it.each([true, false])("resamples delivery and owner access when a steer falls t
   expect(input.attended).toBe(attended);
   expect(input.text.split("PERMISSION: Review")).toHaveLength(2);
   expect(input.resumeFallback?.text.split("PERMISSION: Review")).toHaveLength(2);
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(attended ? auto : ask) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
 it.each([0, 1])("keeps the remaining accepted reply when live reply %i is cancelled", async cancelled => {
@@ -337,7 +338,7 @@ it.each([0, 1])("keeps the remaining accepted reply when live reply %i is cancel
   cancel(cancelled);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   cancel(1 - cancelled);
-  await expect(launch()).rejects.toThrow(/permissions changed/);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });
 
 it("keeps a later accepted steer after cancelling a folded reply", async () => {
@@ -351,5 +352,5 @@ it("keeps a later accepted steer after cancelling a folded reply", async () => {
   markSendCancelled(folded);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
   markSendCancelled(sendId);
-  await expect(launch()).rejects.toThrow(/permissions changed/);
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });

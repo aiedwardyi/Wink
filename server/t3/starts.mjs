@@ -7,17 +7,20 @@ const autoModes = ["full-access", "auto", "auto-accept-edits"];
 // when a queued prompt arrives. Never accept a turn source from the HTTP body.
 export function threadStarts(bot, options, stream) {
   const pending = new Map();
+  const dispatchModes = new Map();
   const internal = randomUUID();
   let active, currentModel;
   const requests = new Set();
 
-  function rights(_id, current, modes) {
+  function rights(id, current, modes) {
     // T3 can pick up a queued run before its first projection reaches Wink.
     const sources = [active?.source, ...Array.from(pending.values(), item => item.source)];
     const depth = Math.max(...sources.map(item => item?.commsDepth ?? 0));
     const auto = current.autoApprove === true && !sources.some(item => item?.readOnly || item?.webReader);
     const mode = auto && autoModes.find(candidate => !modes || modes.includes(candidate));
-    return { depth, runtimeMode: mode || "approval-required" };
+    const runtimeMode = mode || "approval-required";
+    dispatchModes.set(id, runtimeMode);
+    return { depth, runtimeMode };
   }
 
   function checkPeer() {
@@ -33,6 +36,7 @@ export function threadStarts(bot, options, stream) {
   }
 
   function cancel(id, reason) {
+    dispatchModes.delete(id);
     const item = pending.get(id);
     if (!item) return;
     pending.delete(id);
@@ -53,7 +57,8 @@ export function threadStarts(bot, options, stream) {
         pending.delete(event.turnId);
         active = { id: event.turnId, original: event.turnId, registryId: randomUUID(), source: item?.source ?? {},
           resolve: item?.resolve, internal: !!item };
-        options.started(bot, active.registryId, active.source, event, currentModel);
+        options.started(bot, active.registryId, active.source, event, currentModel, dispatchModes.get(event.turnId));
+        dispatchModes.delete(event.turnId);
         item?.accepted?.(active.registryId);
       }
     }
@@ -92,7 +97,15 @@ export function threadStarts(bot, options, stream) {
     const selection = chat.snapshot().bots[0];
     const model = selection.pendingModelSelection ?? selection.modelSelection;
     const input = options.prepare?.(bot, source ?? {}, model, body.text);
-    if (!source) return chat.send(active?.internal ? { ...body, deliver: "after" } : body, page);
+    if (!source) {
+      let receipt;
+      try {
+        receipt = await chat.send(active?.internal ? { ...body, deliver: "after" } : body, page);
+        return receipt;
+      } finally {
+        if (!receipt?.queued) dispatchModes.delete(sendId);
+      }
+    }
     if (pending.has(sendId) || active?.id === sendId) throw new Refusal(409, "Message already running");
     const visible = source.userMessage?.text ?? source.transcriptText ?? body.text;
     const display = { hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
@@ -103,6 +116,7 @@ export function threadStarts(bot, options, stream) {
       if (receipt.cancelled) cancel(sendId, "The queued turn was cancelled.");
       return source.cardContinuation ? { threadId: bot.threadId } : receipt;
     } catch (error) {
+      dispatchModes.delete(sendId);
       pending.delete(sendId);
       throw error;
     }

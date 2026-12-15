@@ -3923,6 +3923,7 @@ function playbookSession(botId: string): string {
   return JSON.stringify([botId, threadId, instanceId, cursor]);
 }
 const workerLaunch = createWorkerLaunch({
+  botAuto: id => store.bot(id)?.autoApprove === true,
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
   enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
@@ -7381,8 +7382,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const typed = turnStartedByUser(opts) || folded.length > 0 || late.length > 0;
         const captureWorkerTurn = () => {
           workerTurns.capture(bot.id, threadId, live, input,
-            () => ownsSend() && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
-            { typed: turnStartedByUser(opts), foldedOwners, ownerChat: !notOwnerChats().has(threadId), opts });
+            () => ownsSend() && store.bot(bot.id)?.autoApprove === true);
         };
         const checkDispatch = (turnId?: string) => {
           if (!ownsSend() || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {
@@ -9498,7 +9498,7 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   clientMessage,
   publish: frame => broadcast(frame.message ? { ...frame, message: clientMessage(frame.message as Message) } : frame),
   ...chatLifecycle({
-    store, routines, limitWaits, keepGoing, usageBoard, markUnattended, clearUnattended, resumePaneWakes,
+    store, routines, limitWaits, keepGoing, usageBoard, markUnattended, clearUnattended, resumePaneWakes, workerTurns,
     busyRejection, routineSourceThread, notify, statsTurns, usageStats,
     accountGeneration: id => registry.get(id)?.account?.generation ?? 0,
     drain({ id, threadId }, turnId, ok) {
@@ -9561,7 +9561,6 @@ const botChatRoutes = createBotChatRoutes({
   flushInterruptedTask,
   releaseInterruptedBot,
   roomLaneThread: roomLanes.thread,
-  beginOwnerSteer: workerTurns.beginOwnerSteer,
   clearUnattended,
   routines: routines!,
   busyResumeThreads,

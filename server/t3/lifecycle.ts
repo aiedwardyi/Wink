@@ -16,6 +16,7 @@ import { turnRegistry } from "../turn-registry.ts";
 type Chat = { id: string; threadId: string };
 type Event<K extends RuntimeEvent["type"]> = Extract<RuntimeEvent, { type: K }>;
 type Services = {
+  workerTurns: ReturnType<typeof import("../worker-turn.ts").createWorkerTurns>;
   store: Store;
   routines: RoutineManager;
   limitWaits: LimitWaits;
@@ -68,7 +69,9 @@ export function chatLifecycle(deps: Services) {
     };
   }
 
-  function started({ id, threadId }: Chat, turnId: string, source: StartTurnOptions, event: Event<"turn.started">, model: ModelSelection) {
+  function started({ id, threadId }: Chat, turnId: string, source: StartTurnOptions, event: Event<"turn.started">, model: ModelSelection, runtimeMode?: string) {
+    deps.workerTurns.capture(id, threadId, { instanceId: model.instanceId, driverKind: event.provider },
+      { approval: runtimeMode === "full-access" ? "auto" : "ask" }, () => store.bot(id)?.autoApprove === true);
     const typed = turnStartedByUser(source);
     const depth = source.commsDepth ?? 0;
     const rootId = rootForStart(threadId, typed ? { kind: "human", messageKey: event.turnId ?? turnId }
@@ -120,6 +123,7 @@ export function chatLifecycle(deps: Services) {
     const { id, threadId } = chat;
     const startedAt = times.get(turnId);
     times.delete(turnId);
+    deps.workerTurns.settled(threadId);
     turnRegistry.settle(turnId);
     usageBoard.turnSettled(turnId, ok);
     usageStats.runtime(event);

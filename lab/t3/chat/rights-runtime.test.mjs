@@ -21,7 +21,8 @@ test("native mode follows the saved bot and an owner can finish a decision on an
       modelSelection: { instanceId: "codex", model: "gpt-5.4" } };
     const frames = [];
     let connected = true, stopped, depth;
-    const starts = threadStarts(bot, { started() {}, settled() {},
+    const helperModes = new Map();
+    const starts = threadStarts(bot, { started(_bot, _id, _source, event, _model, mode) { helperModes.set(event.turnId, mode); }, settled() {},
       unanswered(_, id) { stopped = starts.interrupt(chat, id); } }, {
       emit(frame, page) { frames.push({ frame, page }); }, connected: () => connected,
     });
@@ -46,6 +47,7 @@ test("native mode follows the saved bot and an owner can finish a decision on an
       assert.deepEqual(turn.approvalPolicy, { granular: { mcp_elicitations: true,
         request_permissions: false, rules: false, sandbox_approval: false, skill_approval: false } });
       assert.equal(await mode(), "full-access");
+      assert.equal(helperModes.get(sendId), "full-access");
     }
     assert.equal((await turns()).length, 5);
     await send("hold", "hold");
@@ -63,6 +65,7 @@ test("native mode follows the saved bot and an owner can finish a decision on an
     await wait(request);
     assert.deepEqual((await turns()).at(-1).sandboxPolicy, { type: "readOnly" });
     assert.equal((await turns()).at(-1).approvalPolicy, "untrusted");
+    assert.equal(helperModes.get("second"), "approval-required");
     assert.equal(request().page, undefined);
     const replay = [];
     chat.replay(frame => replay.push(frame), starts.requester("phone"));
@@ -93,6 +96,7 @@ test("native mode follows the saved bot and an owner can finish a decision on an
     await chat.respond(starts.requester("phone"), { requestId: pending().card.requestId, behavior: "answer", message: "Yes" });
     await wait(() => !chat.snapshot().bots[0].busy);
     assert.equal((await turns()).at(-1).approvalPolicy, "untrusted");
+    assert.equal(helperModes.get("queue-ask"), "approval-required");
     connected = false;
     const result = Promise.withResolvers();
     await starts.send(chat, { threadId: "home", sendId: "peer", text: "Check approval." },

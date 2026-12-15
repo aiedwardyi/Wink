@@ -82,13 +82,13 @@ export function resumeArgs(resume: WorkerResume) {
       i += config.count - 1;
       continue;
     }
-    if (VALUES.has(key) || (resume.engine === "codex" && key === "-c")) {
+    if (VALUES.has(key) || (resume.engine === "codex" && ["-c", "-p", "--profile"].includes(key))) {
       args.push(arg);
       if (!arg.includes("=")) {
         if (input[i + 1] === undefined) throw new Error("Incomplete worker resume flags");
         args.push(input[++i]);
       }
-    } else if (SWITCHES.has(key)) args.push(arg);
+    } else if (SWITCHES.has(key) || (resume.engine === "codex" && /^-(?:p|C).+/.test(arg))) args.push(arg);
     else if (arg.startsWith("-r") && resume.engine === "claude") continue;
     else if (arg.startsWith("-")) throw new Error("Unsupported worker resume flags");
     else if (prompt) throw new Error("Ambiguous worker resume prompt");

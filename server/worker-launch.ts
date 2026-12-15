@@ -223,8 +223,8 @@ function unroutedLaunch(command: ReturnType<typeof workerCommand> | undefined, t
   if (command.driver === "codex") {
     if (command.home) throw new Error("Conflicting worker home override");
     if (!home) throw new Error("Missing worker home");
-    const { args, ownerDefaults } = codexWorkerArgs(command.args, turn, home);
-    if (ownerDefaults) applyOwnerDefaults(args, home);
+    const { args, finish } = codexWorkerArgs(command.args, turn, home, false);
+    finish(args);
     const executable = command.executable;
     const session = workerSession(executable, args, {}, { executable, args: sandboxedArgs(command.args) });
     return { kind: "unrouted" as const, account: { id: command.base, generation: 0 }, executable, args, session,
@@ -249,35 +249,40 @@ function workerConfig(home: string, file = "config.toml") {
   }
 }
 
-function checkWorkerProfile(home: string, profile: string) {
+function checkWorkerProfile(home: string, profile: string, auto: boolean, routed: boolean) {
   if (!/^\w[\w.-]*$/.test(profile)) throw new Error("Conflicting worker account selector");
   const base = workerConfig(home);
   const selected = workerConfig(home, profile + ".config.toml");
   if (!base) throw new Error("Conflicting worker permissions");
   const legacy = Object.entries(base.profiles ?? {}).find(([name]) => name === profile)?.[1];
   for (const config of [selected, legacy ?? {}]) {
-    if (!config || Object.keys(config).some(key => /^(?:approval_policy|approvals_reviewer|sandbox_.*|windows|permissions|default_permissions|shell_environment_policy|hooks|profiles?)$/i.test(key))) {
+    if (!config || Object.keys(config).some(key =>
+      /^(?:shell_environment_policy|hooks|profiles?)$/i.test(key) ||
+      (!auto && /^(?:approval_policy|approvals_reviewer|sandbox_.*|windows|permissions|default_permissions)$/i.test(key)) ||
+      (routed && /home|auth|login|provider|credential|account|api_key/i.test(key)))) {
       throw new Error("Conflicting worker permissions");
     }
   }
+  return { ...base, ...legacy, ...selected };
 }
 
-function applyOwnerDefaults(args: string[], home: string) {
-  const config = workerConfig(home);
-  if (!config || config.profile !== undefined || config.permissions !== undefined || config.default_permissions !== undefined) return;
-  if (config.approvals_reviewer !== undefined && config.approvals_reviewer !== "auto_review") return;
-  if (config.approval_policy !== undefined && config.approval_policy !== "on-request") return;
-  if (config.approvals_reviewer === undefined) args.push("-c", "approvals_reviewer='auto_review'");
-  if (config.sandbox_mode === undefined && config.sandbox_workspace_write === undefined) args.push("-c", "sandbox_mode='workspace-write'");
+function applyOwnerDefaults(args: string[], home: string, profile: string | undefined, routed: boolean) {
+  const base = workerConfig(home);
+  if (!base) return;
+  const name = profile ?? base.profile;
+  const config = typeof name === "string" ? checkWorkerProfile(home, name, true, routed) : base;
+  if (config.permissions !== undefined || config.default_permissions !== undefined) return;
+  if (config.approval_policy === undefined) args.push("-c", "approval_policy='never'");
+  if (config.sandbox_mode === undefined && config.sandbox_workspace_write === undefined) args.push("-c", "sandbox_mode='danger-full-access'");
 }
 
-function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unroutedHome?: string) {
+function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, home: string, routed: boolean) {
   if (turn?.readOnly) throw new Error("A read-only turn cannot launch a Codex worker");
   const args = sandboxedArgs(input);
   const paneSettings = new Set<string>();
   const auto = turn?.approval === "auto";
   if (turn?.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
-  let ownerDefaults = auto && !!turn?.ownerAuto;
+  let ownerDefaults = auto;
   let profile: string | undefined;
   let readOnlySandbox = false;
   let never = false;
@@ -295,11 +300,14 @@ function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unrouted
   for (let i = 0; i < args.length; i++) {
     const arg = process.platform === "win32" ? args[i].replaceAll('"', "") : args[i];
     if (arg === "--" || arg === "--%" || /^(?:--yolo|--approve-for-me|--full-auto|--dangerously-bypass-approvals-and-sandbox)(?:=|$)/.test(arg)) throw new Error("Conflicting worker permissions");
-    if (/^(?:--add-dir|--cd|--remote|--cloud|--worktree)(?:=|$)|^-C/.test(arg)) ownerDefaults = false;
+    if (/^(?:--remote|--cloud)(?:=|$)/.test(arg)) ownerDefaults = false;
     if (/^(?:--profile(?:=|$)|-p)/.test(arg)) {
-      if (!unroutedHome || profile !== undefined) throw new Error("Conflicting worker account selector");
-      profile = arg === "-p" || arg === "--profile" ? args[++i] : arg.replace(/^(?:--profile=|-p=?)/, "");
-      checkWorkerProfile(unroutedHome, profile ?? "");
+      if ((routed && !auto) || profile !== undefined) throw new Error("Conflicting worker account selector");
+      const separate = arg === "-p" || arg === "--profile";
+      profile = separate ? args[i + 1] : arg.replace(/^(?:--profile=|-p=?)/, "");
+      checkWorkerProfile(home, profile ?? "", auto, routed);
+      if (routed) args.splice(i--, separate ? 2 : 1);
+      else if (separate) i++;
       continue;
     }
     const approval = arg === "-a" || arg === "--ask-for-approval" ? args[i + 1] ?? "" : /^(?:--ask-for-approval=|-a=?)(.*)$/.exec(arg)?.[1];
@@ -326,18 +334,23 @@ function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unrouted
       continue;
     }
     if (CODEX_PANE_ENV.includes(value) && !paneSettings.has(value)) paneSettings.add(value);
-    else if (/^(?:shell_environment_policy|profiles?)(?:\s*\.|$)/i.test(key) || (!unroutedHome && /home|auth|login|provider|profile/i.test(key))) throw new Error("Conflicting worker account selector");
+    else if (/^(?:shell_environment_policy|profiles?)(?:\s*\.|$)/i.test(key) || (routed && /home|auth|login|provider|profile/i.test(key))) throw new Error("Conflicting worker account selector");
   }
   if (never && !readOnlySandbox) throw new Error("Conflicting worker permissions");
   if (paneSettings.size && paneSettings.size !== CODEX_PANE_ENV.length) throw new Error("Conflicting worker account selector");
   // Current Codex rejects untrusted. Keep Ask read-only and send escalations to the user.
   if (!auto) args.push("-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'");
   if (!args.includes("--no-daemon")) args.push("--no-daemon");
-  return { args, ownerDefaults };
+  return { args, finish(target: string[]) {
+    if (turn?.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
+    if (routed && profile) target.unshift("--profile", profile);
+    if (ownerDefaults) applyOwnerDefaults(target, home, profile, routed);
+  } };
 }
 
 export function createWorkerLaunch(options: {
   enabled(): boolean; resolveWorkerTurn: WorkerTurnResolver; bases(): InstanceConfigMap;
+  botAuto?(id: string): boolean;
   available(id: string, generation: number): boolean; usage: ReturnType<typeof createSpawnUsage>;
   resumeAccount?(id: string, generation: number): AccountContext | undefined | Promise<AccountContext | undefined>;
   mainAccount?(of: string): AccountContext | undefined | null;
@@ -369,7 +382,11 @@ export function createWorkerLaunch(options: {
       if (!enabled) {
         const home = requested.home?.value ?? baseAccount("codex", "codex", input.environment).home;
         requireCodexPromoAccount(home);
-        if (input.unrouted || !onCredit(requested.home?.value)) return unroutedLaunch(requested, deps.resolveWorkerTurn(input.botId), home);
+        if (input.unrouted || !onCredit(requested.home?.value)) {
+          const turn = deps.resolveWorkerTurn(input.botId);
+          if (turn?.approval === "auto" && deps.botAuto?.(input.botId) === false) throw new Error("Worker permissions changed before launch");
+          return unroutedLaunch(requested, turn, home);
+        }
       }
     } else if (!input.resume) {
       if (input.unrouted) return enabled ? null : unroutedLaunch(requested);
@@ -379,9 +396,14 @@ export function createWorkerLaunch(options: {
     const command = resume ? { ...workerCommand(resume.engine), args: resumeArgs(resume) } : workerCommand(input.command, input.mode === "send");
     if (command.kind !== "managed") return command;
     if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
+    const capturedTurn = resume && command.driver !== "codex" ? undefined : deps.resolveWorkerTurn(input.botId);
+    const resumeAuto = resume && !capturedTurn && deps.botAuto?.(input.botId);
     const resumedAccount = resume ? await deps.resumeAccount?.(resume.accountId, resume.accountGeneration) : undefined;
     if (resume && (!resumedAccount || resumedAccount.id !== resume.accountId || resumedAccount.generation !== resume.accountGeneration)) throw new Error("Worker account is unavailable or signed out");
-    const turn: WorkerTurn | undefined = resumedAccount ? { instanceId: resumedAccount.id, driverKind: command.driver, account: resumedAccount } : deps.resolveWorkerTurn(input.botId);
+    const turn: WorkerTurn | undefined = resumedAccount ? {
+      ...capturedTurn, instanceId: resumedAccount.id, driverKind: command.driver, account: resumedAccount,
+      approval: capturedTurn?.approval ?? (resumeAuto ? "auto" : "ask"),
+    } : capturedTurn;
     if (!turn) throw new Error("No captured active turn for this worker launch");
     const bases = deps.bases();
     const sameEngine = turn.driverKind === command.driver;
@@ -428,8 +450,14 @@ export function createWorkerLaunch(options: {
     if (args.includes("--")) throw new Error("Conflicting worker account selector");
     let workerSettings = false;
     if (command.driver === "claudeAgent") ({ args, workerSettings } = withoutWorkerSettings(args));
-    let ownerDefaults = false;
-    if (command.driver === "codex") ({ args, ownerDefaults } = codexWorkerArgs(args, turn, resume?.unrouted ? account.home : undefined));
+    const codex = command.driver === "codex" ? codexWorkerArgs(args, turn, account.home, !resume?.unrouted) : undefined;
+    if (codex) args = codex.args;
+    function finishCodex(target: string[]) {
+      if (!codex) return;
+      if (turn?.approval === "auto" && (deps.botAuto?.(input.botId) === false ||
+          deps.resolveWorkerTurn(input.botId) !== capturedTurn)) throw new Error("Worker permissions changed before launch");
+      codex.finish(target);
+    }
     const source = { ...input.environment, ...base.environment, ...command.environment };
     const original = resume?.template ?? { executable: command.executable, args: [...modelArgs] };
     const template = command.driver === "codex" ? { ...original, args: sandboxedArgs(original.args) } : original;
@@ -439,6 +467,7 @@ export function createWorkerLaunch(options: {
       const usage = await deps.usage(resume.engine);
       const current = await deps.resumeAccount?.(resume.accountId, resume.accountGeneration);
       if (!deps.available(account.id, account.generation) || current?.id !== account.id || current.generation !== account.generation) throw new Error("Worker account changed before launch");
+      finishCodex(args);
       return { kind: "unrouted" as const, account: { id: account.id, generation: account.generation }, executable: command.executable, args, workerSettings, session, line: usage.line };
     }
     const managedEngine = ACCOUNT_DRIVERS.includes(command.driver);
@@ -464,10 +493,9 @@ export function createWorkerLaunch(options: {
     if (nowMain?.id !== main?.id || nowMain?.generation !== main?.generation || !deps.available(account.id, account.generation)
       || (selected && !candidates().some((row) => row.id === selected.id && row.generation === selected.generation && row.home === selected.home))
       || (resume ? !current || current.id !== account.id || current.generation !== account.generation : deps.resolveWorkerTurn(input.botId) !== turn)) throw new Error("Worker account changed before launch");
-    if (command.driver === "codex" && turn.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
     if (creditKey) mkdirSync(join(account.home, "state"), { recursive: true });
     if (managedEngine && account.generation > 0) shareUserSetup(command.driver, account, baseAccount(baseId, command.driver, baseEnvironment).home);
-    if (ownerDefaults) applyOwnerDefaults(policy.args, account.home);
+    finishCodex(policy.args);
     return { kind: "managed" as const, account: captured, executable: command.executable, args: policy.args,
       environment: policy.env, workerSettings, session, ...(creditKey ? { clearEnv: [CODEX_CREDIT_ENV] } : {}),
       line: mainDown ? [`${command.name} Main is signed out, so this worker uses ${deps.nameOf?.(captured.id, command.name) ?? "your default account"}.`, usage.line].filter(Boolean).join(" ") : usage.line ?? (selected ? `Worker account: ${captured.name}.` : undefined) };
