@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
+import { sendJson } from "./compression.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
 import type { Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
@@ -248,8 +249,17 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "project") {
       const root = deps.project?.(botId, url.searchParams.get("threadId") ?? "");
       if (!root) return json(res, 404, { error: "No such project" });
-      try { return json(res, 200, await readProject(root, url.searchParams)); }
-      catch { return json(res, 503, { error: "Could not read the project" }); }
+      try {
+        const body = JSON.stringify(await readProject(root, url.searchParams));
+        const tag = `"${createHash("sha256").update(body).digest("hex")}"`;
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("ETag", tag);
+        if (req.headers["if-none-match"] === tag) {
+          res.writeHead(304);
+          return void res.end();
+        }
+        return sendJson(res, 200, body);
+      } catch { return json(res, 503, { error: "Could not read the project" }); }
     }
     if (route === "live") return live(res, botId);
     const sessionId = url.searchParams.get("worker") ?? "";

@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, FolderTree, RefreshCw, WrapText } from "lucide-react";
 import type { CodeViewHandle } from "@pierre/diffs/react";
 import type { ProjectDiff, ProjectFile } from "../../shared/map-pane";
-import { request } from "@/lib/api-request";
+import { clientId, fetchResponse } from "@/lib/api-request";
 import { useI18n } from "@/lib/i18n";
 import { FileExplorerPane } from "./FileExplorerPane";
 import { parseChanges, StyledDiffCodeView } from "./StyledDiffCodeView";
@@ -21,19 +21,26 @@ const LIVE_REFRESH_MIN_INTERVAL_MS = 10_000;
 
 function useProjectRead<T>(url: string | null, active: boolean, refresh: number) {
   const [result, setResult] = useState<{ url: string; data?: T; failed?: boolean }>();
-  const last = useRef({ url: "", time: 0, refresh: 0 });
+  const last = useRef({ url: "", time: 0, refresh: 0, tag: "" });
   useEffect(() => {
     if (!active || !url) return;
     const controller = new AbortController();
     let timer: number;
     const read = async () => {
       try {
-        const data: T = await request(url, { signal: controller.signal });
+        const tag = last.current.url === url ? last.current.tag : "";
+        const response = await fetchResponse(url, {
+          signal: controller.signal,
+          headers: { "x-wink-client": clientId(), ...tag && { "If-None-Match": tag } },
+        });
+        if (!response.ok && response.status !== 304) throw new Error("Could not load project");
+        const data: T | undefined = response.ok ? await response.json() : undefined;
         if (controller.signal.aborted) return;
-        last.current = { url, time: Date.now(), refresh };
-        setResult({ url, data });
+        last.current = { url, time: Date.now(), refresh, tag: response.headers.get("ETag") ?? "" };
+        if (data) setResult({ url, data });
       } catch {
         if (controller.signal.aborted) return;
+        last.current.tag = "";
         setResult({ url, failed: true });
       }
       timer = window.setTimeout(read, LIVE_REFRESH_MIN_INTERVAL_MS);
@@ -100,7 +107,7 @@ function DiffPanel({ base, active }: { base: string; active: boolean }) {
   return (
     <div className="project-diff">
       <div className="project-toolbar">
-        <button type="button" aria-pressed={!path} onClick={() => setPath(undefined)}>{t("code.diff")}</button>
+        <button type="button" aria-pressed={!path} onClick={() => { setPath(undefined); setFiles(false); }}>{t("code.diff")}</button>
         <button type="button" aria-expanded={files} onClick={() => setFiles(!files)}><FolderTree size={15} aria-hidden />{t("code.files")}</button>
         <span className="flex-1" />
         {!path && paths.length > 0 && <>
