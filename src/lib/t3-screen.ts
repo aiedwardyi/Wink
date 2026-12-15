@@ -60,9 +60,10 @@ export function setWorkSteps(doc: Document, show: boolean) {
   return cancel;
 }
 
-export async function chatScreen(id: string, signal: AbortSignal) {
+/** With `recheck`, the answer waits until the bot's engine was checked again. */
+export async function chatScreen(id: string, signal: AbortSignal, recheck = false) {
   const response: { url: string; threadId: string } | { unavailable: true } =
-    await request("/api/t3/screen?botId=" + encodeURIComponent(id), { signal });
+    await request("/api/t3/screen?botId=" + encodeURIComponent(id) + (recheck ? "&recheck=1" : ""), { signal });
   if ("unavailable" in response) return null;
   const { url, threadId } = response;
   if (!threadId || url !== "/api/t3/screen/" + encodeURIComponent(id) + "/" + encodeURIComponent(threadId) + "/") {

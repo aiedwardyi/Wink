@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { ensureCatalog } from "./providers.mjs";
+import { ensureCatalog, ensureListed } from "./providers.mjs";
 import { projectRuntime } from "./project.mjs";
 import { chatPreferences } from "./preferences.mjs";
 import { createConnection } from "../../lab/t3/chat/connect.ts";
@@ -236,6 +236,10 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         const { messages: _, ...bot } = chat.snapshot().bots[0];
         emit({ kind: "bot", bot: decorate(bot) });
       },
+      async recheck() {
+        await engine?.();
+        await ensureListed(getHost(), preferences.selection().instanceId);
+      },
       async screen() {
         await beforeSend();
         await engine?.();
@@ -269,9 +273,9 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           if (!message && !payload.modelSelection) return;
           if (runtime.closed) await screen.reconnect();
           const host = getHost();
-          await ensureCatalog(host);
           const target = native.steerTarget(payload);
           const steer = target?.modelSelection;
+          await (steer ? ensureCatalog(host) : ensureListed(host, preferences.selection().instanceId));
           payload.modelSelection = steer ?? botSelection(host, preferences.selection());
           if (!message) return;
           const { text, picks } = readMentionPicks(plainMentions(payload.text));

@@ -99,12 +99,12 @@ function limits() {
 const screenFor = (id: string) => () => Response.json({ url: "/api/t3/screen/" + id + "/native/", threadId: "native" });
 const screenResponse = screenFor("one");
 
-async function renderScreen(fetchScreen: () => Response | Promise<Response> = screenResponse, first = bot, instances: InstanceInfo[] = [], peers: Bot[] = []) {
+async function renderScreen(fetchScreen: (path: string) => Response | Promise<Response> = screenResponse, first = bot, instances: InstanceInfo[] = [], peers: Bot[] = []) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", undefined);
   const patch = vi.fn();
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
-    if (path.startsWith("/api/t3/screen?")) return fetchScreen();
+    if (path.startsWith("/api/t3/screen?")) return fetchScreen(path);
     if (path.startsWith("/api/t3/screen/one/native/mention-files?")) {
       return Response.json(path.endsWith(encodeURIComponent("봄")) ? ["notes/봄.txt"] : []);
     }
@@ -1856,6 +1856,43 @@ it("leaves out a picture another window removed while the draft moved", async ()
     await chat.unmount();
     localStorage.removeItem("omb-draft-attachments");
   }
+});
+
+it("opens a chat by itself once its engine passes another check, with the saved chat on screen until then", async () => {
+  const saved = { ...bot, messages: [{ id: "old", role: "bot", kind: "text", text: "Saved answer", at: 1 } as Message] };
+  let finish!: (page: Response) => void;
+  const checked = new Promise<Response>(resolve => { finish = resolve; });
+  const asked: string[] = [];
+  const chat = await renderScreen(path => {
+    asked.push(path);
+    return path.endsWith("&recheck=1") ? checked : Response.json({ unavailable: true });
+  }, saved);
+  try {
+    expect(chat.frame()).toBeNull();
+    expect(chat.host.textContent).toContain("Saved answer");
+    await act(async () => finish(screenResponse()));
+    expect(chat.frame()).toBeTruthy();
+    expect(asked).toEqual(["/api/t3/screen?botId=one", "/api/t3/screen?botId=one&recheck=1"]);
+  } finally { await chat.unmount(); }
+});
+
+it("has the engine checked again each time the chat is opened, and never behind another chat", async () => {
+  const peer = { ...bot, id: "two", threadId: "second", name: "Studio" };
+  let checks = 0, ready = false;
+  const chat = await renderScreen(path => {
+    if (path.includes("botId=two")) return Response.json({ url: "/api/t3/screen/two/native/", threadId: "native" });
+    if (path.endsWith("&recheck=1")) checks++;
+    return ready ? screenResponse() : Response.json({ unavailable: true });
+  }, bot, [], [peer]);
+  try {
+    expect(checks).toBe(1);
+    await chat.render(peer);
+    expect(checks).toBe(1);
+    ready = true;
+    await chat.render(bot);
+    expect(checks).toBe(2);
+    expect(chat.host.querySelector("iframe:not([inert])")?.getAttribute("src")).toBe("/api/t3/screen/one/native/");
+  } finally { await chat.unmount(); }
 });
 
 it.each(["codex", "claude"])("opens a %s chat again as soon as an account it can use is signed in", async engine => {

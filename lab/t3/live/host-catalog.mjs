@@ -30,7 +30,9 @@ function readSnapshot({ providers, modelCapabilityProfiles }, expected) {
   return { instanceId: codex.instanceId, instances };
 }
 
-export async function hostCatalog(server, read = readSnapshot) {
+// One exchange on its own connection. `receive` gets every frame and settles the result.
+// The engine sends a keep-alive after 20 quiet seconds, so a slow check is normal and not a broken reply.
+async function exchange(server, start, receive) {
   let socket;
   try {
     socket = server.access.rpc();
@@ -41,21 +43,48 @@ export async function hostCatalog(server, read = readSnapshot) {
   const result = Promise.withResolvers();
   const timeout = setTimeout(() => result.reject(new Error("T3 host catalog timed out")), 60000);
   const fail = () => result.reject(invalid());
+  const send = frame => socket.send(JSON.stringify(frame));
+  function attempt(job) {
+    try { job(); } catch { fail(); }
+  }
+  try {
+    socket.binaryType = "arraybuffer";
+    socket.onerror = socket.onclose = fail;
+    socket.onopen = () => attempt(() => start(send));
+    socket.onmessage = ({ data }) => attempt(() => {
+      const frame = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString());
+      if (frame._tag !== "Pong") receive(frame, send, result.resolve);
+    });
+    return await result.promise;
+  } finally {
+    clearTimeout(timeout);
+    socket.close();
+  }
+}
+
+const request = (id, tag, payload) => ({ _tag: "Request", id, tag, payload, headers: [] });
+
+/** Has the engine check one provider again. The catalog has the outcome afterwards. */
+export async function recheckProvider(server, instanceId) {
+  await exchange(server, send => send(request("1", "server.refreshProviders", { instanceId, omitProviders: true })),
+    ({ _tag, requestId, exit }, _, done) => {
+      if (_tag !== "Exit" || requestId !== "1" || exit?._tag !== "Success") throw invalid();
+      done();
+    });
+}
+
+export async function hostCatalog(server, read = readSnapshot) {
   let ready = false;
   let current, profiles;
 
-  function request(id, tag, payload) {
-    socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
-  }
-
-  function lifecycle(event) {
+  function lifecycle(event, send) {
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 0 || !record(event.payload)) throw invalid();
     if (event.type === "welcome" || event.type === "legacyThreadMigration") return;
     if (event.type !== "ready" || ready || !record(event.payload.environment) || !timestamp(event.payload.at)) {
       throw invalid();
     }
     ready = true;
-    request("2", "subscribeServerConfig", { omitKeybindings: true, modelCapabilityProfiles: true });
+    send(request("2", "subscribeServerConfig", { omitKeybindings: true, modelCapabilityProfiles: true }));
   }
 
   function config(event) {
@@ -72,35 +101,15 @@ export async function hostCatalog(server, read = readSnapshot) {
     }
   }
 
-  try {
-    socket.binaryType = "arraybuffer";
-    socket.onerror = socket.onclose = fail;
-    socket.onopen = () => {
-      try {
-        request("1", "subscribeServerLifecycle", {});
-      } catch {
-        fail();
-      }
-    };
-    socket.onmessage = ({ data }) => {
-      try {
-        const { _tag, requestId, values } = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString());
-        if (_tag !== "Chunk" || !Array.isArray(values) || !values.length) throw invalid();
-        const receive = requestId === "1" ? lifecycle : ready && requestId === "2" ? config : undefined;
-        if (!receive) throw invalid();
-        for (const event of values) {
-          if (event.version !== 1) throw invalid();
-          receive(event);
-        }
-        socket.send(JSON.stringify({ _tag: "Ack", requestId }));
-        if (current?.instances) result.resolve(current.instances);
-      } catch {
-        fail();
-      }
-    };
-    return await result.promise;
-  } finally {
-    clearTimeout(timeout);
-    socket.close();
-  }
+  return exchange(server, send => send(request("1", "subscribeServerLifecycle", {})), ({ _tag, requestId, values }, send, done) => {
+    if (_tag !== "Chunk" || !Array.isArray(values) || !values.length) throw invalid();
+    const receive = requestId === "1" ? lifecycle : ready && requestId === "2" ? config : undefined;
+    if (!receive) throw invalid();
+    for (const event of values) {
+      if (event.version !== 1) throw invalid();
+      receive(event, send);
+    }
+    send({ _tag: "Ack", requestId });
+    if (current?.instances) done(current.instances);
+  });
 }

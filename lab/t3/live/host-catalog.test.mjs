@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { startServer } from "../runtime/host.mjs";
 import { scratch } from "../runtime/release.mjs";
-import { hostCatalog } from "./host-catalog.mjs";
+import { hostCatalog, recheckProvider } from "./host-catalog.mjs";
 import { catalog, modelSelector } from "./models.mjs";
 
 function provider(patch = {}) {
@@ -17,14 +17,14 @@ function provider(patch = {}) {
   };
 }
 
-function trial() {
+function trial(open = hostCatalog) {
   const sent = [];
   let closed = 0;
   const socket = {
     send(data) { sent.push(JSON.parse(data)); },
     close() { closed++; },
   };
-  const result = hostCatalog({ access: { rpc: () => socket } });
+  const result = open({ access: { rpc: () => socket } });
   socket.onopen();
   const [lifecycle] = sent;
   const message = frame => socket.onmessage({ data: JSON.stringify(frame) });
@@ -150,6 +150,34 @@ test("closes an unresponsive host socket", async t => {
   assert.equal(closed(), 1);
 });
 
+const recheck = server => recheckProvider(server, "second");
+
+test("another check asks about one provider and waits for the engine's answer", async () => {
+  const { sent, result, message, closed } = trial(recheck);
+  assert.deepEqual(sent, [{ _tag: "Request", id: "1", tag: "server.refreshProviders",
+    payload: { instanceId: "second", omitProviders: true }, headers: [] }]);
+  assert.equal(closed(), 0);
+  message({ _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: { providers: [] } } });
+  await result;
+  assert.equal(closed(), 1);
+});
+
+test("another check fails with the engine's refusal, a lost connection or no answer, without its details", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const fail of [
+    check => check.message({ _tag: "Exit", requestId: "1", exit: { _tag: "Failure", cause: "private" } }),
+    check => check.message({ _tag: "Exit", requestId: "2", exit: { _tag: "Success" } }),
+    check => check.chunk("1", "private"),
+    check => check.socket.onclose(),
+    () => t.mock.timers.tick(60000),
+  ]) {
+    const check = trial(recheck);
+    fail(check);
+    await assert.rejects(check.result, error => /T3/.test(error.message) && !/private/.test(error.message));
+    assert.equal(check.closed(), 1);
+  }
+});
+
 test("reads the pinned host's scripted Codex models and native effort", async t => {
   const root = await mkdtemp(join(scratch, "host-catalog-"));
   const server = await startServer(root, { browser: true });
@@ -158,6 +186,7 @@ test("reads the pinned host's scripted Codex models and native effort", async t 
     assert.equal(dirname(root), scratch);
     await rm(root, { recursive: true });
   });
+  await recheckProvider(server, "codex");
   const instances = await hostCatalog(server);
   assert.equal(instances.length, 1);
   const [{ instanceId, driverKind, models }] = instances;

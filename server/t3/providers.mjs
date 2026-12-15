@@ -1,5 +1,5 @@
 import { sharedIds } from "./instance-ids.ts";
-import { hostCatalog } from "../../lab/t3/live/host-catalog.mjs";
+import { hostCatalog, recheckProvider } from "../../lab/t3/live/host-catalog.mjs";
 import { reason } from "./reason.mjs";
 import { catalog } from "../../lab/t3/live/models.mjs";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
@@ -51,6 +51,22 @@ export async function ensureCatalog(host) {
   })().finally(() => recovering.delete(host));
   recovering.set(host, check);
   return check;
+}
+
+/**
+ * The engine's first check gives up on a program that starts slowly, and it cannot see a sign-in made later.
+ * So before a chat hears that its engine is missing, the list is read again, and then that engine is checked again.
+ */
+export async function ensureListed(host, engine) {
+  await ensureCatalog(host);
+  const listed = () => host.instances?.some(row => row.instanceId === engine);
+  if (listed() || !host.recheck) return;
+  try {
+    await host.refresh();
+    if (!listed()) await host.recheck(engine);
+  } catch (error) {
+    console.warn("Engine check failed", reason(error));
+  }
 }
 
 export function providerSettings(base, save, claude, codex, retainAccount) {
@@ -150,6 +166,7 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
 
   configure();
   return server => {
+    const checks = new Map();
     void server.closed?.then(() => { for (const release of releases) release(); });
     async function load() {
       configure();
@@ -169,6 +186,13 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
         const job = (pending ?? Promise.resolve()).then(load);
         pending = job.catch(() => {});
         return job;
+      },
+      // Every chat that waits for the same account shares one check.
+      async recheck(engine) {
+        const id = screenInstance(engine);
+        if (!id) return;
+        if (!checks.has(id)) checks.set(id, recheckProvider(server, id).then(api.refresh).finally(() => checks.delete(id)));
+        return checks.get(id);
       },
     };
     return api;

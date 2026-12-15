@@ -10,7 +10,7 @@ import { seedPreview } from "./preview-profile.mjs";
 import { applyPendingModel, modelPickPatch } from "../server/pending-model.ts";
 
 let app, root, bot, codex, claude, runs, complete, starts;
-let engines, interrupt;
+let engines, interrupt, late, rechecks;
 const settings = () => JSON.parse(readFileSync(join(root, "t3/userdata/settings.json"), "utf8")).providerInstances;
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- the packaged binary is outside this fixture.
@@ -44,13 +44,18 @@ vi.mock("../lab/t3/live/host-catalog.mjs", () => ({
     const providers = Object.entries(settings()).filter(([, p]) => ["codex", "claudeAgent"].includes(p.driver))
       .map(([instanceId, p]) => {
         const account = [...codex.accounts, ...claude.accounts].find(a => a.id === instanceId || a.id === "claude" && instanceId === "claudeAgent");
-        const ready = account?.ready;
+        const ready = account?.ready && !late.has(instanceId);
         const slug = account?.model ?? (p.driver === "codex" ? "sample" : "sonnet");
         return { ...p, instanceId, installed: true, status: ready ? "ready" : "warning",
           auth: { status: ready ? "authenticated" : "unauthenticated" },
           models: [{ slug, name: slug, isCustom: false, capabilities: null }] };
       });
     return read({ providers }).instances;
+  },
+  async recheckProvider(_, instanceId) {
+    rechecks.push(instanceId);
+    await new Promise(resolve => setImmediate(resolve));
+    late.delete(instanceId);
   },
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- simulate native project ownership and projection without calling a model.
@@ -65,6 +70,7 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
       async resume(threadId) {
         const saved = live.resume.registry.lookup(threadId);
         if (saved && saved.projectId !== projectId) throw new Error("Unexpected T3 resume scope");
+        return this.scope();
       },
       async send(input) {
         const { messageId, threadId, engine: providerInstanceId, model } = input;
@@ -113,13 +119,15 @@ beforeEach(() => {
   runs = [];
   engines = [];
   starts = [];
+  late = new Set();
+  rechecks = [];
   app = open();
 });
 afterEach(async () => { await app.close(); });
 
 async function call(path, body, method = body ? "POST" : "GET") {
   const req = Object.assign(Readable.from(body ? [JSON.stringify(body)] : []), { headers: {}, method });
-  const res = { writeHead(status) { this.status = status; }, end(data) { this.body = JSON.parse(data); } };
+  const res = { setHeader() {}, writeHead(status) { this.status = status; }, end(data) { this.body = JSON.parse(data); } };
   await app.handle(req, res, new URL("/api/t3/" + path, "http://localhost"), "desktop");
   return res;
 }
@@ -205,6 +213,27 @@ it("reads while signed out, sends after sign-in and keeps history on removal", a
   expect((await pickClaude()).status).toBe(200);
   expect((await send("replacement")).status).toBe(200);
   expect(starts).toEqual(["codex", "claudeAgent"]);
+});
+it("opens the chat of an engine that signed in after another one was already listed", async () => {
+  await call("instances");
+  bot.modelSelection = { instanceId: "claude", model: "sonnet" };
+  expect((await call("screen?botId=bot")).body).toEqual({ unavailable: true });
+  claude.accounts[0].ready = true;
+  expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
+  expect(rechecks).toEqual([]);
+});
+it("checks an engine that ran out of time once more, for its page and for a message", async () => {
+  claude.accounts[0].ready = true;
+  bot.modelSelection = { instanceId: "claude", model: "sonnet" };
+  late.add("claudeAgent");
+  expect((await call("screen?botId=bot")).body).toEqual({ unavailable: true });
+  expect(rechecks).toEqual([]);
+  expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
+  expect(rechecks).toEqual(["claudeAgent"]);
+  late.add("claudeAgent");
+  expect((await send("first")).status).toBe(200);
+  expect(rechecks).toEqual(["claudeAgent", "claudeAgent"]);
+  expect(starts).toEqual(["claudeAgent"]);
 });
 it("adds a signed-in Claude account to the running picker without ending a reply", async () => {
   expect((await send("hold")).status).toBe(200);

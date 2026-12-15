@@ -212,6 +212,7 @@ export function createApp(options, services = { openTools, startHost }) {
     if (takenBack.has(press)) return writeOrReturn(bot, chat, undefined, press, returned);
     return run(async () => {
       await server();
+      await chat.recheck?.();
       await chat.beforeSend?.(source?.userMessage?.id);
       if (closing || target(bot.id, source)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";

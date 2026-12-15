@@ -124,6 +124,16 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     );
     return () => controller.abort();
   }, [bot.id, bot.cwd, selection.instanceId, selection.model, connection, retry]);
+  // A program can start too slowly for the engine's first check, or sign in after it. The saved chat shows
+  // while its engine is checked again, each time the chat is opened.
+  const unopened = active && screen === null;
+  useEffect(() => {
+    if (!unopened) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    chatScreen(bot.id, signal, true).then(value => { if (value && !signal.aborted) showPage(value); }, () => {});
+    return () => controller.abort();
+  }, [unopened, bot.id, bot.cwd, selection.instanceId, selection.model, connection, retry]);
 
   useLayoutEffect(() => {
     if (doc && active) return helperLinks(doc, bot.threadId, bot.messages, bot.workerHistory);

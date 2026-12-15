@@ -172,13 +172,16 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
     return serveAsset(host, res, bundle[1]);
   }
   const resource = /^\/api\/t3\/screen\/([\w.-]+)\/([\w.%-]+)(\/.*)$/.exec(url.pathname);
-  if (!resource && (req.method !== "GET" || url.pathname !== "/api/t3/screen" || url.searchParams.size !== 1)) {
+  const recheck = !resource && url.searchParams.get("recheck") === "1";
+  if (!resource && (req.method !== "GET" || url.pathname !== "/api/t3/screen" || url.searchParams.size !== (recheck ? 2 : 1))) {
     throw new Refusal(404, "Unknown chat route");
   }
   const id = resource?.[1] ?? url.searchParams.get("botId");
   const bot = id && lookup(id);
   if (!bot) throw new Refusal(404, "Chat not found");
   const { chat, run } = await getChat(bot);
+  // The check can take a while. A model picked meanwhile opens its page without waiting for it.
+  if (recheck && !signedOut?.(bot)) await chat.recheck?.();
   const screen = await run(async () => {
     // Account discovery can finish while the saved history is being imported.
     if (!resource && signedOut?.(bot)) return { unavailable: true };

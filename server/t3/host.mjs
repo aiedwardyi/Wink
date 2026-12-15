@@ -22,6 +22,8 @@ export function engineEnv(source, home, port) {
     T3CODE_HOME: home, T3CODE_NO_BROWSER: "true", T3CODE_TELEMETRY_ENABLED: "false",
     T3CODE_PORT_DISCOVERY: "0", T3CODE_HOST: "127.0.0.1", T3CODE_PORT: String(port),
     DO_NOT_TRACK: "1", NO_COLOR: "1", DISABLE_AUTOUPDATER: "1",
+    // The engine gives Muse 4 seconds to start where the others get 20. Its whole check still ends inside the list's minute.
+    T3CODE_MUSE_PROBE_TIMEOUT_MS: "15000",
     // Wink's synced memory is the bot's memory, and Wink shows live activity itself.
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_SILENT_TURN_REMINDER: "0",
   };

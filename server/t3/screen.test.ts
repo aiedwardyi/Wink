@@ -6,8 +6,9 @@ const boot = vi.fn(() => ({
 }));
 const lookup = (key: string) => key === "bot" ? { id: key, threadId: "wink", cwd: "work" } : undefined;
 
-async function request(id: string, owner?: string) {
+async function request(id: string, owner?: string, opened?: ReturnType<typeof boot>) {
   boot.mockClear();
+  if (opened) boot.mockReturnValueOnce(opened);
   const response = { setHeader() {}, writeHead: vi.fn(), end: vi.fn() };
   const { screenRoute } = await vi.importActual<{
     screenRoute(req: { method: string }, res: typeof response, url: URL, owner: string | undefined,
@@ -22,6 +23,20 @@ it("opens the assigned native thread on the current Wink origin", async () => {
     status: 200, body: { url: "/api/t3/screen/bot/native/", threadId: "native" },
   });
   expect(boot).toHaveBeenCalledOnce();
+});
+
+it("has a missing engine checked again before it opens the chat, without holding the chat's queue", async () => {
+  const order: string[] = [];
+  const chat = {
+    async recheck() { order.push("check"); },
+    async screen() { order.push("open"); return { t3ThreadId: "native", projectId: "project" }; },
+  };
+  const { body } = await request("bot&recheck=1", "desktop", {
+    chat, run: job => { order.push("queue"); return job(); },
+  });
+  expect(body.threadId).toBe("native");
+  expect(order).toEqual(["check", "queue", "open"]);
+  await expect(request("bot&recheck=2", "desktop")).rejects.toMatchObject({ status: 404 });
 });
 
 it("refuses non-owners before opening a chat", async () => {
