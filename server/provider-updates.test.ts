@@ -51,6 +51,29 @@ it("compares numeric revisions including Muse builds and ignores unknown version
   for (const version of ["1.4.28-R10.2", "1.4.28-R10.11", "1.5.0", "?"]) expect(await muse(version)).toBeNull();
 });
 
+it("reads the full installed Muse build from its CLI banner", () => {
+  expect(providerVersion("Muse Code 1.4.28 (1.4.28-R10562.1)")).toBe("1.4.28-R10562.1");
+});
+
+it("holds the engine until the warm child has closed before installing", async () => {
+  const f = fixture();
+  let close!: () => void;
+  const closed = new Promise<void>((resolve) => { close = resolve; });
+  const hold = async () => {
+    f.hold();
+    await closed;
+    return f.release;
+  };
+  const service = new ProviderUpdates({ ...f, hold });
+  const update = service.check(row, true);
+  await vi.waitFor(() => expect(f.hold).toHaveBeenCalledOnce());
+  expect(f.install).not.toHaveBeenCalled();
+  expect(service.pending("codex")).toBeDefined();
+  close();
+  expect(await update).toMatchObject({ status: "updated" });
+  expect(f.release).toHaveBeenCalledOnce();
+});
+
 it("dry run shares lookups and never invokes an installer or starts a CLI", async () => {
   const f = fixture();
   const results = await Promise.all([f.service.check(row), f.service.check(row)]);

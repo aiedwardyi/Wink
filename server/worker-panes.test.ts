@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import { terminalPaneCountsGrant } from "./terminal-grant.ts";
@@ -5,6 +6,16 @@ import * as panes from "./worker-panes.ts";
 
 const ACCESS = { url: "http://127.0.0.1:52150", token: "bridge-secret" };
 const RUN = { botId: "bot-1", paneId: "pane", label: "builder", engine: "claude", accountId: "claude.fixture", accountGeneration: 3, state: "busy" };
+
+it("counts local openings and active panes without blocking on remote engines", () => {
+  const source = readFileSync(new URL("../electron/terminal-host.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const body = source.split("activeWorkerEngines() {")[1].split("\n    },")[0];
+  const engines = new Function("openingEngines", "sessions", "active", body);
+  const local = { botPane: true, key: "here", id: "1", exitCode: null, engine: "grok" };
+  const remote = { ...local, key: "there", id: "2", engine: "claude", remote: { host: "work" } };
+  const active = new Map([[local.key, local.id], [remote.key, remote.id]]);
+  expect(engines([{ engine: "muse" }], [local, remote], active)).toEqual(["muse", "grok"]);
+});
 
 it("checks workers across engines and skips updates if the desktop cannot confirm", async () => {
   const workers = async () => Response.json({ engines: ["muse", "agy", "grok"] });

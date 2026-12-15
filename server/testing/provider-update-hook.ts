@@ -26,7 +26,14 @@ ProviderUpdates.prototype.pending = function (this: ProviderUpdates, kind: strin
 
 const start = RoomTurnDeadline.prototype.start;
 RoomTurnDeadline.prototype.start = function (this: RoomTurnDeadline) {
+  writeFileSync(join(gates, "started"), "");
   // SAFETY: remainingMs is the budget start() arms; nothing has read it yet.
   (this as unknown as { remainingMs: number }).remainingMs = Number(process.env.ROOM_TURN_MS);
   start.call(this);
+};
+
+const stop = RoomTurnDeadline.prototype.stop;
+RoomTurnDeadline.prototype.stop = function (this: RoomTurnDeadline) {
+  stop.call(this);
+  writeFileSync(join(gates, "stopped"), "");
 };

@@ -1939,7 +1939,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     activeWorkerEngines() {
       const engines = new Set(openingEngines.flatMap((opening) => opening.engine ?? []));
       for (const session of sessions.values()) {
-        if (!session.botPane || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+        if (!session.botPane || session.remote || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
         // A finished worker's pane can start another command, which its captured account does not cover.
         const engine = session.workerFinished ? session.commandEngine : session.engine ?? session.workerEngine?.toLowerCase();
         if (engine) engines.add(engine);

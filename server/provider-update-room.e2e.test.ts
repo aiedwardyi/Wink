@@ -37,6 +37,8 @@ async function heldRoom(name: string) {
   const room = (await api("POST", "/api/groups", { name, memberIds: [bot.id] })).body.group;
   expect((await api("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" })).status).toBe(200);
   rmSync(join(gates, "held"), { force: true });
+  rmSync(join(gates, "started"), { force: true });
+  rmSync(join(gates, "stopped"), { force: true });
   writeFileSync(join(gates, "hold"), "");
   expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "hello room" })).status).toBe(202);
   await expect.poll(() => existsSync(join(gates, "held")), { timeout: 10_000 }).toBe(true);
@@ -86,10 +88,14 @@ afterAll(async () => {
 
 it("starts the room budget after an engine update instead of stopping the turn and answering late", async () => {
   const { view } = await heldRoom("Update wait");
-  await sleep(ROOM_TURN_MS + 1_000);
+  // Check the deadline itself while the update is held, through a full room budget.
+  const until = Date.now() + ROOM_TURN_MS + 1_000;
+  await expect.poll(() => existsSync(join(gates, "started")) || Date.now() >= until, { timeout: 10_000 }).toBe(true);
+  expect(existsSync(join(gates, "started"))).toBe(false);
   rmSync(join(gates, "hold"));
   await expect.poll(async () => (await view()).messages.some((message: { role: string; kind?: string }) => message.role === "bot" && message.kind !== "activity"), { timeout: 15_000 }).toBe(true);
   expect(promptCount()).toBe(1);
+  expect(existsSync(join(gates, "started"))).toBe(true);
   expect((await view()).messages.some((message: { tool?: { name?: string } }) => message.tool?.name?.includes("room turn exceeded"))).toBe(false);
 }, 40_000);
 
@@ -99,7 +105,7 @@ it("never starts a room turn stopped while it waited on an engine update", async
   expect((await api("POST", `/api/groups/${room.id}/interrupt`)).status).toBe(200);
   rmSync(join(gates, "hold"));
   await expect.poll(async () => (await view()).working, { timeout: 15_000 }).toBe(false);
-  await sleep(1_000);
+  await expect.poll(() => existsSync(join(gates, "stopped")), { timeout: 10_000 }).toBe(true);
   expect(promptCount()).toBe(before);
   expect((await view()).messages.some((message: { role: string; kind?: string }) => message.role === "bot" && message.kind !== "activity")).toBe(false);
 }, 40_000);

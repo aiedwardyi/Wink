@@ -3661,11 +3661,18 @@ function settleSoon(pending: Promise<unknown>, ms: number): Promise<void> {
   ]);
 }
 
-function dispatchAdapterTurn<T>(threadId: string, send: () => Promise<T>): Promise<T> {
-  const prior = adapterTurnByThread.get(threadId);
-  const run = (prior ? settleSoon(prior, ADAPTER_TURN_HANDOFF_MS) : Promise.resolve()).then(send);
-  adapterTurnByThread.set(threadId, run);
-  return run;
+function adapterDispatcher(kind: string, ready?: () => void) {
+  return <T>(threadId: string, send: () => Promise<T>): Promise<T> => {
+    const prior = adapterTurnByThread.get(threadId);
+    const run = (prior ? settleSoon(prior, ADAPTER_TURN_HANDOFF_MS) : Promise.resolve()).then(async () => {
+      const update = providerUpdates.pending(kind);
+      if (update) await update;
+      ready?.();
+      return send();
+    });
+    adapterTurnByThread.set(threadId, run);
+    return run;
+  };
 }
 
 function tickTurnClock(): number {
@@ -3892,7 +3899,21 @@ function playbookSession(botId: string): string {
 }
 const providerUpdates = new ProviderUpdates({
   latest: latestRelease, probe: probeProvider, install: installProvider,
-  hold: (engine) => warmPool.barrier({ engine }, "CLI update"),
+  hold: async (engine) => {
+    const release = warmPool.barrier({ engine }, "CLI update");
+    try {
+      // Closing children stay counted until their close promises settle. Other engines can stay warm.
+      const deadline = Date.now() + 5_000;
+      while (warmPool.stats().byEngine[engine]) {
+        if (Date.now() >= deadline) throw new Error("Engine still closing");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  },
   busy: async (kind, cli) => {
     // Added accounts share the executable. Include captured room turns, even
     // when the bot's current model selection has since changed.
@@ -6769,6 +6790,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       return;
     }
     const releaseStarting = takeStartingHold(bot.id);
+    const dispatchAdapterTurn = adapterDispatcher(instance.driverKind);
     let systemSeed: ReturnType<typeof systemSeeds.set> | undefined;
     let watch: ReturnType<typeof watchdog.watch> | undefined;
     let registration: ReturnType<typeof turnRegistry.prepare> | undefined;
@@ -7096,8 +7118,6 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       watch = watchdog.watch(threadId, bot.id);
       registration = turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", depth: commsDepth, rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen });
       const started = await dispatchAdapterTurn(threadId, async () => {
-        const update = providerUpdates.pending(instance.driverKind);
-        if (update) await update;
         checkPreparation();
         const live = providerReload.started(threadId, instanceId, seed);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
@@ -8486,19 +8506,19 @@ async function runClaimedGroupMemberTurn(
     // through startClaimedTurn, which recycles the native session after
     // Orbit compaction or a pre-compact fat soak.
     keepRoomTurnInstruction = true;
-    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop, rootId: rootForStart(threadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, threadId, text) });
-    const accountNote = accountNotices.forTurn(bot.id);
-    if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
-    dispatchAdapterTurn(threadId, async () => {
-      const update = providerUpdates.pending(instance.driverKind);
-      if (update) await update;
-      if (done || currentTurnEpoch(turnKey) !== epoch || isCancelled?.() || (authority && !startAsk(authority, riders))) {
-        return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
-      }
-      // The room budget counts from here, so an engine update cannot use it up.
+    const dispatchAdapterTurn = adapterDispatcher(instance.driverKind, () => {
+      if (done) throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
       deadline.start();
       unregisterStall = roomStallCompletions.register(threadId, () => finish("stalled"));
       watchdog.watch(threadId, bot.id);
+    });
+    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop, rootId: rootForStart(threadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, threadId, text) });
+    const accountNote = accountNotices.forTurn(bot.id);
+    if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
+    dispatchAdapterTurn(threadId, () => {
+      if (currentTurnEpoch(turnKey) !== epoch || isCancelled?.() || (authority && !startAsk(authority, riders))) {
+        return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
+      }
       const live = providerReload.started(threadId, selection.instanceId);
       if (!live) return Promise.reject(new Error(`${bot.name}'s model is unavailable`));
       if (!lane) workerTurns.capture(bot.id, threadId, live, works ? access : { approval: "ask", readOnly: true });

@@ -22,7 +22,8 @@ if (arch === "arm64" || arch === "amd64") {
 
 // CLI output includes banners. Muse's R build and revision are numeric release components.
 export function providerVersion(text?: string | null) {
-  return text?.match(/(?:^|[\s(v])(\d+\.\d+\.\d+(?:-R\d+(?:\.\d+)?)?)(?=$|[\s)+])/i)?.[1] ?? null;
+  return text?.match(/(?:^|[\s(v])(\d+\.\d+\.\d+-R\d+(?:\.\d+)?)(?=$|[\s)+])/i)?.[1]
+    ?? text?.match(/(?:^|[\s(v])(\d+\.\d+\.\d+)(?=$|[\s)+])/i)?.[1] ?? null;
 }
 
 function newer(latest: string, installed: string) {
@@ -59,7 +60,7 @@ interface Dependencies {
   latest(kind: string): Promise<string | null>;
   probe(cli: string): Promise<string | null>;
   busy(kind: string, cli: string): Promise<boolean>;
-  hold(kind: string): () => void;
+  hold(kind: string): (() => void) | Promise<() => void>;
   install(kind: string, command: string): Promise<void>;
 }
 
@@ -112,7 +113,7 @@ export class ProviderUpdates {
       if (!before) return { ...failed, installed: null };
       if (!newer(offer.latest, before)) return { ...offer, installed: before, status: "current" };
       if (await this.deps.busy(kind, cli)) return { ...offer, installed: before, status: "busy" };
-      const release = this.deps.hold(kind);
+      const release = await this.deps.hold(kind);
       try {
         // Leave the existing installation in place. Even on a nonzero exit,
         // report the version that actually answers on PATH.
