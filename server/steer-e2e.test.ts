@@ -124,7 +124,7 @@ posixOnly("mid-turn steering e2e", () => {
         "user:first",
         "bot:hello from fake claude",
         "user:and also this",
-        expect.stringMatching(/^bot:reply to: first \+ steered: \[Wink note: [^\]]+\]\n\n\[Wink note, automated, not from the person\. The person saw your reaction on the message below[^\]]+\]\n\nand also this$/),
+        expect.stringMatching(/^bot:reply to: first \+ steered: \[Wink note: [^\]]+\]\n\n\[Wink note, automated, not from the person\. Write no separate acknowledgement for the message below[^\]]+\]\n\nand also this$/),
       ]);
       const steered = bot.messages.find((m: any) => m.text === "and also this");
       expect(steered.steered).toBe(true);
@@ -134,7 +134,7 @@ posixOnly("mid-turn steering e2e", () => {
     40_000,
   );
 
-  it("a marked send gets no owed ack after the turn ends", async () => {
+  it("a steered send gets no owed ack after the turn ends", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "claudeLate", model: "claude-fake" } });
     expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
@@ -145,12 +145,12 @@ posixOnly("mid-turn steering e2e", () => {
     const replies = async () => (await getBot(created.id)).messages.filter((m: any) => m.role === "bot" && m.kind === "text" && m.text.startsWith("reply to:"));
     await waitFor(async () => (await getBot(created.id)).busy === false, "the first turn to settle");
     const [finished, ...rest] = await replies();
-    expect(finished.text).toMatch(/The person saw your reaction on the message below/);
+    expect(finished.text).toMatch(/Write no separate acknowledgement for the message below/);
     expect(finished.text).not.toMatch(/No fast reply reached/);
     expect(rest).toEqual([]);
     const sent = (await getBot(created.id)).messages.filter((m: any) => m.text === "switched to the new branch");
     expect(sent).toHaveLength(1);
-    expect(sent[0].reactions).toEqual([{ emoji: expect.any(String), by: created.id }]);
+    expect(sent[0].reactions ?? []).toEqual([]);
   }, 60_000);
 
   it("rejects a delayed steer acknowledgement after the bot is deleted", async () => {

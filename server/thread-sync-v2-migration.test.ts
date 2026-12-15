@@ -19,7 +19,7 @@ const roots: string[] = [];
 const clients: Array<{ close(): Promise<void> }> = [];
 const temp = () => { const dir = mkdtempSync(join(testHome(), "sync-v2-migration-")); roots.push(dir); return dir; };
 const row = (id: string, text = id): Message => ({ id, text, role: "user", kind: "text", at: 1, parentId: null });
-interface Snapshot { rows: Message[]; snapshot: Message[]; variants: SyncVersion[]; state: SyncState; progress: MigrationProgress }
+interface Snapshot { rows: Message[]; snapshot: Message[]; variants: SyncVersion[]; packets: SyncVersion[]; state: SyncState; progress: MigrationProgress }
 type Reply = Snapshot | MigrationProgress | SyncFlushResult | SyncApplyResult | undefined;
 
 function pc(folder: string, deviceId: string, dataDir = temp()) {
@@ -117,6 +117,17 @@ describe("legacy migration", { timeout: 60_000 }, () => {
     const second = await b.call<SyncFlushResult>("flush");
     expect((await b.call<Snapshot>("snapshot")).state.outbox).toBe(0);
     expect(second.bytesWritten).toBeLessThan(first.bytesWritten / 100);
+  });
+
+  it("publishes no local taker from a chat saved before sync", async () => {
+    const folder = temp();
+    const a = pc(folder, "a");
+    await a.call("seed", { rows: [row("asked"), { ...row("handed"), takenBy: "bot-local" }], leaf: "handed" });
+    await a.call("begin");
+    await a.call("run");
+    const state = await a.call<Snapshot>("snapshot");
+    expect(state.packets.filter((packet) => packet.kind === "row").map((packet) => packet.rowId).sort()).toEqual(["asked", "handed"]);
+    expect(JSON.stringify([state.packets, state.variants])).not.toContain("takenBy");
   });
 
   it("retains preimages and messages written between snapshot batches", async () => {
