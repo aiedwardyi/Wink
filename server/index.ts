@@ -138,7 +138,8 @@ import { codexCredit, codexCreditRows } from "./codex-credit.ts";
 import { createCodexPromoStatus, refreshCodexPromo } from "./codex-promo.ts";
 import { clearCodexPromo } from "../electron/codex-promo.mjs";
 import { BotAccounts } from "./bot-accounts.ts";
-import { claudeAccounts } from "./t3/claude.ts";
+import { claudeAccounts, codexAccounts } from "./t3/claude.ts";
+import { modelPickPatch } from "./pending-model.ts";
 import { createBotCalls } from "./bot-call.ts";
 import { BOARD_DIR, createBoard, projectIdOf } from "./board.ts";
 import { createBoardCalls, FORUM_HOLDS_FILE } from "./board-calls.ts";
@@ -9465,6 +9466,12 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   root: DATA_DIR,
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
+  codexAccounts: () => codexAccounts(cfg, accounts, botAccounts, registry),
+  pick(id, selection) {
+    const bot = store.bot(id)!;
+    if (!sameModelSelection(bot.pendingModelSelection ?? bot.modelSelection, selection)) limitWaits.cancel(id);
+    store.patchBot(id, modelPickPatch(bot, selection));
+  },
   copiedHistory: (threadId) => store.activePath(threadId).map(clientMessage),
   lookup(id, byThread) {
     const bot = byThread ? store.botByThread(id) : store.bot(id);

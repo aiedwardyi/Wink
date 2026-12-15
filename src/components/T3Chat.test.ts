@@ -21,11 +21,12 @@ vi.mock("@/state/t3-session", () => ({
 // oxlint-disable-next-line anti-slop/no-module-mocking -- both chats only read panes and dispatch; the rest of the store is real.
 vi.mock("@/state/store", async (original) => ({
   ...(await original<object>()),
-  useStore: () => ({ state: { terminalPanes: {}, instances }, dispatch: () => {} }),
+  useStore: () => ({ state: { terminalPanes: {}, instances, groups: [], routineRuns }, dispatch: () => {} }),
   useStoreDispatch: () => () => {},
   useOptionalStoreDispatch: () => () => {},
 }));
 
+const routineRuns: object[] = [];
 const instances = [
   { instanceId: "claude", accountOf: "claude", driverKind: "claudeAgent", snapshot: { authenticated: true } },
   { instanceId: "second", accountOf: "claude", driverKind: "claudeAgent", accountMain: true, snapshot: { authenticated: true },
@@ -34,6 +35,7 @@ const instances = [
 
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
 import T3Chat from "./T3Chat";
+import { ChatView } from "./ChatView";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -50,6 +52,43 @@ async function markup(element: ReturnType<typeof createElement>) {
 const SKINS = ["astra-dark", "github-dimmed", "precision", "precision-arcade", "precision-arcade-light", "glass-waves", "samurai-ink", "warp", "snow-night", "terminal", "astra", "atelier", "ledger"];
 
 describe("Wink Preview chat", () => {
+  it("opens a Take home task in the private notes view", () => {
+    const notes = { threadId: "notes", title: "Notes", createdAt: 1, notesFrom: { id: "room", name: "Design" } };
+    const selected = { ...bot, threadId: notes.threadId, tasks: [notes], messages: [
+      { id: "local", kind: "note" as const, role: "bot" as const, at: 2, text: "Private line" },
+    ] };
+    const view = T3Chat({ bot: selected });
+    expect(view.type).toBe(ChatView);
+    expect(view.props.bot.messages[0].text).toBe("Private line");
+  });
+
+  it("shows the webhook reply with the existing return to chat", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    routineRuns.push({ threadId: bot.threadId, sourceThreadId: "owner", routineName: "Delivery", status: "completed" });
+    try {
+      const html = await markup(createElement(T3Chat, { bot: { ...bot, tasks: [{ threadId: "owner", title: "Chat", createdAt: 1 }] } }));
+      expect(html).toContain("Two notes moved into Memory.");
+      expect(html).toContain("Back to chat");
+    } finally {
+      routineRuns.pop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("meters the account that accepted the turn when Main moves", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    try {
+      bot.busy = true;
+      bot.trialAccountId = "second";
+      const html = await markup(createElement(T3Chat, { bot }));
+      expect(html).toContain("63%");
+    } finally {
+      delete bot.busy;
+      delete bot.trialAccountId;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers Usage and retry for a confirmed limit without the raw provider error", async () => {
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     const name = "error: Claude API rate limit reached. Try again later.";

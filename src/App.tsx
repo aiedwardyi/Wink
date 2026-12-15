@@ -343,7 +343,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // first /api/instances response has not arrived yet. A first bot also waits
   // for the install window's sign-in, so naming it never covers that sign-in.
   const installSigningIn = useInstallSignIns(state.instances).length > 0;
-  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || installSigningIn && state.hydrated && state.bots.length === 0);
+  const noEngines = state.connected && !(newChat && bot) &&
+    (isEmptyEngineLaunch(state.instances) || installSigningIn && state.hydrated && state.bots.length === 0);
 
   const nativeViewOverlayOpen =
     drawerOpen ||

@@ -22,6 +22,7 @@ import { useStore, visibleMessages, type Bot, type Message } from "@/state/store
 import { useT3Session, type T3Session } from "@/state/t3-session";
 import { SteerMarker, showSteer, useModelDividers } from "../../lab/t3/chat/view";
 import { ChatView, PinnedBanner, useLivePanes } from "./ChatView";
+import { ChatReturn } from "./ChatReturn";
 import { MessageMenu, SelectionMenu, messageMenuProps, endSelectMode, type MessageMenuRequest } from "./MessageMenu";
 import { ReplyQuote } from "./ReplyQuote";
 import { ReactionChips } from "./Reactions";
@@ -43,6 +44,8 @@ import "./T3Chat.css";
 type Props = ComponentProps<typeof ChatView>;
 
 export default function T3Chat(props: Props) {
+  const task = props.bot.tasks?.find(row => row.threadId === props.bot.threadId);
+  if (task?.notesFrom) return <ChatView key={task.threadId} {...props} />;
   return <Column key={props.bot.threadId} {...props} />;
 }
 
@@ -51,7 +54,7 @@ const usageIds = new Map([["claudeAgent", "claude"], ["grokAgent", "grok"], ["ge
 function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposerBlocked }: Props) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
-  const chat = useT3Session(bot.id, bot.threadId, state.instances);
+  const chat = useT3Session(bot.id, bot.threadId, state.instances, bot.pendingModelSelection ?? bot.modelSelection);
   const thread = chat.bot;
   const rows = thread ? visibleMessages(thread) : empty;
   const engine = chat.picker.state.instances.find(item => item.instanceId === thread?.modelSelection.instanceId);
@@ -59,8 +62,14 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
   const skin = useSkin();
   const terminal = isTerminalSkin(skin);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
-  const shownEngine = selection && usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId);
+  const account = thread?.trialAccountId;
+  const shownEngine = account ? state.instances.find(row => row.instanceId === (usageIds.get(account) ?? account))
+    : selection && usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId);
   const instance = chat.picker.state.instances.find(item => item.instanceId === selection?.instanceId);
+  const signedOut = instance?.snapshot.authenticated === false;
+  const signIn = signedOut && selection && (usageAccount(state.instances, usageIds.get(selection.instanceId) ?? selection.instanceId) ?? instance);
+  const missing = selection && chat.picker.state.instances.length > 0 && !signedOut &&
+    !instance?.models.options.some(row => row.id === selection.model && (!selection.effort || row.effortLevels?.includes(selection.effort)));
   useLayoutEffect(() => {
     if (selection && instance) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection, instance });
   }, [bot.threadId, selection, instance, dispatch]);
@@ -157,6 +166,7 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
           <ShowPaneButton threadId={bot.threadId} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }} />
         </div>
       </header>
+      <ChatReturn bot={bot} />
       {thread && <PinnedBanner bot={thread} pinnedId={bot.pinnedMessageId} messages={thread.messages} onJump={jump} onUnpin={() => pin("")} />}
       <div data-orbit-transcript ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
         onScroll={e => {
@@ -221,7 +231,8 @@ function Column({ bot, hidden, onOpenTerminalPane, onOpenTerminal, focusComposer
         <div className="px-5 max-md:px-3">
           {away && <button onClick={latest} title="Scroll to bottom" className="absolute bottom-full left-1/2 mb-2 rounded-full bg-control p-2"><ArrowDown size={16} /></button>}
           {chat.error && <div role="alert" className="flex justify-between gap-2 p-2 text-sm text-ink-secondary">{chat.error}<button aria-label="Dismiss" onClick={chat.clearError}><X size={16} /></button></div>}
-          {engine?.snapshot.authenticated === false && <SignInCard instance={engine} help={t("chat.signInHelp", { name: bot.name })} />}
+          {signIn && <SignInCard instance={signIn} help={t("chat.signInHelp", { name: bot.name })} />}
+          {missing && <div role="alert" className="p-2 text-sm text-ink-secondary">{t("errors.model")}</div>}
         </div>
         {!terminal && <ChatPlanMeters
           identity={`${bot.id}:${bot.threadId}:${shownEngine?.accountOf ?? shownEngine?.instanceId}`}

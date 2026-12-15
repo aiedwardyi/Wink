@@ -335,6 +335,7 @@ export interface TaskUsage {
 
 export interface Bot {
   trialMessage?: string | null;
+  trialAccountId?: string | null;
   turnStartedAt?: number;
   id: string;
   threadId: string;

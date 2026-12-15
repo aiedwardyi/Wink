@@ -1,38 +1,27 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { openT3 } from "../../lab/t3/runtime.mjs";
-import { bindLive } from "../../lab/t3/live/bind.mjs";
-import { selectModel } from "../../lab/t3/live/models.mjs";
+import { projectRuntime } from "./project.mjs";
+import { chatPreferences } from "./preferences.mjs";
 import { createConnection } from "../../lab/t3/chat/connect.ts";
 import { openChat, Refusal } from "../../lab/t3/chat/chat.ts";
 import { createPager } from "../../lab/t3/chat/paging.ts";
 import { chatFolder, history } from "./history.ts";
 import { promptWithReply } from "../replies.ts";
+import { sameModelSelection } from "../../shared/model-selection.ts";
 
-export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
-  const { instances } = host;
-  const { id: botId, threadId, cwd } = bot;
+export async function createChat({ root, host, getHost = () => host, bot, lookup, context, pin, emit, bind, pick, copiedHistory }) {
+  const { id: botId, threadId } = bot;
   const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });
   const store = history(folder);
-  const binding = bindLive({ root: folder, dataDir: root, instances: host.providers });
-  let runtime, connection, chat;
+  let connection, chat;
   const current = () => {
     const found = lookup(threadId, true);
-    if (!found || found.id !== botId || found.cwd !== cwd) throw new Refusal(409, "Chat changed");
+    if (!found || found.id !== botId) throw new Refusal(409, "Chat changed");
     return found;
   };
-  function selection() {
-    for (const saved of [store.selection(), bot.modelSelection]) {
-      if (!saved) continue;
-      const { instanceId, model, effort } = saved;
-      const id = { claude: "claudeAgent", grok: "grokAgent", antigravity: "gemini" }[instanceId] ?? instanceId;
-      try { return selectModel(instances, { instanceId: id, model, effort }); } catch {}
-      const profile = instances.find(p => p.instanceId === id);
-      if (profile) return { instanceId: id, model: profile.models.default };
-    }
-    return { instanceId: instances[0].instanceId, model: instances[0].models.default };
-  }
+  const preferences = chatPreferences(() => getHost()?.instances ?? [], current, store, pick);
+  const runtime = projectRuntime({ root, folder, store, current, host: getHost, bind, snapshot: () => chat.snapshot().bots[0] });
   async function close() {
     try {
       if (chat) {
@@ -40,13 +29,15 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
         if (active) await chat.stop(active, { threadId }, false, "shutdown");
       }
     } finally {
-      try { await connection?.close(); } finally { binding.close(); store.close(); }
+      try { await connection?.close(); } finally { store.close(); }
     }
   }
   try {
     connection = createConnection({
-      root, draftParent: dirname(root), identity: { botId, threadId }, instances, selection: selection(),
-      route: host.route, usageLimit: host.usageLimit,
+      root, draftParent: dirname(root), identity: { botId, threadId }, preferences,
+      instances: preferences.instances(), selection: preferences.selection(),
+      route: input => getHost().route?.(input) ?? input.engine,
+      usageLimit: (...args) => getHost().usageLimit?.(...args),
       session: { ownerId: "owner", actorId: "owner", sessionId: "wink" },
       clientIdForPage: page => page,
       loadBot: scope => ({ ...current(), ownerId: scope.ownerId }),
@@ -54,42 +45,41 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       loadMemory: () => [],
       prepareProvider(persona, text, replyToId, internal) {
         const bot = current();
+        const instructions = persona + context(bot) + runtime.context();
         pin(bot);
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
-        const instructions = persona + context(bot);
+        const host = getHost();
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
         return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
       history: store.recover(copiedHistory && (() => copiedHistory(threadId))),
       command: (payload, scope) => runtime.approve(payload, scope),
-      async openRuntime({ live, ...options }) {
-        runtime = await openT3({ ...options, live: {
-          ...live, ...binding, provider: {}, title: bot.name,
-          onThread: scope => tools.bind(scope.t3ThreadId, botId, threadId),
-          startServer: async () => ({ ...host, cwd, access: undefined, close: async () => {} }),
-        } });
-        try {
-          await runtime.resume(threadId);
-          return runtime;
-        } catch (error) {
-          await runtime.close();
-          throw error;
-        }
-      },
+      openRuntime: runtime.open,
     });
     const { chatOptions, openRuntime } = connection;
-    const profile = () => {
+    const decorate = thread => {
       const { name, title, description, color } = lookup(botId) ?? bot;
-      return { name, title, description, color };
+      const last = !thread.busy && store.meter();
+      if (last && sameModelSelection(last.model, thread.modelSelection)) thread.trialAccountId = last.account;
+      return Object.assign(thread, { name, title, description, color });
     };
     chat = await openChat(openRuntime, root, (frame, page) => {
-      if (frame.kind === "bot") Object.assign(frame.bot, profile());
+      if (frame.kind === "bot") {
+        const thread = frame.bot;
+        if (!thread.busy) runtime.idle();
+        else if (thread.trialAccountId && thread.turnStartedAt) store.used(thread.trialAccountId, thread.modelSelection);
+        decorate(thread);
+      }
       store.record(frame);
       emit(frame, page);
     }, chatOptions);
     const pager = createPager();
     return {
-      ...chat, ...chatOptions.handlers, pager, close,
+      ...chat, ...chatOptions.handlers, pager, close, waitForProject: runtime.waitForProject,
+      refreshChoice() {
+        const { messages: _, ...bot } = chat.snapshot().bots[0];
+        emit({ kind: "bot", bot: decorate(bot) });
+      },
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
         if (!message) return null;
@@ -99,12 +89,11 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
       },
       patch(body) {
         const { bot } = chat.patch(body);
-        if (body.modelSelection) store.select(bot.pendingModelSelection ?? bot.modelSelection);
-        return { bot: { ...pager.botPage(bot), ...profile() } };
+        return { bot: pager.botPage(decorate(bot)) };
       },
       snapshot(page) {
         const snapshot = chat.snapshot(page);
-        Object.assign(snapshot.bots[0], profile());
+        decorate(snapshot.bots[0]);
         return snapshot;
       },
     };

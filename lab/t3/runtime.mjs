@@ -223,6 +223,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     thread.selection = modelSelection;
     live?.onThread?.(thread.scope);
     ready();
+    live?.beforeSend?.();
     const sent = await tools.call("t3_thread_send", {
       threadId: thread.id, message, mode, clientRequestId,
     });
@@ -318,6 +319,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     }
     if (!validId(project?.id)) throw new Error("Missing isolated T3 project");
     projectId = project.id;
+    live?.onProject?.(projectId);
     streams = await subscribe(server, failed);
     const runtime = { send, stop, close, ...(live && { scope }), ...(live?.resume && { resume }),
       ...(directConsent && { respond }), ...(chatConsent && { approve }) };

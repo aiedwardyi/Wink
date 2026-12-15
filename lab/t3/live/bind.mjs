@@ -6,8 +6,8 @@ import { createReceipts } from "./receipts.mjs";
 import { createResume, resumeThread } from "./resume.mjs";
 
 // Keep bridge state separate from the host's fresh tools-only workspace.
-export function bindLive({ root, instances, onResume, dataDir }) {
-  const select = modelSelector(instances);
+export function bindLive({ root, instances, onResume, dataDir, currentInstances }) {
+  const select = currentInstances ? value => modelSelector(currentInstances())(value) : modelSelector(instances);
   const registry = createResume({ root, dataDir });
   try {
     const folder = join(root, "receipts");

@@ -30,7 +30,7 @@ function update(rows: Message[], message: Message, append: boolean) {
   return rows.with(index, message);
 }
 
-export function useT3Session(id: string, threadId: string, engines: InstanceInfo[]) {
+export function useT3Session(id: string, threadId: string, engines: InstanceInfo[], preference: Bot["modelSelection"]) {
   const base = "bots/" + encodeURIComponent(id);
   const [bot, setBot] = useState<Bot>();
   const reply = useReplyDraft(threadId, `bot:${id}:${threadId}`, bot?.messages ?? empty);
@@ -86,17 +86,27 @@ export function useT3Session(id: string, threadId: string, engines: InstanceInfo
   }, [write]);
 
   const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+  const catalogVersion = useRef(0);
   const refreshInstances = useCallback(async () => {
+    const version = ++catalogVersion.current;
     try {
-      const { instances }: { instances: InstanceInfo[] } = await call("instances");
+      const { instances }: { instances: InstanceInfo[] } = await call("instances?botId=" + encodeURIComponent(id));
+      if (catalogVersion.current !== version) return;
       setInstances(instances.map(instance => ({
         ...instance, driverKind: pickerBrands.get(instance.instanceId) ?? instance.driverKind,
         models: { ...instance.models, nativeCatalog: true },
       })));
-    } catch (e) { report(e); }
-  }, []);
+    } catch (e) { if (catalogVersion.current === version) report(e); }
+  }, [id]);
+  const accountState = JSON.stringify([preference, engines.map(row => [
+    row.instanceId, row.accountMain, row.accountState, row.loginState, row.drain,
+    row.snapshot.state, row.snapshot.authenticated, row.snapshot.accountIdentity,
+  ])]);
   useEffect(() => {
     void refreshInstances();
+    return () => { catalogVersion.current++; };
+  }, [accountState, refreshInstances]);
+  useEffect(() => {
     const abort = new AbortController();
     const params = new URLSearchParams({ botId: id, page: clientId() });
     let turn: string | undefined;
@@ -181,14 +191,17 @@ export function useT3Session(id: string, threadId: string, engines: InstanceInfo
       onFrame(frame) { if (pending) pending.push(frame as Frame); else apply(frame as Frame); },
     });
     return () => { generation++; abort.abort(); close(); };
-  }, [id, feed, refreshInstances, restore]);
+  }, [id, feed, restore]);
 
   async function run(action: () => Promise<void>) {
     if (busy.current || !online) return;
     busy.current = true;
     setSaving(true);
     setError("");
-    try { await action(); } catch (e) { report(e); }
+    try { await action(); } catch (e) {
+      report(e);
+      if (e instanceof Error && "status" in e && e.status === 400) void refreshInstances();
+    }
     finally { busy.current = false; setSaving(false); setSendingSince(undefined); }
   }
 

@@ -542,6 +542,27 @@ test("bind once and resume a projection without creating a run or changing the n
   await assert.rejects(reopened.resume("alias"), /owner/);
 });
 
+test("a removed account can be read but requires a validated replacement before the next send", async t => {
+  const { live, open, inputs } = harness(t);
+  live.resume = resumeWith(new Map());
+  const first = await open();
+  await first.send(request);
+  const scope = first.scope("wink");
+  await first.close();
+  const selectCurrent = live.select;
+  live.select = value => {
+    if (value.instanceId === request.engine) throw new Error("removed");
+    return selectCurrent(value);
+  };
+  live.resume.canSelect = id => id !== request.engine;
+  const reopened = await open();
+  assert.deepEqual(await reopened.resume("wink"), scope);
+  await assert.rejects(reopened.send({ ...request, messageId: "removed" }), /removed/);
+  await reopened.send({ ...request, messageId: "replacement", engine: "second" });
+  assert.equal(inputs("t3_thread_configure").at(-1).modelSelection.instanceId, "second");
+  assert.deepEqual(inputs("t3_thread_send").map(row => row.threadId), ["native-1", "native-1"]);
+});
+
 test("a mismatched or native resume target cannot trigger a replacement launch or send", async t => {
   const { live, open, inputs, state } = harness(t);
   const routes = new Map();

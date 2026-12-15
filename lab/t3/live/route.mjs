@@ -101,8 +101,11 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
     throw new Error("Unexpected resumed T3 selection");
   }
   const [effort] = Object.values(options(selection));
-  const expected = await select(live, { instanceId, model, effort });
-  if (!sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
+  // An unavailable historical pick is display-only. Leaving the selection
+  // unset forces configure with a validated current pick before sending.
+  const expected = live.resume.canSelect?.(instanceId, model, effort) === false ? undefined
+    : await select(live, { instanceId, model, effort });
+  if (expected && !sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
   const validate = mapping => {
     if (mapping?.threadId !== threadId || mapping.projectId !== projectId || mapping.t3ThreadId !== t3ThreadId) {
       throw new Error("Unexpected T3 resume mapping");
