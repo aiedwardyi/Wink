@@ -32,18 +32,16 @@ import { trackScreen } from "@/lib/usage-stats";
 import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
-const idle = { text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" };
-const waiting = { text: "text-warning", dot: "bg-warning", ink: "text-app" };
 export const WORKER_STATUS = {
-  starting: { key: "workers.starting", ...idle },
-  unknown: { key: "workers.unknown", ...idle },
-  helpers: { key: "workers.helpers", ...waiting },
-  blocked: { key: "workers.blocked", ...waiting },
+  starting: { key: "workers.starting", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
+  unknown: { key: "workers.unknown", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
+  helpers: { key: "workers.helpers", text: "text-warning", dot: "bg-warning", ink: "text-app" },
+  blocked: { key: "workers.blocked", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   working: { key: "workers.working", text: "text-accent", dot: "bg-accent", ink: "" },
-  waiting: { key: "workers.waiting", ...waiting },
+  waiting: { key: "workers.waiting", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   failed: { key: "workers.failed", text: "text-danger", dot: "bg-danger", ink: "" },
   done: { key: "workers.done", text: "text-success", dot: "bg-success", ink: "text-app" },
-  ended: { key: "workers.ended", ...idle },
+  ended: { key: "workers.ended", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
 } as const satisfies Record<WorkerShownState, { key: string; text: string; dot: string; ink: string }>;
 
 export type ShownRun = { run: WorkerRun; state: WorkerShownState };

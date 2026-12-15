@@ -156,6 +156,8 @@ export function captureWorkerSession(sessions, runs, authorization, input) {
     return true;
   }
   if (!runs.capture(input, authorization)) return false;
+  // A resumed launch learns its native ID only when the ledger accepts the session.
+  capture.run.nativeId = input.session_id;
   capture.confirmed = input.source;
   workerActivity(session, input);
   return true;

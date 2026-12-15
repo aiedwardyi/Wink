@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
+import { capturedSession, captureWorkerSession } from "./worker-session.mjs";
 
 const nativeId = "00000000-0000-4000-8000-000000000000";
 const folders = [];
@@ -24,6 +25,27 @@ function stream(engine) {
   };
   return { session, write };
 }
+
+it("accepts permission prompts only for the confirmed resumed worker", () => {
+  const run = { engine: "claude", nativeId: null, cwd: tmpdir(), launchGeneration: "generation" };
+  const session = { workerSession: { auth: "fixture", run }, exitCode: null, spawnedAt: 1000 };
+  const sessions = new Map([["pane", session]]);
+  const ledger = { id: "pane", session: { ...run }, state: "running" };
+  const runs = { capture: input => {
+    const confirmed = capturedSession(ledger, input);
+    if (!confirmed) return false;
+    ledger.session = confirmed;
+    return true;
+  } };
+  const hook = { pane: "pane", session_id: nativeId, launchGeneration: run.launchGeneration, cwd: run.cwd, transcript_path: null };
+  const send = input => captureWorkerSession(sessions, runs, "Bearer fixture", input);
+  const prompt = { ...hook, source: "permission_prompt", started: 2000 };
+  expect(send(prompt)).toBe(false);
+  expect(send({ ...hook, source: "resume" })).toBe(true);
+  expect(send({ ...prompt, session_id: "10000000-0000-4000-8000-000000000000" })).toBe(false);
+  expect(send(prompt)).toBe(true);
+  expect(workerActivity(session)).toEqual({ state: "waiting", at: 2000 });
+});
 
 it("tracks a Codex turn and only waits for an outstanding helper call", async () => {
   const { write } = stream("codex");
