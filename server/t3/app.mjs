@@ -11,6 +11,7 @@ import { phoneMessage, threadStarts } from "./starts.mjs";
 import { savedPage } from "./history.ts";
 import { chatWriters } from "./writers.mjs";
 import { postedCard } from "../../shared/chat-cards.ts";
+import { screenRoute } from "./screen.mjs";
 
 function channel() {
   const listeners = new Map();
@@ -174,11 +175,15 @@ export function createApp(options, services = { openTools, startHost }) {
     if (!session) return false;
     return session.run(() => session.starts.interrupt(session.chat, turnId));
   }
-  async function route(req, res, url) {
+  async function route(req, res, url, owner) {
     const { method, headers } = req;
     const path = url.pathname.replace(/^\/api(?:\/t3)?\//, "");
     const query = new URLSearchParams(url.search);
     if (closing) throw new Refusal(503, "Closing");
+    if (path === "screen" || path.startsWith("screen/")) {
+      return screenRoute(req, res, url, owner, options.lookup, getChat);
+    }
+    if (!owner) throw new Refusal(403, "Access denied");
     if (path === "instances" && method === "GET") {
       const engine = await server();
       const id = query.get("botId");
@@ -257,8 +262,7 @@ export function createApp(options, services = { openTools, startHost }) {
 
   async function handle(req, res, url, owner) {
     try {
-      if (!owner) throw new Refusal(403, "Access denied");
-      await route(req, res, url);
+      await route(req, res, url, owner);
     } catch (error) {
       if (res.headersSent) return res.end();
       if (error instanceof Refusal) return json(res, error.status, { error: error.message });

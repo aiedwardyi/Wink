@@ -11,6 +11,8 @@ import { mergeHistory, remoteContext } from "./record.ts";
 import { promptWithReply } from "../replies.ts";
 import { postedCard } from "../../shared/chat-cards.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
+import { createContext } from "../../lab/t3/live/context.mjs";
+import { nativeTurns, routeSelection } from "./screen-turns.mjs";
 
 export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights }) {
   const { id: botId, threadId } = bot;
@@ -18,7 +20,8 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
   mkdirSync(folder, { recursive: true });
   const store = history(folder, record && { ...record, threadId, omit });
   let connection, chat;
-  const workers = createWorkers(botId, threadId, row => chat.worker(row));
+  const native = nativeTurns(store, row => chat.worker(row));
+  const workers = createWorkers(botId, threadId, row => chat.worker(row), native.observe);
   const current = () => {
     const found = lookup(threadId, true);
     if (!found || found.id !== botId) throw new Refusal(409, "Chat changed");
@@ -38,7 +41,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
   }
   try {
     const source = copiedHistory?.(threadId);
-    connection = createConnection({
+    const options = {
       root, draftParent: dirname(root), identity: { botId, threadId }, preferences,
       instances: preferences.instances(), selection: preferences.selection(),
       route: input => getHost().route?.(input) ?? input.engine,
@@ -62,7 +65,9 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       history: await store.recover(source && (() => source)),
       command: (payload, scope) => runtime.approve(payload, scope),
       openRuntime: runtime.open,
-    });
+    };
+    connection = createConnection(options);
+    const persona = createContext(options);
     const { chatOptions, openRuntime } = connection;
     const decorate = thread => {
       const { name, title, description, color } = lookup(botId) ?? bot;
@@ -103,6 +108,24 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           const rows = await store.refresh(exclude);
           if (rows) await mergeHistory(chat, rows, threadId, imported);
         }
+      },
+      async screen() {
+        await this.beforeSend();
+        await engine?.();
+        const { instanceId, model, effort } = chat.snapshot().bots[0].modelSelection;
+        const scope = await runtime.resume(threadId, routeSelection(getHost(), { instanceId, model, effort }));
+        return { ...scope, get host() { return getHost(); }, current, async reconnect() {
+          const active = await runtime.resume(threadId);
+          if (scope.t3ThreadId !== active.t3ThreadId) throw new Refusal(409, "Chat changed");
+          await getHost().renew();
+        }, async prepare(payload) {
+          if (payload.modelSelection) payload.modelSelection = routeSelection(getHost(), payload.modelSelection);
+          if (!["message.dispatch", "queued-run.edit"].includes(payload.type)) return;
+          const { instructions, text } = await persona({ botId, threadId, ownerId: "owner", actorId: "owner", text: payload.text });
+          payload.text = (await options.prepareProvider(instructions, text)).text;
+          runtime.transferred();
+          native.track(payload);
+        } };
       },
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);

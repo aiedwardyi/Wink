@@ -237,7 +237,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     publish(thread);
   }
 
-  async function resume(threadId) {
+  async function resume(threadId, initial) {
     ready();
     if (!validId(threadId)) throw new TypeError("Invalid threadId");
     const thread = getThread(threadId);
@@ -245,10 +245,33 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       ready();
       await link?.ready();
       await reconnect(thread);
+      if (!thread.id && initial) await openThread(thread, await select(live, initial));
       return scope(threadId);
     });
     thread.pending = result.catch(() => {});
     return result;
+  }
+
+  async function openThread(thread, modelSelection, rights) {
+    if (!thread.id) {
+      const id = await launch(thread.key, modelSelection);
+      const route = claim(thread, id);
+      if (live?.resume) {
+        await live.resume.registry.bind(route);
+        // Pin the generation and cursor before the first send, including a cold first reconnect.
+        const restored = await restore(live.resume, route, { call }, streams, () => publish(thread), live);
+        if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
+        Object.assign(thread, restored);
+      } else {
+        thread.projection = await streams.watch(id, () => publish(thread));
+      }
+      thread.scope = route;
+      thread.id = id;
+      thread.selection = modelSelection;
+    }
+    if (rights) await setMode(thread, rights.runtimeMode);
+    live?.onThread?.(thread.scope, thread.projection, rights);
+    ready();
   }
 
   async function dispatch(thread, request, clientRequestId, requesterId, attempt) {
@@ -272,27 +295,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     ready();
     const rights = live?.rights?.(messageId, engine);
     const runtimeMode = rights?.runtimeMode ?? "approval-required";
-    if (!thread.id) {
-      const id = await launch(thread.key, modelSelection);
-      const route = claim(thread, id);
-      if (live?.resume) {
-        await live.resume.registry.bind(route);
-        // Pin the generation and cursor before the first send, including a cold first reconnect.
-        const restored = await restore(live.resume, route, { call }, streams, () => publish(thread), live);
-        if (!sameSelection(restored.selection, modelSelection)) throw new Error("Unexpected T3 launch selection");
-        thread.projection = restored.projection;
-        thread.runtimeMode = restored.runtimeMode;
-        thread.modeChange = restored.modeChange;
-      } else {
-        thread.projection = await streams.watch(id, () => publish(thread));
-      }
-      thread.scope = route;
-      thread.id = id;
-      thread.selection = modelSelection;
-    }
-    if (rights) await setMode(thread, runtimeMode);
-    live?.onThread?.(thread.scope, thread.projection, rights);
-    ready();
+    await openThread(thread, modelSelection, rights);
     live?.beforeSend?.();
     attempt.sending = true;
     const matching = sameSelection(thread.selection, modelSelection);

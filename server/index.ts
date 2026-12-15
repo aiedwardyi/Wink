@@ -9831,7 +9831,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
         (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
           (path.endsWith("/interrupt") ? t3.writer(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {
-      return await t3.handle(req, res, url, signedIn);
+      const owner = relay ? phone && phoneAccess.owner(phone.id) ? phone.id : undefined
+        : bootToken(req.headers.authorization) ? "desktop" : undefined;
+      return await t3.handle(req, res, url, owner);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;
     if (verifyRunId) return await verifySite.handleDecision(req, res, verifyRunId, { relay, phoneSession: credentials.phoneSession });

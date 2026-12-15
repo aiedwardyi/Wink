@@ -142,7 +142,16 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     waitForProject() {
       if (runtime && current().cwd !== cwd && snapshot().busy) return (settled ??= Promise.withResolvers()).promise;
     },
-    idle, context() { verify(); return transfer; },
+    async resume(threadId, initial) {
+      await engine?.();
+      await attach(current());
+      return runtime.resume(threadId, initial);
+    },
+    idle, context() {
+      if (current().cwd !== cwd) throw new Refusal(409, "Chat changed");
+      return transfer;
+    },
+    transferred() { transfer = ""; },
     refreshRights: () => runtime?.refreshRights?.(current().threadId),
     approve: (...args) => runtime.approve(...args),
     open(options) {
