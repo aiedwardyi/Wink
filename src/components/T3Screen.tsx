@@ -1,0 +1,100 @@
+import { useEffect, useLayoutEffect, useState, type ComponentProps } from "react";
+import { useSkin } from "@/lib/skins";
+import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
+import { useStore, visibleMessages } from "@/state/store";
+import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
+import type { ChatView } from "./ChatView";
+import { ModelPickerControl } from "./ModelPicker";
+import { T3ChatHeader, useChatWorkers } from "./T3ChatHeader";
+
+type Props = ComponentProps<typeof ChatView>;
+
+export default function T3Screen(props: Props) {
+  const { bot } = props;
+  const { state } = useStore();
+  const [recent, setRecent] = useState([bot.threadId]);
+  if (recent[0] !== bot.threadId) setRecent([bot.threadId, recent[0]]);
+
+  // Moving an iframe in the DOM reloads it. Keep the last two in stable order at full size.
+  return <main className="grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-app text-ink">
+    {recent.toSorted().map(threadId => {
+      const active = threadId === bot.threadId;
+      const current = active ? bot : state.bots.find(item => item.threadId === threadId);
+      return current && <Thread key={threadId} {...props} bot={current} active={active} />;
+    })}
+  </main>;
+}
+
+function Thread({ bot, active, ...props }: Props & { active: boolean }) {
+  const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
+  const [doc, setDoc] = useState<Document>();
+  const [picker, setPicker] = useState<ThreadPicker>();
+  const [error, setError] = useState("");
+  const skin = useSkin();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    chatScreen(bot.id, signal).then(value => {
+      if (!signal.aborted) setScreen(value);
+    }).catch(error => {
+      if (!signal.aborted) setError(error.message);
+    });
+    return () => controller.abort();
+  }, [bot.id]);
+
+  useLayoutEffect(() => {
+    if (!doc || !screen) return;
+    let closed = false;
+    let off: (() => void) | undefined;
+    async function connect(document: Document, threadId: string) {
+      try {
+        const disconnect = await mountScreen(document, threadId, value => {
+          if (!closed) setPicker(value);
+        });
+        if (closed) disconnect();
+        else off = disconnect;
+      } catch {
+        if (!closed) setError("Chat unavailable");
+      }
+    }
+    void connect(doc, screen.threadId);
+    return () => { closed = true; off?.(); };
+  }, [doc, screen]);
+
+  useLayoutEffect(() => {
+    if (doc) themeScreen(doc);
+  }, [doc, skin]);
+
+  return <>
+    {active && <Header {...props} bot={bot} picker={picker} />}
+    {error ? active && <div role="alert" className="p-4 text-sm text-ink-secondary">{error}</div> :
+      screen && <iframe aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
+        sandbox="allow-scripts allow-same-origin allow-forms"
+        inert={!active} aria-hidden={!active}
+        className={`col-start-1 row-start-2 h-full w-full border-0 ${active && doc ? "" : "invisible"}`}
+        onLoad={event => {
+          const document = event.currentTarget.contentDocument;
+          if (document) setDoc(document);
+          else setError("Chat unavailable");
+        }} />}
+  </>;
+}
+
+function Header({ bot, hidden, picker, onOpenTerminalPane, onOpenTerminal }: Props & { picker?: ThreadPicker }) {
+  const { dispatch } = useStore();
+  const { workers, panes } = useChatWorkers(bot.id, visibleMessages(bot), bot.workerHistory, !!onOpenTerminalPane && !hidden);
+  useLayoutEffect(() => {
+    if (picker) dispatch({ type: "t3SidebarModel", threadId: bot.threadId, selection: picker.selection, instance: picker.instance });
+  }, [bot.threadId, picker, dispatch]);
+
+  return <T3ChatHeader bot={bot} workers={{ name: bot.name, runs: workers, livePanes: panes, onOpenTerminalPane, onOpenTerminal }}>
+    {picker && <ModelPickerControl bot={{ ...bot, modelSelection: picker.selection, pendingModelSelection: undefined }}
+      dial className="max-md:min-w-0" store={{
+      state: { instances: [picker.instance], selectedId: bot.id },
+      refreshInstances: picker.refresh,
+      dispatch(action) {
+        if (action.type === "setModel" && action.botId === bot.id) picker.choose(action.selection);
+      },
+    }} />}
+  </T3ChatHeader>;
+}

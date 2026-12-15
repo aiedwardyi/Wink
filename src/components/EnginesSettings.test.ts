@@ -57,6 +57,59 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 
 applyLocale("en");
 
+it("keeps a standalone guided install locked after the bridge returns", async () => {
+  const previous = window.ogb;
+  const openEngineInstall = vi.fn(async () => "running" as const);
+  Object.assign(window, { ogb: { platform: "win32", openEngineInstall } });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  vi.useFakeTimers();
+  try {
+    const row = instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "fixture" }, login: { args: ["login"] } } });
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineSetup, { instance: row }))));
+    const button = [...host.querySelectorAll("button")].find((node) => /Install/.test(node.textContent!))!;
+    await act(async () => button.click());
+    await act(async () => vi.advanceTimersByTime(11000));
+    await act(async () => button.click());
+    expect(openEngineInstall).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(600000));
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    expect(openEngineInstall).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    window.ogb = previous;
+  }
+});
+
+it("shows one guided install until detection and offers a retry on timeout", async () => {
+  const previous = window.ogb;
+  const openEngineInstall = vi.fn(async () => "running" as const);
+  Object.assign(window, { ogb: { platform: "win32", openEngineInstall } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const row = instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "fixture" }, login: { args: ["login"] } } });
+  const draw = (retryInstall = false) => act(async () => root.render(createElement(I18nProvider, null,
+    createElement(EngineRow, { instance: row, retryInstall }))));
+  try {
+    await draw();
+    const install = () => host.querySelector("button")!;
+    await act(async () => install().click());
+    await act(async () => install().click());
+    expect(openEngineInstall).toHaveBeenCalledTimes(1);
+    expect(install().disabled).toBe(true);
+    await draw(true);
+    expect(install().textContent).toBe("Try Again");
+    await act(async () => install().click());
+    expect(openEngineInstall).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    window.ogb = previous;
+  }
+});
+
 it.each(["settings", "onboarding"])("guards the %s install until the bridge settles, including after copy feedback resets", async (surface) => {
   const previous = window.ogb;
   let finish!: (status: "running") => void;
@@ -658,6 +711,31 @@ describe("EnginesSettings friends Connections list", () => {
     }
   });
 
+  it("remembers a running guided install when More Engines closes and reopens", async () => {
+    const restore = stage("codex", { snapshot: { state: "unavailable" }, install: { command: { win32: "fixture" }, login: { args: ["login"] } } });
+    const previous = window.ogb;
+    const openEngineInstall = vi.fn(async () => "running" as const);
+    Object.assign(window, { ogb: { platform: "win32", openEngineInstall } });
+    const { host, root, row } = await renderList();
+    vi.useFakeTimers();
+    const toggle = (label: string) => act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent === label)!.click());
+    try {
+      await toggle("More Engines");
+      await act(async () => row("codex").querySelector("button")!.click());
+      await toggle("Fewer Engines");
+      await act(async () => vi.advanceTimersByTime(11000));
+      expect(row("codex")).toBeUndefined();
+      await toggle("More Engines");
+      await act(async () => row("codex").querySelector("button")!.click());
+      expect(openEngineInstall).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+      window.ogb = previous;
+      restore();
+    }
+  });
+
   it("keeps checking after an install window opens, so the row turns installed without a trip back to Wink", async () => {
     const restore = stage("codex", { snapshot: { state: "unavailable" }, install: { command: { win32: "install-codex" }, signInCommand: "codex login", login: { args: ["login"] } } });
     const previous = window.ogb;
@@ -919,9 +997,10 @@ describe("EnginesSettings friends Connections list", () => {
     host.innerHTML = renderToStaticMarkup(createElement(I18nProvider, null, createElement(EnginesSettings)));
     const head = (name: string) => [...host.querySelectorAll("[data-engine-head]")].find((row) => row.textContent!.startsWith(name))!;
     const ink = (name: string) => head(name).querySelector("[data-brand-mark]")?.getAttribute("style") ?? "";
-    expect(ink("Codex")).toContain("--color-ink:#3594ff");
+    expect(ink("Codex")).toBe("");
+    expect(head("Codex").querySelector("svg")!.getAttribute("class")).toContain("fill-[var(--color-ink)]");
     expect(ink("Grok")).toContain("--color-ink:#8b929c");
-    expect(ink("Meta Muse")).toContain("--color-ink:#43ce8b");
+    expect(ink("Meta Muse")).toContain("--color-ink:#0081fb");
     expect(head("Claude").querySelector("svg")!.getAttribute("class")).toContain("fill-[#d97757]");
     expect(head("Gemini (Antigravity)").innerHTML).toContain("linearGradient");
   });

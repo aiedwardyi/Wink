@@ -54,6 +54,7 @@ try {
     $orbitProfile = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ORBIT_PROFILE__'))
     $current = [IO.File]::ReadAllText([IO.Path]::Combine($orbitProfile, 'terminal-discovery.json')) | ConvertFrom-Json
     if ($current.url -notmatch '^http://127\.0\.0\.1:\d+$') { throw 'invalid terminal discovery' }
+    if ($fields.source -eq 'PermissionRequest' -and "$($current.url)/v1/terminal/session" -eq $env:ORBIT_SESSION_URL) { throw }
     Invoke-RestMethod -Uri "$($current.url)/v1/terminal/session" -Method Post -Headers @{ Authorization = "Bearer $env:ORBIT_SESSION_AUTH" } -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10 @direct | Out-Null
   }
 } catch { exit 1 }

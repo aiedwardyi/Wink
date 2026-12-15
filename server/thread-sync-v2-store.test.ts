@@ -191,6 +191,23 @@ afterEach(async () => {
 });
 
 describe("store delta sync", { timeout: 60_000 }, () => {
+  it.each([false, true])("4 new chat and an old-store PC round-trip messages (v2=%s)", async v2 => {
+    const folder = temp();
+    const windows = pc(folder, "a", v2);
+    const intel = pc(folder, "b", v2);
+    const upload = v2 ? "flush" : "v1Upload";
+    const pull = v2 ? "pull" : "v1Pull";
+    await windows.call("chatRecord", { text: "first" });
+    await windows.call(upload);
+    await intel.call(pull);
+    expect((await intel.snapshot()).rows.map(m => m.id)).toEqual(["native"]);
+    await intel.call("append", { text: "second" });
+    await intel.call(upload);
+    await windows.call(pull);
+    expect(await windows.call("chatRecord")).toBe("first|second");
+    expect(await windows.call("chatRecord")).toBe("first|second");
+  });
+
   it("reads boot state through an index, never a scan of every message", async () => {
     const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");

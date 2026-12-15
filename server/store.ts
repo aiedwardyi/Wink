@@ -7,12 +7,15 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
+import { toggledReactions } from "../shared/reactions.ts";
 import type { BotHooks } from "./bot-hooks.ts";
+import { seedRows } from "./sidebar-ranks.ts";
 import { TrashList } from "./bot-trash.ts";
 import { indexMailRow, rebuildMailIndex } from "./mail-index.ts";
 import type { UsageWaitView } from "./limit-wait-store.ts";
 import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import { DATA_DIR } from "./config.ts";
+import { savedChatAt } from "./t3/record-file.ts";
 import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
@@ -379,6 +382,7 @@ export interface GroupRecord {
   /** sidebar section heading this room is filed under; shares the bots'
    * namespace so one heading can hold a project's room and its people */
   section?: string;
+  rank?: string;
   pinned?: boolean;
   /** New rooms start with setup skipped, so older builds skip the setup page
    * too; both null is a room still pending from before. Records from before
@@ -397,6 +401,7 @@ export interface GroupRecord {
  * task's session and quietly undo the whole thing. */
 export interface TaskRecord {
   threadId: ThreadId;
+  forkedFrom?: { threadId: string; messageId: string; mergedThrough?: string };
   mailUnread?: string[];
   title: string;
   createdAt: number;
@@ -681,6 +686,7 @@ export interface BotRecord {
   hidden?: boolean;
   /** Optional labeled divider used to organize this bot in the sidebar. */
   section?: string;
+  rank?: string;
   /** the one message pinned to the top of this bot's active thread; a pin
    * that no longer resolves (branch switched away, deleted) renders nothing */
   pinnedMessageId?: string;
@@ -1045,6 +1051,14 @@ export class Store {
     writeFileAtomic(file, json, { mode: 0o600 });
   }
 
+  seedRanks(ranks: Record<string, string>, onRoom: (group: GroupRecord, rank: string) => void) {
+    seedRows(this.bots, "bot:", ranks, () => this.saveBots(), (bot) => this.emit({ type: "bot", botId: bot.id }));
+    seedRows(this.groups, "group:", ranks, () => this.saveGroups(), (group) => {
+      onRoom(group, group.rank!);
+      this.emit({ type: "group", groupId: group.id });
+    });
+  }
+
   saveBots() {
     this.botsSave.now();
   }
@@ -1109,6 +1123,33 @@ export class Store {
   private persistThread(threadId: string, mutations: SyncMutation[], write: () => void): void {
     if (this.syncWrite) this.syncWrite(threadId, mutations, write);
     else write();
+  }
+
+  /** A native transcript is already live. Only the durable store and sync writers need this copy. */
+  recordChat(threadId: string, rows: Message[], head: string | null | undefined, commit: (db: ReturnType<typeof mdb.messageDatabase>) => void) {
+    const bot = this.botByThread(threadId);
+    const task = bot && this.taskByThread(bot.id, threadId);
+    if (!bot || !task || this.groupByThread(threadId)) throw new Error("Chat no longer available");
+    const current = bot.threadId === threadId;
+    if (task.resumeSeed || task.lastInstanceId || task.providerSessionBoundId || Object.keys(task.resumeCursors).length ||
+      (current && Object.keys(bot.resumeCursors).length)) {
+      task.resumeCursors = {};
+      delete task.resumeSeed;
+      delete task.lastInstanceId;
+      delete task.providerSessionBoundId;
+      if (current) bot.resumeCursors = {};
+      // A downgrade must never be able to resume a cursor older than the new head.
+      this.saveBots();
+    }
+    const mutations: SyncMutation[] = rows.map(value => ({ kind: "row", value }));
+    if (head !== undefined) mutations.push({ kind: "head", value: head });
+    this.beforeWrite(threadId);
+    this.persistThread(threadId, mutations, () => mdb.withMessageTransaction(db => {
+      mdb.applySyncedRows(threadId, rows, head, db);
+      commit(db);
+    }));
+    this.threads.delete(threadId);
+    this.foundOnDisk.delete(threadId);
   }
 
   private persistTask(task: TaskRecord | GroupTaskRecord): void {
@@ -1225,9 +1266,10 @@ export class Store {
     ).sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1))[0];
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "rank" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
+    const before = patch.rank ? { ...group } : undefined;
     const wasBusy = Boolean(group.busyBotId);
     const lead = group.defaultResponder;
     if (patch.unread === false) group.readAt = Date.now();
@@ -1251,7 +1293,12 @@ export class Store {
         this.removedLeads.delete(id);
       }
     }
-    this.saveGroups();
+    try {
+      this.saveGroups();
+    } catch (error) {
+      if (before) this.groups[this.groups.indexOf(group)] = before;
+      throw error;
+    }
     if (Object.prototype.hasOwnProperty.call(patch, "memberIds")) this.repairRoomTaskPacketOwners(group);
     this.emit({ type: "group", groupId: group.id });
     return group;
@@ -1374,10 +1421,7 @@ export class Store {
   toggleReaction(threadId: string, messageId: string, emoji: string, by: string): Message | null {
     const existing = this.messagesFor(threadId).find((m) => m.id === messageId);
     if (!existing) return null;
-    const reactions = existing.reactions ?? [];
-    const at = reactions.findIndex((r) => r.emoji === emoji && r.by === by);
-    const next = at >= 0 ? reactions.filter((_, i) => i !== at) : [...reactions, { emoji, by }];
-    return this.patchMessage(threadId, messageId, { reactions: next.length ? next : undefined });
+    return this.patchMessage(threadId, messageId, { reactions: toggledReactions(existing.reactions, emoji, by) });
   }
 
   private thread(threadId: string): ThreadState {
@@ -1902,14 +1946,20 @@ export class Store {
     // earlier chat lines from re-remembering the folder on a later turn.
     const clearingCwd = Object.prototype.hasOwnProperty.call(patch, "cwd") && patch.cwd == null;
     if (patch.unread === false) bot.readAt = Date.now();
+    const before = patch.rank ? { ...bot } : undefined;
     Object.assign(bot, patch);
     if (clearingCwd) {
       delete bot.cwd;
       delete bot.lastProjectCwd;
       bot.projectFolderClearedAt = Date.now();
     }
-    if (opts.soon) this.saveBotsSoon();
-    else this.saveBots();
+    try {
+      if (opts.soon) this.saveBotsSoon();
+      else this.saveBots();
+    } catch (error) {
+      if (before) this.bots[this.bots.indexOf(bot)] = before;
+      throw error;
+    }
     this.emit({ type: "bot", botId: id });
     return bot;
   }
@@ -2490,7 +2540,7 @@ export class Store {
     const { threadId } = task;
     const newest = (list: Message[], floor: number) => list.reduce((max, m) => Math.max(max, m.at), floor);
     const current = bot.threadId;
-    const empty = this.messagesFor(current).length === 0;
+    const empty = this.messagesFor(current).length === 0 && savedChatAt(DATA_DIR, current) === null;
     const followed = follow && !bot.busy && current !== threadId
       && (empty || newest(messages, -Infinity) > newest(this.messagesFor(current), this.activeTask(botId)?.createdAt ?? 0));
     const t = this.thread(threadId);
@@ -2631,14 +2681,14 @@ export class Store {
     let newest: { threadId: string; at: number } | null = null;
     for (const task of bot.tasks) {
       if (skip.has(task.threadId)) continue;
-      const at = mdb.lastMessageAt(task.threadId);
+      const at = mdb.lastMessageAt(task.threadId) ?? savedChatAt(DATA_DIR, task.threadId);
       if (at !== null && (!newest || at > newest.at)) newest = { threadId: task.threadId, at };
     }
     if (!newest || newest.threadId === current) return false;
     const task = this.taskByThread(botId, newest.threadId)!;
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
-    if (!skip.has(current) && mdb.lastMessageAt(current) === null) {
+    if (!skip.has(current) && mdb.lastMessageAt(current) === null && savedChatAt(DATA_DIR, current) === null) {
       bot.tasks = bot.tasks.filter((candidate) => candidate.threadId !== current);
       this.deleteThreadRecord(current);
     }

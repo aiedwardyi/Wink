@@ -1,5 +1,7 @@
 import { chmod, lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { Arch } from "electron-builder";
+import { packageChat } from "./prepare-chat.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 import {
   executableTarget,
@@ -113,6 +115,7 @@ export default async function afterPack(context) {
   await validateCloudflared(resources, context.electronPlatformName, Boolean(context.packager));
   await validateNodePtyConpty(resources, context.electronPlatformName, Boolean(context.packager));
   await validateMacLocales(resources, context.electronPlatformName, Boolean(context.packager));
+  if (context.packager) await packageChat(resources, context.electronPlatformName, Arch[context.arch]);
 
   if (context.electronPlatformName !== "linux") return;
 

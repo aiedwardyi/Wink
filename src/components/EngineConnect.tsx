@@ -1,12 +1,15 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { Check } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
+import { cn } from "@/lib/cn";
+import { SETUP_ACTION } from "./SignInStep";
+import { ROW_BUTTON } from "./SettingsPrimitives";
 import type { InstanceInfo } from "@/state/store";
 import { claudeNeedsNewerMac, firstLaunchConnectInstances, supportedForSetup } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, guidedInstall, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
@@ -68,7 +71,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
 
   const install = async (instance: InstanceInfo) => {
     const id = instance.instanceId;
-    if (busy[id]) return;
+    if (busy[id] || (guidedInstall(instance) && installing(instance))) return;
     const command = installCommandFor(instance.install, instance.installHost);
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
@@ -116,9 +119,10 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
     const supersededPaste = macInstall && lastPaste && !pasteStatus;
     const working = !supersededPaste && installing(instance);
     const failed = !supersededPaste && !installed && attempt?.failed;
+    const inProgress = working && guidedInstall(instance);
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
       : installed ? signing[instance.instanceId] ? t("engines.finishInBrowser") : t("engineConnect.signIn", { name: instance.displayName })
-        : working ? t("engineConnect.openAgain")
+        : inProgress ? t("engines.installing") : working ? t("engineConnect.openAgain")
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });
     const accountKey = ACCOUNTS.get(instance.driverKind);
@@ -137,15 +141,23 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
       </div>;
     }
     const buttonClassName = `${rowClassName} hover:bg-control disabled:cursor-default`;
-    const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}</span>;
-    const content = featured || working || failed ? <>{mark}{installName}{action}</> : <>
+    const mainAction = (featured || instance === primary[0] || failed) && !working;
+    const action = <span className={cn(mainAction ? SETUP_ACTION : ROW_BUTTON, "ml-auto h-8 min-w-20 gap-1.5 font-semibold", !mainAction && "rounded-lg text-ink")}>
+      {inProgress && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+      {installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}
+    </span>;
+    const content = !ready && !checking && (featured || working || failed || (guidedInstall(instance) && !signing[instance.instanceId])) ? <>
+      {mark}<span className="min-w-0 break-words text-left">{installName}
+        {!featured && !installed && !working && !failed && accountKey && <span className="block text-[11.5px] font-normal text-ink-secondary">{t(accountKey)}</span>}
+      </span>{action}
+    </> : <>
       {mark}{label}
       <span className={secondaryClassName}>{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
     </>;
     // Signing in keeps the engine's name on the row, with that state's one action at the end.
     const named = (end: ReactNode) => <div className={rowClassName}>
       {mark}<span className="min-w-0 truncate">{instance.displayName}</span>
-      <span className="ml-auto flex shrink-0 items-center gap-3 text-[12.5px] font-semibold text-accent">{end}</span>
+      <span className="ml-auto flex shrink-0 items-center gap-2">{end}</span>
     </div>;
     const help = featured && !macCommand && (installed || instance.driverKind === "claudeAgent")
       && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
@@ -154,14 +166,14 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => {
         if (!engineReady(next)) return;
-        onVerified?.(next);
+        if (onVerified) onVerified(next);
+        else void onRefresh();
       }} />
-      // Launchers report spawn, not the window's end, so an open window never locks the button.
-      : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}
+      : <button type="button" disabled={Boolean(ready || checking || inProgress || busy[instance.instanceId])}
       onClick={() => void install(instance)} className={buttonClassName}>{content}</button>;
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
-      {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
+      {!installed && !inProgress && !failed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
       {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">
         {pasteStatus === "copied" ? `${t("engine.commandCopied")} ${t("engine.pasteAndEnter")}`
           : t(pasteStatus === "opened" ? "engine.pasteAndEnter" : "engineConnect.finish")}
@@ -178,7 +190,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
       <div className="flex flex-col gap-2">{others.map(row)}</div>
       {missing.length > 0 && <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
         <div ref={commandList} id={commandsId} data-engine-connect-commands className="mt-4 flex flex-col gap-2.5">
-          {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" showMacInstallNote={false} />)}
+          {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" copyOnly={guidedInstall(instance)} showMacInstallNote={false} />)}
         </div>
       </Fold>}
     </div>

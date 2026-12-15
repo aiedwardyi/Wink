@@ -1,10 +1,11 @@
 import type { MessageKey } from "./i18n-catalog.ts";
-import { parseWorkerLabel, workerRuns, type WorkerShownState } from "./worker-runs.ts";
+import { parseWorkerLabel, workerRuns, type WorkerRun, type WorkerShownState } from "./worker-runs.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
 /** An unresolved wait can have its own row without adding another pane. */
-export const openWorkerCount = (runs: readonly unknown[], panes?: ReadonlySet<string> | null): number => panes?.size ?? runs.length;
+export const openWorkerCount = (runs: readonly { run?: WorkerRun; state: WorkerShownState }[], panes?: ReadonlySet<string> | null): number =>
+  runs.some(({ run }) => run?.keepInList) ? runs.length : panes?.size ?? runs.length;
 
 function workerStatusText(runs: readonly { state: WorkerShownState }[], t: Translate): string {
   if (!runs.some(({ state }) => state === "working" || state === "waiting")) return "";

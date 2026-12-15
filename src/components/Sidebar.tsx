@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Archive,
@@ -92,7 +92,9 @@ import {
   moveSidebarItem,
   moveSidebarItemWithinTier,
   normalizeSidebarOrder,
-  orderedSidebarItems,
+  sidebarOrderFor,
+  sidebarDropPatches,
+  dropRanks,
   partitionSidebarItemKeys,
   sectionIdFor,
   sidebarPriorityFor,
@@ -616,7 +618,7 @@ export function Sidebar({
   onUnfold?: () => void;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useSidebarRooms();
+  const { state, dispatch, originalRank } = useSidebarRooms();
   const profile = shownProfile(state);
   const { capabilities } = useDesktopCapabilities();
   const showPhone = showSidebarPhone() && phoneSettingsAvailable(capabilities.host);
@@ -625,7 +627,12 @@ export function Sidebar({
   const [deleteTarget, setDeleteTarget] = useState<Bot | null>(null);
   const [drag, setDrag] = useState<{ kind: SidebarItemKind; from: string; over: string | null } | null>(null);
   const [itemSectionDropTarget, setItemSectionDropTarget] = useState<string | null>(null);
-  const [sidebarOrder, setSidebarOrder] = useState<SidebarOrder>(() => loadSidebarOrder());
+  const [localOrder, setSidebarOrder] = useState<SidebarOrder>(() => loadSidebarOrder());
+  const { bots, groups, sectionRanks, createdSections } = state;
+  const sidebarOrder = useMemo(
+    () => sidebarOrderFor({ bots, groups, sectionRanks, createdSections }, localOrder),
+    [bots, groups, sectionRanks, createdSections, localOrder],
+  );
   const sidebarOrderRef = useRef(sidebarOrder);
   sidebarOrderRef.current = sidebarOrder;
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
@@ -641,7 +648,7 @@ export function Sidebar({
   const [plusOpen, setPlusOpen] = useState(false);
   useEffect(() => { if (plusOpen) trackScreen("new-menu"); }, [plusOpen]);
   const [pendingSections, setPendingSections] = useState(loadExtraSections);
-  const { createdSections, hydrated, snapshots } = state;
+  const { hydrated, snapshots } = state;
   const extraSections = [...new Set([...pendingSections, ...createdSections])].slice(0, CREATED_SECTION_LIMIT);
   useEffect(() => {
     if (!hydrated || !pendingSections.length) return;
@@ -1241,7 +1248,7 @@ export function Sidebar({
   ]);
   const orderedKeysBySection: Record<string, string[]> = {};
   for (const id of allSectionIds) {
-    const keys = orderedSidebarItems(naturalItemsBySection[id] ?? [], currentSidebarOrder.itemOrder[id] ?? []);
+    const keys = currentSidebarOrder.itemOrder[id] ?? [];
     orderedKeysBySection[id] = keys.filter((key) => matchingKeys.has(key));
   }
   const priorityByKey: Record<string, SidebarPriority | null> = {};
@@ -1302,8 +1309,6 @@ export function Sidebar({
     setCollapsedSections(new Set(known));
     saveCollapsedSections(known);
   };
-  const currentItemOrder = () =>
-    normalizeSidebarOrder(sidebarOrderRef.current, allSectionIds, naturalItemsBySection).itemOrder;
   const commitSidebarOrder = (
     candidate: SidebarOrder,
     presentItems: Readonly<Record<string, readonly string[]>> = naturalItemsBySection,
@@ -1314,6 +1319,12 @@ export function Sidebar({
     sidebarOrderRef.current = next;
     setSidebarOrder(next);
     saveSidebarOrder(next);
+  };
+  const rankSection = (id: string, keys: string[]) => {
+    if (!state.sectionRanks || !state.sidebarHostId) return;
+    for (const [key, rank] of Object.entries(dropRanks(keys, id, state.sectionRanks))) {
+      dispatch({ type: "sectionRank", id: key, rank });
+    }
   };
   const createSection = (rawName: string) => {
     const name = rawName.trim();
@@ -1330,13 +1341,15 @@ export function Sidebar({
       naturalItemsBySection,
       present,
     );
+    rankSection(id, sidebarOrderRef.current.sectionOrder);
     setNewSectionOpen(false);
     setNewSectionName("");
     setPlusOpen(false);
   };
   const sectionLabel = (id: string) => id === UNASSIGNED_SECTION_ID ? t("chrome.unassigned") : userSectionName(id) ?? id;
-  const commitSectionOrder = (visibleOrder: string[]) => {
+  const commitSectionOrder = (id: string, visibleOrder: string[]) => {
     if (!sectionsReorderable) return;
+    rankSection(id, visibleOrder);
     commitSidebarOrder({ ...sidebarOrderRef.current, sectionOrder: visibleOrder });
   };
   const announceSectionPosition = (id: string, visibleOrder: string[]) => {
@@ -1348,7 +1361,7 @@ export function Sidebar({
   const moveSidebarSection = (id: string, direction: -1 | 1) => {
     const next = moveSection(sectionIds, id, direction);
     if (sameSectionOrder(next, sectionIds)) return;
-    commitSectionOrder(next);
+    commitSectionOrder(id, next);
     announceSectionPosition(id, next);
   };
   const resetSectionDrag = () => {
@@ -1390,7 +1403,7 @@ export function Sidebar({
     if (from && over) {
       const next = placeSection(sectionIds, from, over.id, over.place);
       if (!sameSectionOrder(next, sectionIds)) {
-        commitSectionOrder(next);
+        commitSectionOrder(from, next);
         announceSectionPosition(from, next);
       }
     }
@@ -1404,7 +1417,7 @@ export function Sidebar({
     const fromPriority = priorityByKey[from.key];
     const toPriority = priorityByKey[to.key];
     if (fromPriority !== toPriority || (fromPriority && from.sectionId !== to.sectionId)) return null;
-    const itemOrder = currentItemOrder();
+    const itemOrder = currentSidebarOrder.itemOrder;
     const targetKeys = itemOrder[to.sectionId] ?? [];
     const targetIndex = targetKeys.indexOf(to.key);
     if (targetIndex < 0) return null;
@@ -1444,11 +1457,16 @@ export function Sidebar({
       presentItems[drop.targetSectionId] = [...(presentItems[drop.targetSectionId] ?? []), from.key];
     }
     commitSidebarOrder({ ...sidebarOrderRef.current, itemOrder: drop.itemOrder }, presentItems);
-    if (from.sectionId === drop.targetSectionId) return;
-    const section = drop.targetSectionId === UNASSIGNED_SECTION_ID ? "" : userSectionName(drop.targetSectionId) ?? "";
-    if (from.kind === "bot") dispatch({ type: "updateBot", botId: from.id, patch: { section } });
-    else dispatch({ type: "patchGroup", groupId: from.id, patch: { section } });
-    setReorderAnnouncement(`${from.name} moved to ${sectionLabel(drop.targetSectionId)}`);
+    const moved = from.sectionId !== drop.targetSectionId;
+    const section = userSectionName(drop.targetSectionId) ?? "";
+    const tier = drop.itemOrder[drop.targetSectionId]!.filter((key) => priorityByKey[key] === priorityByKey[fromKey]);
+    for (const [key, patch] of sidebarDropPatches(state, tier, fromKey, moved ? section : undefined, originalRank?.(fromKey))) {
+      const item = itemByKey.get(key);
+      if (!item) continue;
+      if (item.kind === "bot") dispatch({ type: "updateBot", botId: item.id, patch });
+      else dispatch({ type: "patchGroup", groupId: item.id, patch });
+    }
+    if (moved) setReorderAnnouncement(`${from.name} moved to ${sectionLabel(drop.targetSectionId)}`);
   };
   const canDropItemInSection = (id: string) => {
     if (!rowsReorderable || !drag) return false;
@@ -1481,7 +1499,7 @@ export function Sidebar({
       resetRowDrag();
       return;
     }
-    const itemOrder = moveSidebarItem(currentItemOrder(), from.sectionId, id, from.key, undefined, "end");
+    const itemOrder = moveSidebarItem(currentSidebarOrder.itemOrder, from.sectionId, id, from.key, undefined, "end");
     applyItemDrop({ from, itemOrder, targetSectionId: id }, from.key);
   };
   const isSidebarRowEvent = (event: React.DragEvent<HTMLDivElement>) => {
@@ -1507,7 +1525,7 @@ export function Sidebar({
     if (!rowsReorderable) return;
     const item = itemByKey.get(key);
     if (!item) return;
-    const itemOrder = currentItemOrder();
+    const itemOrder = currentSidebarOrder.itemOrder;
     const priority = priorityByKey[item.key];
     const keys = (itemOrder[item.sectionId] ?? []).filter((candidateKey) =>
       (priorityByKey[candidateKey] ?? null) === (priority ?? null),

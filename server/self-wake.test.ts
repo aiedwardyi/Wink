@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CommsCallers } from "./comms-caller.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 
 import { RoutineManager, type RoutineManagerOptions } from "./routines.ts";
 import { cancelWake, setWake, WAKE_MAX_PENDING } from "./self-wake.ts";
+import { relayAvailable } from "./phone-relay/mode.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -52,6 +53,33 @@ const wake = (h: ReturnType<typeof harness>, at: string, note = "resume the depl
   setWake(h.manager, { botId, threadId, at, note }, START);
 
 describe("self-wake", () => {
+  it("keeps schedules, wake delivery and phone relay on in regular Wink", async () => {
+    vi.stubEnv("WINK_PREVIEW", undefined);
+    try {
+      expect(relayAvailable({})).toBe(true);
+      expect(relayAvailable({ WINK_PREVIEW: "1" })).toBe(false);
+      const h = harness();
+      const at = START + 5 * 60_000;
+      expect(wake(h, iso(at))).toMatchObject({ ok: true });
+      h.setNow(at);
+      await h.manager.tick();
+      expect(h.fired).toMatchObject([{ botId: "bot-1", threadId: "chat-7" }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("is refused in Wink Preview, which never rings a schedule", () => {
+    vi.stubEnv("WINK_PREVIEW", "1");
+    try {
+      const h = harness();
+      expect(wake(h, iso(START + 5 * 60_000))).toMatchObject({ ok: false, error: expect.stringContaining("Wink Preview") });
+      expect(h.manager.listRoutines()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("validates the time window, the offset and the note", () => {
     const h = harness();
     expect(wake(h, iso(START + 30_000))).toMatchObject({ ok: false });

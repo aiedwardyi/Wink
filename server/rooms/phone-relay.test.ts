@@ -63,7 +63,12 @@ function app(deps: Record<string, unknown>) {
   expect(create).toBeDefined();
   const code = `async function serve(req, res) { let m; ${[...texts.slice(start, end), ...wanted, create, ...texts.slice(messages, messages + 2)].join("\n")} res.writeHead(404).end(); }`;
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(deps), `${js}\nreturn serve;`)(...Object.values(deps)) as (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  const serve = new Function(...Object.keys(deps), `${js}\nreturn serve;`)(...Object.values(deps)) as (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  // The server's catch is not extracted: answer now and rethrow so the run names a missing dep.
+  return (req: IncomingMessage, res: ServerResponse) => serve(req, res).catch((error: unknown) => {
+    res.writeHead(500).end(String(error));
+    throw error;
+  });
 }
 
 let r: Rig;
@@ -134,7 +139,7 @@ beforeAll(async () => {
     traceOpenBots: () => {}, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
     publicBotRecord: (bot: unknown) => bot, messagePage: (id: string) => ({ messages: store.messagesFor(id) }), publicGroupState: (group: unknown) => group,
     computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
-    createdSections: [],
+    createdSections: [], profileSyncSettings: { deviceId: "pc-host" }, sidebarRanks: { ranks: {} },
     groupRoutes: createGroupRoutes({ store, publicGroupState: (group: GroupRecord) => group } as unknown as Parameters<typeof createGroupRoutes>[0]),
     threadRoutes: createThreadRoutes({ store, dataDir: DATA_DIR, threadSyncGate: { enabled: false }, pullSyncedThread: () => {}, DEFAULT_PAGE: 200,
       pageSize: () => undefined, messagePage: (id: string) => ({ messages: store.messagesFor(id) }),

@@ -13,6 +13,12 @@ interface ReactionMark {
   by: string;
 }
 
+export function toggledReactions(marks: ReactionMark[] = [], emoji: string, by: string) {
+  const at = marks.findIndex(mark => mark.emoji === emoji && mark.by === by);
+  const next = at >= 0 ? marks.filter((_, i) => i !== at) : [...marks, { emoji, by }];
+  return next.length ? next : undefined;
+}
+
 export interface ReactionMessage {
   id: string;
   text?: string;

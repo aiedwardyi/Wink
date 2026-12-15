@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { roomAuthorIsMine } from "../../shared/room-routing";
 
 import { useI18n } from "@/lib/i18n";
@@ -14,9 +14,12 @@ import { GroupListItem } from "./SidebarConversations";
 
 export function useSidebarRooms() {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch, originalRank } = useStore();
   const rooms = useJoinedRooms();
   const [layout, setLayout] = useState(loadJoinedRoomLayout);
+  // One drop can patch several joined rooms before the next render.
+  const latest = useRef(layout);
+  latest.current = layout;
   useEffect(() => {
     for (const room of rooms) {
       if (layout[room.roomId]?.pinned !== undefined) bindLegacyPin(room.roomId, room.me.id);
@@ -50,7 +53,8 @@ export function useSidebarRooms() {
       pinned: loadJoinedRoomPin(room.roomId, room.me.id, layout[room.roomId]?.pinned) ?? inherited,
     };
   }), [rooms, layout, t]);
-  const merged = useMemo(() => ({ ...state, groups: [...state.groups, ...groups] }), [state, groups]);
+  const allGroups = useMemo(() => [...state.groups, ...groups], [state.groups, groups]);
+  const merged = useMemo(() => ({ ...state, groups: allGroups }), [state, allGroups]);
   const patch = useCallback<typeof dispatch>((action) => {
     const id = action.type === "patchGroup" ? joinedRoomIdOf(action.groupId) : null;
     if (id && action.type === "patchGroup") {
@@ -59,13 +63,14 @@ export function useSidebarRooms() {
       const { pinned, ...patch } = action.patch;
       if (typeof pinned === "boolean") saveJoinedRoomPin(id, room.me.id, pinned);
       if (Object.keys(patch).length) {
-        const next = loadJoinedRoomLayout();
-        next[id] = { ...next[id], ...patch };
+        const next = { ...latest.current, [id]: { ...latest.current[id], ...patch } };
+        latest.current = next;
+        setLayout(next);
         saveJoinedRoomLayout(next);
       }
     } else dispatch(action);
   }, [rooms, dispatch]);
-  return { state: merged, dispatch: patch };
+  return { state: merged, dispatch: patch, originalRank };
 }
 
 export function SidebarGroupListItem(props: ComponentProps<typeof GroupListItem>) {

@@ -179,6 +179,8 @@ export interface GuestClientDeps {
   botChain?(roomId: string): number;
   alert?(alert: RoomAlert): void;
   https?: HttpsDeps;
+  /** Wink Preview: its seats are copies of this PC's, so it keeps history but never streams, posts or answers. */
+  readOnly?: boolean;
   /** Silence before a stream counts as dropped, and the reconnect backoff. */
   timing?: { silenceMs?: number; retryMs?: number; maxRetryMs?: number; alertMs?: number };
 }
@@ -250,7 +252,7 @@ export class GuestClient {
 
   /** Resumes every joined room's stream. Safe to call again. */
   start(): void {
-    if (this.started) return;
+    if (this.started || this.deps.readOnly) return;
     this.started = true;
     this.oldNames.clear();
     for (const room of joinedRooms()) if (room.status === "joined" && !this.syncs.has(room.roomId)) this.follow(room.roomId);
@@ -335,6 +337,7 @@ export class GuestClient {
 
   /** The whole join: the pasted code in, a synced room out. */
   async join(code: string): Promise<GuestResult<JoinedView>> {
+    if (this.deps.readOnly) return failed(409, "this room is read-only");
     if (this.changing.size) return failed(409, "room is busy");
     const own = this.deps.ownRoom?.(code);
     if (own) return { ...failed(409, "own-room"), groupId: own };
@@ -682,6 +685,7 @@ export class GuestClient {
   private async call(
     relayHost: string, method: "GET" | "POST", path: string, key: string | null, body?: string | Buffer | Readable, length?: string, timeoutMs = REQUEST_MS, picture?: { metadata: string; signal: AbortSignal },
   ): Promise<GuestResult<unknown>> {
+    if (this.deps.readOnly && method !== "GET") return failed(409, "this room is read-only");
     const headers: Record<string, string> = { host: relayHost, "x-orbit-room-files": "1", "x-orbit-room-media": "1", ...(method === "POST" ? { origin: `https://${relayHost}` } : {}) };
     if (key) {
       headers.authorization = `Bearer ${key}`;

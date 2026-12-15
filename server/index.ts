@@ -1,6 +1,12 @@
 // Wink server: the harness host. Clients hold no transports
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
+import { chatRuntime } from "./t3/platform.ts";
+import { recoverChatRecords } from "./t3/history.ts";
+import { chatLifecycle } from "./t3/lifecycle.ts";
+import { chatBranch } from "./chat-branches.mjs";
+import { chatCards } from "./t3/cards.ts";
+import { postedCard } from "../shared/chat-cards.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9,6 +15,8 @@ import { homedir, hostname as osHostname } from "node:os";
 import { extname, join } from "node:path";
 
 import { z } from "zod";
+import { createSidebarRanks } from "./sidebar-ranks.ts";
+import { rankSchema, seedRankSchema } from "../shared/sidebar-rank.ts";
 import {
   botAvatarChoiceSchema,
   botAvatarUrlFromStoredPath,
@@ -138,6 +146,8 @@ import { codexCredit, codexCreditRows } from "./codex-credit.ts";
 import { createCodexPromoStatus, refreshCodexPromo } from "./codex-promo.ts";
 import { clearCodexPromo } from "../electron/codex-promo.mjs";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
+import { claudeAccounts, codexAccounts } from "./t3/claude.ts";
+import { modelPickPatch } from "./pending-model.ts";
 import { createBotCalls } from "./bot-call.ts";
 import { BOARD_DIR, createBoard, projectIdOf } from "./board.ts";
 import { createBoardCalls, FORUM_HOLDS_FILE } from "./board-calls.ts";
@@ -233,7 +243,7 @@ import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, disca
 import { hasPeerWatch, watchPeerTurn, peerInputJoined, takePeerReplyStamp } from "./peer-takeover.ts";
 import { drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies, stripStrayUserTags } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
-import { waitForPeerReply, type AskReply } from "./ask-bot.ts";
+import { ASK_BOT_TIMEOUT_MS, askTimeoutText, waitForPeerReply, type AskReply } from "./ask-bot.ts";
 import {
   clearSendRunning,
   continueQueuedDrainIfIdle,
@@ -422,6 +432,7 @@ import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerCha
 import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
+import { isPreview } from "./preview-mode.ts";
 import { effectiveModelDial } from "./model-dial-default.ts";
 import { readErrorReportConsent, TeamSnags } from "./team-snags.ts";
 import { chiefSnagIds, postChiefNote, startTeamSnagOwner } from "./team-snags-owner.ts";
@@ -587,10 +598,15 @@ const accountNames = createAccountNames(DATA_DIR);
 accountNames.sync(accounts.list());
 // Before registry.load: a prewarmed engine child would inherit the token.
 const googleEnv = takeGoogleEnv(process.env);
+// Wink Preview's profile is a copy of this PC's: nothing here may act as this PC outside the app.
+const PREVIEW = isPreview();
 const crashOrigin = process.env.WINK_CRASH_REPORTS?.trim() || null;
 const crashCount = crashCounter({ origin: crashOrigin, project: process.env.WINK_CRASH_PROJECT?.trim() || null, key: () => (crashOrigin ? cfg.customKeys?.[new URL(crashOrigin).host] : null) });
 let profileSyncSettings: ProfileSyncSettings = loadProfileSyncSettings(DATA_DIR);
 let createdSections = loadCreatedSections(DATA_DIR);
+const sidebarRanks = createSidebarRanks(DATA_DIR, (sectionRanks) => {
+  broadcast({ kind: "bots.sections", createdSections: createdSections.map(({ name }) => name), sectionRanks });
+});
 const board = createBoard({
   dir: join(DATA_DIR, BOARD_DIR),
   pcId: () => profileSyncSettings.deviceId,
@@ -878,6 +894,30 @@ function askBotAndWait(
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
+  if (t3 && peer && !peer.channel?.hosted) {
+    if (peer.reservation) commit(peer.reservation);
+    const pending = t3.ask(targetBotId, message, peer.commsRoot, {
+      commsDepth: depth + 1, unattended: isUnattended(fromBotId), webReader: peer.reader,
+      transcriptText: peer.transcriptText, ...peerAttribution(peer.sender, peer.channel),
+    }).catch(() => ({ replied: false, text: "The bot could not start." }));
+    const taskId = peer.taskId;
+    if (!taskId) return pending;
+    return new Promise(resolve => {
+      let adopted = false;
+      const timer = setTimeout(() => {
+        adopted = true;
+        updateReceipt(taskId, { state: "running", status: "running" });
+        resolve({ replied: false, taskId, text: askTimeoutText(target.name, taskId) });
+      }, ASK_BOT_TIMEOUT_MS);
+      void pending.then(reply => {
+        clearTimeout(timer);
+        if (!adopted) return resolve(reply);
+        finishDelegatedTurn(commsBus, { channelId: peer.channel?.id, toBotId: targetBotId, taskId,
+          sourceThreadId: peer.sourceThreadId, sourceBotId: peer.sender.id, ask: true },
+          reply.replied, reply.text, reply.text);
+      });
+    });
+  }
   const threadId = target.threadId;
   if (peer) peerTurnSource.set(threadId, peer.sourceThreadId);
   const collected = peer ? peerReplies.start(threadId) : undefined;
@@ -1623,6 +1663,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   return {
     ...rest,
     ...botClears(bot),
+    ...(bot.rank && { rankId: profileSyncSettings.botMap[bot.id] ?? bot.id }),
     modelSelection: botAccounts.normalizeEffort(rest.modelSelection),
     // A stopped bot is not ready until its driver lets the thread go: a
     // client that reads `busy: false` sends immediately, and a send inside
@@ -1683,8 +1724,9 @@ function syncSectionId(section: string | undefined): string | null {
 function pruneProfileSyncSectionAliases(): void {
   const live = new Set(store.bots.map((bot) => sectionKey(bot.section)).filter(Boolean));
   for (const { name } of createdSections) live.add(name);
+  for (const group of store.groups) if (group.section) live.add(group.section);
   for (const key of Object.keys(profileSyncSettings.sectionMap)) {
-    if (!live.has(key)) delete profileSyncSettings.sectionMap[key];
+    if (!live.has(key) && !sidebarRanks.ranks["section:" + key]) delete profileSyncSettings.sectionMap[key];
   }
 }
 
@@ -1779,6 +1821,7 @@ function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unk
     ...(avatarAsset === undefined ? {} : { avatarAsset }),
     ...(bot.avatarCrop ? { avatarCrop: bot.avatarCrop } : {}),
     sectionId: syncSectionId(bot.section),
+    ...(bot.rank && { rank: bot.rank }),
     pinned: Boolean(bot.pinned),
     chiefOfStaff: Boolean(bot.chiefOfStaff),
     instanceId: selection.instanceId,
@@ -1806,6 +1849,7 @@ function localSectionChanges(): SyncEntityValues[] {
     if (assigned) assigned.changes.createdAt = createdAt;
     else sections.push({ entity: "section", entityId: id, changes: { name, createdAt } });
   }
+  sidebarRanks.addToSections(sections, [...store.groups.map((group) => group.section), ...Object.keys(profileSyncSettings.sectionMap)], syncSectionId);
   return sections;
 }
 
@@ -1897,7 +1941,9 @@ function publishProfileChanges(): number {
   let written = marks + rooms;
   for (const item of changed.flatMap((unsynced) => ownOpSyncChanges(publishableSyncChanges(synced, compatibleSyncChanges(synced, unsynced))))) {
     try {
-      writeSyncOperation(folder, record(item));
+      const operation = record(item);
+      if (item.changes.rank && seedRankSchema.safeParse(item.changes.rank).success) operation.recordedAt = 1;
+      writeSyncOperation(folder, operation);
     } catch (error) {
       console.warn(`bot sync: skipped ${item.entity} ${item.entityId}`, error);
       continue;
@@ -1946,6 +1992,7 @@ function applySyncedBotFields(
   if ("mascotExpression" in apply) patch.mascotExpression = apply.mascotExpression as BotRecord["mascotExpression"];
   if ("mascotStyle" in apply) patch.mascotStyle = apply.mascotStyle as BotRecord["mascotStyle"];
   if ("sectionId" in apply) patch.section = typeof apply.sectionId === "string" ? sectionNames.get(apply.sectionId) : undefined;
+  if ("rank" in apply) patch.rank = rankSchema.parse(apply.rank);
   if ("pinned" in apply) patch.pinned = apply.pinned === true;
   if ("chiefOfStaff" in apply) patch.chiefOfStaff = apply.chiefOfStaff === true;
   if ("approvePeerComms" in apply) patch.approvePeerComms = apply.approvePeerComms === true;
@@ -2111,6 +2158,7 @@ async function importProfileChanges(): Promise<void> {
       const local = store.bot(id);
       if (local?.chiefOfStaff) store.setChiefOfStaff(local.id, local.section);
     }
+    sidebarRanks.importSections(state, profileSyncSettings);
     for (const section of localSectionChanges()) {
       const remoteSection = state.sections[section.entityId];
       if (remoteSection) markImported(synced, "section", section.entityId, remoteSection, {}, section.changes);
@@ -2664,7 +2712,8 @@ const pcLoadReceipt = createPcLoadReceipts(DATA_DIR);
 const syncedDeviceFolder = () => profileSyncSettings.folder ?? googleSync.joinMirror();
 
 function publishDeviceRecord(removing?: string): boolean {
-  const folder = profileSyncSettings.folder;
+  // Preview shares this PC's device id, so it never lists itself as a second copy of this PC.
+  const folder = PREVIEW ? null : profileSyncSettings.folder;
   if (!folder) return false;
   try {
     const now = Date.now();
@@ -3929,6 +3978,7 @@ function playbookSession(botId: string): string {
   return JSON.stringify([botId, threadId, instanceId, cursor]);
 }
 const workerLaunch = createWorkerLaunch({
+  botAuto: id => store.bot(id)?.autoApprove === true,
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
   enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
@@ -5446,6 +5496,16 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
     const targetThreadId = store.bot(toBotId)?.threadId;
     const ask = findDelegationReceipt(taskId)?.kind === "ask" ? true : undefined;
     updateReceipt(taskId, { state: "running", status: "running" });
+    if (t3 && !channel?.hosted) {
+      if (reservation) commit(reservation);
+      void t3.ask(toBotId, text, root, { commsDepth, unattended: isUnattended(sourceBotId), transcriptText,
+        ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
+      }).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
+        finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask },
+          reply.replied, reply.text, reply.text);
+      });
+      return Promise.resolve();
+    }
     if (targetThreadId) watchDelegatedTurn(targetThreadId, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask, reply: peerReplies.start(targetThreadId) });
     let failureReported = false;
     const reportStartFailure = (error: unknown) => {
@@ -5771,7 +5831,7 @@ async function finalScreenFrame(botId: string): Promise<Frame | null> {
 }
 
 // ── turn dispatch (upstream ProviderCommandReactor, miniature) ──────────
-type StartTurnOptions = {
+export type StartTurnOptions = {
   limitWaitId?: string;
   commsDepth?: number;
   commsRoot?: string | null;
@@ -5874,6 +5934,7 @@ const DEFAULT_RULES = CORPUS_SEARCH_INSTRUCTIONS + CODE_FIX_INSTRUCTIONS + PLAIN
 
 /** Bot id to the thread its claimed start targets; activeThreadId is only set after preparation. */
 const turnStartClaims = new Map<string, string | undefined>();
+const privateWriters = new Map<string, string>();
 // A resolved turn's account hold belongs to the claim holder until its dispatcher takes it.
 const startingHolds = new Map<string, () => void>();
 function takeStartingHold(botId: string) {
@@ -5889,6 +5950,7 @@ function takeStartingHold(botId: string) {
  * has to come through here, or a turn started inside that gap is refused by
  * the driver after the harness has already committed a user message. */
 function threadHasLiveTurn(threadId: string): boolean {
+  if (privateWriters.size && privateWriters.get(store.botByThread(threadId)?.id ?? "") === threadId) return true;
   // A reload disposes the whole fleet before rebuilding it, so an instance
   // that drops out of this list has already killed the turn it owned — the
   // thread it held really is free by then.
@@ -5907,6 +5969,7 @@ const dispatchedThreads = new Map<string, string>();
 const roomLanes = createRoomLanes();
 store.holdThreads(function* () {
   yield* dispatchedThreads.values();
+  yield* privateWriters.values();
   yield* roomLanes.threads();
 });
 const laneHandoffs = createLaneHandoffs();
@@ -5926,6 +5989,7 @@ function liveDivertedThread(botId: string): string | undefined {
  * working on, or the thread being asked about is held by someone. Both
  * matter — one provider process per bot, and one turn per thread. */
 function botHasLiveTurn(botId: string, threadId?: string): boolean {
+  if (privateWriters.has(botId)) return true;
   if (threadId !== undefined && threadHasLiveTurn(threadId)) return true;
   if (liveDivertedThread(botId)) return true;
   const owned = dispatchedThreads.get(botId);
@@ -6027,7 +6091,17 @@ const taskResumes = new TaskResumeScheduler({
 // Reservations whose dispatch is in flight; the dispatch settles them, not startTurn.
 const dispatchingReservations = new Set<Reservation>();
 
-async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
+async function startTurn(botId: string, text: string, opts?: StartTurnOptions): Promise<StartedTurn> {
+  if (t3?.owns(botId, opts)) {
+    try {
+      const started = await t3.start(botId, text, opts);
+      if (opts?.reservation) commit(opts.reservation);
+      return started;
+    } catch (error) {
+      if (opts?.reservation) release(opts.reservation);
+      throw error;
+    }
+  }
   // a busy bot's read-only ask from a room this PC joined runs on its room lane, beside the bot's own turn
   if (opts?.lane && opts.readOnly && opts.threadId !== undefined && claimRoomLane(botId, opts.threadId)) return startRoomLaneTurn(botId, text, opts, opts.threadId);
   if (!tryClaimTurnStart(botId, opts?.threadId ?? store.bot(botId)?.threadId)) {
@@ -6107,6 +6181,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
 }
 
 async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOptions, lane = false) {
+  t3?.assertLegacy(botId, opts);
   const trace = currentTurnTrace();
   // a room lane's turn has its own Stop and starting hold, and leaves the bot's own turn state alone
   const turnKey = lane ? laneKey(botId) : botId;
@@ -7432,8 +7507,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           // the bot's own turn keeps its worker capture, as on the host's lane
           if (lane) return;
           workerTurns.capture(bot.id, threadId, live, input,
-            () => ownsSend() && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
-            { typed: turnStartedByUser(opts), foldedOwners, ownerChat: !notOwnerChats().has(threadId), opts });
+            () => ownsSend() && store.bot(bot.id)?.autoApprove === true);
         };
         const checkDispatch = (turnId?: string) => {
           if (!ownsSend() || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {
@@ -7647,6 +7721,10 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
 startupTiming.mark("boot.routines");
 /** Shared by the calendar, Stop and the scheduler. A preparing turn has no session yet. */
 async function interruptRoutineTurn(botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) {
+  if (t3?.owns(botId, { threadId, runOn })) {
+    await t3.interrupt(threadId, turnId);
+    return;
+  }
   const bot = store.bot(botId);
   if (!bot || (turnStartClaims.get(botId) ?? bot.activeThreadId) !== threadId) return;
   if (turnId && runningTurnIdByThread.get(threadId) !== turnId) return;
@@ -7779,9 +7857,6 @@ const sideThreads = sideThreadIds();
 for (const bot of store.bots) {
   if (!botHasActiveTurn(bot.id)) store.followNewestTask(bot.id, sideThreads);
 }
-startupTiming.mark("boot.routinesStart");
-routines.start();
-
 // Chat tools can prepare routine changes, but the harness applies them only
 // after the user confirms a durable card. Keeping this beside the scheduler
 // makes the card resolvable after an app restart without involving the model.
@@ -8128,6 +8203,7 @@ const guestClient: GuestClient = new GuestClient({
   botTurn: (roomId, id) => myRoomBotTurns.turn(roomId, id),
   botChain: (roomId) => myRoomBotTurns.chain(roomId),
   alert: roomAlert,
+  readOnly: PREVIEW,
 });
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") void myRoomBotTurns.settled(event.threadId, event.ok);
@@ -9525,6 +9601,81 @@ applyBrandLeadBot({
   applyProfile: botRoutes.applyProfile,
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
+const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
+  chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
+  root: DATA_DIR,
+  record: {
+    store, clientMessage, pull: pullSyncedThread,
+    settle: threadId => threadSyncGate.enabled ? syncHold.settle(threadId) : Promise.resolve(),
+    schedule: threadId => { if (!threadSyncGate.enabled && threadSyncTarget(threadId)) scheduleThreadUpload(threadId); },
+  },
+  writers: privateWriters, occupied: botHasActiveTurn, busyRejection,
+  ...chatCards(store, approvalBus, resolveAndSendRoutine),
+  restoreAccounts: () => startupTiming.waitFor("accounts"),
+  claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
+  codexAccounts: () => codexAccounts(cfg, accounts, botAccounts, registry),
+  pick(id, selection) {
+    const bot = store.bot(id)!;
+    if (!sameModelSelection(bot.pendingModelSelection ?? bot.modelSelection, selection)) limitWaits.cancel(id);
+    store.patchBot(id, modelPickPatch(bot, selection));
+  },
+  lookup(id, byThread) {
+    const bot = byThread ? store.botByThread(id) : store.bot(id);
+    if (!bot) return;
+    const threadId = byThread ? id : bot.threadId;
+    if (!ownerChats(bot, roomTaskThreads()).includes(threadId) || store.groupByThread(threadId) ||
+        routines?.listRuns().some(run => run.threadId === threadId && run.runOn === "cloud")) return;
+    const pinned = store.taskByThread(bot.id, threadId)?.cwd;
+    const cwd = (pinned === undefined ? bot.cwd ?? bot.lastProjectCwd : pinned) ?? ensureWorkspace(bot.id);
+    return { ...bot, threadId, cwd };
+  },
+  context({ id, cwd }) {
+    const bot = store.bot(id)!;
+    return projectFolderPrompt(cwd, ensureWorkspace(id)) + projectNotesPrompt(bot.projectNotes) +
+      aboutYouPrompt(id) + memorySystemPrompt(id, true, memoryNotesEnabled(cfg, bot));
+  },
+  pin: ({ id, threadId, cwd }) => store.pinTaskCwd(id, threadId, cwd),
+  integrations: (id, threadId, depth) => ({
+    agents: agentsIntegration(id, threadId, depth, !notOwnerChats().has(threadId)),
+    terminal: !store.bot(id) || store.bot(id)?.shareTerminalWithChat === false ? null : terminalIntegration(id),
+  }),
+  sent: (req, threadId) => usageStats.sent(threadId, req.headers["user-agent"], isLoopbackHost(req.headers.host)),
+  hosted: groupId => Boolean(store.group(groupId)?.hosted),
+  clientMessage,
+  publish: frame => broadcast(frame.message ? { ...frame, message: clientMessage(frame.message as Message) } : frame),
+  ...chatLifecycle({
+    store, routines, limitWaits, keepGoing, usageBoard, markUnattended, clearUnattended, resumePaneWakes, workerTurns,
+    busyRejection, routineSourceThread, notify, statsTurns, usageStats,
+    accountGeneration: id => registry.get(id)?.account?.generation ?? 0,
+    drain({ id, threadId }, turnId, ok) {
+      if (ok) drainDelegations(commsBus, approvalBus, threadId, runDelegatedTurn, id);
+      else discardDelegations(commsBus, threadId, id, turnId);
+      drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
+      drainQueuedSends();
+      paneWake.settled();
+      drainConnectorResumes();
+      drainSecretResumes();
+      setTimeout(() => void routines?.tick(), 0);
+    },
+  }),
+}) : undefined;
+if (t3) store.onChange(change => {
+  if ((change.type === "message" || change.type === "message.patch") && postedCard(change.message)) {
+    void t3.card(change.threadId, clientMessage(change.message)).catch(error => console.warn("Chat card unavailable", error.name));
+  }
+  if (change.type === "bot") t3.refreshRights(change.botId);
+  if (change.type === "bot.deleted" || (change.type === "bot" && store.bot(change.botId)?.shareTerminalWithChat === false)) {
+    t3.refresh(change.botId);
+  }
+  if (change.type === "message" && change.message.comm?.peer === "reply" && change.message.text && !change.imported) {
+    const { withBotId, withName, withColor } = change.message.comm;
+    t3.reply(change.threadId, change.message.id, { botId: withBotId, name: withName, color: withColor }, change.message.text);
+  }
+  if (change.type === "message" && !change.imported && (change.message.kind === "launch" ||
+      (change.message.kind === "note" && change.message.workerSessionId))) {
+    t3.launch(change.threadId, clientMessage(change.message));
+  }
+});
 const botChatRoutes = createBotChatRoutes({
   continuations: bus,
   liveDivertedThread,
@@ -9557,13 +9708,13 @@ const botChatRoutes = createBotChatRoutes({
   flushInterruptedTask,
   releaseInterruptedBot,
   onRoomLane,
-  beginOwnerSteer: workerTurns.beginOwnerSteer,
   clearUnattended,
   routines: routines!,
   busyResumeThreads,
   resumePaneWakes,
   drainQueuedSends,
   turnStartClaims,
+  privateWriter: id => privateWriters.get(id),
   botHasActiveTurn,
   taskResumes,
   startTurn,
@@ -9588,6 +9739,7 @@ const botChatRoutes = createBotChatRoutes({
   },
 });
 const threadRoutes = createThreadRoutes({
+  previewReaction: t3?.react,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   cfg,
   threadSyncGate,
@@ -9668,10 +9820,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     // Same pane-grant scheme as the mailbox; only panes on this PC call it.
     if (paneWebReadServes(method, path, relay, req.headers.host)) return await paneWebRead(req, res, url);
-    if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !credentials.phoneSession &&
-        !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
+    const signedIn = credentials.phoneSession || apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path);
+    if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !signedIn &&
+        !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
+    }
+    const branch = t3 && method === "POST" && /^\/api\/bots\/([\w-]+)\/branches$/.exec(path);
+    if (branch) return await chatBranch(req, res, branch[1], DATA_DIR, store, notOwnerChats);
+    if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
+        (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
+          (path.endsWith("/interrupt") ? t3.writer(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {
+      const owner = relay ? phone && phoneAccess.owner(phone.id) ? phone.id : undefined
+        : bootToken(req.headers.authorization) ? "desktop" : undefined;
+      return await t3.handle(req, res, url, owner);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;
     if (verifyRunId) return await verifySite.handleDecision(req, res, verifyRunId, { relay, phoneSession: credentials.phoneSession });
@@ -9980,7 +10142,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (bot.threadId !== threadId && !store.switchTask(bot.id, threadId, false)) {
         return json(res, 404, { error: "The wake chat is no longer available" });
       }
-      const page = tail
+      const saved = await t3?.page(threadId, MESSAGE_PAGE_MAX);
+      const page = saved ? { ...saved, messages: saved.messages.map(slimMessage) } : tail
         ? { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore }
         : messagePage(threadId, MESSAGE_PAGE_MAX);
       const frame = { ...publicBotRecord(bot), ...page, ...(page.hasMore ? permissionSnapshot(threadId, store.activeLeaf(threadId)) : {}) };
@@ -10277,6 +10440,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const [bots, groups] = await Promise.all([
         Promise.all(store.bots.map(async (bot) => {
           const record = publicBotRecord(bot);
+          const saved = await t3?.page(bot.threadId, limit);
+          if (saved) return { ...record, ...saved, messages: saved.messages.map(slimMessage) };
           return { ...record, ...(await page(bot, record.activeLeafId)) };
         })),
         Promise.all(store.groups.map(async (g) => ({ ...publicGroupState(g), ...(await page(g)) }))),
@@ -10285,6 +10450,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bots,
         groups,
         createdSections: sectionNames,
+        sidebarRank: 1,
+        sidebarHostId: profileSyncSettings.deviceId,
+        sectionRanks: sidebarRanks.ranks,
         computerControl: Object.fromEntries(
           store.bots.map((bot) => {
             const snapshot = computerControl.snapshot(bot.id);
@@ -10295,6 +10463,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         cursor,
         ...(store.botsFile === "unreadable" ? { botsUnreadable: true } : {}),
       });
+    }
+    if (method === "POST" && path === "/api/sidebar/seed") {
+      const seeded = sidebarRanks.seed(await readBody(req, 512 * 1024), store, (group, rank) =>
+        roomEdited(roomSyncHost(), { ...group, rank: undefined }, { rank }));
+      if (!seeded) return json(res, 400, { error: "Invalid sidebar ranks" });
+      scheduleProfilePublish();
+      return json(res, 200, { ok: true });
+    }
+    if (method === "PATCH" && path === "/api/bots/sections") {
+      if (!sidebarRanks.moveSection(await readBody(req, 1024))) return json(res, 400, { error: "Invalid section rank" });
+      scheduleProfilePublish();
+      return json(res, 200, { ok: true });
     }
     if (method === "POST" && path === "/api/bots/sections") {
       const body = await readBody(req, 64 * 1024);
@@ -10476,7 +10656,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     // emoji reactions — works on any thread (1:1 or room)
-    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/reactions$/);
+    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w.-]+)\/reactions$/);
     if (m && method === "POST") {
       return await threadRoutes.reaction(req, res, m);
     }
@@ -11251,7 +11431,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 };
 
 startupTiming.mark("boot.sync");
+if (t3) {
+  if (threadSyncGate.enabled) initializeThreadSyncV2();
+  await recoverChatRecords(DATA_DIR, { store });
+}
 startupTiming.measure("sync", syncAllThreads);
+// A due wake can dispatch synchronously, so chat routing and history must be ready first.
+startupTiming.mark("boot.routinesStart");
+routines.start();
 limitWaits.reconcile();
 void limitWaits.restoreLogins(id => registry.accountChecking(id) && registry.get(id)?.driverKind === "codex", startupTiming.waitFor("accounts"))
   .catch(error => console.error("limit-waits: account restoration failed", error));
@@ -11271,13 +11458,14 @@ const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (star
 void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
   const bot = openChat ? store.bot(openChat) : undefined;
   const instance = bot && !bot.busy ? botAccounts.instance(bot, bot.threadId) : null;
-  if (bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
+  if (!t3 && bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
 });
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
 const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => bot.busy), log: (line) => console.warn(line) });
-startTeamSnagOwner({
+// A claim moves a teammate's report to whichever install takes it first; regular Wink keeps them.
+if (!PREVIEW) startTeamSnagOwner({
   enrolledBase: () => phoneAccess.base(),
   baked: googleEnv.teamRelay,
   ownerHash: googleEnv.teamOwner,
@@ -11289,7 +11477,7 @@ startTeamSnagOwner({
   postedIds: () => chiefSnagIds(store),
   warn: (line) => console.warn(line),
 });
-startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => phoneAccess.base(), baked: googleEnv.teamRelay,
+if (!PREVIEW) startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => phoneAccess.base(), baked: googleEnv.teamRelay,
   owner: googleEnv.teamOwner, email: () => googleAccount.owner()?.email ?? null, tokens: googleAccount,
   ...reportOwnerPost(store, profileSyncSettings.deviceId, (botId, threadId) => paneWake.noteArrived(botId, threadId)), warn: (line) => console.warn(line) });
 // Wake timers die with the process; re-arm teachers whose stored notes are
@@ -11384,7 +11572,8 @@ hostShutdown = () => {
   memorySleep.dispose();
   accountRuntime.dispose();
   // a close saved just before quitting still reaches the bot's done log
-  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
+  const flushed = flushDoneLogAfter(registry.disposeAll());
+  void (t3 ? Promise.allSettled([flushed, t3.close()]) : flushed).finally(() => {
     store.flushSaves();
     process.exit(0);
   });
@@ -11392,3 +11581,4 @@ hostShutdown = () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, hostShutdown);
 }
+if (t3) process.on("message", message => { if (isUtilityShutdownMessage(message)) hostShutdown(); });

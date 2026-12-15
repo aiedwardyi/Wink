@@ -98,6 +98,7 @@ async function fixture(selection: ModelSelection) {
   const summaryBuild = createSummaryBuild({ store, sendInputs: async () => null, busy: () => false, userName: () => "User" });
   let epoch = 0;
   const turn = setup({
+    t3: undefined,
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,

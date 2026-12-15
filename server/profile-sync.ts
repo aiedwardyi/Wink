@@ -11,6 +11,7 @@ import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } f
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { CODEX_ASTRA, PREVIOUS_CODEX_ASTRA, savedModel } from "../shared/replaced-models.ts";
+import { rankSchema } from "../shared/sidebar-rank.ts";
 import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../shared/section-names.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
@@ -27,6 +28,7 @@ const COLOR = z.enum([
   "green", "blue", "red", "orange", "purple", "cyan", "pink", "yellow", "teal", "coral", "white", "black", "gray",
 ]);
 const portableBotChanges = z.object({
+  rank: rankSchema.optional(),
   name: z.string().trim().min(1).max(100).optional(),
   title: z.string().trim().max(200).optional(),
   description: z.string().trim().max(BOT_PROFILE_LIMITS.description).optional(),
@@ -51,6 +53,7 @@ const portableBotChanges = z.object({
   hidden: z.boolean().optional(),
 }).strict();
 const sectionChanges = z.object({
+  rank: rankSchema.optional(),
   name: z.string().trim().min(1).max(100).optional(),
   order: z.number().int().min(0).max(10_000).optional(),
   createdAt: z.number().int().positive().optional(),
@@ -65,6 +68,7 @@ const orderChanges = z.object({
 }).strict();
 // not strict: a later build adds a room field without a new extension
 const roomChanges = z.object({
+  rank: rankSchema.optional(),
   name: z.string().trim().min(1).max(100).optional(),
   createdAt: z.number().int().positive().optional(),
   threadId: ID.optional(),
@@ -312,7 +316,7 @@ function setField(
   const key = fieldKey(operation, field);
   const previous = state.fieldVersions[key];
   const sawPrior = previous ? operationSawPrior(operation, previous, appliedOrder) : false;
-  if (previous && !valueEqual(previous.value, value) && previous.deviceId !== operation.deviceId && !sawPrior) {
+  if (field !== "rank" && previous && !valueEqual(previous.value, value) && previous.deviceId !== operation.deviceId && !sawPrior) {
     const conflictId = `${key}:${previous.operationId}:${operation.operationId}`;
     if (!state.conflicts.some((conflict) => conflict.id === conflictId || conflict.id === `${key}:${operation.operationId}:${previous.operationId}`)) {
       const versions = [previous, { value, operationId: operation.operationId, deviceId: operation.deviceId, recordedAt: operation.recordedAt, sequence: operation.sequence }];
@@ -429,7 +433,7 @@ export function parseSyncOperationText(text: string): ProfileSyncOperation {
 }
 
 // Bot fields older builds reject travel in their own op, under an extension those builds never read.
-const OWN_OP_EXTENSIONS = { memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive" } as const;
+const OWN_OP_EXTENSIONS = { rank: "rank", memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive" } as const;
 
 function ownOpFields(changes: Record<string, unknown>) {
   return Object.entries(OWN_OP_EXTENSIONS).filter(([field]) => field in changes &&
@@ -439,12 +443,12 @@ function ownOpFields(changes: Record<string, unknown>) {
 export function syncOperationFileName(operation: ProfileSyncOperation): string {
   const safe = (value: string) => value.replace(/[^A-Za-z0-9._-]/g, "_");
   // Keep the extension lists in Drive mirror and Google sync aligned with this reader.
-  const own = operation.entity === "bot" ? ownOpFields(operation.changes ?? {})[0] : undefined;
+  const own = operation.entity === "bot" || operation.entity === "section" ? ownOpFields(operation.changes ?? {})[0] : undefined;
   const ext = operation.entity === "room" ? "room" : own?.[1] ?? "json";
   return `${String(operation.sequence).padStart(12, "0")}-${safe(operation.deviceId)}-${safe(operation.operationId)}.${ext}`;
 }
 
-const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|room)$/.test(name);
+const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|rank|room)$/.test(name);
 
 export function writeSyncOperation(folder: string, operation: ProfileSyncOperation): string {
   const parsed = parseSyncOperation(operation);
@@ -780,7 +784,7 @@ export function compatibleSyncChanges(synced: Record<string, string>, item: Sync
 
 /** Fields older builds reject travel separately so those builds can still read the rest. */
 export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
-  const own = item.entity === "bot" ? ownOpFields(item.changes).map(([field]) => field) : [];
+  const own = item.entity === "bot" || item.entity === "section" ? ownOpFields(item.changes).map(([field]) => field) : [];
   const rest = Object.fromEntries(Object.entries(item.changes).filter(([field]) => !own.includes(field)));
   return [rest, ...own.map((field) => ({ [field]: item.changes[field] }))]
     .filter((changes) => Object.keys(changes).length)
@@ -996,6 +1000,8 @@ export function planProfileImport(input: {
   const plan: ProfileImportPlan = { bots: [], remove: [], order: {} };
   let restored = false;
   for (const remote of Object.values(state.bots)) {
+    // The separate rank file can arrive before the bot it describes.
+    if (Object.keys(remote).every((key) => key === "id" || key === "rank")) continue;
     // a same-named unmapped bot was made separately; binding it by name would merge two bots
     const localId = localIdForSyncId(botMap, remote.id) ?? null;
     const live = localId !== null && byId.has(localId);

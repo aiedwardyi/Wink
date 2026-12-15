@@ -313,6 +313,24 @@ describe("first engine connection", () => {
     }
   });
 
+  it("gives the guided install one launch across the row and commands until detection", async () => {
+    instances[0]!.install!.login = { args: ["login"] };
+    await connect();
+    const row = host.querySelector('[data-engine-connect="claude"]')!;
+    await press(row);
+    await advance(11000);
+    await press(row);
+    await click("Show Commands");
+    const fallback = host.querySelector("[data-engine-connect-commands]")!.firstElementChild!;
+    await act(async () => [...fallback.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))?.click());
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(1);
+    instances[0]!.snapshot = { state: "available", authenticated: false };
+    await advance(5000);
+    expect(row.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(row.querySelector(".bg-accent")).not.toBeNull();
+    expect(host.querySelector("[data-engine-connect-primary]")!.hasAttribute("disabled")).toBe(true);
+  });
+
   it("polls every five seconds after a click and stops on installation, retaining sign-in and ready states", async () => {
     await connect();
     await advance(15000);

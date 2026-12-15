@@ -72,6 +72,9 @@ export interface SecretRequestCardData {
 }
 
 export interface Message {
+  helper?: import("../lib/helper-record.ts").HelperRecord;
+  paneEvents?: Message[];
+  trialSelection?: ModelSelection;
   verify?: import("../../shared/live-verify").VerifyCardData;
   id: string;
   role: "bot" | "user";
@@ -221,6 +224,7 @@ export interface Group {
   pinnedMessageId?: string;
   /** sidebar section heading this room is filed under (shared with bots) */
   section?: string;
+  rank?: string;
   pinned?: boolean;
   /** New user-created rooms remain in setup until Save or Skip. */
   setupCompletedAt?: number | null;
@@ -285,6 +289,7 @@ export interface ModelSelection {
  * provider session. The bot's threadId points at the active one. */
 export interface Task {
   threadId: string;
+  forkedFrom?: { threadId: string; messageId: string; mergedThrough?: string };
   title: string;
   createdAt: number;
   /** what this task has spent, banked once per settled turn */
@@ -333,6 +338,10 @@ export interface TaskUsage {
 }
 
 export interface Bot {
+  workerHistory?: Message[];
+  trialMessage?: string | null;
+  trialAccountId?: string | null;
+  turnStartedAt?: number;
   id: string;
   threadId: string;
   /** every context this bot has, newest first */
@@ -390,6 +399,8 @@ export interface Bot {
   hidden?: boolean;
   /** Sidebar section this bot renders under; absent = unsectioned. */
   section?: string;
+  rank?: string;
+  rankId?: string;
   /** the one message pinned to the top of this bot's active thread */
   pinnedMessageId?: string;
   /** This sidebar section's primary coordinator. */
@@ -507,7 +518,10 @@ export interface InstanceInfo {
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
   };
-  models: ModelCatalog;
+  models: Omit<ModelCatalog, "options"> & {
+    nativeCatalog?: boolean | "thread";
+    options: Array<ModelCatalog["options"][number] & { effortLevels?: readonly EffortLevel[] }>;
+  };
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;
@@ -558,6 +572,8 @@ export type AppSettingsSection =
   | "sync";
 
 export interface AppState {
+  /** Live chat selections are separate from the models used in groups. */
+  t3SidebarModels?: Record<string, { selection: ModelSelection; instance: InstanceInfo }>;
   bots: Bot[];
   groups: Group[];
   instances: InstanceInfo[];
@@ -601,6 +617,8 @@ export interface AppState {
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
   botsUnreadable: boolean;
   createdSections: string[];
+  sidebarHostId?: string;
+  sectionRanks?: Record<string, string>;
   error: string | null;
   /** A passing "it worked" line; never shown over an error, and never clears one. */
   notice?: { text: string } | null;
@@ -664,11 +682,14 @@ export type Action =
       groups: Group[];
       botsUnreadable?: boolean;
       createdSections?: string[];
+      sidebarHostId?: string;
+      sectionRanks?: Record<string, string>;
       computerControl?: Record<string, { held: boolean; helpReason: string | null }>;
       queued?: AppState["pendingQueued"];
       sidebarOrder: SidebarOrder;
     }
-  | { type: "createdSections"; names: string[] }
+  | { type: "createdSections"; names: string[]; sectionRanks?: Record<string, string> }
+  | { type: "sectionRank"; id: string; rank: string }
   | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number }
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
   | { type: "routinePatched"; routine: Routine }
@@ -710,7 +731,7 @@ export type Action =
   | {
       type: "patchGroup";
       groupId: string;
-      patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "pinned">>;
+      patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "rank" | "pinned">>;
     }
   | { type: "deleteGroup"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
@@ -801,6 +822,7 @@ export type Action =
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
+  | { type: "t3SidebarModel"; threadId: string; selection: ModelSelection; instance: InstanceInfo }
   | { type: "setModel"; botId: string; selection: ModelSelection; holdForSwitch?: boolean; onApplied?: (bot: Bot) => void; onFailure?: () => void }
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }

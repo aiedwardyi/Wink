@@ -11,6 +11,9 @@ export interface CachedSnapshot {
   bots: Bot[];
   groups: Group[];
   selectedId: string;
+  sidebarHostId?: string;
+  sectionRanks?: Record<string, string>;
+  createdSections?: string[];
   /** The model chip's engine icon; absent in older caches. */
   instances?: InstanceInfo[];
   /** The sidebar's own photo and name until the config answers. */

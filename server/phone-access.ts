@@ -34,7 +34,7 @@ import { APP_KEY_RE, APP_NONCE_RE, APP_PROOF_RE, GPAIR_CLEAR_COOKIE, PhoneGoogle
 import { realClock, type Clock } from "./phone-relay/clock.ts";
 import type { GoogleEnrollOptions, GoogleJoinResult } from "./phone-relay/google-enroll.ts";
 import type { PhoneRelay, PhoneRelayConfig, PhoneRelayEnrollOptions, PhoneRelayOptions } from "./phone-relay/index.ts";
-import { frontDoorHost, relayMode } from "./phone-relay/mode.ts";
+import { frontDoorHost, relayAvailable, relayMode } from "./phone-relay/mode.ts";
 import { relayDir } from "./phone-relay/store.ts";
 import { isRelayRequest } from "./phone-relay/via.ts";
 import { parseJson } from "./schema.ts";
@@ -149,7 +149,7 @@ const HANDLED: RelayGate = { handled: true };
 
 /** GET /api/phone-relay/status: the section 7 status plus what Settings needs. Never keys, tickets or invites. */
 export interface PhoneAccessStatus extends PhoneRelayStatus {
-  /** False when ORBIT_RELAY=0: Settings shows nothing, not even the setup card. */
+  /** False when ORBIT_RELAY=0 or in Wink Preview: Settings shows nothing, not even the setup card. */
   available: boolean;
   configured: boolean;
   /** The configured relay base domain. */
@@ -409,7 +409,7 @@ export class PhoneAccess {
 
   private describe(): PhoneAccessStatus {
     const config = this.options.config() ?? {};
-    const available = this.options.env.ORBIT_RELAY !== "0";
+    const available = relayAvailable(this.options.env);
     const base = relayHost(config.base);
     const configured = Boolean(base) && available;
     const status = this.status();
@@ -549,7 +549,7 @@ export class PhoneAccess {
   }
 
   /** Checked against this PC's account now, so a later sign-out or account change ends it. */
-  private owner(id: string): boolean {
+  owner(id: string): boolean {
     return this.phones.owner(id, this.options.google?.sub());
   }
 
@@ -771,7 +771,7 @@ export class PhoneAccess {
     if (method === "POST" && path === "/api/phone-relay/setup") {
       const body = await readBody(req, setupBodySchema);
       if (!body) return reply(400, { error: "enter a setup code" });
-      if (this.options.env.ORBIT_RELAY === "0" || !this.options.saveSetup) return reply(409, { error: "phone access is turned off on this PC" });
+      if (!relayAvailable(this.options.env) || !this.options.saveSetup) return reply(409, { error: "phone access is turned off on this PC" });
       const code = parseSetupCode(body.code);
       if (!code.ok) return reply(400, { error: SETUP_ERROR[code.reason] });
       const current = this.describe().base;
@@ -793,7 +793,7 @@ export class PhoneAccess {
       const google = this.options.google;
       const current = this.describe().base;
       const base = current ?? this.options.teamBase ?? null;
-      if (this.options.env.ORBIT_RELAY === "0" || !this.options.saveSetup || !this.google || !google || !base) return reply(409, { error: "relay-unavailable" });
+      if (!relayAvailable(this.options.env) || !this.options.saveSetup || !this.google || !google || !base) return reply(409, { error: "relay-unavailable" });
       if (current && (await this.holdsTicket())) {
         return reply(409, { error: `this PC already uses the relay at ${current}` });
       }

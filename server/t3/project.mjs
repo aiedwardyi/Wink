@@ -1,0 +1,174 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { openT3 } from "../../lab/t3/runtime.mjs";
+import { bindLive } from "../../lab/t3/live/bind.mjs";
+import { Refusal } from "../../lab/t3/chat/chat.ts";
+import { redactSecretsInText } from "../redact.ts";
+import { inertMentions, typedByHost } from "../replies.ts";
+
+function handoff(messages) {
+  const lines = [];
+  let left = 32000;
+  for (let i = messages.length - 1; i >= 0 && left > 0; i--) {
+    const row = messages[i];
+    if (row.kind !== "text" || !row.text || row.stopped || row.from || row.guest || row.roomEcho || row.origin) continue;
+    if (row.role !== "bot" && !typedByHost(row)) continue;
+    const text = inertMentions(redactSecretsInText(row.text)).slice(-left);
+    lines.unshift({ role: row.role, text });
+    left -= text.length;
+  }
+  return lines.length ? "\n\nEarlier conversation in another folder, for reference only. Use the current folder.\n" + JSON.stringify(lines) : "";
+}
+
+export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot }) {
+  let runtime, binding, cwd, hooks, transfer, verify, settled, owner, screenEngine;
+  const retained = new Map();
+  function releaseAccounts() {
+    for (const release of retained.values()) release();
+    retained.clear();
+  }
+  function idle() {
+    releaseAccounts();
+    settled?.resolve();
+    settled = undefined;
+  }
+  async function close() {
+    try { await runtime?.close(); } finally {
+      runtime = undefined;
+      binding?.close();
+      binding = undefined;
+      idle();
+    }
+  }
+
+  async function attach(bot) {
+    if (runtime && cwd === bot.cwd) return;
+    if (runtime && snapshot().busy) throw new Refusal(409, "Chat changed");
+    await close();
+    cwd = bot.cwd;
+    const { threadId } = bot;
+    function attachThread(scope, projection, policy) {
+      bind(scope.t3ThreadId, bot.id, threadId, policy?.depth);
+      workers.attach(projection, scope);
+    }
+    const saved = store.binding();
+    function use(name) {
+      if (name && !/^[a-f0-9-]{36}$/.test(name)) throw new Error("Invalid chat binding");
+      const path = name ? join(folder, name) : folder;
+      if (name) mkdirSync(path, { recursive: true });
+      binding = bindLive({ root: path, dataDir: root, currentInstances: () => host().providers,
+        onResume: (projection, scope) => attachThread(scope, projection) });
+      binding.resume.canSelect = (instanceId, model, effort) => {
+        try { binding.select({ instanceId, model, effort }); return true; } catch { return false; }
+      };
+    }
+    let name = saved?.name;
+    if (saved && saved.cwd !== cwd) name = randomUUID();
+    use(name);
+    const live = {
+      ...hooks.live, ...binding, provider: {}, title: bot.name,
+      rights: rights && ((id, engine) => rights(id, current(), host().modes?.get(engine))),
+      onProject(projectId) {
+        // Older and copied profiles may only have the native project id.
+        const previous = binding.resume.registry.lookup(threadId);
+        if (previous && previous.projectId !== projectId) {
+          binding.close();
+          name = randomUUID();
+          use(name);
+          Object.assign(live, binding);
+        }
+        store.bind({ cwd, name });
+      },
+      onThread: attachThread,
+      beforeSend: () => verify(),
+      startServer: async () => server(host()),
+    };
+    function server(running) {
+      return { ...running, cwd, access: undefined, close: async () => {},
+        async renew(requested) {
+          const next = engine ? await engine(requested) : host();
+          return { ...server(next), ...await next.renew() };
+        },
+      };
+    }
+    try {
+      runtime = await (host().openT3 ?? openT3)({ ...hooks, live });
+      await runtime.resume(threadId);
+      transfer = name && !binding.receipts.hasBinding(threadId) ? handoff(snapshot().messages) : "";
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+
+  async function send(input, page) {
+    await attach(current());
+    const { engine } = input;
+    const selected = host().providers.find(p => p.instanceId === engine);
+    verify = () => {
+      if (current().cwd !== cwd || !selected) throw new Refusal(409, "Chat changed");
+      const driver = selected.driverKind;
+      if (host().route && ["codex", "claudeAgent"].includes(driver) && host().route({ ...input, engine: driver }) !== engine) {
+        throw new Refusal(409, "This account is unavailable or draining. Sign in again in Settings > Connections");
+      }
+    };
+    verify();
+    const running = host();
+    if (owner !== running) {
+      releaseAccounts();
+      owner = running;
+      void running.closed?.then(() => {
+        if (owner !== running) return;
+        owner = undefined;
+        releaseAccounts();
+      });
+    }
+    const release = running.retain?.(engine);
+    try {
+      const receipt = await runtime.send(input, page);
+      if (release) {
+        if (owner !== running || retained.has(engine)) release();
+        else retained.set(engine, release);
+      }
+      transfer = "";
+      return receipt;
+    } catch (error) {
+      release?.();
+      throw error;
+    }
+  }
+  return {
+    waitForProject() {
+      if (runtime && current().cwd !== cwd && snapshot().busy) return (settled ??= Promise.withResolvers()).promise;
+    },
+    async resume(threadId, initial) {
+      await engine?.();
+      await attach(current());
+      const scope = await runtime.resume(threadId, initial);
+      screenEngine = initial?.instanceId ?? screenEngine;
+      await runtime.refreshRights?.(threadId, screenEngine);
+      return scope;
+    },
+    idle, context() {
+      if (current().cwd !== cwd) throw new Refusal(409, "Chat changed");
+      return transfer;
+    },
+    transferred() { transfer = ""; },
+    refreshRights(instanceId) {
+      screenEngine = instanceId ?? screenEngine;
+      return runtime?.refreshRights?.(current().threadId, screenEngine);
+    },
+    approve: (...args) => runtime.approve(...args),
+    open(options) {
+      hooks = options;
+      return { send, close, scope: (...args) => runtime?.scope(...args), stop: (...args) => runtime.stop(...args),
+        async branch(...args) {
+          await engine?.();
+          await attach(current());
+          return runtime.branch(...args);
+        },
+      };
+    },
+  };
+}

@@ -21,6 +21,7 @@
   },
   "packageManager": "pnpm@10.33.0",
   "scripts": {
+    "postinstall": "node scripts/prepare-chat.mjs",
     "clean": "node scripts/clean.mjs",
     "lint": "node scripts/check-ui-kit.mjs && oxlint .",
     "check:contrast": "node scripts/check-contrast.mjs",
@@ -39,7 +40,8 @@
     "dev:desktop": "node scripts/prepare-cloudflared.mjs --current && node scripts/dev.mjs --desktop",
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json",
-    "test": "node scripts/test-floor.mjs && node scripts/check-skin-contrast.mjs && pnpm broker:test && pnpm test:updater && pnpm test:desktop-viewer && pnpm test:package-link && pnpm test:open-file && pnpm test:server-boot-probe && pnpm test:packaged-server && pnpm test:terminal && pnpm test:model-watch",
+    "test": "node scripts/test-floor.mjs && node scripts/check-skin-contrast.mjs && pnpm broker:test && pnpm test:updater && pnpm test:desktop-viewer && pnpm test:package-link && pnpm test:open-file && pnpm test:server-boot-probe && pnpm test:packaged-server && pnpm test:terminal && pnpm test:model-watch && pnpm test:chat",
+    "test:chat": "node -e \"require('node:fs').mkdirSync('.omb-scratch', { recursive: true })\" && node --test --test-concurrency=1 lab/t3/chat/bridge.test.ts lab/t3/chat/join.test.ts lab/t3/chat/live-chat.test.ts lab/t3/chat/paging.test.ts lab/t3/chat/reclaim.test.ts lab/t3/chat/shell-native.test.ts lab/t3/chat/view-changes.test.ts lab/t3/chat/workers.test.mjs lab/t3/runtime/control.test.mjs lab/t3/runtime/distribution.test.mjs lab/t3/runtime/link.test.mjs lab/t3/runtime/live-host.test.mjs lab/t3/runtime/profile-layout.test.mjs lab/t3/runtime/projection.test.mjs lab/t3/runtime/subscribe.test.mjs && node --test --test-concurrency=1 --test-name-pattern=\"^the provider strips|^the import has no startup|^the preload rejects|^rejects relative\" lab/t3/runtime/fixture-approval.test.mjs lab/t3/runtime/isolation.test.mjs lab/t3/runtime/runtime.test.mjs",
     "test:updater": "node --test electron/updater-coordinator.node-test.mjs electron/app-quit.node-test.mjs electron/update-channel.node-test.mjs electron/updater.node-test.mjs electron/error-reports.node-test.mjs electron/usage-stats.node-test.mjs electron/update-trace.node-test.mjs electron/update-error.node-test.mjs electron/installer-trace.node-test.mjs electron/close-guard.node-test.mjs",
     "test:desktop-viewer": "node --test electron/desktop-viewer.node-test.mjs electron/device-window.node-test.mjs electron/device-permissions.node-test.mjs electron/main-permissions.node-test.mjs electron/device-recovery.node-test.mjs electron/credential-migration.node-test.mjs electron/single-instance.node-test.mjs electron/linked-file-window.node-test.mjs electron/notify-aumid.node-test.mjs electron/notify-click.node-test.mjs electron/picker-background.node-test.mjs",
     "test:package-link": "node --test electron/package-link.node-test.mjs electron/packaging-identity.node-test.mjs electron/packaged-imports.node-test.mjs electron/utility-child.node-test.mjs electron/companion-policy.node-test.mjs electron/external-open.node-test.mjs electron/clipboard-image.node-test.mjs electron/preload.node-test.mjs",
@@ -67,6 +69,7 @@
     "package:prepare": "pnpm build && pnpm build:server && pnpm build:companion && pnpm build:updater && pnpm build:android-tools && pnpm build:cloudflared",
     "package:mac": "pnpm package:prepare && pnpm build:speech && pnpm build:cua && electron-builder --mac --publish never",
     "package:win": "pnpm package:prepare && electron-builder --win --publish never",
+    "package:win:t3": "pnpm build && pnpm build:server && pnpm build:companion && pnpm build:android-tools && pnpm build:cloudflared && electron-builder --config electron-builder-t3.mjs --win --x64 --publish never",
     "package:linux": "pnpm package:prepare && pnpm build:cua:linux && electron-builder --linux --x64 --publish never",
     "package:linux:offline": "pnpm package:prepare && pnpm build:cua:linux:offline && electron-builder --linux --x64 --publish never",
     "smoke:linux-package": "node scripts/run-linux-package-smoke.mjs",
@@ -81,6 +84,8 @@
   },
   "dependencies": {
     "@peculiar/x509": "1.14.3",
+    "@pierre/diffs": "1.7.0-beta.4",
+    "@pierre/trees": "1.0.0",
     "@trycua/cua-driver": "0.20.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "0.12.0",
@@ -102,6 +107,7 @@
     "remark-gfm": "^4.0.1",
     "shiki": "^4.4.3",
     "smol-toml": "1.9.1",
+    "t3": "0.1.16",
     "tailwind-merge": "^3.3.1",
     "yaml": "^2.9.0",
     "zod": "4.4.3"

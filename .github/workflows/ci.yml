@@ -214,6 +214,7 @@ jobs:
       - run: pnpm test:packaged-server
       - run: pnpm test:terminal
       - run: pnpm test:model-watch
+      - run: pnpm test:chat
 
   test:
     name: typecheck + test (Windows)
