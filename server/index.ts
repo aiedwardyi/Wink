@@ -9706,11 +9706,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/keep-going") {
         return await internalRoutes.setKeepGoing(req, res);
       }
-      // The ask_user tool: pins a question for the user without pausing the
-      // bot. Never sets waiting-on-you; the answer is the user's next message.
-      if (method === "POST" && path === "/api/internal/ask-user") {
-        return await internalRoutes.askUser(req, res);
-      }
       if (method === "POST" && path === "/api/internal/helper-jobs") {
         const id = z.string().regex(/^[\w-]{1,128}$/).optional();
         const body = z.object({ jobId: id, lookup: id, after: id, host: z.string().max(80).optional(), release: z.string().uuid().optional() }).strict().safeParse(await readBody(req));
@@ -9756,6 +9751,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const claimed = jobs.take(owner, jobId, run);
         pushRoomStatus(roomId);
         return json(res, 200, claimed ? { run } : { helpers: jobs.read(owner, jobId) });
+      }
+      // The ask_user tool: pins a question for the user without pausing the
+      // bot. Never sets waiting-on-you; the answer is the user's next message.
+      if (method === "POST" && path === "/api/internal/ask-user") {
+        return await internalRoutes.askUser(req, res);
       }
       // terminal_spawn: a display-only row in the bot's chat. Never a pane note, so no model sees it.
       if (method === "POST" && path === "/api/internal/launch-note") {
