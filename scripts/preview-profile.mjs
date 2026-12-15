@@ -3,28 +3,30 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile 
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 
-const optional = /^(?:cache|caches|logs|attachments|uploads)$/i;
+// Rebuilt, or never read by Preview: the Drive sync mirror, inspector and
+// diagnostic logs, and each engine's own session transcripts and caches.
+// Chats, bots, memory, notes, attachments, settings and sign-ins are copied.
+const rebuilt = /^(?:google-drive|native|events|diag|cache|caches|logs|decisions\.ndjson(?:\.\d+)?|lookup-log\.jsonl|[^\\/]+\.log)$/i;
+const engineRebuilt = /^accounts[\\/][^\\/]+[\\/](?:sessions|projects|file-history|shell-snapshots|session-env|cache|log|logs|tmp|\.tmp|marketplace-cache|(?:state[\\/])?(?:thread_history|logs)_\d+\.sqlite(?:-wal)?)$/i;
 const missing = error => {
   if (error.code !== "ENOENT") throw error;
 };
 
 async function inventory(root) {
   const files = [];
-  let bytes = 0;
   async function visit(folder) {
     for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
       const file = join(folder, entry.name);
+      if (rebuilt.test(file) || engineRebuilt.test(file)) continue;
       if (entry.isDirectory()) await visit(file);
       // Never carry a junction or symlink back to the original profile.
       if (!entry.isFile() || /\.(?:db|sqlite)-shm$/i.test(file)) continue;
       const stat = await lstat(join(root, file)).catch(missing);
-      if (!stat?.isFile()) continue;
-      bytes += stat.size;
-      files.push(file);
+      if (stat?.isFile()) files.push(file);
     }
   }
   await visit("");
-  return { bytes, files };
+  return files;
 }
 
 function inside(root, file) {
@@ -81,7 +83,7 @@ async function isolateSettings(stage, source, target) {
   }
 }
 
-export async function seedPreview(home, userData, limit = 2 * 1024 ** 3) {
+export async function seedPreview(home, userData) {
   const source = join(home, ".orbit");
   const target = join(userData, "data");
   const marker = join(userData, "preview-initialized");
@@ -97,9 +99,7 @@ export async function seedPreview(home, userData, limit = 2 * 1024 ** 3) {
   try {
     const regular = await lstat(source).catch(missing);
     if (regular?.isDirectory()) {
-      const { files, bytes } = await inventory(source);
-      for (const file of files) {
-        if (bytes > limit && (optional.test(file.split(sep)[0]) || /\.log$/i.test(file))) continue;
+      for (const file of await inventory(source)) {
         const output = join(stage, file);
         await mkdir(dirname(output), { recursive: true });
         // Read bytes with normal sharing, including SQLite WAL files. Opening

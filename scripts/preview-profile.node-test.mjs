@@ -48,13 +48,31 @@ test("first run copies a live WAL database and memory once, without following li
   }
 });
 
-test("large copies retain working data and redirect saved paths in the copy only", async t => {
+test("the copy leaves out rebuilt data, keeps the bot, chat and Memory, and redirects saved paths in the copy only", async t => {
   const { home, source, desktop, data, memory } = await fixture(t);
   const bots = JSON.stringify([{ cwd: join(source, "workspaces", "garden") }]);
   await writeFile(join(source, "bots.json"), bots);
   await writeFile(join(source, "profile-sync.json"), JSON.stringify({ folder: source }));
-  await seedPreview(home, desktop, 5);
-  assert.ok(!(await readdir(data)).includes("attachments"));
+  const db = new DatabaseSync(join(source, "messages.db"));
+  db.exec("CREATE TABLE chat(body); INSERT INTO chat VALUES ('hello')");
+  db.close();
+  const account = join(source, "accounts", "acct_1");
+  for (const folder of [join("google-drive", "pictures"), "native", "diag", join("accounts", "acct_1", "sessions", "2026"), join("accounts", "acct_1", "state")]) {
+    await mkdir(join(source, folder), { recursive: true });
+  }
+  await writeFile(join(source, "google-drive", "pictures", "large.png"), Buffer.alloc(8 * 1024 ** 2));
+  await writeFile(join(source, "native", "thread.ndjson"), "{}");
+  await writeFile(join(source, "decisions.ndjson.1"), "{}");
+  await writeFile(join(account, "sessions", "2026", "rollout.jsonl"), "{}");
+  await writeFile(join(account, "state", "thread_history_1.sqlite"), "");
+  await writeFile(join(account, "auth.json"), "{}");
+  await seedPreview(home, desktop);
+  assert.deepEqual((await readdir(data)).sort(), ["accounts", "attachments", "backup.json", "bots.json", "messages.db", "profile-sync.json", "workspaces"]);
+  assert.deepEqual(await readdir(join(data, "accounts", "acct_1")), ["auth.json"]);
+  const copied = new DatabaseSync(join(data, "messages.db"));
+  assert.equal(copied.prepare("SELECT body FROM chat").get().body, "hello");
+  copied.close();
+  assert.equal(await readFile(join(data, "attachments", "photo"), "utf8"), "picture");
   assert.equal(await readFile(join(data, memory), "utf8"), "one note");
   assert.equal(JSON.parse(await readFile(join(data, "bots.json")))[0].cwd, join(data, "workspaces", "garden"));
   assert.equal(JSON.parse(await readFile(join(data, "profile-sync.json"))).folder, null);
