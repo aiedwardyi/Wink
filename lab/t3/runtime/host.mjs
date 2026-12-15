@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { executable, verifyExecutable } from "./release.mjs";
@@ -246,6 +247,21 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
       });
     },
   };
+  // Adds a folder through the running engine, so a slow PC does not start the program once more.
+  async function addFolder(folder, renewed = false) {
+    const response = await fetch(origin + "/api/projects/mutate", {
+      method: "POST", headers: { ...authorization(), "content-type": "application/json" },
+      redirect: "error", signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ type: "project.create", commandId: randomUUID(), projectId: randomUUID(),
+        title: basename(folder) || folder, workspaceRoot: folder }),
+    });
+    if (response.status === 401 && !renewed) {
+      await renew();
+      return addFolder(folder, true);
+    }
+    if (!response.ok) throw new Error("T3 refused the folder with HTTP " + response.status);
+    return response.json();
+  }
   function close() {
     return closing ??= shutdown();
   }
@@ -293,7 +309,8 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
         if (info.pid !== server.child.pid || info.origin !== origin || info.serverVersion !== "0.1.16") {
           throw new Error("Unexpected T3 server identity");
         }
-        return { origin, token: client.token, readToken: observer.token, access, control, prepareControl, renew, close, closed: server.closed, cwd };
+        return { origin, token: client.token, readToken: observer.token, access, control, prepareControl, renew, close, closed: server.closed, cwd,
+          ...(web && { addFolder: folder => addFolder(folder) }) };
       }
       await delay(40);
     }

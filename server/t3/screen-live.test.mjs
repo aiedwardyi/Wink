@@ -226,6 +226,7 @@ test("a chat still opens when the account check fails", { timeout: 90000 }, asyn
   for (let i = 0; i < 2; i++) {
     const { status, text } = await local("/api/t3/screen?botId=one");
     assert.equal(status, 200, text + client.warnings.join("\n"));
+    assert.ok(JSON.parse(text).url, client.warnings.join("\n"));
   }
 });
 
@@ -234,8 +235,9 @@ test("a chat opens when another chat adds the same folder first", { timeout: 900
   client.bots[0].cwd = join(client.root, "data", "shared");
   await mkdir(client.bots[0].cwd);
   const local = (await clients(t, client.app))("desktop");
-  const { status } = await local("/api/t3/screen?botId=one");
+  const { status, text } = await local("/api/t3/screen?botId=one");
   assert.equal(status, 200, client.warnings.join("\n"));
+  assert.ok(JSON.parse(text).url, client.warnings.join("\n"));
 });
 
 test("a message reaches the bot with the file attached to it", { timeout: 90000 }, async t => {

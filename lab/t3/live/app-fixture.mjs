@@ -33,8 +33,8 @@ registerHooks({
       return { ...result, source };
     }
     if (url.endsWith("/lab/t3/runtime/folders.mjs")) {
-      return { ...result, source: replaced(result.source.toString(), "return await add(server, cwd);",
-        "if (globalThis.winkTestFolderTaken) await add(server, cwd);\n    return await add(server, cwd);") };
+      return { ...result, source: replaced(result.source.toString(), "return await addFolder(cwd);",
+        "if (globalThis.winkTestFolderTaken) await addFolder(cwd);\n    return await addFolder(cwd);") };
     }
     if (url.endsWith("/lab/t3/runtime/host.mjs")) {
       let source = result.source.toString().replace('"--ttl", "1h", ', "");
