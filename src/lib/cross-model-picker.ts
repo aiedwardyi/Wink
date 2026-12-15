@@ -67,7 +67,9 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
       return true;
     });
     let cells: PickerCell[];
-    if (instance.driverKind === "antigravityAgent") {
+    if (instance.models.nativeCatalog === "thread") {
+      cells = instance.models.options.map(option => ({ label: option.label, options: [option] }));
+    } else if (instance.driverKind === "antigravityAgent") {
       const grouped = new Map<string, { label: string; options: ModelOption[] }>();
       for (const [id, familyLabel] of GEMINI_4) grouped.set(id, { label: familyLabel, options: [] });
       for (const option of catalog) {

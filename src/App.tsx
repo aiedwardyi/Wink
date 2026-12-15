@@ -76,7 +76,7 @@ import { useUsageOrderSync } from "@/lib/usage-order";
 import { statsOnUnlessChosen, trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
 
-const BotChat = newChat ? lazy(() => import("@/components/T3Screen")) : ChatView;
+export const BotChat = newChat ? lazy(() => import("@/components/T3Screen")) : ChatView;
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const SettingsPanel = lazyView(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
 const RoomDetailsPanel = lazyView(() => import("@/components/RoomDetailsPanel").then((m) => ({ default: m.RoomDetailsPanel })));
