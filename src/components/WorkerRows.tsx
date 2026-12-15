@@ -18,6 +18,7 @@ import { sameModelSelection } from "../../shared/model-selection";
 import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot, workerJobs } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
+import { finishedWorker } from "@/lib/worker-state";
 import { openWorkerCount } from "@/lib/worker-status";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { compactSidebarModelLabel } from "./BotModelLine";
@@ -32,7 +33,10 @@ import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
-  starting: { key: "workers.starting", text: "text-accent", dot: "bg-accent", ink: "" },
+  starting: { key: "workers.starting", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
+  unknown: { key: "workers.unknown", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
+  helpers: { key: "workers.helpers", text: "text-warning", dot: "bg-warning", ink: "text-app" },
+  blocked: { key: "workers.blocked", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   working: { key: "workers.working", text: "text-accent", dot: "bg-accent", ink: "" },
   waiting: { key: "workers.waiting", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   failed: { key: "workers.failed", text: "text-danger", dot: "bg-danger", ink: "" },
@@ -68,9 +72,9 @@ export function WorkerMark({ provider, compact = false, small = false }: { provi
 function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   return (
     <span aria-hidden data-worker-mark className="flex size-3 shrink-0 items-center justify-center">
-      {state === "working" || state === "starting" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
-        : state === "ended" ? <span className="size-2 rounded-full border border-current" />
-        : state === "waiting" ? <span className="flex gap-0.5"><span className="h-2.5 w-0.5 bg-current" /><span className="h-2.5 w-0.5 bg-current" /></span>
+      {state === "working" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
+        : state === "ended" || state === "unknown" || state === "starting" ? <span className="size-2 rounded-full border border-current" />
+        : state === "waiting" || state === "helpers" || state === "blocked" ? <span className="flex gap-0.5"><span className="h-2.5 w-0.5 bg-current" /><span className="h-2.5 w-0.5 bg-current" /></span>
         : state === "failed" ? <AlertTriangle size={12} />
         : <Check size={12} />}
     </span>
@@ -145,7 +149,7 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
   // New chat leaves the transcript plain. In the Workers pane the list sets
   // the border width on the whole row, including any expanded record.
   const divider = !run.keepInList && "border-b border-hairline/40";
-  const finished = state === "done" || state === "failed" || state === "ended";
+  const finished = finishedWorker(state) || state === "ended";
   const where = finished ? "chat.launchRanIn" : live ? "chat.launchRunningIn" : "chat.launchFolder";
   return (
     <div data-worker-run={run.id} className={cn("flex w-full flex-col", run.keepInList && "border-hairline/40")}>
@@ -349,12 +353,18 @@ export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<str
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
-export const workerCounts = (listed: readonly ShownRun[]) => ({
-  working: listed.filter((shown) => shown.state === "working" || shown.state === "starting").length,
-  waiting: listed.filter((shown) => shown.state === "waiting").length,
-  failed: listed.filter((shown) => shown.state === "failed").length,
-  done: listed.filter((shown) => shown.state === "done").length,
-});
+export function workerStripLabel(listed: readonly ShownRun[], t: Translate) {
+  const counts = new Map<WorkerShownState, number>();
+  for (const { state } of listed) counts.set(state, (counts.get(state) ?? 0) + 1);
+  if (counts.has("starting") || counts.has("helpers") || counts.has("blocked") || counts.has("unknown")) {
+    const summary = [...counts].map(([state, count]) => t("workers.stateCount", { count, state: t(WORKER_STATUS[state].key) })).join(", ");
+    return t("workers.stateSummary", { summary });
+  }
+  return t("workers.stripAria", {
+    working: counts.get("working") ?? 0, waiting: counts.get("waiting") ?? 0,
+    failed: counts.get("failed") ?? 0, done: counts.get("done") ?? 0,
+  });
+}
 
 type SharedWorkerSource = WorkerSource & { rosterVersion: symbol };
 
@@ -750,7 +760,6 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
   }, [open]);
   if (!shown) return null;
   const first = listed[0];
-  const counts = workerCounts(listed);
   const count = openWorkerCount(listed, livePanes);
   const close = () => setOpen(false);
   return (
@@ -762,7 +771,7 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={t("workers.stripAria", counts)}
+        aria-label={workerStripLabel(listed, t)}
         title={t("workers.tooltip")}
         data-tip-key={shortcutLabel("workers")}
         className={cn("relative flex shrink-0 items-center whitespace-nowrap", className)}

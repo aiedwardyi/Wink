@@ -2165,11 +2165,15 @@ describe("Sidebar bot second line", () => {
   });
 
   it("says worker counts in the row and keeps terminal attention separate", async () => {
+    const active = (id: string, label: string) => ({
+      ...bot(id),
+      messages: [{ id: `launch-${id}`, at: 1, role: "bot", kind: "launch", text: `Launched ${label}\nSession: pane-${id}` }],
+    });
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (path: string) => path === "/api/bots?messages=200"
-        ? new Response(JSON.stringify({ bots: [bot("busy"), bot("solo"), bot("attention"), bot("idle")], groups: [] }))
+        ? new Response(JSON.stringify({ bots: [active("busy", "AUDIT | Astra | high"), active("solo", "SOLO | Luna | max"), bot("attention"), bot("idle")], groups: [] }))
         : new Response(JSON.stringify({ error: "not in this test" }), { status: 404 })),
     );
     vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -22,11 +22,11 @@ it.each([false, true])("uses the newest run across panes sharing a nickname with
 
 it("uses the newest note label across panes sharing a nickname", () => {
   const messages = [done("old", 1, "aaaaaaaa", "REVIEW"), { ...done("current", 2, "bbbbbbbb", "REVIEW"), text: "[pane bbbbbbbb] [REVIEW] from Ada (ada): BLOCKED branch=x sha=y dirty=no" }];
-  expect(sidebarWorkerStatus(messages, ["REVIEW"], t)).toBe("1 worker");
+  expect(sidebarWorkerStatus(messages, ["REVIEW"], t)).toBe("");
 });
 
 it("keeps an unlabeled live pane independent of an unlabeled completed note", () => {
-  expect(sidebarWorkerStatus([launch("old", 1, "REVIEW", "aaaaaaaa"), done("done", 2, "aaaaaaaa")], [""], t)).toBe("1 worker");
+  expect(sidebarWorkerStatus([launch("old", 1, "REVIEW", "aaaaaaaa"), done("done", 2, "aaaaaaaa")], [""], t)).toBe("");
 });
 
 it("uses the latest job on the matched pane even after its nickname changes", () => {
@@ -34,7 +34,7 @@ it("uses the latest job on the matched pane even after its nickname changes", ()
   expect(sidebarWorkerStatus(messages, ["REVIEW"], t)).toBe("");
 });
 
-it("keeps an unmatched live pane working until its launch arrives or it closes", () => {
-  expect(sidebarWorkerStatus([], ["REVIEW"], t)).toBe("1 worker");
+it("leaves an unmatched live pane out of the active badge", () => {
+  expect(sidebarWorkerStatus([], ["REVIEW"], t)).toBe("");
   expect(sidebarWorkerStatus([], [], t)).toBe("");
 });

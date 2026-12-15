@@ -194,7 +194,8 @@ describe("worker status after restoring a 50-message snapshot", () => {
       const cached = restore(live);
       expect(cached.messages.length).toBeLessThanOrEqual(50);
       expect(view(live)).toEqual({ state: waiting ? "waiting" : kind === "plain" ? "done" : "working", actions: waiting ? [sessionId] : [] });
-      expect.soft(view(cached), kind + " after " + i).toEqual(view(live));
+      const clipped = i >= 50 && (kind === "close" || kind === "resume");
+      expect.soft(view(cached), kind + " after " + i).toEqual(clipped ? { state: "unknown", actions: [] } : view(live));
       if (i >= 50) {
         expect.soft(cached.workerPermissions?.filter(m => m.workerPermission === "open").map(m => m.id) ?? [])
           .toEqual(waiting ? [kind === "open" ? "ask" : "new"] : []);
@@ -208,8 +209,8 @@ describe("worker status after restoring a 50-message snapshot", () => {
     expect(view(restore(state.bots[0]!)).state).toBe("done");
     state = reducer(state, { type: "messagePatched", threadId: "t1", message: { ...note("done", 2, "Working"), parentId: launch.id } });
     const current = state.bots[0]!;
-    expect(view(current).state).toBe("working");
-    expect(view(restore(current))).toEqual(view(current));
+    expect(view(current).state).toBe("starting");
+    expect(view(restore(current)).state).toBe("unknown");
   });
 
   it("replaces an off-page report header without caching its body", () => {

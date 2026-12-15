@@ -10,6 +10,7 @@ import { remoteSlot, startingPanes } from "./terminal-remote.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
 import { managedWorkerCommand, unroutedWorkerCommand } from "./terminal-worker.mjs";
 import { createWorkerSession, captureWorkerSession, engineStatusLine } from "./worker-session.mjs";
+import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
 import { workerHookLaunch } from "./worker-hook-peer.mjs";
 import { workerResumeStatus } from "./worker-resume.mjs";
 import { watchCodexPromo } from "./codex-promo.mjs";
@@ -759,6 +760,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   const paneSummary = (session) => {
     const summary = { sessionId: session.id, generation: session.generation, label: session.label ?? null, cwd: session.cwd, baseHead: session.baseHead, main: !session.botPane, exited: session.exitCode !== null, changedAt: session.stallScreenAt,
       ...(session.botPane && session.workerAccount ? { account: session.workerAccount } : {}) };
+    const activity = workerActivity(session);
+    if (activity) summary.workerActivity = activity;
     if (session.remote) summary.host = session.remote.host;
     return summary;
   };
@@ -2004,6 +2007,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const state = paneRuns?.permission(input, authorization);
         if (!state) return false;
         if (!session || session.adopting) return true;
+        workerModelEvent(session, input);
         if (session.permissions?.pending.length && !state.pending.length) {
           session.stallChangedAt = now();
           session.stallFired = false;

@@ -21,6 +21,7 @@ export const KEPT_LIMITS: Limits = {
   "electron/terminal-bridge.mjs": { MAX_SEND_BODY: BODY, MAX_INPUT_BODY: BODY },
   "electron/terminal-screen.mjs": { MAX_ROWS: FILE, MAX_COLS: FILE, MAX_CELL_TEXT: FILE, MAX_SCREEN_RUNS: FILE },
   "electron/update-trace.mjs": { MAX_BYTES: STATE },
+  "electron/worker-activity.mjs": { MAX_BYTES: "Crash: a large transcript must not allocate its entire unread history in the terminal host." },
   "electron/worker-host-client.mjs": { MAX_PANES: "Crash: each hosted pane holds a terminal thread and output buffers.", MAX_OTHER_HOSTS: "Runaway loop: updates must not leave an unbounded number of live background hosts." },
   "electron/worker-host-entry.mjs": { MAX_PANES: "Crash: each hosted pane holds a terminal thread and output buffers.", MAX_UNAUTHENTICATED: OUTSIDER },
   "electron/worker-host-protocol.mjs": { MAX_FRAME: BODY, MAX_CHUNK: "Crash: UTF-8 expansion must fit the protocol frame.", MAX_BACKLOG: "Crash: a stalled pipe reader must not accumulate unbounded buffered output." },

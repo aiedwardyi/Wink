@@ -112,17 +112,17 @@ it.each([true, false])("keeps a delayed worker lookup from reopening a closed te
   } finally { await f.unmount(); }
 });
 
-it.each([[true, false], [false, false], [false, true]])("matches the mounted menu when a worker resumes after mount with desktop=%s phone=%s", async (desktop, phone) => {
+it.each([[true, false], [false, false], [false, true]])("keeps the mounted order through a terminal redraw with desktop=%s phone=%s", async (desktop, phone) => {
   const f = await mount(desktop, "STALLED: no screen change for 2 min and no report.", 10_000, phone);
   try {
     await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
-    expect(rows.map((row) => row.querySelector("span.truncate.font-medium")?.textContent)).toEqual(["WORK-2", "WORK-1"]);
-    if (!phone) expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["WORK-2", "Alt+1"], ["WORK-1", "Alt+2"]]);
+    expect(rows.map((row) => row.querySelector("span.truncate.font-medium")?.textContent)).toEqual(["WORK-1", "WORK-2"]);
+    if (!phone) expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["WORK-1", "Alt+1"], ["WORK-2", "Alt+2"]]);
     await act(async () => {
       f.panes[1].changedAt = 41_000;
-      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit1", altKey: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit2", altKey: true, bubbles: true, cancelable: true }));
     });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2"));
   } finally { await f.unmount(); }
