@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const scratch = resolve(import.meta.dirname, "../../../.omb-scratch");
+import { scratch } from "../runtime/release.mjs";
 const file = "receipts.sqlite";
 
 function checkRoot(root) {
