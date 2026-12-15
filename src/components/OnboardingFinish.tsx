@@ -26,7 +26,7 @@ export function OnboardingFinish({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function StarLink({ onOpen }: { onOpen?: () => void }) {
+function StarLink() {
   const { t } = useI18n();
   return (
     <a
@@ -35,7 +35,6 @@ export function StarLink({ onOpen }: { onOpen?: () => void }) {
       rel="noreferrer"
       onClick={(event) => {
         trackFeature("star.click");
-        onOpen?.();
         if (window.ogb?.openExternal) {
           event.preventDefault();
           void window.ogb.openExternal(REPO).catch(() => {});
