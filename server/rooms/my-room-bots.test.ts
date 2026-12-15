@@ -478,7 +478,7 @@ describe("this PC's bot in a joined room", () => {
     await settle();
     await settle();
     expect(deps.startTurn).not.toHaveBeenCalled();
-    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, `Pete-Coder can't take requests from you yet. Peter has to turn on "Can make bots work" for you.`, ask.id);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, `Pete-Coder can't take requests from you yet. Peter has to turn on "Can make bots work" for you.`, ask.id, true);
     expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
     turns.sent(ROOM, line(peter, "@Pete-Coder run the build"));
     await settle();
