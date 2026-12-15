@@ -6,13 +6,14 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row", "link", "keys", "dispatch"];
+const rules = ["motion", "back", "menu", "select", "button", "switch", "segmented", "press", "row", "link", "keys", "dispatch"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 
 const fix = {
   motion: "use the --motion-* and --ease-* tokens or animate-* classes from src/motion.css, or MOTION_*_MS and EASE_* from src/lib/motion.ts (docs/ui-kit.md#motion)",
   back: "use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)",
   menu: "use MENU_CLASS from src/components/MessageMenu.tsx for the panel and MENU_ITEM_HOVER from src/lib/menu-style.ts for its rows (docs/ui-kit.md#menus)",
+  select: "use <AccountPicker field> from src/components/UsageAccounts.tsx (docs/ui-kit.md#menus)",
   button: "use PRIMARY_BUTTON from src/lib/button-style.ts (docs/ui-kit.md#buttons)",
   switch: "use <DetailsSwitch> or <SwitchRow> from src/components/BotDetailsRows.tsx (docs/ui-kit.md#settings-row)",
   segmented: "use <Segmented> or <SegmentedRow> from src/components/Segmented.tsx (docs/ui-kit.md#settings-row)",
@@ -217,6 +218,7 @@ function tsHits(file, text) {
     const rowHover = classes.has("w-full") && classes.has("text-left") && [...classes].find((name) => /^hover:bg-raised\/\d+$/.test(name) && name !== "hover:bg-raised/50");
     if (rowHover) hit("row", node, `list row hover ${rowHover}`);
     const tag = nameOf(node.tagName);
+    if (tag === "select") hit("select", node, "native <select>");
     if (/^(?:div|span|li|img|p|td|tr|section|article)$/.test(tag) && attr("onClick") && role !== "separator" && role !== "button" && [...classes].some((name) => /(?:^|:)hover:/.test(name))) hit("press", node, `clickable <${tag}> with a hover`);
     if ((tag === "button" || role === "button") && [...classes].some((name) => !name.startsWith("motion-reduce:") && /^transition-(?:colors|opacity|shadow|transform|none|\[.+\])$/.test(utility(name)))) hit("press", node, "own transition class on a button");
     const target = literal(attr("target"));

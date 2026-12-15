@@ -28,6 +28,13 @@ const group = (label: string) => host.querySelector(`[role="radiogroup"][aria-la
 const chosen = (label: string) => group(label)?.querySelector('[aria-checked="true"]')?.textContent;
 const pick = (label: string, option: string) =>
   act(() => [...group(label)!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((el) => el.textContent === option)!.click());
+const modelButton = () => host.querySelector<HTMLButtonElement>("button[data-mi-model]")!;
+const modelMenu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Choose model"]:not([data-closing])');
+const openModels = () => {
+  expect(modelButton()).toBeTruthy();
+  act(() => modelButton().click());
+  return [...modelMenu()!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+};
 const mount = async () => {
   await act(async () => root.unmount());
   host.innerHTML = "";
@@ -331,20 +338,63 @@ describe("promo price on the cost tab", () => {
 });
 
 describe("score vs cost", () => {
-  it("pairs the native model menu and its options with the theme's panel and ink colors", () => {
-    const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
-    expect(select.options.length).toBeGreaterThan(0);
-    for (const item of [select, ...select.options]) {
-      expect([...item.classList]).toEqual(expect.arrayContaining(["bg-panel", "text-ink"]));
+  it("opens a named, scrollable model menu outside the card with provider logos and one check", () => {
+    const options = openModels();
+    const menu = modelMenu()!;
+    expect(menu.parentElement).toBe(document.body);
+    expect(modelButton().getAttribute("aria-label")).toBe("Choose model");
+    expect(modelButton().getAttribute("aria-controls")).toBe(menu.id);
+    expect(modelButton().getAttribute("aria-expanded")).toBe("true");
+    expect(menu.classList.contains("overflow-y-auto")).toBe(true);
+    expect(options.length).toBeGreaterThan(1);
+    for (const item of options) expect(item.querySelector("svg:not(.lucide-check)")).not.toBeNull();
+    expect(menu.querySelectorAll(".lucide-check")).toHaveLength(1);
+    expect(menu.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+    const current = menu.querySelector('[aria-checked="true"]')!;
+    expect(current.querySelector(".lucide-check")).not.toBeNull();
+    expect(document.getElementById(modelButton().getAttribute("aria-describedby")!)?.textContent).toContain(current.textContent);
+    expect(document.activeElement).toBe(current);
+  });
+
+  it("navigates models, keeps Escape inside the menu and returns focus before Tab", () => {
+    const key = (key: string) => press(document.activeElement!, { key, code: key, altKey: false, shiftKey: false });
+    const options = openModels();
+    key("End");
+    expect(document.activeElement).toBe(options.at(-1));
+    key("Home");
+    expect(document.activeElement).toBe(options[0]);
+    key("ArrowDown");
+    expect(document.activeElement).toBe(options[1]);
+    key("ArrowUp");
+    expect(document.activeElement).toBe(options[0]);
+    const settings = vi.fn();
+    window.addEventListener("keydown", settings);
+    try {
+      expect(key("Escape").defaultPrevented).toBe(true);
+      expect(settings).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", settings);
     }
+    expect(modelMenu()).toBeNull();
+    expect(document.activeElement).toBe(modelButton());
+    key("ArrowDown");
+    expect(modelMenu()).not.toBeNull();
+    expect(key("Tab").defaultPrevented).toBe(false);
+    expect(modelMenu()).toBeNull();
+    expect(document.activeElement).toBe(modelButton());
   });
 
   it("shows the model rank only for its best effort and highlights the selected series", () => {
-    const model = host.querySelector<HTMLSelectElement>("[data-mi-model]")!;
-    act(() => {
-      model.value = "gpt-6.3-astra";
-      model.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const model = openModels().find((item) => item.textContent === "GPT-6.3 Astra")!;
+    act(() => model.focus());
+    press(model, { key: "Enter", code: "Enter", altKey: false, shiftKey: false });
+    expect(modelMenu()).toBeNull();
+    expect(document.activeElement).toBe(modelButton());
+    expect(host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe("gpt-6.3-astra:max");
+    const selected = openModels().find((item) => item.getAttribute("aria-checked") === "true");
+    expect(selected?.textContent).toBe("GPT-6.3 Astra");
+    expect(document.activeElement).toBe(selected);
+    act(() => modelButton().click());
     const details = () => host.querySelector("[data-mi-details]")!;
     const rank = details().textContent!.match(/#\d+/)?.[0];
     expect(rank).toBeTruthy();
@@ -1263,12 +1313,10 @@ describe("phone model index", () => {
     try {
       await rebuild();
       pick("Chart", "Chart");
-      const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
-      expect(select.options).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
-      act(() => {
-        select.value = model;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+      const options = openModels();
+      expect(options).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
+      act(() => options.find((item) => item.textContent === "GPT-6.3 Astra")!.click());
+      expect(host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe(`${model}:max`);
       const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-mi-choice]")];
       expect(buttons().map((el) => el.dataset.miChoice)).toEqual(["low", "medium", "high", "xhigh", "max"]);
       for (const button of buttons().reverse()) {
