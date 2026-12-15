@@ -986,7 +986,7 @@ export function PinnedBanner({
   );
 }
 
-export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
+export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane, needsConnection: offline }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void; needsConnection?: boolean }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
@@ -2041,6 +2041,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <Composer
           key={bot.threadId}
           bot={bot}
+          needsConnection={offline}
           composerRef={composerInputRef}
           onSend={() => {
             jumpToLatest();

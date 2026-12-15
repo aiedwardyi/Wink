@@ -245,7 +245,7 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       ready();
       await link?.ready();
       await reconnect(thread);
-      if (!thread.id && initial) await openThread(thread, await select(live, initial));
+      if (!thread.id && initial) await openThread(thread, live.screenSelection?.(initial) ?? await select(live, initial));
       return scope(threadId);
     });
     thread.pending = result.catch(() => {});

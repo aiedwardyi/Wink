@@ -95,11 +95,17 @@ export async function screenRoute(req, res, url, owner, lookup, getChat) {
   const screen = await run(async () => {
     if (!screens.has(chat)) {
       const scope = await chat.screen();
+      if (scope.unavailable) return scope;
       const history = historyScope(scope.t3ThreadId, (id, params) => scope.host.access.history(id, params));
       screens.set(chat, Object.assign(scope, { history, channels: new Map() }));
     }
     return screens.get(chat);
   });
+  if (screen.unavailable) {
+    if (resource || lookup(id)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
+    res.setHeader("cache-control", "no-store");
+    return json(res, 200, { unavailable: true });
+  }
   const { t3ThreadId: threadId } = screen;
   if (!resource || ["/", "/api/auth/session", "/.well-known/t3/environment"].includes(resource[3])) {
     await screen.reconnect?.();

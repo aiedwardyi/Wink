@@ -293,6 +293,9 @@ export function createApp(options, services = { openTools, startHost }) {
       .catch(error => console.warn("Could not show peer reply", error.name));
   }
   return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close, writer,
+    warm() {
+      void engine.get().catch(error => console.warn("Chat startup failed", reason(error)));
+    },
     card, refresh: id => tools?.refresh(id),
     refreshRights(id) {
       if (closing) return;

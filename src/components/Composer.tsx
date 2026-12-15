@@ -254,6 +254,7 @@ export function Composer({
   members,
   onEditLast,
   onSend,
+  needsConnection,
   replyTo,
   onClearReply,
   onConsumeReply,
@@ -274,6 +275,7 @@ export function Composer({
   onEditLast?: () => void;
   /** Fired on the user's own send (or retry): the view re-anchors to latest. */
   onSend?: () => void;
+  needsConnection?: boolean;
   replyTo?: Message | null;
   onClearReply?: () => void;
   onConsumeReply?: () => void;
@@ -946,6 +948,10 @@ export function Composer({
     }
     const t = composeMessage(liveText, attachments);
     if (!t) return;
+    if (needsConnection) {
+      showNotice("This account is unavailable or draining. Sign in again in Settings > Connections");
+      return;
+    }
     if (!fitsOneSend(t)) {
       showNotice(tooLongNotice);
       return;
