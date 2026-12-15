@@ -146,6 +146,9 @@ export function screenSocket(screen, res, query, dispose) {
         return write({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
       }
       let command = raw;
+      if (tag === "orchestration.dispatchCommand" && (payload.modelSelection || payload.type === "message.dispatch")) {
+        await host.checking;
+      }
       if (tag === "orchestration.dispatchCommand" && payload.attachments?.length && files.attached(payload.attachments)) {
         command = JSON.stringify({ ...packet, payload: { ...payload, attachments: [] } });
       }

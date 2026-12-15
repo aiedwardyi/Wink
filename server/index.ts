@@ -624,6 +624,8 @@ if (!existsSync(join(DATA_DIR, "profile-sync.json"))) {
   profileSyncSettings = saveProfileSyncSettings(DATA_DIR, profileSyncSettings);
 }
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { cacheDir: DATA_DIR });
+const preparedChat = process.env.OMB_PACKAGED === "1" && chatRuntime() && process.env.WINK_T3 !== "0"
+  ? (await import("./t3/app.mjs")).prepareHost(DATA_DIR) : undefined;
 await startupTiming.track("registry", () => registry.load(instanceConfigs(cfg, accounts.snapshot), { deferAccountAuth: true }));
 const bundledSkills = loadBundledSkills();
 const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DATA_DIR, "skills")));
@@ -9603,6 +9605,7 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
+  prepared: preparedChat,
   root: DATA_DIR,
   record: {
     store, clientMessage, pull: pullSyncedThread,

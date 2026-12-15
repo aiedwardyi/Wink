@@ -150,7 +150,9 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     },
     async resume(threadId, initial) {
       await engine?.();
-      await attach(current());
+      const bot = current();
+      if (initial && bot.autoApprove) host().prepareControl?.();
+      await attach(bot);
       const scope = await runtime.resume(threadId, initial);
       screenEngine = initial?.instanceId ?? screenEngine;
       await runtime.refreshRights?.(threadId, screenEngine);

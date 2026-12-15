@@ -17,10 +17,24 @@ async function get(host, path) {
   return response;
 }
 
+const environments = new WeakMap();
 async function environment(host) {
+  if (environments.has(host)) return environments.get(host);
   const descriptor = await (await get(host, "/.well-known/t3/environment")).json();
   if (descriptor.serverVersion !== "0.1.16" || !descriptor.environmentId) throw new Error("Unexpected chat client");
+  environments.set(host, descriptor);
   return descriptor;
+}
+
+async function sessionFor(host) {
+  // The engine validates the screen grant. A rejected grant requires renewal,
+  // but opening a document does not require checking the two other clients.
+  try { return await host.access.session(); }
+  catch (error) {
+    if (!host.renew) throw error;
+    await host.renew();
+    return host.access.session();
+  }
 }
 
 async function serve(screen, req, res, path, url, owner) {
@@ -37,7 +51,7 @@ async function serve(screen, req, res, path, url, owner) {
     if (path === "/ws") {
       if (channels.has(key)) throw missing;
       await screen.reconnect();
-      checkSession(await screen.host.access.session());
+      checkSession(await sessionFor(screen.host));
       if (channels.has(key)) throw missing;
       if (!res.destroyed) channels.set(key, screenSocket(screen, res, data, () => channels.delete(key)));
       return;
@@ -54,11 +68,13 @@ async function serve(screen, req, res, path, url, owner) {
     const script = "<script>(" + connectScreen.toString() + ")(" + JSON.stringify(route) + ")</script>";
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer",
       "content-security-policy": "default-src 'self'; frame-ancestors 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; form-action 'none'" });
-    return res.end(html.replaceAll(/(src|href)="\//g, '$1="' + url.pathname).replace("<head>", () => "<head>" + script));
+    return res.end(html.replaceAll(/(src|href)="\//g, (match, key, index) =>
+      key + '="' + (html.startsWith("assets/", index + match.length) ? "/api/t3/screen/" : url.pathname))
+      .replace("<head>", () => "<head>" + script));
   }
   if (path === "/.well-known/t3/environment") return json(res, 200, await environment(host));
   if (path === "/api/auth/session") {
-    const session = await host.access.session();
+    const session = await sessionFor(host);
     checkSession(session);
     const { authenticated, auth, permissions, sessionMethod, sessionId, expiresAt } = session;
     return json(res, 200, { authenticated, auth, permissions, sessionMethod, sessionId, expiresAt });
@@ -74,16 +90,28 @@ async function serve(screen, req, res, path, url, owner) {
     return json(res, 200, page);
   }
   if (!/^\/(?:assets\/[\w.-]+\.[\w]+|favicon\.ico|apple-touch-icon\.png|manifest\.webmanifest)$/.test(path)) throw missing;
-  const asset = await get(host, path);
-  const type = asset.headers.get("content-type");
-  if (!type || type.startsWith("text/html")) throw missing;
-  const bytes = Buffer.from(await asset.arrayBuffer());
-  res.writeHead(200, { "content-type": type, "cache-control": "private, max-age=31536000, immutable" });
-  return res.end(type.startsWith("text/css") ? bytes.toString().replaceAll("/assets/", url.pathname.slice(0, -path.length) + "/assets/") : bytes);
+  return serveAsset(host, res, path);
 }
 
-export async function screenRoute(req, res, url, owner, lookup, getChat) {
+async function serveAsset(host, res, path) {
+  const asset = await get(host, path);
+  const type = asset.headers.get("content-type");
+  if (!type || type.startsWith("text/html")) throw new Refusal(404, "Unknown chat resource");
+  const bytes = Buffer.from(await asset.arrayBuffer());
+  res.writeHead(200, { "content-type": type, "cache-control": "private, max-age=31536000, immutable" });
+  return res.end(type.startsWith("text/css") ? bytes.toString().replaceAll("/assets/", "/api/t3/screen/assets/") : bytes);
+}
+
+export async function screenRoute(req, res, url, owner, lookup, getChat, currentHost, signedOut) {
   if (!owner) throw new Refusal(403, "Chat access denied");
+  // Only the native bundle has shared URLs. Attachments and project files
+  // always pass through the thread's own scope below.
+  const bundle = /^\/api\/t3\/screen(\/assets\/[\w.-]+\.[\w]+)$/.exec(url.pathname);
+  if (bundle && req.method === "GET") {
+    const host = currentHost?.();
+    if (!host) throw new Refusal(404, "Chat resource unavailable");
+    return serveAsset(host, res, bundle[1]);
+  }
   const resource = /^\/api\/t3\/screen\/([\w.-]+)\/([\w.%-]+)(\/.*)$/.exec(url.pathname);
   if (!resource && (req.method !== "GET" || url.pathname !== "/api/t3/screen" || url.searchParams.size !== 1)) {
     throw new Refusal(404, "Unknown chat route");
@@ -93,11 +121,15 @@ export async function screenRoute(req, res, url, owner, lookup, getChat) {
   if (!bot) throw new Refusal(404, "Chat not found");
   const { chat, run } = await getChat(bot);
   const screen = await run(async () => {
+    // Account discovery can finish while the saved history is being imported.
+    if (!resource && signedOut?.(bot)) return { unavailable: true };
     if (!screens.has(chat)) {
       const scope = await chat.screen();
       if (scope.unavailable) return scope;
       const history = historyScope(scope.t3ThreadId, (id, params) => scope.host.access.history(id, params));
       screens.set(chat, Object.assign(scope, { history, channels: new Map() }));
+    } else if (!resource || !screens.get(chat).host) {
+      await screens.get(chat).reconnect?.();
     }
     return screens.get(chat);
   });
@@ -107,9 +139,6 @@ export async function screenRoute(req, res, url, owner, lookup, getChat) {
     return json(res, 200, { unavailable: true });
   }
   const { t3ThreadId: threadId } = screen;
-  if (!resource || ["/", "/api/auth/session", "/.well-known/t3/environment"].includes(resource[3])) {
-    await screen.reconnect?.();
-  }
   if (lookup(id)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
   res.setHeader("cache-control", "no-store");
   if (resource) {

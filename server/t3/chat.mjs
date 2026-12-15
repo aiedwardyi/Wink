@@ -116,15 +116,16 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         const { instanceId, model, effort } = chat.snapshot().bots[0].modelSelection;
         // A disabled provider cannot own a new native thread. Keep the saved
         // conversation readable without creating a thread on another account.
-        if (!instanceId || !model || getHost().display?.some(p => p.instanceId === instanceId && p.snapshot.state === "unavailable")) {
+        const host = getHost();
+        const initial = host.screenInstance ? host.screenInstance(instanceId) : instanceId;
+        if (!initial || !model || host.display?.some(p => p.instanceId === instanceId && p.snapshot.state === "unavailable")) {
           return { unavailable: true };
         }
-        const scope = await runtime.resume(threadId, { instanceId, model, effort });
-        const saved = screenHistory(scope.t3ThreadId, chat.snapshot().bots[0].messages.filter(row => !store.local(row)));
+        const scope = await runtime.resume(threadId, { instanceId: initial, model, effort });
+        const saved = screenHistory(scope.t3ThreadId, store.earlier(chat.snapshot().bots[0].messages));
         return { ...scope, saved, get host() { return getHost(); }, current, async reconnect() {
           const active = await runtime.resume(threadId);
           if (scope.t3ThreadId !== active.t3ThreadId) throw new Refusal(409, "Chat changed");
-          await getHost().renew();
         }, async prepare(payload) {
           if (payload.modelSelection) payload.modelSelection = routeSelection(getHost(), payload.modelSelection);
           if (!["message.dispatch", "queued-run.edit"].includes(payload.type)) return;

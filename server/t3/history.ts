@@ -164,7 +164,13 @@ function createHistory(root: string, destination?: Destination) {
     const prior: Row = JSON.parse(String(item.body));
     return prior.text === row.text && prior.role === row.role && prior.parentId === row.parentId;
   }
-  return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local,
+  function earlier(messages: Row[]) {
+    if (!db.prepare("SELECT 1 FROM messages LIMIT 1").get()) return messages;
+    db.exec("BEGIN");
+    try { return messages.filter(row => !local(row)); }
+    finally { db.exec("COMMIT"); }
+  }
+  return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local, earlier,
     message, react, selection: () => read("selection"),
     binding: () => read("binding"), bind: (value: { name?: string; cwd: string }) => put.run("binding", JSON.stringify(value)),
     meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),

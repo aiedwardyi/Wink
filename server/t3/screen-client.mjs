@@ -10,7 +10,7 @@ export function connectScreen(route) {
   };
   window.fetch = async (input, init) => {
     const target = path(input instanceof Request ? input.url : input);
-    const url = target.startsWith(base + "/") ? target : base + target;
+    const url = target.startsWith(base + "/") || target.startsWith("/api/t3/screen/assets/") ? target : base + target;
     return request(input instanceof Request ? new Request(url, input) : url, init);
   };
   const link = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, "href");
@@ -35,7 +35,7 @@ export function connectScreen(route) {
     ...link,
     set(value) {
       const target = path(value);
-      link.set.call(this, target.startsWith("/assets/") ? base + target : value);
+      link.set.call(this, target.startsWith("/assets/") ? "/api/t3/screen" + target : value);
     },
   });
 

@@ -71,7 +71,7 @@ async function connect(call, { url, threadId }) {
   const document = await call(url);
   assert.equal(document.status, 200);
   const asset = /src="([^"]+\/assets\/index-[\w-]+\.js)"/.exec(document.text)?.[1];
-  assert.ok(asset?.startsWith(url));
+  assert.ok(asset?.startsWith("/api/t3/screen/assets/"));
   assert.equal((await call(asset)).status, 200);
   assert.equal(JSON.parse((await call(url + ".well-known/t3/environment")).text).serverVersion, "0.1.16");
   const session = JSON.parse((await call(url + "api/auth/session")).text);

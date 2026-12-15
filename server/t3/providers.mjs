@@ -5,6 +5,12 @@ import { exhaustedWindow } from "../drivers/rate-limits.ts";
 
 export const providerId = row => row.id === "claude" ? "claudeAgent" : row.id;
 
+export function signedOutSelection(instanceId, { claudeAccounts, codexAccounts }) {
+  const group = instanceId === "codex" ? codexAccounts?.()
+    : instanceId === "claudeAgent" || instanceId === "claude" ? claudeAccounts?.() : undefined;
+  return group && !group.accounts.some(row => row.ready && (instanceId !== "codex" || row.id === group.main));
+}
+
 function ordered({ accounts, main, order = [] }) {
   const rank = id => id === main ? -1 : order.includes(id) ? order.indexOf(id) : order.length;
   return accounts.filter(row => row.ready).sort((a, b) => rank(a.id) - rank(b.id));
@@ -55,7 +61,7 @@ export function providerSettings(base, save, claude, codex) {
       const id = providerId(row);
       return (engine !== "codex" || row.id === group.main) &&
         settings[id]?.config.homePath === (row.home || undefined) &&
-        snapshot.native.some(p => p.instanceId === id && p.driverKind === engine && (!model ||
+        snapshot?.native.some(p => p.instanceId === id && p.driverKind === engine && (!model ||
           p.models.options.some(m => m.id === model && (!effort || m.effortLevels?.includes(effort)))));
     });
   }
@@ -67,6 +73,15 @@ export function providerSettings(base, save, claude, codex) {
     const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
     if (!account) throw new Refusal(409, "This account is unavailable or draining. Sign in again in Settings > Connections");
     return providerId(account);
+  }
+
+  function screenInstance(engine) {
+    const group = groups()[engine];
+    if (!group) return settings[engine]?.enabled ? engine : undefined;
+    const available = ordered(group).filter(row => settings[providerId(row)]?.enabled &&
+      (engine !== "codex" || row.id === group.main));
+    const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
+    return account && providerId(account);
   }
 
   function read(config) {
@@ -106,7 +121,7 @@ export function providerSettings(base, save, claude, codex) {
       }
     }
     const api = {
-      route, retain,
+      route, retain, screenInstance, instances: [], providers: [],
       refresh() {
         const job = (pending ?? Promise.resolve()).then(load);
         pending = job.catch(() => {});
