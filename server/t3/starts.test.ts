@@ -193,7 +193,7 @@ it("attributes a queued wake only on pickup and keeps the old chat's history sep
 
 it("accepts a phone POST without generated ids and ignores attempts to set internal authority", async () => {
   const { app, started } = setup();
-  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), true));
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), "desktop"));
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   try {
@@ -213,7 +213,7 @@ it("accepts a phone POST without generated ids and ignores attempts to set inter
 it("rejects guest decisions before looking up native or service requests", async () => {
   const respondCard = vi.fn();
   const { app } = setup({ respondCard });
-  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), false));
+  const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost")));
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   try {

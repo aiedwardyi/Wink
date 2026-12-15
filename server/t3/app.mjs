@@ -296,7 +296,7 @@ export function createApp(options, services = { openTools, startHost }) {
     card, refresh: id => tools?.refresh(id),
     refreshRights(id) {
       if (closing) return;
-      void chats.get(writer(id))?.then(({ chat }) => chat.refreshRights())
+      void chats.get(writer(id) ?? options.lookup(id)?.threadId)?.then(({ chat }) => chat.refreshRights())
         .catch(error => console.warn("Chat access update failed", error.name));
     } };
 }

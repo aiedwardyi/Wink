@@ -5,7 +5,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { screenSocket } from "./screen-socket.mjs";
+import { screenHistory } from "./screen-history.mjs";
 import { routeSelection } from "./screen-turns.mjs";
+
+test("saved messages precede native turns and page only in their own chat", () => {
+  const rows = Array.from({ length: 15000 }, (_, i) => ({
+    id: String(i), at: i, kind: "text", role: i % 2 ? "bot" : "user", text: "row " + i,
+  }));
+  const history = screenHistory("one", rows);
+  const frame = { kind: "snapshot", snapshotSequence: 8, projection: { messages: [{ text: "latest" }] } };
+  history.prepend(frame);
+  assert.deepEqual(frame.projection.messages.slice(-2).map(row => row.text), ["row 14999", "latest"]);
+  const query = new URLSearchParams({ cursor: frame.historyCursor });
+  assert.equal(screenHistory("two", rows).page(query), undefined);
+  assert.equal(history.page(query).messages.at(-1).text, "row 14935");
+  const more = { kind: "snapshot", hasMoreHistory: true, projection: {} };
+  history.prepend(more);
+  assert.deepEqual(more.projection, {});
+});
 
 test("native picks go through the bot's account router with model options intact", () => {
   const host = {
@@ -53,8 +70,12 @@ for (const [tag, payload] of [
 }
 
 test("the native shell sees one thread and one project", async () => {
-  const { request, replies, receive } = fixture();
-  await request("orchestration.subscribeShell");
+  const { request, replies, receive, frames } = fixture();
+  await request("orchestration.subscribeShell", { afterSequence: 12, knownProjectIdentities: "other", omitOlderSettled: true });
+  const { payload } = frames[0];
+  assert.equal(payload.omitOlderSettled, false);
+  assert.equal(payload.afterSequence, undefined);
+  assert.equal(payload.knownProjectIdentities, undefined);
   receive({ kind: "snapshot", snapshot: { threads: [{ id: "native" }, { id: "other" }],
     projects: [{ id: "project" }, { id: "other" }] } });
   assert.deepEqual(replies[0].values[0].snapshot, { threads: [{ id: "native" }], projects: [{ id: "project" }] });

@@ -343,12 +343,13 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
   }
 
   // T3 starts queued messages itself, using the thread mode at pickup.
-  function refreshRights(threadId) {
+  function refreshRights(threadId, screenEngine) {
     const thread = threads.get(threadId);
     if (!thread || !live?.rights) return;
     const result = thread.pending.then(async () => {
       const next = [...thread.runs.values()].find(state => state.delivery === "queued" && !state.attemptId);
       if (next) await setMode(thread, live.rights(next.winkId, next.instanceId).runtimeMode);
+      else if (screenEngine && thread.id) await setMode(thread, live.rights(undefined, screenEngine).runtimeMode);
     });
     thread.pending = result.catch(failed);
     return result;

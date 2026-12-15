@@ -13,6 +13,7 @@ import { postedCard } from "../../shared/chat-cards.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
 import { nativeTurns, routeSelection } from "./screen-turns.mjs";
+import { screenHistory } from "./screen-history.mjs";
 
 export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights }) {
   const { id: botId, threadId } = bot;
@@ -114,13 +115,15 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         await engine?.();
         const { instanceId, model, effort } = chat.snapshot().bots[0].modelSelection;
         const scope = await runtime.resume(threadId, routeSelection(getHost(), { instanceId, model, effort }));
-        return { ...scope, get host() { return getHost(); }, current, async reconnect() {
+        const saved = screenHistory(scope.t3ThreadId, chat.snapshot().bots[0].messages.filter(row => !store.local(row)));
+        return { ...scope, saved, get host() { return getHost(); }, current, async reconnect() {
           const active = await runtime.resume(threadId);
           if (scope.t3ThreadId !== active.t3ThreadId) throw new Refusal(409, "Chat changed");
           await getHost().renew();
         }, async prepare(payload) {
           if (payload.modelSelection) payload.modelSelection = routeSelection(getHost(), payload.modelSelection);
           if (!["message.dispatch", "queued-run.edit"].includes(payload.type)) return;
+          await runtime.refreshRights(payload.modelSelection?.instanceId);
           const { instructions, text } = await persona({ botId, threadId, ownerId: "owner", actorId: "owner", text: payload.text });
           payload.text = (await options.prepareProvider(instructions, text)).text;
           runtime.transferred();

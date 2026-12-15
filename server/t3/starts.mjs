@@ -19,7 +19,7 @@ export function threadStarts(bot, options, stream) {
     const auto = current.autoApprove === true && !sources.some(item => item?.readOnly || item?.webReader);
     const mode = auto && autoModes.find(candidate => !modes || modes.includes(candidate));
     const runtimeMode = mode || "approval-required";
-    dispatchModes.set(id, runtimeMode);
+    if (id) dispatchModes.set(id, runtimeMode);
     return { depth, runtimeMode };
   }
 

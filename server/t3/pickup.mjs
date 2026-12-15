@@ -44,7 +44,7 @@ export function createPickup(root, { lookup, context, record }, internal = new M
     let quote = "";
     if (input.replyToId) {
       if (record) {
-        quote = promptWithReply("", record.store.messagesFor(input.threadId).find(row => row.id === input.replyToId));
+        quote = promptWithReply("", record.store.row(input.threadId, input.replyToId));
       } else {
         const store = history(chatFolder(root, input.threadId));
         try { quote = promptWithReply("", store.message(input.replyToId)); }

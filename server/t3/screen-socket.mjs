@@ -115,6 +115,7 @@ export function screenSocket(screen, res, query, dispose) {
       checkThread(packet, threadId);
       if (tag === "orchestration.subscribeThread") {
         for (const value of packet.values ?? []) {
+          screen.saved?.prepend(value);
           files.remember(value.projection?.turnItems);
           files.remember(value.projection?.visibleTurnItems);
           if (value.event?.type === "turn-item.updated") files.remember([value.event.payload]);
@@ -154,6 +155,12 @@ export function screenSocket(screen, res, query, dispose) {
       current();
     } catch {
       return write(deny(id));
+    }
+    // Another mounted chat can have a cached shell at the same sequence but for a different project.
+    if (tag === "orchestration.subscribeShell") {
+      delete payload.afterSequence;
+      delete payload.knownProjectIdentities;
+      payload.omitOlderSettled = false;
     }
     scope.request(packet);
     pending.set(id, tag);

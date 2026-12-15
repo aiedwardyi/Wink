@@ -22,7 +22,7 @@ function handoff(messages) {
 }
 
 export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot }) {
-  let runtime, binding, cwd, hooks, transfer, verify, settled, owner;
+  let runtime, binding, cwd, hooks, transfer, verify, settled, owner, screenEngine;
   const retained = new Map();
   function releaseAccounts() {
     for (const release of retained.values()) release();
@@ -145,14 +145,20 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     async resume(threadId, initial) {
       await engine?.();
       await attach(current());
-      return runtime.resume(threadId, initial);
+      const scope = await runtime.resume(threadId, initial);
+      screenEngine = initial?.instanceId ?? screenEngine;
+      await runtime.refreshRights?.(threadId, screenEngine);
+      return scope;
     },
     idle, context() {
       if (current().cwd !== cwd) throw new Refusal(409, "Chat changed");
       return transfer;
     },
     transferred() { transfer = ""; },
-    refreshRights: () => runtime?.refreshRights?.(current().threadId),
+    refreshRights(instanceId) {
+      screenEngine = instanceId ?? screenEngine;
+      return runtime?.refreshRights?.(current().threadId, screenEngine);
+    },
     approve: (...args) => runtime.approve(...args),
     open(options) {
       hooks = options;

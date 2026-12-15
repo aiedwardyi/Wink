@@ -64,7 +64,9 @@ async function serve(screen, req, res, path, url, owner) {
     return json(res, 200, { authenticated, auth, permissions, sessionMethod, sessionId, expiresAt });
   }
   if (path === "/api/orchestration/threads/" + encodeURIComponent(threadId) + "/history") {
-    const page = await history.page(new URL(path + url.search, host.origin)).catch(() => { throw missing; });
+    const page = screen.saved?.page(url.searchParams) ??
+      await history.page(new URL(path + url.search, host.origin)).then(data =>
+        url.searchParams.has("view") ? data : screen.saved?.extend(data) ?? data).catch(() => { throw missing; });
     screen.files?.remember(page.items);
     for (const row of [...page.items.map(entry => entry.item), ...page.messages ?? []]) {
       if (row.text) row.text = displayText(row.text);
