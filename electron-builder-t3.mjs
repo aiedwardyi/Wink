@@ -37,7 +37,6 @@ export default {
   extraResources: [
     ...normal.extraResources,
     ...normal.win.extraResources,
-    { from: "server/t3/provider.cjs", to: "server/provider.cjs" },
     // The x64 prebuild is already present. Never rebuild in a shared pnpm tree.
     { from: "node_modules/node-pty/prebuilds/win32-x64", to: "terminal/node-pty/build/Release",
       filter: ["*.node", "*.dll", "*.exe"] },

@@ -15,8 +15,8 @@ const schema = `CREATE TABLE threads (
   CHECK ((createdAt IS NULL AND sequence = -1) OR (createdAt IS NOT NULL AND sequence >= 0))
 ) STRICT`;
 
-function openRegistry(root) {
-  if (typeof root !== "string" || !root.startsWith(scratch + sep) || resolve(root) !== root ||
+function openRegistry(root, dataDir) {
+  if (typeof root !== "string" || !root.startsWith(dataDir + sep) || resolve(root) !== root ||
       realpathSync.native(root) !== root || !lstatSync(root).isDirectory()) {
     throw new Error("Expected an isolated T3 workspace");
   }
@@ -46,8 +46,8 @@ function id(value) {
   return value;
 }
 
-export function createResume({ root }) {
-  const db = openRegistry(root);
+export function createResume({ root, dataDir = scratch }) {
+  const db = openRegistry(root, dataDir);
   const tracks = new Map();
   const get = db.prepare("SELECT * FROM threads WHERE threadId = ?");
   const insert = db.prepare(`INSERT INTO threads (threadId, projectId, t3ThreadId)

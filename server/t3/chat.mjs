@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { openT3 } from "../../lab/t3/runtime.mjs";
 import { bindLive } from "../../lab/t3/live/bind.mjs";
 import { selectModel } from "../../lab/t3/live/models.mjs";
@@ -15,7 +15,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
   mkdirSync(folder, { recursive: true });
   const store = history(folder);
-  const binding = bindLive({ root: folder, instances: host.providers });
+  const binding = bindLive({ root: folder, dataDir: root, instances: host.providers });
   let runtime, connection, chat;
   const current = () => {
     const found = lookup(botId);
@@ -45,7 +45,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   }
   try {
     connection = createConnection({
-      root, identity: { botId, threadId }, instances, selection: selection(),
+      root, draftParent: dirname(root), identity: { botId, threadId }, instances, selection: selection(),
       route: host.route, usageLimit: host.usageLimit,
       session: { ownerId: "owner", actorId: "owner", sessionId: "wink" },
       clientIdForPage: page => page,

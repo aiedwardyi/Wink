@@ -4,7 +4,8 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { freePort, launchConfigured } from "../../lab/t3/runtime/host.mjs";
-import { executable, name, verify } from "../../lab/t3/runtime/release.mjs";
+import { verify } from "../../lab/t3/runtime/release.mjs";
+import { chatRuntime } from "./platform.ts";
 import { hostCatalog } from "../../lab/t3/live/host-catalog.mjs";
 import { catalog } from "../../lab/t3/live/models.mjs";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
@@ -21,11 +22,12 @@ function ordered({ accounts, main, order }) {
 }
 
 export async function startHost(root, mcpServers, claudeAccounts) {
+  const runtime = chatRuntime();
+  if (!runtime) throw new Error("Chat runtime unavailable on this platform");
   const binary = process.env.OMB_PACKAGED === "1"
-    ? join(process.env.OMB_RESOURCES_PATH, "chat", "wink-chat.exe")
-    : existsSync(executable) ? executable : resolve(import.meta.dirname,
-      "../../../t3-join-1214/.omb-scratch", name, "t3.exe");
-  await verify(binary, "52c0821f746e3711fad704f3f0233b7600aca0fa8d1f8018661f9c34bec682e8");
+    ? join(process.env.OMB_RESOURCES_PATH, "chat", runtime.binary)
+    : resolve(import.meta.dirname, "../../dist-native/chat", "t3-0.1.16-" + runtime.target, runtime.binary);
+  if (process.platform === "win32") await verify(binary, "52c0821f746e3711fad704f3f0233b7600aca0fa8d1f8018661f9c34bec682e8");
   const cwd = join(root, "work");
   const home = join(root, "t3");
   await mkdir(cwd, { recursive: true });
@@ -39,9 +41,10 @@ export async function startHost(root, mcpServers, claudeAccounts) {
       config: account.home ? { homePath: account.home } : {} };
   }
   for (const [id, displayName, binary, ...commandArgs] of [
-    ["gemini", "Gemini", "agy.exe", "acp"], ["grokAgent", "Grok", "grok.exe", "agent", "stdio"],
+    ["gemini", "Gemini", "agy", "acp"], ["grokAgent", "Grok", "grok", "agent", "stdio"],
   ]) {
-    const commandPath = process.env.PATH.split(delimiter).filter(isAbsolute).map(dir => join(dir, binary)).find(existsSync);
+    const file = process.platform === "win32" ? binary + ".exe" : binary;
+    const commandPath = process.env.PATH.split(delimiter).filter(isAbsolute).map(dir => join(dir, file)).find(existsSync);
     if (commandPath) providerInstances[id] = { driver: "acpRegistry", displayName, enabled: true,
       config: { source: "local", commandPath, commandArgs } };
   }

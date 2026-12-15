@@ -1,10 +1,6 @@
-import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { name, verify } from "../lab/t3/runtime/release.mjs";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import validatePackage from "./after-pack.mjs";
-
-const release = resolve(import.meta.dirname, "../../t3-join-1214/.omb-scratch", name);
-const digest = "52c0821f746e3711fad704f3f0233b7600aca0fa8d1f8018661f9c34bec682e8";
 
 // Keep the shipping desktop sources untouched. Fail the preview build if a
 // required substitution stops matching after a desktop change.
@@ -19,7 +15,6 @@ async function variant(stage, file, edits) {
 }
 
 export async function stageDesktop(stage, appId, productName) {
-  await verify(join(release, "t3.exe"), digest);
   await mkdir(stage, { recursive: true });
   await copyFile(join(import.meta.dirname, "preview-profile.mjs"), join(stage, "preview-profile.mjs"));
   await variant(stage, "desktop-notify.mjs", [['"com.orbit.agentdesk"', JSON.stringify(appId)]]);
@@ -37,7 +32,6 @@ if (location.hostname === "127.0.0.1") {
   await variant(stage, "main.mjs", [
     // The hidden verification bootstrap resets the environment and the paths.
     ["let SERVER_PORT = 8799;", `
-process.env.WINK_T3 = "1";
 process.env.WINK_PREVIEW = "1";
 process.env.OMB_USER_DATA = app.getPath("userData");
 process.env.OMB_DATA_DIR = path.join(app.getPath("userData"), "data");
@@ -79,16 +73,6 @@ ipcMain.on("preview:look", (event) => {
 export async function afterPack(context) {
   await validatePackage(context);
   const resources = context.packager.getResourcesDir(context.appOutDir);
-  // electron-builder's generic filters can drop nested native modules.
-  const chat = join(resources, "chat");
-  await mkdir(chat, { recursive: true });
-  for (const dir of ["client", "node_modules", "resource-monitor"]) {
-    await cp(join(release, dir), join(chat, dir), { recursive: true });
-  }
-  const binary = join(chat, "wink-chat.exe");
-  await copyFile(join(release, "t3.exe"), binary);
-  await verify(binary, digest);
-  await copyFile(join(release, "LICENSE"), join(resources, "licenses", "T3-LICENSE.txt"));
   const ui = join(resources, "ui");
   const html = join(ui, "index.html");
   await writeFile(html, (await readFile(html, "utf8")).replace("<title>Wink</title>", "<title>Wink Preview</title>"));

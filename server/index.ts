@@ -1,7 +1,7 @@
 // Wink server: the harness host. Clients hold no transports
 // (upstream rule): the React app dispatches typed commands over HTTP and
 // folds one SSE event stream; every provider process runs here.
-import "./t3/environment.mjs";
+import { chatRuntime } from "./t3/platform.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9440,12 +9440,11 @@ applyBrandLeadBot({
   applyProfile: botRoutes.applyProfile,
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
-const t3 = process.env.WINK_T3 === "1" ? (await import("./t3/app.mjs")).createApp({
+const t3 = chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
   root: DATA_DIR,
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
-  copiedHistory: process.env.OMB_PACKAGED === "1"
-    ? (threadId) => store.activePath(threadId).map(clientMessage) : undefined,
+  copiedHistory: (threadId) => store.activePath(threadId).map(clientMessage),
   lookup(id, byThread) {
     const bot = byThread ? store.bots.find(row => row.threadId === id) : store.bot(id);
     if (!bot || !ownerChats(bot, notOwnerChats()).includes(bot.threadId)) return;

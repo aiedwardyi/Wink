@@ -4,8 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { scratch } from "../runtime/release.mjs";
 
-function databasePath(root) {
-  if (typeof root !== "string" || resolve(root) !== root || dirname(root) !== scratch ||
+function databasePath(root, parent) {
+  if (typeof root !== "string" || resolve(root) !== root || dirname(root) !== parent ||
       realpathSync.native(root) !== root || !lstatSync(root).isDirectory()) {
     throw new Error("Expected a private draft workspace under .omb-scratch");
   }
@@ -26,8 +26,8 @@ function owner({ sessionId, clientId, threadId }) {
   return [id(sessionId), id(clientId), id(threadId)];
 }
 
-export function createDrafts({ root }) {
-  const db = new DatabaseSync(databasePath(root), { timeout: 3000 });
+export function createDrafts({ root, parent = scratch }) {
+  const db = new DatabaseSync(databasePath(root, parent), { timeout: 3000 });
   try {
     db.exec(`
       PRAGMA synchronous = FULL;

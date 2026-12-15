@@ -6,16 +6,16 @@ import { DatabaseSync } from "node:sqlite";
 import { scratch } from "../runtime/release.mjs";
 const file = "receipts.sqlite";
 
-function checkRoot(root) {
+function checkRoot(root, dataDir) {
   if (typeof root !== "string" || !isAbsolute(root) || root.split(/[\\/]/).includes("..") ||
       (process.platform === "win32" && (!/^[a-z]:[\\/]/i.test(root) || root.slice(2).includes(":")))) {
     throw new Error("Expected an absolute local receipts directory");
   }
   root = resolve(root);
-  if (!root.startsWith(scratch + sep) || realpathSync.native(root) !== root) {
+  if (!root.startsWith(dataDir + sep) || realpathSync.native(root) !== root) {
     throw new Error("Expected an isolated receipts directory");
   }
-  for (let path = root; path !== dirname(scratch); path = dirname(path)) {
+  for (let path = root; path !== dirname(dataDir); path = dirname(path)) {
     const stat = lstatSync(path);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Linked receipts directory");
   }
@@ -48,8 +48,8 @@ function payload({ text, engine, model, mode, effort }, select) {
   return JSON.stringify({ text, engine, model, mode, effort });
 }
 
-export function createReceipts({ root, select }) {
-  const path = checkRoot(root);
+export function createReceipts({ root, select, dataDir = scratch }) {
+  const path = checkRoot(root, dataDir);
   const db = new DatabaseSync(path, { timeout: 5000 });
   let closed = false;
   try {
@@ -83,7 +83,7 @@ export function createReceipts({ root, select }) {
 
   function ready() {
     if (closed) throw new Error("Receipts closed");
-    checkRoot(root);
+    checkRoot(root, dataDir);
   }
 
   // Acquire the writer lock before deciding who may dispatch.

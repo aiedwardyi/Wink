@@ -79,6 +79,9 @@ importers:
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
+      t3:
+        specifier: 0.1.16
+        version: 0.1.16
       tailwind-merge:
         specifier: ^3.3.1
         version: 3.6.0
@@ -3354,6 +3357,11 @@ packages:
   supports-color@7.2.0:
     resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
     engines: {node: '>=8'}
+
+  t3@0.1.16:
+    resolution: {integrity: sha512-OYz0RAdFQosoufYy9wHMN/d2rR3T9KXPDolC/UJd5RwRe5HXElBNgWwXE9B+KSP0keJ6q+eDFi1gDRDxxZ1gSw==}
+    engines: {node: '>=20.11'}
+    hasBin: true
 
   tailwind-merge@3.6.0:
     resolution: {integrity: sha512-uxL7qAVQriqRQPAyK3pj66VqskWqoZ37PW94jwOTwNfq/z9oyu1V+eqrZqtR2+fCiXdYOZe/Modt8GtvqNzu+w==}
@@ -7035,6 +7043,8 @@ snapshots:
   supports-color@7.2.0:
     dependencies:
       has-flag: 4.0.0
+
+  t3@0.1.16: {}
 
   tailwind-merge@3.6.0: {}
 

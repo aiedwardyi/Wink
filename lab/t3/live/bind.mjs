@@ -6,13 +6,13 @@ import { createReceipts } from "./receipts.mjs";
 import { createResume, resumeThread } from "./resume.mjs";
 
 // Keep bridge state separate from the host's fresh tools-only workspace.
-export function bindLive({ root, instances, onResume }) {
+export function bindLive({ root, instances, onResume, dataDir }) {
   const select = modelSelector(instances);
-  const registry = createResume({ root });
+  const registry = createResume({ root, dataDir });
   try {
     const folder = join(root, "receipts");
     mkdirSync(folder, { recursive: true });
-    const receipts = createReceipts({ root: folder, select });
+    const receipts = createReceipts({ root: folder, select, dataDir });
     return {
       select, receipts, resume: { registry, resumeThread, onResume },
       close() {

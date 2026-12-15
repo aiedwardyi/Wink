@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
-export const scratch = process.env.WINK_T3 === "1" && process.env.OMB_PACKAGED === "1" && process.env.OMB_DATA_DIR
-  ? dirname(resolve(process.env.OMB_DATA_DIR)) : resolve(import.meta.dirname, "../../../.omb-scratch");
+export const scratch = resolve(import.meta.dirname, "../../../.omb-scratch");
 export const name = "t3-0.1.16-win32-x64";
 export const executable = join(scratch, name, "t3.exe");
 

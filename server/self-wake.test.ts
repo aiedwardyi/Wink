@@ -10,6 +10,7 @@ import { createInternalRoutes } from "./internal-routes.ts";
 
 import { RoutineManager, type RoutineManagerOptions } from "./routines.ts";
 import { cancelWake, setWake, WAKE_MAX_PENDING } from "./self-wake.ts";
+import { relayAvailable } from "./phone-relay/mode.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -52,6 +53,22 @@ const wake = (h: ReturnType<typeof harness>, at: string, note = "resume the depl
   setWake(h.manager, { botId, threadId, at, note }, START);
 
 describe("self-wake", () => {
+  it("keeps schedules, wake delivery and phone relay on in regular Wink", async () => {
+    vi.stubEnv("WINK_PREVIEW", undefined);
+    try {
+      expect(relayAvailable({})).toBe(true);
+      expect(relayAvailable({ WINK_PREVIEW: "1" })).toBe(false);
+      const h = harness();
+      const at = START + 5 * 60_000;
+      expect(wake(h, iso(at))).toMatchObject({ ok: true });
+      h.setNow(at);
+      await h.manager.tick();
+      expect(h.fired).toMatchObject([{ botId: "bot-1", threadId: "chat-7" }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("is refused in Wink Preview, which never rings a schedule", () => {
     vi.stubEnv("WINK_PREVIEW", "1");
     try {

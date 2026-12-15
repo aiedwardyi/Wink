@@ -15,7 +15,7 @@ const relay = [
 export async function openTools(integrations) {
   const bindings = new Map();
   const clients = new Set();
-  const pipe = "\\\\.\\pipe\\wink-chat-" + randomUUID();
+  const pipe = (process.platform === "win32" ? "\\\\.\\pipe\\" : "/tmp/") + "wink-chat-" + randomUUID();
   const listener = createServer(socket => {
     clients.add(socket);
     socket.on("error", () => socket.destroy());

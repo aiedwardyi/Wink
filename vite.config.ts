@@ -3,10 +3,10 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { pdfjsData } from "./scripts/pdfjs-data.mjs";
+import { chatHtml } from "./server/t3/platform.ts";
 
 export default defineConfig({
-  define: { "import.meta.env.WINK_T3": process.env.WINK_T3 === "1" },
-  plugins: [react(), tailwindcss(), pdfjsData()],
+  plugins: [react(), tailwindcss(), pdfjsData(), { name: "wink-chat", transformIndexHtml: (html) => chatHtml(html) }],
   build: {
     // Electron 43 ships Chromium 140; skip legacy transforms and the
     // modulepreload polyfill the packaged window does not need.

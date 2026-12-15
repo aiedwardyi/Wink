@@ -26,6 +26,7 @@ import { loadSidebarOrder, useSidebarSide } from "@/lib/sidebar-preferences";
 import { Sidebar } from "@/components/Sidebar";
 import { useSidebarRooms } from "@/components/SidebarRooms";
 import { ChatView, warmCallViews } from "@/components/ChatView";
+import { newChat } from "@/lib/chat-mode";
 import { GroupView } from "@/components/GroupView";
 import { BoardView } from "@/components/BoardView";
 import { JoinedRoomView } from "@/components/JoinedRoomView";
@@ -74,7 +75,7 @@ import { useUsageOrderSync } from "@/lib/usage-order";
 import { statsOnUnlessChosen, trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
 
-const BotChat = import.meta.env.WINK_T3 ? lazy(() => import("@/components/T3Chat")) : ChatView;
+const BotChat = newChat ? lazy(() => import("@/components/T3Chat")) : ChatView;
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const SettingsPanel = lazyView(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
 const RoomDetailsPanel = lazyView(() => import("@/components/RoomDetailsPanel").then((m) => ({ default: m.RoomDetailsPanel })));

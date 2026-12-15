@@ -39,6 +39,7 @@ export type ConnectionOptions = {
   identity?: { botId: string; threadId: string };
   prepareProvider?: (instructions: string, text: string) => Promise<{ text: string }>;
   root: string;
+  draftParent?: string;
   instances: ReturnType<typeof catalog>;
   selection: ModelSelection;
   session: Identity & { sessionId: string };
@@ -82,7 +83,7 @@ export function createConnection(options: ConnectionOptions) {
   const access = Object.freeze({ botId, threadId, ownerId, actorId });
   const context = createContext({ loadBot, loadMemory, loadMembership });
   const pages = new Map<string, string>();
-  const drafts = createDrafts({ root });
+  const drafts = createDrafts({ root, parent: options.draftParent });
   const queued = new Map<string, { page: string; clientId: string; runId: string; text: string }>();
   const sends = new Map<string, { page: string; input: Send; provider: string; prepared: boolean; scope?: Scope; root?: string;
     blocked?: number }>();
